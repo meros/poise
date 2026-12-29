@@ -22,7 +22,7 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-fn xwayland_available() -> bool {
+pub(crate) fn xwayland_available() -> bool {
     let have_xwayland = std::env::var_os("PATH")
         .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("Xwayland").is_file()));
     let have_satellite = find_satellite().is_some();
@@ -80,14 +80,14 @@ fn wait_for<T>(what: &str, timeout: Duration, mut f: impl FnMut() -> Option<T>) 
     }
 }
 
-struct X11Client {
-    conn: RustConnection,
+pub(crate) struct X11Client {
+    pub(crate) conn: RustConnection,
     screen: usize,
 }
 
 impl X11Client {
     /// Connect on a thread so a broken server cannot hang the test forever.
-    fn connect(display: &str) -> Self {
+    pub(crate) fn connect(display: &str) -> Self {
         let (tx, rx) = mpsc::channel();
         let target = display.to_string();
         std::thread::spawn(move || {
@@ -99,6 +99,10 @@ impl X11Client {
         Self { conn, screen }
     }
 
+    pub(crate) fn root(&self) -> Window {
+        self.conn.setup().roots[self.screen].root
+    }
+
     fn atom(&self, name: &str) -> u32 {
         self.conn
             .intern_atom(false, name.as_bytes())
@@ -108,7 +112,7 @@ impl X11Client {
             .atom
     }
 
-    fn open(
+    pub(crate) fn open(
         &self,
         title: &str,
         class: &str,

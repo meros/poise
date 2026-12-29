@@ -78,6 +78,7 @@ pub(crate) mod surfaces;
 mod toplevels;
 mod touch;
 mod window_views;
+mod x11_pointer;
 
 pub use buffers::{
     CommittedBufferRecord, PendingDmabufImport, PendingShmUpload, default_dmabuf_formats,
@@ -287,6 +288,7 @@ pub struct PoiseState {
     /// Touchscreens and pens.
     pub(crate) screen_input: ScreenInput,
     pub cursor_status: CursorImageStatus,
+    x11_pointers: x11_pointer::X11Pointers,
     /// The icon of a client drag in progress (`dnd_icon.rs`).
     pub(crate) dnd_icon: Option<crate::dnd_icon::DndIcon>,
     /// Which windows go with drags of their apps, and the last such drag (`app_drag.rs`).
@@ -621,6 +623,7 @@ impl PoiseState {
             keys: crate::keys::KeyRouter::default(),
             screen_input: ScreenInput::default(),
             cursor_status: CursorImageStatus::default_named(),
+            x11_pointers: x11_pointer::X11Pointers::default(),
             dnd_icon: None,
             toplevel_drag,
             app_drag: None,

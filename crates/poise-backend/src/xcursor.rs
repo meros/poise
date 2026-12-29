@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 
 use smithay::input::pointer::CursorIcon;
 
+mod pictures;
+
+pub use pictures::{PictureSize, ThemePicture, ThemePictures, ThemedPointer};
+
 const XCURSOR_MAGIC: &[u8; 4] = b"Xcur";
 const XCURSOR_IMAGE_TYPE: u32 = 0xfffd_0002;
 const DEFAULT_CURSOR_SIZE: u32 = 24;
@@ -65,12 +69,73 @@ pub(crate) fn apply_child_env(cmd: &mut std::process::Command) {
     }
 }
 
-/// Cached Xcursor theme loader keyed by `(CursorIcon, nominal_size_px)`.
+/// The names of the theme that apps load now, the size of a pointer, and where themes are.
+pub(crate) fn theme_to_read() -> (Vec<String>, u32, Vec<PathBuf>) {
+    let theme = CursorThemeCache::from_env();
+    let names = vec![theme.theme_name, "default".into()];
+    (names, theme.base_size, theme.search_dirs)
+}
+
+/// Cached Xcursor theme loader keyed by `(ThemedPointer, nominal_size_px)`.
 pub struct CursorThemeCache {
     theme_name: String,
     base_size: u32,
     search_dirs: Vec<PathBuf>,
-    cache: HashMap<(CursorIcon, u32), LoadedCursor>,
+    cache: HashMap<(ThemedPointer, u32), LoadedCursor>,
+}
+
+pub(crate) fn scaled_size(base_size: u32, output_scale: f32) -> u32 {
+    (base_size as f32 * output_scale.clamp(0.5, 4.0)).round() as u32
+}
+
+/// `image` drawn as `size` pixels. Every pixel of it counts, also where it gets smaller.
+#[must_use]
+pub fn resize_image(image: LoadedCursor, size: (u32, u32)) -> LoadedCursor {
+    let from = (image.width, image.height);
+    if from == size || size.0 == 0 || size.1 == 0 || from.0 == 0 || from.1 == 0 {
+        return image;
+    }
+    // One direction at a time; the pixels are premultiplied, so their channels mix as they are.
+    let along = |src: &[f32], (w, h): (usize, usize), to: usize| -> Vec<f32> {
+        let step = w as f32 / to as f32;
+        let reach = step.max(1.0);
+        let mut out = vec![0.0; to * h * 4];
+        for x in 0..to {
+            let centre = (x as f32 + 0.5) * step - 0.5;
+            let first = (centre - reach).ceil() as i64;
+            let last = (centre + reach).floor() as i64;
+            let weights: Vec<(usize, f32)> = (first..=last)
+                .map(|i| {
+                    let weight = 1.0 - (i as f32 - centre).abs() / reach;
+                    (i.clamp(0, w as i64 - 1) as usize, weight.max(0.0))
+                })
+                .collect();
+            let total: f32 = weights.iter().map(|(_, weight)| weight).sum();
+            for y in 0..h {
+                for c in 0..4 {
+                    let sum: f32 = (weights.iter())
+                        .map(|(i, weight)| src[(y * w + i) * 4 + c] * weight)
+                        .sum();
+                    // Turned on its side, so that the second pass does the other direction.
+                    out[(x * h + y) * 4 + c] = sum / total;
+                }
+            }
+        }
+        out
+    };
+    let (w, h) = (from.0 as usize, from.1 as usize);
+    let (to_w, to_h) = (size.0 as usize, size.1 as usize);
+    let pixels: Vec<f32> = image.argb8888.iter().map(|b| f32::from(*b)).collect();
+    let turned = along(&pixels, (w, h), to_w);
+    let done = along(&turned, (h, to_w), to_h);
+    let hot = |at: i32, from: u32, to: u32| (at as f32 * to as f32 / from as f32).round() as i32;
+    LoadedCursor {
+        width: size.0,
+        height: size.1,
+        hotspot_x: hot(image.hotspot_x, from.0, size.0),
+        hotspot_y: hot(image.hotspot_y, from.1, size.1),
+        argb8888: done.iter().map(|v| v.round() as u8).collect(),
+    }
 }
 
 impl Default for CursorThemeCache {
@@ -119,19 +184,29 @@ impl CursorThemeCache {
     /// Nominal cursor size scaled for `output_scale` (clamped to `[16, max_dim]`).
     #[must_use]
     pub fn target_size_for_scale(&self, output_scale: f32, max_size: (u32, u32)) -> u32 {
-        let scaled = (self.base_size as f32 * output_scale.clamp(0.5, 4.0)).round() as u32;
         let max_dim = max_size.0.min(max_size.1).max(16);
-        scaled.clamp(16, max_dim)
+        scaled_size(self.base_size, output_scale).clamp(16, max_dim)
     }
 
-    /// Look up (or load and cache) a named cursor at `nominal_size`, falling back to a crisp
-    /// programmatic cursor tailored to `icon` when no theme file is found.
-    pub fn load(&mut self, icon: CursorIcon, nominal_size: u32) -> &LoadedCursor {
-        let key = (icon, nominal_size.clamp(16, 256));
+    /// Look up (or load and cache) a pointer at `nominal_size`, falling back to a crisp
+    /// programmatic cursor when no theme file is found. `pictures` holds the
+    /// [`ThemedPointer::Picture`]s.
+    pub fn load(
+        &mut self,
+        pointer: ThemedPointer,
+        nominal_size: u32,
+        pictures: Option<&ThemePictures>,
+    ) -> &LoadedCursor {
+        let key = (pointer, nominal_size.clamp(16, 256));
         if !self.cache.contains_key(&key) {
-            let loaded = self
-                .load_from_theme(icon, key.1)
-                .unwrap_or_else(|| render_programmatic_cursor(icon, key.1));
+            let (loaded, icon) = match pointer {
+                ThemedPointer::Icon(icon) => (self.load_from_theme(icon, key.1), icon),
+                ThemedPointer::Picture(picture) => (
+                    pictures.and_then(|p| p.load(picture, key.1)),
+                    CursorIcon::Default,
+                ),
+            };
+            let loaded = loaded.unwrap_or_else(|| render_programmatic_cursor(icon, key.1));
             self.cache.insert(key, loaded);
         }
         &self.cache[&key]
@@ -241,6 +316,22 @@ pub(crate) fn parse_index_theme_inherits(text: &str) -> Vec<String> {
 /// `target_size`.
 #[must_use]
 pub fn parse_xcursor(bytes: &[u8], target_size: u32) -> Option<LoadedCursor> {
+    parse_xcursor_frame(bytes, target_size, 0)
+}
+
+/// The same for one frame of an animated cursor; the first where this size has fewer.
+fn parse_xcursor_frame(bytes: &[u8], target_size: u32, frame: usize) -> Option<LoadedCursor> {
+    let entries = image_entries(bytes)?;
+    let (best, _) = *entries
+        .iter()
+        .min_by_key(|(nominal, _)| nominal.abs_diff(target_size))?;
+    let mut frames = entries.iter().filter(|(nominal, _)| *nominal == best);
+    let first = frames.clone().next()?;
+    parse_image(bytes, frames.nth(frame).unwrap_or(first).1)
+}
+
+/// The nominal size and the place of every image in an Xcursor file.
+fn image_entries(bytes: &[u8]) -> Option<Vec<(u32, usize)>> {
     if bytes.len() < 16 || &bytes[0..4] != XCURSOR_MAGIC {
         return None;
     }
@@ -249,25 +340,20 @@ pub fn parse_xcursor(bytes: &[u8], target_size: u32) -> Option<LoadedCursor> {
     if header_size < 16 || header_size.saturating_add(ntoc.saturating_mul(12)) > bytes.len() {
         return None;
     }
-
-    // Pick the first image TOC entry whose nominal size (`subtype`) is closest to `target_size`.
-    let mut best: Option<(u32, usize)> = None;
-    for i in 0..ntoc {
-        let off = header_size + i * 12;
-        let entry_type = read_u32_le(bytes, off)?;
-        if entry_type != XCURSOR_IMAGE_TYPE {
-            continue;
-        }
-        let nominal = read_u32_le(bytes, off + 4)?;
-        let pos = read_u32_le(bytes, off + 8)? as usize;
-        let dist = nominal.abs_diff(target_size);
-        match best {
-            Some((best_dist, _)) if dist >= best_dist => {}
-            _ => best = Some((dist, pos)),
+    let mut entries = Vec::new();
+    for off in (0..ntoc).map(|i| header_size + i * 12) {
+        if read_u32_le(bytes, off)? == XCURSOR_IMAGE_TYPE {
+            entries.push((
+                read_u32_le(bytes, off + 4)?,
+                read_u32_le(bytes, off + 8)? as usize,
+            ));
         }
     }
+    Some(entries)
+}
 
-    let (_, pos) = best?;
+/// The image chunk at `pos`.
+fn parse_image(bytes: &[u8], pos: usize) -> Option<LoadedCursor> {
     if pos.saturating_add(36) > bytes.len() {
         return None;
     }
@@ -304,19 +390,6 @@ pub fn parse_xcursor(bytes: &[u8], target_size: u32) -> Option<LoadedCursor> {
 fn read_u32_le(bytes: &[u8], offset: usize) -> Option<u32> {
     let slice: [u8; 4] = bytes.get(offset..offset + 4)?.try_into().ok()?;
     Some(u32::from_le_bytes(slice))
-}
-
-/// Stable u64 signature distinguishing every `CursorIcon` + size combination for buffer caching.
-#[must_use]
-pub fn named_cursor_signature(icon: CursorIcon, nominal_size: u32) -> u64 {
-    let name = icon.name();
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in name.as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    // Keep high bit set so named signatures never collide with client surface buffer IDs.
-    (1u64 << 63) | ((u64::from(nominal_size) & 0xFFFF) << 47) | (hash & 0x7FFF_FFFF_FFFF)
 }
 
 /// Candidate Xcursor file names (CSS/Wayland name + legacy X11 aliases) for each `CursorIcon`.
@@ -517,43 +590,59 @@ pub fn render_programmatic_cursor(icon: CursorIcon, nominal_size: u32) -> Loaded
 mod tests {
     use super::*;
 
-    fn build_fake_xcursor(
-        nominal: u32,
-        w: u32,
-        h: u32,
-        xhot: u32,
-        yhot: u32,
-        px: [u8; 4],
-    ) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(XCURSOR_MAGIC);
-        out.extend_from_slice(&16u32.to_le_bytes()); // header size
-        out.extend_from_slice(&0x0001_0000u32.to_le_bytes()); // version
-        out.extend_from_slice(&1u32.to_le_bytes()); // ntoc
-        // TOC entry
-        let chunk_pos = 16u32 + 12u32;
-        out.extend_from_slice(&XCURSOR_IMAGE_TYPE.to_le_bytes());
-        out.extend_from_slice(&nominal.to_le_bytes());
-        out.extend_from_slice(&chunk_pos.to_le_bytes());
-        // Image chunk header (36 bytes)
-        out.extend_from_slice(&36u32.to_le_bytes());
-        out.extend_from_slice(&XCURSOR_IMAGE_TYPE.to_le_bytes());
-        out.extend_from_slice(&nominal.to_le_bytes());
-        out.extend_from_slice(&1u32.to_le_bytes()); // version
-        out.extend_from_slice(&w.to_le_bytes());
-        out.extend_from_slice(&h.to_le_bytes());
-        out.extend_from_slice(&xhot.to_le_bytes());
-        out.extend_from_slice(&yhot.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes()); // delay
-        for _ in 0..(w * h) {
-            out.extend_from_slice(&px);
+    /// Nominal size, width, height, hot spot and pixel of an image.
+    type FakeImage = (u32, u32, u32, u32, u32, [u8; 4]);
+
+    pub(super) fn fake_xcursor(images: &[FakeImage]) -> Vec<u8> {
+        let mut out = XCURSOR_MAGIC.to_vec();
+        let word = |out: &mut Vec<u8>, value: u32| out.extend_from_slice(&value.to_le_bytes());
+        word(&mut out, 16); // header size
+        word(&mut out, 0x0001_0000); // version
+        word(&mut out, images.len() as u32);
+        let mut at = 16 + 12 * images.len() as u32;
+        for (nominal, w, h, ..) in images {
+            for value in [XCURSOR_IMAGE_TYPE, *nominal, at] {
+                word(&mut out, value);
+            }
+            at += 36 + w * h * 4;
+        }
+        for (nominal, w, h, xhot, yhot, px) in images {
+            for value in [36, XCURSOR_IMAGE_TYPE, *nominal, 1, *w, *h, *xhot, *yhot, 0] {
+                word(&mut out, value);
+            }
+            out.extend((0..w * h).flat_map(|_| *px));
         }
         out
     }
 
     #[test]
+    fn a_picture_is_resized_in_both_directions() {
+        // Left half opaque white, right half empty, 4 wide and 2 high.
+        let row = [[255u8; 4], [255; 4], [0; 4], [0; 4]].concat();
+        let image = LoadedCursor {
+            width: 4,
+            height: 2,
+            hotspot_x: 2,
+            hotspot_y: 1,
+            argb8888: [row.clone(), row].concat(),
+        };
+        let large = resize_image(image.clone(), (8, 4));
+        assert_eq!((large.width, large.height), (8, 4));
+        assert_eq!((large.hotspot_x, large.hotspot_y), (4, 2));
+        assert_eq!(large.argb8888.len(), 8 * 4 * 4);
+        for row in large.argb8888.chunks(8 * 4) {
+            assert_eq!(row[0..4], [255; 4]);
+            assert_eq!(row[7 * 4..], [0; 4]);
+            assert!(row.chunks(4).is_sorted_by(|a, b| a[0] >= b[0]));
+        }
+        let small = resize_image(large, (4, 2));
+        assert_eq!((small.width, small.hotspot_x), (4, 2));
+        assert_eq!((small.argb8888[0], small.argb8888[12]), (255, 0));
+    }
+
+    #[test]
     fn parses_xcursor_file_and_extracts_hotspot_and_pixels() {
-        let bytes = build_fake_xcursor(24, 4, 4, 2, 1, [0x10, 0x20, 0x30, 0xFF]);
+        let bytes = fake_xcursor(&[(24, 4, 4, 2, 1, [0x10, 0x20, 0x30, 0xFF])]);
         let cursor = parse_xcursor(&bytes, 24).expect("parse valid xcursor");
         assert_eq!(cursor.width, 4);
         assert_eq!(cursor.height, 4);
@@ -575,7 +664,7 @@ mod tests {
             "[Icon Theme]\nName=MyTheme\nInherits=parent-theme\n",
         )
         .unwrap();
-        let bytes = build_fake_xcursor(24, 8, 8, 3, 4, [0x44, 0x55, 0x66, 0xFF]);
+        let bytes = fake_xcursor(&[(24, 8, 8, 3, 4, [0x44, 0x55, 0x66, 0xFF])]);
         std::fs::write(parent_dir.join("xterm"), &bytes).unwrap();
 
         let mut cache = CursorThemeCache::with_paths(
@@ -583,21 +672,21 @@ mod tests {
             24,
             vec![tmp.path().to_path_buf()],
         );
-        let text = cache.load(CursorIcon::Text, 24);
+        let text = cache.load(ThemedPointer::Icon(CursorIcon::Text), 24, None);
         assert_eq!((text.width, text.height), (8, 8));
         assert_eq!((text.hotspot_x, text.hotspot_y), (3, 4));
 
         // Unmatched cursor falls back to programmatic rasterization without panicking.
-        let arrow = cache.load(CursorIcon::Default, 24);
+        let arrow = cache.load(ThemedPointer::Icon(CursorIcon::Default), 24, None);
         assert_eq!((arrow.width, arrow.height), (24, 24));
         assert!(arrow.argb8888.iter().any(|&b| b != 0));
     }
 
     #[test]
-    fn named_cursor_signatures_distinguish_icons_and_sizes() {
-        let a = named_cursor_signature(CursorIcon::Default, 24);
-        let b = named_cursor_signature(CursorIcon::Text, 24);
-        let c = named_cursor_signature(CursorIcon::Default, 48);
+    fn pointer_signatures_distinguish_icons_and_sizes() {
+        let a = ThemedPointer::Icon(CursorIcon::Default).signature(24);
+        let b = ThemedPointer::Icon(CursorIcon::Text).signature(24);
+        let c = ThemedPointer::Icon(CursorIcon::Default).signature(48);
         assert_ne!(a, b);
         assert_ne!(a, c);
         assert_ne!(b, c);

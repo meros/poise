@@ -15,6 +15,7 @@ use smithay::utils::{Logical, Point as SmithayPoint, SERIAL_COUNTER};
 use smithay::wayland::compositor::with_states;
 
 use super::PoiseState;
+use crate::xcursor::LoadedCursor;
 
 /// The state of [`PoiseState::rebase_pointer`].
 #[derive(Debug, Default)]
@@ -31,60 +32,81 @@ pub(super) struct PointerRebase {
 }
 
 impl PoiseState {
-    /// Build a `CursorDescriptor` for `poise-render`'s KMS hardware cursor plane planner.
+    /// The pointer as an output of `scale` shows it. `named_size` stands in for the size of a themed
+    /// pointer, which only the output's theme knows ([`Self::themed_cursor_descriptor`]).
     #[must_use]
-    pub fn cursor_descriptor(&self, default_cursor_size: (u32, u32)) -> CursorDescriptor {
-        self.cursor_descriptor_with_named(default_cursor_size, Point::ZERO)
+    pub fn cursor_descriptor(&self, scale: f32, named_size: (u32, u32)) -> CursorDescriptor {
+        let named = CursorDescriptor {
+            position: self.pointer_pos,
+            hotspot: Point::ZERO,
+            surface: None,
+            buffer: None,
+            size: named_size,
+            visible: true,
+        };
+        let wl_surface = match &self.cursor_status {
+            CursorImageStatus::Hidden => {
+                return CursorDescriptor {
+                    size: (0, 0),
+                    visible: false,
+                    ..named
+                };
+            }
+            CursorImageStatus::Named(_) => return named,
+            CursorImageStatus::Surface(wl_surface) => wl_surface,
+        };
+        let hotspot = with_states(wl_surface, |states| {
+            let data = states.data_map.get::<CursorImageSurfaceData>();
+            data.and_then(|d| d.lock().ok()).map_or(Point::ZERO, |g| {
+                Point::new(g.hotspot.x as f32, g.hotspot.y as f32)
+            })
+        });
+        let surface = self.surface_to_id.get(&wl_surface.id()).copied();
+        let entry = surface.and_then(|id| self.scene.surfaces.get(id));
+        let Some((entry, buffer)) = entry.and_then(|s| Some((s, s.effective_buffer(false)?)))
+        else {
+            return CursorDescriptor {
+                hotspot,
+                surface,
+                ..named
+            };
+        };
+        let scale = scale.max(0.25);
+        let (size, hotspot) = if let Some(theme) = self.themed_x11_size(scale) {
+            let (x, y) = theme.hotspot;
+            (theme.size, Point::new(x as f32 / scale, y as f32 / scale))
+        } else if self.is_xwayland_surface(wl_surface) {
+            // The pixels of an X11 app are the output's, as in its windows.
+            let hotspot = Point::new(hotspot.x / scale, hotspot.y / scale);
+            ((buffer.width, buffer.height), hotspot)
+        } else {
+            let (w, h) = entry.placement().logical_size(buffer);
+            let pixels = |along: f32| (along * scale).round().max(1.0) as u32;
+            ((pixels(w), pixels(h)), hotspot)
+        };
+        CursorDescriptor {
+            hotspot,
+            surface,
+            buffer: Some(buffer),
+            size,
+            ..named
+        }
     }
 
-    /// Build a `CursorDescriptor` using explicit dimensions and hotspot for `CursorImageStatus::Named`.
+    /// The pointer when an output of `scale` draws `image` of its theme for it.
     #[must_use]
-    pub fn cursor_descriptor_with_named(
-        &self,
-        named_cursor_size: (u32, u32),
-        named_hotspot: Point,
-    ) -> CursorDescriptor {
-        match &self.cursor_status {
-            CursorImageStatus::Hidden => CursorDescriptor {
-                position: self.pointer_pos,
-                hotspot: Point::ZERO,
-                surface: None,
-                buffer: None,
-                size: (0, 0),
-                visible: false,
-            },
-            CursorImageStatus::Named(_) => CursorDescriptor {
-                position: self.pointer_pos,
-                hotspot: named_hotspot,
-                surface: None,
-                buffer: None,
-                size: named_cursor_size,
-                visible: true,
-            },
-            CursorImageStatus::Surface(wl_surface) => {
-                let hotspot = with_states(wl_surface, |states| {
-                    states
-                        .data_map
-                        .get::<CursorImageSurfaceData>()
-                        .and_then(|d| d.lock().ok())
-                        .map_or(Point::ZERO, |g| {
-                            Point::new(g.hotspot.x as f32, g.hotspot.y as f32)
-                        })
-                });
-                let sid = self.surface_to_id.get(&wl_surface.id()).copied();
-                let buf = sid
-                    .and_then(|id| self.scene.surfaces.get(id))
-                    .and_then(|s| s.effective_buffer(false));
-                let size = buf.map_or(named_cursor_size, |b| (b.width, b.height));
-                CursorDescriptor {
-                    position: self.pointer_pos,
-                    hotspot,
-                    surface: sid,
-                    buffer: buf,
-                    size,
-                    visible: true,
-                }
-            }
+    pub fn themed_cursor_descriptor(&self, image: &LoadedCursor, scale: f32) -> CursorDescriptor {
+        let scale = scale.max(0.25);
+        CursorDescriptor {
+            position: self.pointer_pos,
+            hotspot: Point::new(
+                image.hotspot_x as f32 / scale,
+                image.hotspot_y as f32 / scale,
+            ),
+            surface: None,
+            buffer: None,
+            size: (image.width, image.height),
+            visible: true,
         }
     }
 
