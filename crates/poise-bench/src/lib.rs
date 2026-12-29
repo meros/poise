@@ -5,8 +5,73 @@
 //! the workspace root instead. A recording whose gated counts varied between its runs (a loaded
 //! machine drops frames, and work then looks smaller than it is) must not become the standard:
 //! [`noisy`] names them, so that `--save` can refuse.
+//!
+//! A scene that fails is a result too: [`fail`] records it, and the run goes on with the others.
 
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+
+/// What one run measured: `<scene>/<windows>/<metric>` and its value.
+pub type Metrics = BTreeMap<String, f64>;
+
+const FAILED: &str = "/failed";
+
+/// Whether `name` is the metric of a scene that failed.
+#[must_use]
+pub fn is_failure(name: &str) -> bool {
+    name.ends_with(FAILED)
+}
+
+/// Record that `scene` (`<scene>/<windows>`) failed. What it measured until then goes: less work
+/// was done than the scene stands for, which would look like an improvement.
+pub fn fail(metrics: &mut Metrics, scene: &str, why: &str) {
+    eprintln!("{scene}: FAILED: {why}");
+    metrics.retain(|name, _| name.rsplit_once('/').is_none_or(|(of, _)| of != scene));
+    metrics.insert(format!("{scene}{FAILED}"), 1.0);
+}
+
+/// Do `work`, and return what a panic in it said.
+///
+/// # Errors
+/// The text of the panic.
+pub fn attempt(work: impl FnOnce()) -> Result<(), String> {
+    catch_unwind(AssertUnwindSafe(work)).map_err(|panic| {
+        let text = panic.downcast_ref::<String>().map(String::as_str);
+        text.or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("a panic without a text")
+            .to_owned()
+    })
+}
+
+/// The median of the runs that have a metric, and the distance between the lowest and highest of
+/// them relative to it. A failure counts the runs that it happened in.
+#[must_use]
+pub fn summarise(runs: &[Metrics]) -> BTreeMap<String, (f64, f64)> {
+    let mut all: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+    for (name, &value) in runs.iter().flatten() {
+        all.entry(name).or_default().push(value);
+    }
+    all.into_iter()
+        .map(|(name, mut values)| {
+            if is_failure(name) {
+                return (name.to_owned(), (values.len() as f64, 0.0));
+            }
+            values.sort_by(f64::total_cmp);
+            let median = values[((values.len() - 1) as f64 * 0.5).round() as usize];
+            let range = values[values.len() - 1] - values[0];
+            let spread = if median == 0.0 { range } else { range / median };
+            (name.to_owned(), (median, spread))
+        })
+        .collect()
+}
+
+/// The scenes of `results` that failed in a run or more.
+#[must_use]
+pub fn failures(results: &BTreeMap<String, (f64, f64)>) -> Vec<String> {
+    let scene = |name: &String| name.strip_suffix(FAILED).map(str::to_owned);
+    results.keys().filter_map(scene).collect()
+}
 
 /// The workspace root: two levels above this crate.
 #[must_use]
@@ -115,6 +180,39 @@ pub fn noisy<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scene_that_fails_or_panics_leaves_the_results_of_the_others() {
+        let run = |stalls: bool| {
+            let mut metrics = Metrics::new();
+            let scene = |metrics: &mut Metrics, scene: &str, frames: f64| {
+                metrics.insert(format!("{scene}/frames"), frames);
+            };
+            scene(&mut metrics, "tiled_drag/1", 1.0);
+            scene(&mut metrics, "pin_videos/1", if stalls { 0.1 } else { 0.9 });
+            scene(&mut metrics, "pin_videos/10", 0.8);
+            if stalls {
+                fail(&mut metrics, "pin_videos/1", "the pin does not play");
+                let panicked = attempt(|| panic!("no frame after {} s", 2));
+                fail(&mut metrics, "open_close/1", &panicked.unwrap_err());
+            }
+            metrics
+        };
+        assert_eq!(attempt(|| panic!("plain")), Err("plain".to_owned()));
+        assert_eq!(attempt(|| ()), Ok(()));
+        // The first run failed: the names must come from every run, not from the first.
+        let results = summarise(&[run(true), run(false), run(false)]);
+        assert_eq!(failures(&results), ["open_close/1", "pin_videos/1"]);
+        assert_eq!(results["pin_videos/1/failed"], (1.0, 0.0));
+        assert_eq!(
+            results["pin_videos/1/frames"],
+            (0.9, 0.0),
+            "only of runs that played"
+        );
+        assert_eq!(results["tiled_drag/1/frames"], (1.0, 0.0));
+        assert_eq!(results["pin_videos/10/frames"], (0.8, 0.0));
+        assert!(failures(&summarise(&[run(false)])).is_empty());
+    }
 
     #[test]
     fn a_relative_path_is_taken_from_the_workspace_root() {
