@@ -106,7 +106,7 @@ EOF
     until_true "a picture on the screen" 60 session \
         'poisectl debug dump | jq -e "[.backend.gpus[].outputs[]] | length > 0 and all(.lit and .stats.frames_presented > 0)"'
     session 'poisectl debug dump | jq .backend.renderer' | tee "$OUT/renderer.json"
-    vm 'pgrep -u bob -f "poise-host --seat"' >/dev/null || fail "Poise runs without poise-host"
+    vm 'pgrep -u bob -f "[p]oise-host --seat"' >/dev/null || fail "Poise runs without poise-host"
     session 'poisectl -t get_inputs' | grep -q Swedish || fail "the keyboard is not Swedish"
     screen first-screen
 
@@ -138,7 +138,7 @@ EOF
 
     say "logging out"
     key meta_l-shift-e
-    until_true "the end of the session" 60 vm '! pgrep -u bob -f "poise-host --seat"'
+    until_true "the end of the session" 60 vm '! pgrep -u bob -f "[p]oise-host --seat"'
     say "PASS"
 }
 
