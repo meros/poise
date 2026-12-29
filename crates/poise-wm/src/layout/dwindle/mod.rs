@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use super::questions::neighbour;
 use super::{
-    APART, EngineCommand, Layout, LayoutEngineKind, NO_ROOM, NOT_HERE, Outcome, Placed, Put, Spot,
-    TilePlace, View, unknown_word,
+    APART, EngineCommand, Layout, NO_ROOM, NOT_HERE, Outcome, Placed, Put, Spot, TilePlace, Unsaid,
+    View,
 };
 use crate::command::{Direction, ResizeEdge, SplitOrientation};
 use crate::id::WindowId;
@@ -314,7 +314,7 @@ impl Layout for DwindleLayout {
         self.area = v.area;
     }
 
-    fn say(&mut self, v: &View, word: &EngineCommand) -> Result<Outcome, String> {
+    fn say(&mut self, v: &View, word: &EngineCommand) -> Result<Outcome, Unsaid> {
         const ALONE: &str = "The window is not beside another one";
         match *word {
             EngineCommand::ToggleSplit => {
@@ -342,7 +342,7 @@ impl Layout for DwindleLayout {
                     ..Outcome::default()
                 });
             }
-            _ => return Err(unknown_word(LayoutEngineKind::Dwindle)),
+            _ => return Err(Unsaid::NoSuchWord),
         }
         Ok(Outcome::RELAYOUT)
     }

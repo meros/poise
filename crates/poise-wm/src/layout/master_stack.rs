@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use super::questions::neighbour;
 use super::{
-    APART, Edge, EngineCommand, Layout, LayoutEngineKind, NO_ROOM, NOT_HERE, Outcome, Placed, Put,
-    Spot, TilePlace, View, ZoomChange, unknown_word,
+    APART, Edge, EngineCommand, Layout, NO_ROOM, NOT_HERE, Outcome, Placed, Put, Spot, TilePlace,
+    Unsaid, View, ZoomChange,
 };
 use crate::command::{Direction, ResizeEdge};
 use crate::id::WindowId;
@@ -284,7 +284,7 @@ impl Layout for MasterStackLayout {
 
     fn settle(&mut self, _v: &View) {}
 
-    fn say(&mut self, v: &View, word: &EngineCommand) -> Result<Outcome, String> {
+    fn say(&mut self, v: &View, word: &EngineCommand) -> Result<Outcome, Unsaid> {
         match *word {
             EngineCommand::MasterCount(adjust) => {
                 let now = self.master_count.max(1) as f32;
@@ -306,7 +306,7 @@ impl Layout for MasterStackLayout {
                     ..Outcome::RELAYOUT
                 });
             }
-            _ => return Err(unknown_word(LayoutEngineKind::MasterStack)),
+            _ => return Err(Unsaid::NoSuchWord),
         }
         Ok(Outcome::RELAYOUT)
     }

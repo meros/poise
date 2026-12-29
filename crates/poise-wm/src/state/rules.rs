@@ -175,7 +175,9 @@ impl WmState {
                     if !self.containers.contains_key(&node_id) {
                         return;
                     }
+                    let start = events.len();
                     let _ = self.run_command(cmd, Some(node_id), events);
+                    crate::news::unasked(events, start);
                     self.finish_changes(events);
                 }
             } else {

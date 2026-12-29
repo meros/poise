@@ -87,6 +87,13 @@ pub enum WmEvent {
         change: crate::pins::PinEvent,
         pin: Option<Box<crate::pins::PinInfo>>,
     },
+    /// Somebody's command did something, or nothing, that the screen may not say by itself.
+    News {
+        workspace: WorkspaceId,
+        news: crate::news::News,
+        /// A key, a button or a gesture ran the command.
+        by_binding: bool,
+    },
     ReloadRequested,
     /// The user has read what is wrong with the config.
     ConfigErrorClosed,

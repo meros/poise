@@ -523,6 +523,66 @@ pub enum CommandError {
     /// The command is fine but cannot be done now (sway `CMD_FAILURE`): the list goes on.
     #[error("{0}")]
     Failed(String),
+    /// It would only change what the workspace does not show now, so nothing changed.
+    #[error("{0}")]
+    NotShown(NotShown),
+}
+
+/// What a command was about that the layout of its workspace does not show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotShown {
+    pub asked: Asked,
+    pub layout: LayoutEngineKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Tabs,
+    Stacks,
+    Splits,
+    /// `focus parent`, where no larger group is seen.
+    Groups,
+    /// A word of `poise_layout` that is for another layout.
+    Word(&'static str),
+}
+
+impl Asked {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Tabs => "tabs",
+            Self::Stacks => "stacks",
+            Self::Splits => "splits",
+            Self::Groups => "groups",
+            Self::Word(word) => word,
+        }
+    }
+}
+
+impl From<LayoutMode> for Asked {
+    fn from(mode: LayoutMode) -> Self {
+        match mode {
+            LayoutMode::Tabbed => Self::Tabs,
+            LayoutMode::Stacked => Self::Stacks,
+            LayoutMode::SplitH | LayoutMode::SplitV => Self::Splits,
+        }
+    }
+}
+
+impl std::fmt::Display for NotShown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let here = self.layout.name();
+        match self.asked {
+            Asked::Tabs | Asked::Stacks | Asked::Splits => write!(
+                f,
+                "{} are not shown in {here}; poise_engine {} shows them",
+                self.asked.name(),
+                LayoutEngineKind::ManualTree.name()
+            ),
+            Asked::Groups => write!(f, "There is no larger group to select in {here}"),
+            Asked::Word(_) => write!(f, "The {here} layout has no such command"),
+        }
+    }
 }
 
 /// What came of one command of a list.

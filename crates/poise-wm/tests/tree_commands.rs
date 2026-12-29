@@ -1083,11 +1083,12 @@ fn an_engine_that_was_only_looked_at_leaves_the_manual_tree_as_it_was() {
         desk.run("workspace other; workspace main; poise_engine manual");
         assert_eq!(desk.all(), before, "{engine}");
         assert_eq!(rects_by_name(&desk, &names), rects, "{engine}");
-        // A tree command meanwhile changes the tree below the engine.
-        desk.run(&format!(
-            "poise_engine {engine}; layout stacking; poise_engine manual"
-        ));
-        assert_ne!(desk.all(), before, "{engine}");
+        // Nor does a tree command change it meanwhile.
+        desk.run(&format!("poise_engine {engine}"));
+        let (_, results) = desk.wm.run_commands("layout stacking");
+        assert!(results[0].is_err(), "{engine}");
+        desk.run("poise_engine manual");
+        assert_eq!(desk.all(), before, "{engine}");
     }
 }
 
@@ -1466,6 +1467,50 @@ fn a_swap_with_a_fullscreen_window_inside_leaves_one_on_the_workspace() {
         ("swap container with mark n", 0),
     ])
     .unwrap();
+}
+
+#[test]
+fn a_drag_that_ends_after_a_move_to_a_floating_window_changes_no_place() {
+    replay_named(&[
+        ("open", 0),
+        ("floating toggle", 0),
+        ("mark m", 0),
+        ("open", 0),
+        ("move container to mark m", 0),
+        ("drag end", 0),
+    ])
+    .unwrap();
+}
+
+/// As in sway it floats too, and it keeps a place that can be seen.
+#[test]
+fn a_tile_moved_to_the_mark_of_a_floating_window_floats_where_it_was() {
+    let mut desk = Desk::build("open a; floating enable; mark m; open b");
+    let tile = desk.rect("b");
+    desk.run("move container to mark m");
+    assert_eq!(desk.tree(), "H[] ~ a ~ b*");
+    assert_eq!(desk.rect("b"), tile.inset(24.0));
+
+    // The same place as `floating enable` gives.
+    let mut other = Desk::build("open a; floating enable; mark m; open b");
+    other.run("floating enable");
+    assert_eq!(desk.rect("b"), other.rect("b"));
+}
+
+#[test]
+fn a_tile_moved_to_a_floating_window_on_another_output_is_seen_there() {
+    let mut desk = Desk::build(
+        "open a; floating enable; mark m; focus output O1; open b; move container to mark m",
+    );
+    assert_eq!(desk.named("1"), "H[] ~ a ~ b");
+    let b = desk.rect("b");
+    assert!(b.x >= 0.0 && b.right() <= 1000.0, "{b:?}");
+    assert!(b.w > 100.0 && b.h > 100.0, "{b:?}");
+    // A group too.
+    desk.run("focus output O1; open c; splitv; open d; focus parent; move container to mark m");
+    assert_eq!(desk.named("1"), "H[] ~ a ~ V[c d] ~ b");
+    let c = desk.rect("c");
+    assert!(c.x >= 0.0 && c.right() <= 1000.0 && c.w > 100.0, "{c:?}");
 }
 
 /// `H[a H[b c!]]` with the mark `g` on the inner split, on workspace 1.

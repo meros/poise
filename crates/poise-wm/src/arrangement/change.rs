@@ -4,10 +4,10 @@
 //! workspace, so that going back to the manual tree finds it as it was.
 
 use super::Arrangement;
-use crate::command::{CommandError, Direction, ResizeEdge};
+use crate::command::{Asked, CommandError, Direction, NotShown, ResizeEdge};
 use crate::id::{NodeId, WindowId, WorkspaceId};
 use crate::layout::{
-    EngineCommand, EngineState, LayoutEngineKind, Put, Spot, View, questions, unknown_word,
+    EngineCommand, EngineState, LayoutEngineKind, Put, Spot, Unsaid, View, questions,
 };
 use crate::seams::Seam;
 use crate::state::{ContainerChange, WmEvent, WmState};
@@ -128,18 +128,24 @@ impl WmState {
         }
     }
 
-    /// `id` went next to `destination` in the tree, as with `move container to mark`: so it does in the
-    /// flat layout there.
-    pub(crate) fn follow_to(&mut self, id: NodeId, destination: NodeId) {
+    /// `move container to mark` between two tiles of one flat workspace, which is all in its layout.
+    pub(crate) fn go_beside(&mut self, id: NodeId, destination: NodeId) -> Put {
         let what = self.windows_under(id);
         let there = self.windows_under(destination);
         let next_to = there.into_iter().rfind(|w| !what.contains(w));
-        if let (Some(ws), Some(next_to)) = (self.workspace_of(destination), next_to)
-            && matches!(self.arrangement_of(destination), Arrangement::Flat(..))
-            && matches!(self.arrangement_of(id), Arrangement::Flat(..))
-            && self.workspace_of(id) == Some(ws)
-        {
-            self.put_flat(ws, &what, Spot::Beside(next_to, Direction::Right));
+        match (self.workspace_of(destination), next_to) {
+            (Some(ws), Some(next_to)) => {
+                self.put_flat(ws, &what, Spot::Beside(next_to, Direction::Right))
+            }
+            _ => Put::Same,
+        }
+    }
+
+    /// `id` went next to `destination` in the tree, as with `move container to mark`: so it does in the
+    /// flat layout there.
+    pub(crate) fn follow_to(&mut self, id: NodeId, destination: NodeId) {
+        if self.share_flat(id, destination) {
+            self.go_beside(id, destination);
         }
     }
 
@@ -302,13 +308,24 @@ impl WmState {
     ) -> Result<(), CommandError> {
         let no_workspace = || CommandError::failed("No workspace is focused");
         let ws = self.active_workspace_id().ok_or_else(no_workspace)?;
-        if word.reorders() && !self.is_tree_seen(ws) && self.fullscreen_on(ws).is_some() {
+        // Fingers may still hold the strip that a window covers now.
+        let hidden = !self.is_tree_seen(ws) && self.fullscreen_on(ws).is_some();
+        if hidden && !matches!(word, EngineCommand::Scroll(_)) {
             return Err(CommandError::failed("A window is fullscreen here"));
         }
         let outcome = self
             .change_flat(ws, |layout, view| layout.say(view, word))
-            .unwrap_or_else(|| Err(unknown_word(LayoutEngineKind::ManualTree)))
-            .map_err(CommandError::failed)?;
+            .unwrap_or(Err(Unsaid::NoSuchWord));
+        let outcome = outcome.map_err(|unsaid| match unsaid {
+            Unsaid::Because(why) => CommandError::Failed(why),
+            Unsaid::NoSuchWord => {
+                let layout = self.workspaces.get(&ws).map(|w| w.layout_engine);
+                CommandError::NotShown(NotShown {
+                    asked: Asked::Word(word.name()),
+                    layout: layout.unwrap_or_default(),
+                })
+            }
+        })?;
         if outcome.relayout {
             self.mark_dirty(ws);
         }

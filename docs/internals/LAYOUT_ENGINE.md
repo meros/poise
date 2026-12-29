@@ -54,7 +54,7 @@ trait Layout {
     fn resize(&mut self, v: &View, id: WindowId, edge: ResizeEdge, px: f32) -> Put;
     fn even(&mut self, v: &View, id: WindowId, edge: ResizeEdge) -> Put;
     fn settle(&mut self, v: &View);
-    fn say(&mut self, v: &View, word: &EngineCommand) -> Result<Outcome, String>;
+    fn say(&mut self, v: &View, word: &EngineCommand) -> Result<Outcome, Unsaid>;
 }
 ```
 
@@ -93,6 +93,14 @@ flat layout. Everything else asks it. It keeps these rules:
 - **The tree records which windows there are, and their groups.** On a flat workspace they are still leaves
   of the tree, so IPC, marks, criteria, `kill` and focus history work the same. The flat layout has their
   order. Tests and debug builds check that both have the same windows.
+- **A command changes only what is seen.** `check_shown` asks whether the container that would change shows its
+  tree, and `split` and `layout` ask it before they touch anything. So they work in a floating or fullscreen
+  group on any workspace, and fail with `CommandError::NotShown` among the tiles of a flat one, which a
+  panel hears as [news](../PANELS.md#news_event). What works on
+  two tiles of a flat workspace, such as `swap` or `move container to mark`, changes its layout and not the
+  tree. Only windows that open, close, or come from elsewhere change a tree that is not seen.
+- **`focus parent` and `focus child`** skip containers with the same windows as the selection, since only the
+  windows of a group are seen in a flat layout.
 - **A group** (`focus parent`) moves as one where its windows lie together. Otherwise the command fails and
   says so. A flat layout gives each member of a tabbed group a place of its own.
 - **Fullscreen.** Inside a fullscreen container, keys follow the tree in it, and nothing is reordered below
@@ -266,10 +274,12 @@ Every layout in `ALL_LAYOUTS` is included.
 9. The pointer never holds something that is gone. A resize is one step to undo.
 10. The same script gives the same scene, and the same goals at the same times give the same places at any
     frame rate, as long as no frame takes more than 50 ms.
+11. A command that a flat layout refuses leaves everything equal, and makes no step to undo. Back in the manual
+    tree, every window is where it was left.
 
 | Laws | Test |
 | --- | --- |
-| 1, 4, 5, 7 | `poise-wm/tests/layout_laws.rs` |
+| 1, 4, 5, 7, 11 | `poise-wm/tests/layout_laws.rs` |
 | 2 | `poise-wm/tests/tiled_drag.rs` |
 | 3, 6, 9 | `poise-shell-i3/src/laws.rs` |
 | 8, 10 | `poise-look-edge/tests/follow.rs`; with the overview and swipes: `poise-shell-i3/tests/motion.rs` |

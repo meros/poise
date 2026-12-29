@@ -25,6 +25,13 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **Colours of video:** Apps can say how the colours of their video are coded
   (`wp_color_representation_manager_v1`). A video that says nothing is now read as BT.709 instead of BT.601, as in
   other desktops, so its colours change a little.
+- **News for panels:** Poise tells a panel in a few words what a command did, such as another layout for the
+  workspace, so that it can show them for a moment. See [PANELS.md](PANELS.md#news_event).
+- **Keys that show nothing do nothing:** In dwindle, master-stack and scrolling, `split` and `layout tabbed`
+  changed the hidden manual tree, and you met the result when you went back to `manual`. Now they change
+  nothing there, and `swaymsg` says why. `swap` and `move container to mark` leave that tree alone too, and
+  `poise_layout` fails behind a fullscreen window. Tabs that are seen, as in a floating group, work as
+  before. See [change the layout](LAYOUTS.md#change-the-layout).
 - **Beside GNOME, Plasma or COSMIC:** The NixOS module no longer replaces the portal settings of another desktop.
   Before, screen sharing and file choosers there could stop working when you turned Poise on.
 - **NVIDIA on NixOS:** Poise forced Mesa's OpenGL also where NVIDIA's driver is installed. It now takes the
@@ -59,6 +66,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   A window that `swap` brings out of the scratchpad gets the focus, not the split it comes into. With
   a whole workspace focused, a new window opens beside the window that you used last, and
   `move workspace to output` to the output where it is already focuses that window.
+- **A tile moved to a floating window:** `move container to mark` with the mark of a floating window made the
+  tile float almost too small to see, in the corner of the screen. It now stays where it is, a little smaller.
 - **Push-to-talk and other shortcuts of apps:** An app can have keys that work while you use another one.
   Poise asks you first. See [GLOBAL_SHORTCUTS.md](GLOBAL_SHORTCUTS.md).
 - **Bindings for mouse buttons:** `bindsym` and `bindcode` take mouse buttons and the wheel, as in sway:

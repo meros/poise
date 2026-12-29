@@ -28,6 +28,10 @@ impl WmState {
         } else if target.container.is_none() {
             return self.move_workspace_direction(target, dir, events);
         }
+        if target.container.is_none() && beyond == Beyond::Nothing {
+            // All of the workspace is at every edge of it.
+            return Ok(());
+        }
         let from = target.workspace;
         let id = self.container_or_group(target)?;
         if self.is_floating_toplevel(id) {
@@ -360,7 +364,9 @@ impl WmState {
             return;
         }
         self.reset_size(id);
-        if self.is_window(destination) {
+        if self.is_window(destination) && self.is_floating_toplevel(destination) {
+            self.float_beside(destination, id);
+        } else if self.is_window(destination) {
             self.add_sibling(destination, id, true);
         } else {
             self.add_child(destination, id);
@@ -452,6 +458,19 @@ impl WmState {
         let destination = self
             .container_with_mark(mark)
             .ok_or_else(|| CommandError::Failed(format!("Mark '{mark}' not found")))?;
+        if let Some(id) = target.container
+            && self.share_flat(id, destination)
+        {
+            match self.go_beside(id, destination) {
+                Put::Done => {
+                    self.lifted = Some(id);
+                    self.announce_window(id, ContainerChange::Move, events);
+                }
+                Put::Refused(why) => return Err(CommandError::failed(why)),
+                Put::Same | Put::Edge => {}
+            }
+            return Ok(());
+        }
         self.move_to_node(target, destination, events)?;
         if let Some(id) = target.container {
             self.follow_to(id, destination);
@@ -481,6 +500,15 @@ impl WmState {
             && output_of(self, ws) == output_of(self, target.workspace)
         {
             return Err(CommandError::failed(STICKY_STAYS));
+        }
+        // It is there already. In the tree it may still go beside another window.
+        if ws == target.workspace
+            && target
+                .container
+                .or_else(|| self.root_of(ws))
+                .is_some_and(|id| self.share_flat(id, destination))
+        {
+            return Ok(());
         }
         let id = self.container_to_move(target)?;
         let parent = self.parent(id);

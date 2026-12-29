@@ -68,6 +68,7 @@ mod mouse_bindings;
 mod moved_on_top;
 mod moving_wallpaper;
 mod never_stretch;
+mod news;
 mod open_settle;
 mod output_enter_leave;
 mod output_management;
