@@ -78,6 +78,12 @@ Without that line, the app ended by itself.
 **X11 apps do not start.** `poisectl poise_xwayland` shows which display they get and whether
 xwayland-satellite runs. `xwayland disable` in the config turns X11 off.
 
+**An X11 app is tiny on a dense screen.** The app does not know the scale of the screen. Poise finds
+this out for Windows programs in Wine and Proton. For another app, start it with
+`POISE_X11_ENLARGE=1`: Poise then enlarges its windows, and their text is a little soft. In Steam,
+the launch options are `POISE_X11_ENLARGE=1 %command%`. `0` keeps an app as it is. A Wine prefix with
+a DPI of its own, set in `winecfg`, is left alone and stays sharp.
+
 **Apps started from Poise use the wrong graphics library.** Poise removes its own library paths from
 their environment. Check with `env | grep LD_LIBRARY_PATH` in a terminal.
 

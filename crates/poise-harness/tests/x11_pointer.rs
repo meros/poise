@@ -16,8 +16,10 @@ use poise_harness::{HeadlessCompositor, wait};
 use serde_json::{Value, json};
 use x11rb::connection::Connection;
 use x11rb::protocol::render::{Animcursorelt, ConnectionExt as _, PictType};
+use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    ChangeWindowAttributesAux, ConnectionExt as _, CreateGCAux, Cursor, ImageFormat, Window,
+    ChangeWindowAttributesAux, ConnectionExt as _, CreateGCAux, Cursor, EventMask, GrabMode,
+    GrabStatus, ImageFormat, Window,
 };
 use x11rb::rust_connection::RustConnection;
 
@@ -265,6 +267,108 @@ fn a_pointer_that_an_x11_app_drew_keeps_its_pixels_and_hot_spot() {
     run(&desk.comp, "output HEADLESS-1 scale 2");
     desk.show(SMALL.0, SMALL.1);
     desk.expect(64, (16.0, 8.0), true);
+}
+
+/// `POISE_X11_ENLARGE=1` says of an app what satellite sees by itself for Wine: it ignores the scale.
+/// Satellite reads it from the process, so this test starts itself again with it.
+#[test]
+fn a_window_of_an_app_that_ignores_the_scale_is_enlarged() {
+    if !xwayland_available() {
+        return;
+    }
+    if std::env::var_os("POISE_X11_ENLARGE").is_none() {
+        let name = "x11_pointer::a_window_of_an_app_that_ignores_the_scale_is_enlarged";
+        let again = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("POISE_X11_ENLARGE", "1")
+            .status()
+            .unwrap();
+        assert!(again.success());
+        return;
+    }
+    let desk = X11Desk::new("2");
+    let size = || {
+        let geometry = desk.x.conn.get_geometry(desk.window).unwrap();
+        let geometry = geometry.reply().unwrap();
+        (geometry.width, geometry.height)
+    };
+    let expect = |what: &str, scale: f32| {
+        wait::wait_for(what, || {
+            let mut windows = Vec::new();
+            all_windows(&desk.comp.get_tree(), false, &mut windows);
+            let Some(rect) = windows.first().map(|(window, _)| window.window_rect) else {
+                return false;
+            };
+            let along = |length: i32| (length as f32 * scale) as i32;
+            let size = size();
+            (i32::from(size.0), i32::from(size.1)) == (along(rect.width), along(rect.height))
+        });
+    };
+    expect("a tile in logical pixels", 1.0);
+    // Its own pointer grows with it, and one of the theme has the size of every other.
+    desk.show(32, OWN);
+    desk.expect(64, (16.0, 8.0), false);
+    assert_eq!(desk.drawn(OWN), (302 - 16, 202 - 8, 64, 64));
+    desk.show(SMALL.0, SMALL.1);
+    desk.expect(64, (16.0, 8.0), true);
+
+    // Xwayland locks the pointer of a game that hides it and keeps it in its window. The game turns
+    // as far for the same motion of the mouse in a window as in fullscreen.
+    let conn = &desk.x.conn;
+    conn.xfixes_query_version(5, 0).unwrap().reply().unwrap();
+    conn.xfixes_hide_cursor(desk.window).unwrap();
+    let looks_around = |scale: i32| {
+        let window = desk.window;
+        let at = || {
+            let pointer = conn.query_pointer(window).unwrap().reply().unwrap();
+            i32::from(pointer.win_x)
+        };
+        run(&desk.comp, "seat - cursor set 150 100");
+        run(&desk.comp, "seat - cursor move 1 1");
+        wait::wait_for("the pointer in the app's pixels", || {
+            let mut windows = Vec::new();
+            all_windows(&desk.comp.get_tree(), false, &mut windows);
+            let window = &windows[0].0;
+            at() == (151 - window.rect.x - window.window_rect.x) * scale
+        });
+        let (none, sync) = (x11rb::NONE, GrabMode::ASYNC);
+        let motion = EventMask::POINTER_MOTION;
+        let grab = conn.grab_pointer(true, window, motion, sync, sync, window, none, 0u32);
+        assert_eq!(grab.unwrap().reply().unwrap().status, GrabStatus::SUCCESS);
+        wait::wait_for(&format!("the lock at {scale}"), || {
+            let input: Value = serde_json::from_str(&desk.comp.inspect("input")).unwrap();
+            input["constraint"]["kind"] == "locked"
+        });
+        let from = at();
+        run(&desk.comp, "poise_motion_rel 30 0");
+        wait::wait_for("motion", || at() != from);
+        let moved = at() - from;
+        conn.ungrab_pointer(0u32).unwrap();
+        conn.flush().unwrap();
+        moved
+    };
+    assert_eq!(looks_around(1), 30);
+
+    run(&desk.comp, "[class=PoiseX11Pointer] focus");
+    run(&desk.comp, "fullscreen enable");
+    wait::wait_for("all pixels in fullscreen", || size() == (1280, 720));
+    assert_eq!(looks_around(2), 30);
+    conn.xfixes_show_cursor(desk.window).unwrap();
+    desk.show(32, OWN);
+    desk.expect(32, (8.0, 4.0), false);
+    run(&desk.comp, "fullscreen disable");
+    expect("a tile again", 1.0);
+
+    run(&desk.comp, "output HEADLESS-1 scale 1.5");
+    expect("a tile at scale 1.5", 1.0);
+    desk.expect(48, (12.0, 6.0), false);
+
+    run(&desk.comp, "output HEADLESS-1 pos 0 0");
+    run(&desk.comp, "poise_add_virtual_output DP-1 1280 720");
+    run(&desk.comp, "output DP-1 scale 1 pos 854 0");
+    run(&desk.comp, "move container to output DP-1");
+    expect("a tile on a screen at scale 1", 1.0);
+    desk.expect_at((1200, 300), 32, (8.0, 4.0), false);
 }
 
 #[test]

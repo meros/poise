@@ -744,4 +744,5 @@ config in sway's syntax: see [Choose the renderer](HARDWARE.md#choose-the-render
 | `POISE_SYSTEMD_SESSION` | on | `0`: Poise does not touch the systemd user session |
 | `POISE_XWAYLAND_SATELLITE` | found on `PATH` | The xwayland-satellite to use |
 | `SWAYSOCK`, `POISE_AI_SOCK`, `POISE_AI_TOKEN` | set by Poise, except the token | Where `poisectl` connects. `POISE_AI_SOCK` only with `poise_ai_socket on` |
+| `POISE_X11_ENLARGE` | by itself | Set for one X11 app, not for Poise. `1`: the app does not know the scale of the screen, so Poise enlarges its windows. `0`: never. See [tiny X11 apps](TROUBLESHOOTING.md) |
 | `XCURSOR_THEME`, `XCURSOR_SIZE` | `default`, `24` | The pointer. `seat * xcursor_theme` wins |

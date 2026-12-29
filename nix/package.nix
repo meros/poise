@@ -36,13 +36,16 @@ let
       hash = "sha256-eFEjCCniMCKeWU0PcZNv+tDYe08SLFPjRplyPY8OFt4=";
     };
     cargoHash = "sha256-gMGFvnbxM3hD5fmkSimaFd87GEf6BXFe/MGjoS6VNVU=";
-    # Three faults in satellite 0.8.3. Drop each patch when a release has its fix.
+    # What satellite 0.8.3 lacks. Drop each patch when a release has it.
     # - drain: it can go to sleep on an X11 event that it has already read, and then a new window
     #   does not appear until something else happens.
     # - pair-either-order: it loses a window whose Wayland half arrives before its X11 half. The
     #   window, often a menu, never appears, and clicks go to what is behind it.
     # - noreset: the Xwayland of a satellite that was killed can start over and connect to the
     #   next satellite, whose own Xwayland then waits for ever. No X11 app can start.
+    # - scale-size-limits: the smallest and largest size of a new window are not scaled, so a
+    #   dialog of a fixed size is twice too large at scale 2.
+    # - apps-that-ignore-scale: windows of Wine and Proton are enlarged by the compositor.
     patches = (old.patches or [ ]) ++ [
       (pkgs.fetchpatch {
         name = "drain-x11-events-before-sleep.patch";
@@ -51,6 +54,12 @@ let
       })
       ./patches/xwayland-satellite-pair-either-order.patch
       ./patches/xwayland-satellite-noreset.patch
+      (pkgs.fetchpatch {
+        name = "scale-size-limits-of-new-toplevel.patch";
+        url = "https://github.com/Supreeeme/xwayland-satellite/commit/4a247f78506f061cf3296e32aa62884f76ee0b07.patch";
+        hash = "sha256-CSqbDy8YmY5Dv7BXCNGObKac4UGlqo0FrgYnF5858U4=";
+      })
+      ./patches/xwayland-satellite-apps-that-ignore-scale.patch
     ];
   });
 

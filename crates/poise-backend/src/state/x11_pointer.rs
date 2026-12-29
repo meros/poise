@@ -60,6 +60,24 @@ impl PoiseState {
         self.theme_pictures()?.size_of(picture, size)
     }
 
+    /// How many pixels of an output of `scale` one pixel of the app's own pointer is wide: 1, or
+    /// `scale` over a window that satellite lets Poise enlarge, because its app ignores the scale.
+    pub(crate) fn x11_pointer_enlarged(&self, scale: f32) -> f32 {
+        let focus = self.seat.get_pointer().and_then(|p| p.current_focus());
+        let density = focus
+            .filter(|surface| self.is_xwayland_surface(surface))
+            .and_then(|surface| self.surface_to_id.get(&surface.id()).copied())
+            .and_then(|id| self.scene.surfaces.get(id))
+            .and_then(|surface| {
+                let buffer = surface.effective_buffer(false)?;
+                let (width, _) = surface.placement().logical_size(buffer);
+                (width > 0.0).then(|| buffer.width as f32 / width)
+            });
+        // Nearer to 1 than to `scale`: a window that is being resized is not exactly either.
+        let enlarged = scale > 1.0 && density.is_some_and(|d| d < f32::midpoint(1.0, scale));
+        if enlarged { scale } else { 1.0 }
+    }
+
     /// The pixels and hot spot of a client's pointer in shared memory, as it drew them.
     pub(crate) fn client_pointer_image(&self, surface: &WlSurface) -> Option<LoadedCursor> {
         let buffer = self
