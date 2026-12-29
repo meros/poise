@@ -760,12 +760,11 @@ impl DrmRuntime {
         // After the changes to outputs above, which decide who has to show a lock frame.
         self.try_confirm_lock(state);
 
-        // Scripted pointer motion (`seat - cursor move|set`), handled on the exact same cursor
-        // fast-path as libinput motion (marks `cursor_dirty`, not full primary-plane redraw).
-        for target in std::mem::take(&mut state.pending_pointer_warps) {
+        // The shell moves the pointer (`seat - cursor move|set`, `mouse_warping`), handled on the
+        // exact same cursor fast-path as libinput motion (marks `cursor_dirty`, not full primary-plane redraw).
+        for warp in std::mem::take(&mut state.pending_pointer_warps) {
             let before = state.pointer_pos;
-            let now = state.now_ms() as u32;
-            state.forward_pointer_motion_unconstrained(target, now);
+            state.warp_pointer(warp);
             if state.pointer_pos != before {
                 self.mark_cursor_dirty_for_motion(state, before, state.pointer_pos);
             }

@@ -68,7 +68,7 @@ Poise reads `~/.config/sway/config` if it has no config of its own, and answers 
 
 ![Poise with a plain sway config: square windows, a tab group, and Waybar at the top](docs/assets/sway-config.webp)
 
-Not every line counts. Poise ignores some settings, such as `mouse_warping`, and has a few
+Not every line counts. Poise ignores some settings, such as `no_focus`, and has a few
 defaults of its own. `poise --check-config` names your mistakes and what has no
 effect. A command that Poise cannot carry out fails and says why, and one that it carries out only in
 part answers with a warning.

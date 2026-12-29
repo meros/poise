@@ -287,6 +287,7 @@ impl Rig {
             at,
             hit: None,
             time_ms: self.eng.now as u32,
+            to_focus: false,
         });
     }
 

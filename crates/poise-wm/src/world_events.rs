@@ -199,7 +199,12 @@ impl WmState {
                 }
             }
             Request::Unfullscreen => self.set_window_fullscreen(window, false),
-            Request::Focus => self.bring_forward(window),
+            // A click in a taskbar.
+            Request::Focus => {
+                let mut events = self.bring_forward(window);
+                events.push(WmEvent::POINTER_FOLLOWS);
+                events
+            }
             Request::Maximise | Request::Unmaximise => {
                 let mut events = Vec::new();
                 if let Some(&id) = self.window_to_node.get(&window)

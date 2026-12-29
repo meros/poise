@@ -228,7 +228,7 @@ Colours are `#rrggbb` or `#rrggbbaa`.
 | `floating_minimum_size`, `floating_maximum_size` | As sway |
 | `focus_follows_mouse`, `focus_wrapping` | As sway |
 | `focus_on_window_activation` | As sway. An app that asks without a click, key, touch or pen action behind it is only marked urgent: see [who comes forward](SWAY_PARITY.md#focus-requests-and-where-apps-open) |
-| `mouse_warping` | Only `none`: the pointer never follows the focus |
+| `mouse_warping` | As sway: with `output`, the default, the pointer goes along when the focus goes to another screen, with `container` to the middle of what gets the focus, and with `none` it stays. [Not while it is in use](SWAY_PARITY.md#pointer) |
 | `xwayland` | As sway. X11 apps run through xwayland-satellite |
 | `font` | As sway |
 | `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | In the look `edge`: the border colour, which is the fifth colour or, without it, the second. Of `client.focused` also the side where the next window opens, the fourth. Of `client.unfocused` a light border colour also gives a light desktop: dark text in the titles. The look `retro` uses none of them. See [LOOK_EDGE.md](LOOK_EDGE.md#what-the-config-changes) |
@@ -484,7 +484,6 @@ when a command failed, as `swaymsg` does.
 
 | Line | What Poise does |
 | --- | --- |
-| `mouse_warping output\|container` | The pointer stays where it is |
 | `hide_edge_borders vertical\|horizontal\|both` | The borders stay |
 | `hide_edge_borders --i3` | Write `hide_lone_tab on` |
 | `titlebar_border_thickness` | Nothing |
@@ -581,6 +580,7 @@ bindings are easier to write in sway's syntax, and one file cannot mix the two.
 ```toml
 terminal = "alacritty"
 focus_follows_mouse = "yes"
+mouse_warping = "output"
 focus_wrapping = "yes"
 focus_on_window_activation = "smart"
 overview_swipe_fingers = [3, 4]

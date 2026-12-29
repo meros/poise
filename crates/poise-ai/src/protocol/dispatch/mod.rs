@@ -248,6 +248,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::FocusParent
         | WmCommand::FocusChild
         | WmCommand::FocusWindow(_)
+        | WmCommand::PointerToFocus
         | WmCommand::ActivateTab { .. }
         | WmCommand::CycleTab { .. }
         | WmCommand::CloseWindow(_)

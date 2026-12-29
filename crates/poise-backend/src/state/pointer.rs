@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use poise_math::{Point, Rect};
 use poise_render::CursorDescriptor;
 use poise_scene::SurfaceId;
-use poise_shell::{Handled, HitTarget};
+use poise_shell::{Handled, HitTarget, PointerWarp};
 use poise_types::OutputId;
 use smithay::backend::input::AxisSource;
 use smithay::input::pointer::{AxisFrame, CursorImageStatus, CursorImageSurfaceData};
@@ -88,9 +88,48 @@ impl PoiseState {
         }
     }
 
+    /// Move the pointer where the shell wants it. For a warp to the focus, whether the pointer is
+    /// free is asked here and not when the shell asked: a game that lost the focus has let go now.
+    pub(crate) fn warp_pointer(&mut self, warp: PointerWarp) {
+        let now = self.now_ms() as u32;
+        let from = self.pointer_pos;
+        let to = match warp {
+            PointerWarp::Relative { dx, dy } => {
+                self.along_screens(from, Point::new(from.x + dx, from.y + dy))
+            }
+            PointerWarp::Absolute(at) => at,
+            PointerWarp::ToFocus { to, unless_in } => {
+                let there = unless_in.iter().flatten().any(|r| r.contains(from));
+                if !there && !self.pointer_in_use() {
+                    self.pointer_is_back(false);
+                    self.move_pointer(to, now, true);
+                    self.cursor_dirty = true;
+                }
+                return;
+            }
+        };
+        self.forward_pointer_motion_unconstrained(to, now);
+    }
+
+    /// Whether moving the pointer now would disturb the user or an app that has it.
+    fn pointer_in_use(&self) -> bool {
+        !self.buttons_down.is_empty()
+            || self.shell_pointer_capture
+            || self.app_drag_runs()
+            || self.is_session_locked()
+            || self.shell_drawn().overlay
+            || self.active_pointer_constraint().is_some()
+    }
+
     /// Absolute pointer motion without pointer-constraint handling (see `input_protocols`).
     pub(crate) fn forward_pointer_motion_unconstrained(&mut self, pos: Point, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
+        self.move_pointer(pos, time_msec, false);
+    }
+
+    /// The pointer is at `pos` now, and the shell and the client there hear of it. `to_focus`: as
+    /// [`poise_shell::Event::PointerMotion`] says.
+    fn move_pointer(&mut self, pos: Point, time_msec: u32, to_focus: bool) {
         self.pointer_pos = self.on_screens(pos);
         self.pointer_screen = self.output_at(self.pointer_pos);
         self.sync_dnd_icon();
@@ -136,7 +175,10 @@ impl PoiseState {
         // ([`Self::rebase_pointer`]): a window fading in under it gets the pointer in the first
         // frame where it can be hit. A pass here moved the look to the motion's time, which drew a
         // frame for every event of a 1000 Hz mouse headless and ran a pass for each on a screen.
-        if self.deliver_pointer_motion(time_msec).is_handled() {
+        if self
+            .deliver_pointer_motion(time_msec, to_focus)
+            .is_handled()
+        {
             // Over an overlay mode the pointer is on no client.
             if self.shell_drawn().overlay
                 && let Some(pointer) = self.seat.get_pointer()
@@ -200,7 +242,7 @@ impl PoiseState {
         }
     }
 
-    pub(super) fn deliver_pointer_motion(&mut self, time_ms: u32) -> Handled {
+    pub(super) fn deliver_pointer_motion(&mut self, time_ms: u32, to_focus: bool) -> Handled {
         let at = self.pointer_pos;
         let event = poise_shell::Event::PointerMotion {
             at,
@@ -208,6 +250,7 @@ impl PoiseState {
                 .then(|| self.hit_target(at))
                 .flatten(),
             time_ms,
+            to_focus,
         };
         self.call_shell(|shell, me, fx| shell.event(me, &event, fx))
     }
@@ -227,7 +270,7 @@ impl PoiseState {
         if !self.shell_pointer_capture && !self.app_drag_carries() {
             return;
         }
-        let _ = self.deliver_pointer_motion(time_ms);
+        let _ = self.deliver_pointer_motion(time_ms, false);
         crate::counters::HELD_MOTIONS.fetch_add(1, Ordering::Relaxed);
         // For a shell that asks for no effect after a step: the engine places popups by the plan,
         // and a window that went to another output is told so.

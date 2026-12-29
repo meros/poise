@@ -342,6 +342,7 @@ impl WmState {
         if src == Some(dst) {
             // As after a real move, and as in sway, its last window gets the focus.
             self.focus_workspace_by_id(ws_id, events);
+            events.push(WmEvent::POINTER_FOLLOWS);
             return Ok(());
         }
         let mut name = String::new();
@@ -365,6 +366,7 @@ impl WmState {
             name,
         });
         self.focus_workspace_by_id(ws_id, events);
+        events.push(WmEvent::POINTER_FOLLOWS);
         Ok(())
     }
 

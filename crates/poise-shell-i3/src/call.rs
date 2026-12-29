@@ -167,6 +167,9 @@ impl ShellI3 {
                         CursorWarp::Absolute { x, y } => PointerWarp::Absolute(Point::new(x, y)),
                     }));
                 }
+                WmEvent::PointerFollowsFocus { other_layer } => {
+                    fx.extend(self.warp_to_focus(*other_layer).map(Effect::WarpPointer));
+                }
                 WmEvent::InputRequested { selector, change } => {
                     // It counts the layouts that the line set before it.
                     if matches!(**change, InputChange::SwitchLayout(_))

@@ -96,6 +96,7 @@ impl WmState {
                     .container_with_mark(&mark)
                     .ok_or_else(|| CommandError::Failed(format!("Mark '{mark}' not found")))?;
                 self.focus_container(node, events);
+                events.push(WmEvent::POINTER_FOLLOWS);
                 Ok(())
             }
             WmCommand::FocusDirection(dir) => self.focus_direction(target, dir, true, events),

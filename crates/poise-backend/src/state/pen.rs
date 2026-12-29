@@ -196,7 +196,7 @@ impl PoiseState {
         // Focus that follows the mouse follows the pen, and the shell may want it for itself.
         if self.screen_input.pens[i].hold.is_none()
             && !self.is_session_locked()
-            && self.deliver_pointer_motion(time).is_handled()
+            && self.deliver_pointer_motion(time, false).is_handled()
         {
             return false;
         }

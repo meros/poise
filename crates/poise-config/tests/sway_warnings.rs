@@ -209,8 +209,6 @@ fn a_setting_without_effect_warns_once_and_the_rest_of_the_config_is_used() {
     let src = r#"
 default_border normal 3
 default_floating_border csd 1
-mouse_warping output
-mouse_warping container
 hide_edge_borders vertical
 hide_edge_borders both
 bindsym Mod4+a border pixel 5
@@ -245,13 +243,12 @@ gaps inner 7
         [
             (2, "default_border normal"),
             (3, "border csd"),
-            (4, "mouse_warping"),
-            (6, "hide_edge_borders vertical|horizontal|both"),
-            (12, "--input-device"),
-            (19, "title_format with %title and the like"),
-            (20, "[instance] and [id]"),
-            (22, "fallback colour of output bg"),
-            (25, "titlebar_border_thickness"),
+            (4, "hide_edge_borders vertical|horizontal|both"),
+            (10, "--input-device"),
+            (17, "title_format with %title and the like"),
+            (18, "[instance] and [id]"),
+            (20, "fallback colour of output bg"),
+            (23, "titlebar_border_thickness"),
         ]
     );
     for w in &parsed.warnings {
@@ -275,7 +272,9 @@ gaps inner 7
 
 #[test]
 fn a_setting_that_asks_for_what_poise_does_is_silent() {
-    assert_silent("mouse_warping none");
+    for word in ["output", "container", "none"] {
+        assert_silent(&format!("mouse_warping {word}"));
+    }
     assert_silent("hide_edge_borders none");
     assert_silent("hide_edge_borders smart");
     assert_silent("hide_edge_borders --i3 none\nhide_lone_tab on");
@@ -372,7 +371,6 @@ fn a_line_that_sway_takes_is_no_error() {
         "show_marks yes",
         "allow_tearing yes",
         "default_border normal 3",
-        "mouse_warping output",
         "workspace 3",
         "unbindsym Mod4+x",
         "for_window [app_id=\"a\"] inhibit_idle fullscreen",

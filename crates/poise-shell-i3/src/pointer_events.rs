@@ -1,10 +1,10 @@
 //! The pointer as contract 1 hands it to the i3 shell: motion, buttons and the wheel,
 //! and focus that follows the mouse. What the pointer holds is in [`crate::hold`].
 
-use poise_config::{FocusFollowsMouse, InputAction};
+use poise_config::{FocusFollowsMouse, InputAction, MouseWarping};
 use poise_math::{Point, Rect};
 use poise_scene::SceneGraph;
-use poise_shell::{Axis, Effect, Effects, Engine, Handled, Modifiers};
+use poise_shell::{Axis, Effect, Effects, Engine, Handled, Modifiers, PointerWarp};
 use poise_types::{OutputId, WindowId};
 use poise_wm::{Adjust, WindowCriteria, WmCommand};
 
@@ -20,16 +20,30 @@ pub(crate) const WHEEL_CLICK: f64 = 15.0;
 /// Where the pointer was last, for focus that follows it.
 pub(crate) type PointerOver = (Option<WindowId>, Option<OutputId>);
 
+fn output_at(eng: &dyn Engine, at: Point) -> Option<OutputId> {
+    let mut outputs = eng.world().outputs();
+    outputs.find(|(_, o)| o.rect.contains(at)).map(|(id, _)| id)
+}
+
 impl ShellI3 {
     pub(crate) fn pointer_motion_event(
         &mut self,
         eng: &mut dyn Engine,
         at: Point,
+        to_focus: bool,
         fx: &mut Effects,
     ) -> Handled {
-        self.ai.record_human_input(eng.now_ms());
         self.wm.pointer = Some(at);
-        let quiet = std::mem::take(&mut self.pointer_quiet);
+        let mut quiet = std::mem::take(&mut self.pointer_quiet);
+        if to_focus {
+            // What is under it now is nothing that the next motion of the mouse enters.
+            let output = output_at(eng, at);
+            self.pointer_over = (self.in_sight_at(eng.scene(), at), output);
+            self.pointer_over_at = Some(at);
+            quiet = true;
+        } else {
+            self.ai.record_human_input(eng.now_ms());
+        }
         if self.hold_moves(eng, at, fx) {
             return Handled::Yes;
         }
@@ -71,6 +85,34 @@ impl ShellI3 {
         Handled::No
     }
 
+    /// Where `mouse_warping` moves the pointer now that the focus moved, as sway's
+    /// `seat_consider_warp_to_focus`: to the middle of what has the focus. With `output` not when
+    /// it is on that output, and never when it is in that container, but for `other_layer`.
+    pub(crate) fn warp_to_focus(&self, other_layer: bool) -> Option<PointerWarp> {
+        let by_output = match self.config.mouse_warping {
+            MouseWarping::None => return None,
+            MouseWarping::Output => true,
+            MouseWarping::Container => false,
+        };
+        let output = self.wm.outputs.get(&self.wm.focused_output?)?.rect;
+        let container = (self.wm.focused_node)
+            .filter(|n| !self.wm.is_workspace_root(*n))
+            .and_then(|n| self.wm.screen_rect(n));
+        // Of a column that is wider than the screen, the part in sight.
+        let container = container.map(|r| r.intersection(output).unwrap_or(r));
+        let to = match container {
+            Some(rect) => rect,
+            None => self.wm.workspace_area(self.wm.active_workspace_id()?),
+        };
+        Some(PointerWarp::ToFocus {
+            to: to.center(),
+            unless_in: [
+                by_output.then_some(output),
+                container.filter(|_| by_output || !other_layer),
+            ],
+        })
+    }
+
     /// The cursor says which edge of a floating window is at `at`.
     fn point_at_edge(&mut self, eng: &dyn Engine, at: Option<Point>, fx: &mut Effects) {
         if let Some(shape) = self.edge_cursor_at(eng.scene(), at) {
@@ -93,11 +135,7 @@ impl ShellI3 {
         window: Option<WindowId>,
         fx: &mut Effects,
     ) {
-        let output_at = |at| {
-            let mut outputs = eng.world().outputs();
-            outputs.find(|(_, o)| o.rect.contains(at)).map(|(id, _)| id)
-        };
-        let output = output_at(at);
+        let output = output_at(eng, at);
         let under = (window, output);
         let was_at = self.pointer_over_at.replace(at);
         let always = self.config.focus_follows_mouse == FocusFollowsMouse::Always;
@@ -116,7 +154,7 @@ impl ShellI3 {
         // went to another output.
         let came_to_pointer = was_at.is_some_and(|was| {
             let window = self.in_sight_at(eng.scene(), was);
-            (window, output_at(was)) == under
+            (window, output_at(eng, was)) == under
         });
         if came_to_pointer && !always {
             self.pointer_over = under;

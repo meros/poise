@@ -83,10 +83,14 @@ pub enum Event {
     /// the pointer is then shown exactly where the cursor of that frame is, and a mouse that
     /// reports 1000 times a second costs one step per frame. Any other event of the shell is
     /// preceded by the motion that came before it.
+    ///
+    /// `to_focus`: no mouse moved, the pointer went where the focus is
+    /// ([`crate::PointerWarp::ToFocus`]). The focus must not follow it.
     PointerMotion {
         at: Point,
         hit: Option<HitTarget>,
         time_ms: u32,
+        to_focus: bool,
     },
     /// A button (evdev code) went down or up. `Handled::Yes` on the press keeps the press and its
     /// release from clients. `from_device`: of a real mouse, not of a client or a command.

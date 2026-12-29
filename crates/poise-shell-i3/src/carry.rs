@@ -381,7 +381,9 @@ impl ShellI3 {
                 if let Some(Over::Workspace(ws, _)) = self.wm.tiled_drag().and_then(TiledDrag::over)
                     && let Some(name) = self.stage.land(ws)
                 {
-                    let events = self.wm.apply(WmCommand::FocusWorkspace(name));
+                    let mut events = self.wm.apply(WmCommand::FocusWorkspace(name));
+                    // The pointer brought it there.
+                    events.retain(|e| !matches!(e, WmEvent::PointerFollowsFocus { .. }));
                     self.handle_wm_events(eng, events, fx);
                 }
                 let mut events = self.wm.end_tiled_drag();

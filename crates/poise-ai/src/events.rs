@@ -679,6 +679,7 @@ pub fn translate_wm_event(
         | WmEvent::WindowMenuRequested(_)
         | WmEvent::ExitRequested
         | WmEvent::CursorWarpRequested(_)
+        | WmEvent::PointerFollowsFocus { .. }
         | WmEvent::InputRequested { .. }
         | WmEvent::InputChanged { .. }
         // The shell tells the agents itself, by whatever way it opens or closes.

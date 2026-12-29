@@ -19,8 +19,7 @@ In short:
 
 - **Works:** the window tree, criteria, marks, modes, the scratchpad, `for_window`, `assign`, outputs, input
   devices, and the IPC that Waybar and most scripts use.
-- **Ignored:** a list of [settings](SETTINGS.md#read-but-without-effect), such as `bar` blocks
-  and `mouse_warping`.
+- **Ignored:** a list of [settings](SETTINGS.md#read-but-without-effect), such as `bar` blocks.
 - **Differs:** a few [defaults and corner cases](#deliberate-differences).
 
 To see what your own config uses that Poise does not have, run `poise --check-config`.
@@ -253,6 +252,11 @@ focus takes it along; one that opens fullscreen on another output does not take 
 - `hide_cursor when-typing` leaves the pointer alone while an app has locked or confined it. In sway
   the app loses it, which disturbs games. An unknown word after `when-typing` is an error; sway
   reads it as `disable`.
+- `mouse_warping` moves the pointer after the same commands as in sway, after a click in a taskbar,
+  and when a window opens or closes; not after `move` or `swap`. Unlike in sway it leaves a pointer
+  that is in use: while a button is down, something is dragged, or an app with the focus has locked
+  or confined it. So a binding for a mouse button does not move it, and one for the wheel does. A
+  window that closes moves it only if it had the focus.
 
 ### Other layouts
 

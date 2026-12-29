@@ -375,10 +375,14 @@ impl Stage {
             Answer::Bound(action) => ModeOutcome::Action(action),
             Answer::Leave(target) => match self.leave_for(target, wm) {
                 commands if commands.is_empty() => ModeOutcome::Consumed,
-                commands => ModeOutcome::Action(InputAction::WmSequence {
-                    commands,
-                    raw_command: String::new(),
-                }),
+                mut commands => {
+                    // A key chose it.
+                    commands.push(WmCommand::PointerToFocus);
+                    ModeOutcome::Action(InputAction::WmSequence {
+                        commands,
+                        raw_command: String::new(),
+                    })
+                }
             },
         }
     }
