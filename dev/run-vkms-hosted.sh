@@ -340,28 +340,46 @@ SWAYLOCK="$(command -v swaylock || true)"
 [[ -z "$SWAYLOCK" ]] && SWAYLOCK="$(cd "$ROOT" && timeout 120 nix build --no-link --print-out-paths --inputs-from . nixpkgs#swaylock 2>/dev/null || true)/bin/swaylock"
 if [[ -x "$SWAYLOCK" ]]; then
     # The lock client talks to a running Poise (one that is stopped cannot hand out the globals),
-    # and Poise is killed the moment the host sees the request: a frame on vkms takes hundreds of
-    # ms, so the lock is normally still pending (not yet drawn).
-    env -u LD_LIBRARY_PATH WAYLAND_DISPLAY="$WAYLAND_NAME" "$SWAYLOCK" -c 336699 >>"$OUT/swaylock.log" 2>&1 &
-    LOCKER=$!
-    PIDS+=("$LOCKER")
-    lock=unlocked
-    for _ in $(seq 1 1000); do
-        lock="$(status | jq -r .lock)"
-        [[ "$lock" != unlocked ]] && break
-        sleep 0.005
+    # and Poise is killed the moment the host sees the request. Poise may still show the lock
+    # before the kill lands (some 50 ms), so the host's own record decides which case it was: the
+    # lock it gave the next Poise. A lock that was shown first is right too; then try again, until
+    # a kill comes while the lock is pending.
+    lock=none
+    for try in $(seq 1 10); do
+        before="$(wc -l <"$OUT/host.log")"
+        env -u LD_LIBRARY_PATH WAYLAND_DISPLAY="$WAYLAND_NAME" "$SWAYLOCK" -c 336699 >>"$OUT/swaylock.log" 2>&1 &
+        LOCKER=$!
+        PIDS+=("$LOCKER")
+        seen=no
+        for _ in $(seq 1 1000); do
+            # No other program between the answer and the kill: each takes some of those 50 ms.
+            [[ "$(status)" =~ \"lock\":\ *\"(pending|locked)\" ]] && { seen="${BASH_REMATCH[1]}"; break; }
+            sleep 0.005
+        done
+        t="${EPOCHREALTIME/[.,]/}"
+        kill -9 "$POISE"
+        t="${t:0:13}"
+        POISE="$(wait_ready "$POISE")"
+        ready="$(now_ms)"
+        tail -n "+$((before + 1))" "$OUT/host.log" | sed 's/\x1b\[[0-9;]*m//g' >"$OUT/lock-try.log"
+        lock="$(sed -n 's/.*joined poise-host.* lock=\([A-Za-z]*\).*/\1/p' "$OUT/lock-try.log" | tail -n 1)"
+        lock="${lock,,}"
+        say "try $try: killed Poise with the lock $seen; the host had it ${lock:-unknown}"
+        echo "kill-lock-${lock:-unknown} $t $ready" >>"$OUT/events.txt"
+        [[ "$lock" == locked ]] || break
+        grep -q 'confirmed locked' "$OUT/lock-try.log" || { fail "the host has a lock only once Poise showed it"; break; }
+        ((try < 10)) || break
+        # Unlock (swaylock does so on SIGUSR1) and try again.
+        sleep 1
+        kill -USR1 "$LOCKER"
+        for _ in $(seq 1 100); do
+            [[ "$(status | jq -r .lock)" == unlocked ]] && break
+            sleep 0.05
+        done
+        sleep 1
     done
-    t="$(now_ms)"
-    kill -9 "$POISE"
-    say "killed Poise with the lock $lock"
-    check "the host saw the lock request" "[[ $lock != unlocked ]]"
-    POISE="$(wait_ready "$POISE")"
-    echo "kill-lock-$lock $t $(now_ms)" >>"$OUT/events.txt"
-    if [[ "$lock" == pending ]]; then
-        check "the host took the planes off for the pending lock" "grep -q 'lock pending at the end of Poise: [1-9]' $OUT/host.log"
-    else
-        say "the lock was drawn before the kill; the planes-off case was not hit this run"
-    fi
+    check "a kill came while the lock was pending" "[[ $lock == pending ]]"
+    check "the host took the planes off for the pending lock" "grep -q 'lock pending at the end of Poise: [1-9]' $OUT/lock-try.log"
     sleep 2
     check "the next Poise starts locked and presents" \
         "status | jq -e '.locked == true' >/dev/null && dump | jq -e '$outputs | all(.stats.frames_presented > 0)' >/dev/null"
