@@ -40,7 +40,7 @@ pub(crate) fn xwayland_available() -> bool {
     false
 }
 
-fn all_windows(node: &IpcTreeNode, floating: bool, out: &mut Vec<(IpcTreeNode, bool)>) {
+pub(crate) fn all_windows(node: &IpcTreeNode, floating: bool, out: &mut Vec<(IpcTreeNode, bool)>) {
     if node.window_id.is_some() {
         out.push((node.clone(), floating));
     }

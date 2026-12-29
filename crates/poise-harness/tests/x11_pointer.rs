@@ -5,7 +5,8 @@
 
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use poise_config::XwaylandMode;
 use poise_harness::capture::CaptureClient;
@@ -20,7 +21,7 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::rust_connection::RustConnection;
 
-use crate::xwayland::{X11Client, xwayland_available};
+use crate::xwayland::{X11Client, all_windows, xwayland_available};
 
 /// The theme's pointer, each size in a colour of its own.
 const SMALL: (u16, u32) = (32, 0xffff_0000);
@@ -159,6 +160,20 @@ impl Desk {
     fn display(&self) -> String {
         let status: Value = serde_json::from_str(&self.comp.run_command("poise_xwayland")).unwrap();
         status[0]["display"].as_str().expect("an X display").into()
+    }
+
+    /// Whether `app` opens a window. It may end first, or take too long.
+    fn has_x11_window(&self, app: &mut Child) -> bool {
+        let until = Instant::now() + Duration::from_secs(20).mul_f64(wait::scale());
+        while Instant::now() < until && app.try_wait().unwrap().is_none() {
+            let mut windows = Vec::new();
+            all_windows(&self.comp.get_tree(), false, &mut windows);
+            if (windows.iter()).any(|(w, _)| w.shell.as_deref() == Some("xwayland")) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
     }
 
     fn picture(&self) -> Value {
@@ -342,7 +357,7 @@ fn a_wayland_pointer_has_the_size_that_its_app_says() {
 }
 
 /// Steam's window is Chromium's, which asks GTK for the theme before `XCURSOR_THEME`. Skipped where
-/// there is no Chrome.
+/// there is no Chrome, or one that opens no window (its sandbox needs what some systems forbid).
 #[test]
 fn the_pointer_of_an_x11_chrome_is_the_themes() {
     let chrome = ["google-chrome-stable", "google-chrome", "chromium"];
@@ -382,18 +397,27 @@ fn the_pointer_of_an_x11_chrome_is_the_themes() {
         .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
         .env_remove("WAYLAND_DISPLAY")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(home.path().join("log")).unwrap())
         .process_group(0)
         .spawn()
         .expect("start Chrome");
     let group = -i32::try_from(child.id()).unwrap();
     let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        desk.expect_at((300, 250), 64, (16.0, 8.0), true);
+        let opened = desk.has_x11_window(&mut child);
+        if opened {
+            desk.expect_at((300, 250), 64, (16.0, 8.0), true);
+        }
+        opened
     }));
     // SAFETY: a signal to the process group made above.
     unsafe { libc::kill(group, libc::SIGKILL) };
     let _ = child.wait();
-    if let Err(panic) = shown {
-        std::panic::resume_unwind(panic);
+    match shown {
+        Ok(true) => {}
+        Ok(false) => {
+            let log = std::fs::read_to_string(home.path().join("log")).unwrap_or_default();
+            eprintln!("skipping: Chrome opened no window:\n{log}");
+        }
+        Err(panic) => std::panic::resume_unwind(panic),
     }
 }
