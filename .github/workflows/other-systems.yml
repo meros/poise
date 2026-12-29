@@ -1,0 +1,65 @@
+# Poise where its own flake.lock does not decide what is around it: another distribution, and the
+# current stable NixOS. Slow, and dependent on servers of others, so nothing waits for it: neither a
+# pull request nor what dev/live/ installs. Run it by hand on a branch that changes nix/ or dist/.
+name: Other systems
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - nix/**
+      - dist/**
+      - flake.*
+      - docs/INSTALL.md
+      - dev/test-other-distribution.sh
+      - .github/workflows/other-systems.yml
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: other-systems-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ubuntu:
+    name: Ubuntu with GDM
+    # A fork needs no weekly run.
+    if: github.event_name != 'schedule' || github.repository == 'meros/poise'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: dev/test-other-distribution.sh "$RUNNER_TEMP/out"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ubuntu
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # As somebody whose flake says `inputs.poise.inputs.nixpkgs.follows = "nixpkgs"`.
+  stable:
+    name: Stable NixOS
+    if: github.event_name != 'schedule' || github.repository == 'meros/poise'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # The newest stable release: change it when NixOS has a new one.
+      NIXPKGS: github:NixOS/nixpkgs/nixos-26.11
+    steps:
+      - *checkout
+      - *nix
+      - name: The package, the module and a login
+        run: |
+          nix build --no-link --print-build-logs --override-input nixpkgs "$NIXPKGS" \
+            .#checks.x86_64-linux.module .#checks.x86_64-linux.install

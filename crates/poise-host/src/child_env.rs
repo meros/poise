@@ -2,7 +2,8 @@
 //!
 //! The Nix package wraps `poise` with `LD_LIBRARY_PATH` pointing at its Mesa/libdrm/wayland
 //! closure, and the dev shell sets `LD_LIBRARY_PATH` plus `__EGL_VENDOR_LIBRARY_FILENAMES`.
-//! `dev/run-tty.sh` and `dev/run-vkms.sh` set those, `GBM_BACKENDS_PATH` and `LIBGL_DRIVERS_PATH`.
+//! `nix/system-gl.sh`, `dev/run-tty.sh` and `dev/run-vkms.sh` set those, `GBM_BACKENDS_PATH`,
+//! `LIBGL_DRIVERS_PATH` and `VK_DRIVER_FILES`.
 //! Children that inherit those load Poise's Mesa instead of their own: Xwayland 24.1 segfaults at
 //! startup, and browsers, mpv or games can pick up a mismatched libGL.
 //!
@@ -25,6 +26,7 @@ pub const SANITIZED_VARS: &[&str] = &[
     "__EGL_VENDOR_LIBRARY_FILENAMES",
     "GBM_BACKENDS_PATH",
     "LIBGL_DRIVERS_PATH",
+    "VK_DRIVER_FILES",
     // Set by Poise itself (`poise_backend::driver_env`).
     "ANV_DEBUG",
 ];
