@@ -109,6 +109,7 @@ impl From {
                 ..card
             },
             StyledPart::Pin
+            | StyledPart::CurrentTitle { .. }
             | StyledPart::OverviewKey { .. }
             | StyledPart::SwitcherKey { .. }
             | StyledPart::PinButton { .. } => PartStyle {
@@ -131,6 +132,10 @@ fn on_other(part: StyledPart, below: &PartStyle, tone: &Tone) -> PartStyle {
         ..below.clone()
     };
     match part {
+        StyledPart::CurrentTitle { .. } => PartStyle {
+            fill: ink(tone.active),
+            ..on
+        },
         StyledPart::PinButton { hover } => PartStyle {
             fill: ink(if hover { tone.pressed } else { tone.button }),
             radius: below.radius.min(6.0),

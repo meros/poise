@@ -290,7 +290,7 @@ impl EdgeState {
             || self
                 .strips
                 .values()
-                .any(|s| s.pills.iter().any(|p| !p.fill.done()))
+                .any(|s| s.pills.iter().any(|p| !p.done()))
     }
 
     /// Whether a pass that only moves the clock has nothing to draw on `window`.

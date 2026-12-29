@@ -11,7 +11,7 @@ use crate::edge_shot::draw_text;
 use poise_config::sway::parse_sway_config;
 use poise_config::{LookKind, PoiseConfig, WallpaperConfig, XwaylandMode};
 use poise_harness::common::{flat_config, run};
-use poise_harness::{HeadlessCompositor, WaylandTestClient};
+use poise_harness::{AppBar, HeadlessCompositor, WaylandTestClient};
 use poise_render::RgbaFrame;
 use serde_json::Value;
 
@@ -144,6 +144,67 @@ fn the_labels_of_the_overview_take_one_and_their_keys_follow() {
     // The switcher has labels of its own.
     run(&comp, "poise_style reset");
     run(&comp, r##"poise_style label.switcher "fill #e01818""##);
+    assert_eq!(differ(&settled(&comp), &before), 0);
+}
+
+fn window(comp: &HeadlessCompositor, name: &str) -> WaylandTestClient {
+    let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+    app.open_toplevel(name, name);
+    app.pump_until(|s| s.configure_count > 0);
+    app.commit_solid_shm_buffer(0xFFFF_FFFF);
+    app.pump(Duration::from_millis(40));
+    app
+}
+
+#[test]
+fn the_tab_that_shows_takes_a_fill_and_another_with_the_focus() {
+    let comp = desk(LookKind::default());
+    let _tabs = [window(&comp, "one"), window(&comp, "two")];
+    run(&comp, "layout tabbed");
+    let before = settled(&comp);
+    assert_eq!(count(&before, RED) + count(&before, GREEN), 0);
+
+    run(&comp, r##"poise_style title.current "fill #e01818""##);
+    comp.tick_ms(48.0);
+    assert_eq!(count(&comp.capture(), RED), 0, "at once");
+    let half = count(&settled(&comp), RED);
+    // A pill 24 high, half as wide as the screen, without its corners and its text.
+    assert!((10_000..16_000).contains(&half), "{half}");
+
+    // With the focus it has its own, and without it that of every tab that shows.
+    run(&comp, r##"poise_style title.focused "fill #20a030""##);
+    let frame = settled(&comp);
+    assert_eq!(count(&frame, RED), 0);
+    assert!(count(&frame, GREEN) > 10_000);
+    let _beside = {
+        run(&comp, "focus parent; splith");
+        window(&comp, "three")
+    };
+    let frame = settled(&comp);
+    assert!(count(&frame, RED) > 3_000, "{}", count(&frame, RED));
+    assert_eq!(count(&frame, GREEN), 0);
+}
+
+#[test]
+fn a_title_bar_takes_the_fill_of_titles() {
+    let comp = desk(LookKind::default());
+    let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+    app.open_toplevel_asking("app", "app", AppBar::Server);
+    app.pump_until(|s| s.configure_count > 0);
+    app.commit_solid_shm_buffer(0xFFFF_FFFF);
+    app.pump(Duration::from_millis(40));
+    run(
+        &comp,
+        "floating enable, border normal 2, resize set 600 400",
+    );
+    app.pump(Duration::from_millis(40));
+    let before = settled(&comp);
+    assert_eq!(count(&before, RED), 0);
+    // Nothing is seen through it, however thin its glass is on tabs.
+    run(&comp, r##"poise_style title "fill #e0181880""##);
+    let bar = count(&settled(&comp), RED);
+    assert!(bar > 3_000, "{bar}");
+    run(&comp, "poise_style reset");
     assert_eq!(differ(&settled(&comp), &before), 0);
 }
 

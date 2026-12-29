@@ -15,8 +15,8 @@ use crate::glass::{LayerEffects, parse_hex_rgba};
 use crate::text::{FontFamily, TextFont};
 
 /// What a style can be set for: a class, or one part of it after a dot. `*` is all that have a
-/// surface of their own; a `key` and a `button` stand on one of those and follow it.
-pub const SELECTORS: [&str; 19] = [
+/// surface of their own; a `key`, a `button` and the tab that shows stand on one of those and follow it.
+pub const SELECTORS: [&str; 21] = [
     "*",
     "card",
     "card.pin",
@@ -32,6 +32,8 @@ pub const SELECTORS: [&str; 19] = [
     "tag.share",
     "tag.agent",
     "title",
+    "title.current",
+    "title.focused",
     "key",
     "key.current",
     "button",
@@ -61,6 +63,11 @@ pub enum StyledPart {
     /// The titles of tabs and in title bars: their text, their colour for what is wrong, and their
     /// glass. The rest of them is `font`, `titlebar_padding` and `client.*`.
     Title,
+    /// The tab of a group that shows, on the titles: its text and its fill. `focused`: the group
+    /// has the focus.
+    CurrentTitle {
+        focused: bool,
+    },
     /// The key in a label. `current`: of the workspace the user came from.
     OverviewKey {
         current: bool,
@@ -75,7 +82,7 @@ pub enum StyledPart {
 }
 
 impl StyledPart {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::Pin,
         Self::Notice,
         Self::Welcome,
@@ -87,6 +94,8 @@ impl StyledPart {
         Self::ShareTag,
         Self::AgentTag,
         Self::Title,
+        Self::CurrentTitle { focused: false },
+        Self::CurrentTitle { focused: true },
         Self::OverviewKey { current: false },
         Self::OverviewKey { current: true },
         Self::SwitcherKey { current: false },
@@ -110,6 +119,8 @@ impl StyledPart {
             Self::ShareTag => &["*", "tag", "tag.share"],
             Self::AgentTag => &["*", "tag", "tag.agent"],
             Self::Title => &["*", "title"],
+            Self::CurrentTitle { focused: false } => &["title.current"],
+            Self::CurrentTitle { focused: true } => &["title.current", "title.focused"],
             Self::OverviewKey { current: false } | Self::SwitcherKey { current: false } => &["key"],
             Self::OverviewKey { current: true } | Self::SwitcherKey { current: true } => {
                 &["key", "key.current"]
@@ -123,6 +134,7 @@ impl StyledPart {
     #[must_use]
     pub const fn stands_on(self) -> Option<Self> {
         match self {
+            Self::CurrentTitle { .. } => Some(Self::Title),
             Self::OverviewKey { .. } => Some(Self::OverviewLabel),
             Self::SwitcherKey { .. } => Some(Self::SwitcherLabel),
             Self::PinButton { .. } => Some(Self::Pin),

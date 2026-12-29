@@ -175,16 +175,18 @@ poise_style key.current "fill #689d6a; text #ffffff"
 
 | Part | What it is |
 | --- | --- |
-| `*` | All of these but `key` and `button` |
+| `*` | All of these but `title.current`, `title.focused`, `key` and `button` |
 | `card` | `card.pin` ([pins](PINS.md)), `card.notice` (errors of the config), `card.welcome` (the first keys), `card.request` (what an agent or an app asks) |
 | `label` | `label.overview` and `label.switcher` (below a workspace), `label.search` (the search field) |
 | `tag` | `tag.resize` (the size of a window), `tag.share` (the shares beside an edge), `tag.agent` |
 | `title` | The titles of tabs and title bars. Only `text`, `text_soft`, `danger`, `material` and `fill` count |
+| `title.current` | The tab that shows, in each group. Only `text` and `fill` count |
+| `title.focused` | The same, in the group that has the focus |
 | `key`, `key.current` | The key in a label, and that of the workspace you came from |
 | `button`, `button.hover` | A button on a pin, and the one below the pointer |
 
-The closest name wins: `card.pin` over `card` over `*`. A `key` and a `button` have the colours and the
-font of what they stand on, until you set their own.
+The closest name wins: `card.pin` over `card` over `*`. A `key`, a `button` and the tab that shows have the
+colours of what they stand on, until you set their own.
 
 | Property | Values | What it does |
 | --- | --- | --- |

@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 
 use poise_desktop::{Desktop, Group, Item, ItemKey, slot_tag};
-use poise_math::Rect;
+use poise_math::{LinearRgba, Rect};
 use poise_scene::{HitTag, SceneGraph, SceneNodeId, SceneNodeKind, TextFont, Transition};
-use poise_types::{LayerEffects, TabStyle, TitleAlign, TitleBars, TitleClass};
+use poise_types::{
+    LayerEffects, PartStyle, StyledPart, TabStyle, TitleAlign, TitleBars, TitleClass,
+};
 
 use super::brush::{Draw, Pane};
 use super::fade::Fade;
@@ -23,8 +25,12 @@ const PILL_GAP: f32 = 2.0;
 #[derive(Debug, Clone)]
 pub(super) struct Pill {
     item: ItemKey,
-    /// How much of the fill shows.
+    /// How much of the look's own fill shows.
     pub(super) fill: Fade<f32>,
+    /// How much shows of the fill that `poise_style title.current` sets.
+    styled: Fade<f32>,
+    /// How far that is the one of `title.focused`.
+    focus: Fade<f32>,
     slot: Option<SceneNodeId>,
     /// The frame of a solid one.
     edge: Option<SceneNodeId>,
@@ -33,6 +39,11 @@ pub(super) struct Pill {
 }
 
 impl Pill {
+    /// Whether its colours are where they go.
+    pub(super) fn done(&self) -> bool {
+        self.fill.done() && self.styled.done() && self.focus.done()
+    }
+
     fn nodes(&self) -> impl Iterator<Item = SceneNodeId> + use<> {
         [self.slot, self.edge, self.dot, self.text]
             .into_iter()
@@ -60,6 +71,25 @@ impl Strip {
     }
 }
 
+/// One colour with `top` over `below`.
+fn over(top: LinearRgba, below: LinearRgba) -> LinearRgba {
+    if top.a <= 0.0 {
+        return below;
+    }
+    let through = below.a * (1.0 - top.a);
+    let a = top.a + through;
+    if through <= 0.0 {
+        return top;
+    }
+    let mix = |t: f32, b: f32| (t * top.a + b * through) / a;
+    LinearRgba::new(
+        mix(top.r, below.r),
+        mix(top.g, below.g),
+        mix(top.b, below.b),
+        a,
+    )
+}
+
 /// Where the bar of `g` is.
 pub(crate) fn bar_of(g: &Group) -> Rect {
     let h = (g.body.y - g.outer.y - STRIP_GAP).max(1.0);
@@ -85,6 +115,8 @@ impl SceneReconciler {
         // The fills fade by themselves.
         let ahead = self.palette_ahead().tone;
         let align = self.config.edge.title_align;
+        let [current, focused] =
+            [false, true].map(|focused| self.style(StyledPart::CurrentTitle { focused }));
         let solid = (self.config.edge.settings.tabs == TabStyle::Solid)
             .then(|| self.config.titles.unwrap_or_default());
         let ring_ms = self.config.ring_ms();
@@ -163,18 +195,26 @@ impl SceneReconciler {
                     Rect::new(room.x + i * (w + PILL_GAP), room.y, w, room.h)
                 };
                 let hovered = self.hovered_tab() == Some((g.id, slot.item));
-                let shows = if slot.active {
+                let style = if slot.focused { &focused } else { &current };
+                // What is urgent says so in a colour of its own.
+                let styled = slot.active && !slot.urgent && style.tinted;
+                let shows = if styled {
+                    0.0
+                } else if slot.active {
                     ahead.active
                 } else if hovered {
                     ahead.hover
                 } else {
                     0.0
                 };
+                let [styled, focus] = [styled, slot.focused].map(|on| if on { 1.0 } else { 0.0 });
                 let known = old.iter().position(|p| p.item == slot.item);
                 let mut pill = known.map_or_else(
                     || Pill {
                         item: slot.item,
                         fill: Fade::at(shows, STATE_MS),
+                        styled: Fade::at(styled, STATE_MS),
+                        focus: Fade::at(focus, STATE_MS),
                         slot: None,
                         edge: None,
                         dot: None,
@@ -183,8 +223,15 @@ impl SceneReconciler {
                     |known| old.swap_remove(known),
                 );
                 let spring = spring.filter(|_| known.is_some());
-                pill.fill.head_in(shows, ring_ms, turns, now_ms);
-                let filled = pill.fill.draw(now_ms);
+                let [filled, styled, focus] = [
+                    (&mut pill.fill, shows),
+                    (&mut pill.styled, styled),
+                    (&mut pill.focus, focus),
+                ]
+                .map(|(fade, to)| {
+                    fade.head_in(to, ring_ms, turns, now_ms);
+                    fade.draw(now_ms)
+                });
 
                 let (child, is_leaf) = match slot.item {
                     ItemKey::Window(w) => (w.raw(), true),
@@ -211,7 +258,11 @@ impl SceneReconciler {
                     color: match colors {
                         Some(c) if slot.active || slot.urgent => c.background.to_linear(),
                         Some(c) => fill(c.text, filled, c.background),
-                        None => fill(tone.ink, filled, tone.glass_seen),
+                        None => {
+                            let own = fill(tone.ink, filled, tone.glass_seen);
+                            let paint = PartStyle::mix(&current, &focused, focus).fill;
+                            over(fill(paint, paint.a * styled, tone.glass_seen), own)
+                        }
                     },
                 };
                 let radius = PILL_RADIUS.min(rect.h * 0.5).min(rect.w * 0.5);
@@ -245,9 +296,9 @@ impl SceneReconciler {
                 let (weight, ink) = if slot.urgent {
                     (600, tone.danger)
                 } else if slot.focused {
-                    (600, tone.ink)
+                    (600, focused.text)
                 } else if slot.active {
-                    (400, tone.ink)
+                    (400, current.text)
                 } else {
                     (400, tone.ink_soft)
                 };
