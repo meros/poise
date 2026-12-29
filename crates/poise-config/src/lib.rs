@@ -11,6 +11,7 @@ mod settings;
 pub mod sway;
 mod sway_input;
 mod swipes;
+mod system_keyboard;
 mod toml_check;
 
 use std::collections::BTreeMap;

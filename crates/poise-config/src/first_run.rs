@@ -151,10 +151,18 @@ fn command_for(role: &str, has: &impl Fn(&str) -> bool) -> Option<&'static str> 
     found.map(|(command, _)| *command)
 }
 
-/// The config for a computer that `has` these programs and files.
-fn text_for(has: &impl Fn(&str) -> bool) -> String {
+/// Stands for the `input` block of [`crate::system_keyboard`] in the template.
+const KEYBOARD: &str = "<keyboard>";
+
+/// The config for a computer that `has` these programs and files, and this `keyboard`.
+fn text_for(has: &impl Fn(&str) -> bool, keyboard: Option<&str>) -> String {
+    let keyboard = keyboard.unwrap_or("# input type:keyboard xkb_layout us\n");
     let mut out = String::with_capacity(TEMPLATE.len());
     for line in TEMPLATE.lines() {
+        if line == KEYBOARD {
+            out.push_str(keyboard);
+            continue;
+        }
         let role = line
             .split_once('{')
             .and_then(|(before, rest)| Some((before, rest.split_once('}')?.0)));
@@ -177,7 +185,7 @@ fn text_for(has: &impl Fn(&str) -> bool) -> String {
 /// What `poise --default-config` prints: the config of somebody without one, on this computer.
 #[must_use]
 pub fn default_config_text() -> String {
-    text_for(&is_here)
+    text_for(&is_here, crate::system_keyboard::block().as_deref())
 }
 
 /// What a key with this command does, in words for a newcomer; `None` for a command without any.
@@ -226,11 +234,10 @@ impl PoiseConfig {
     /// The settings of somebody who has no config.
     #[must_use]
     pub fn first_run() -> Self {
-        Self::first_run_with(&is_here)
+        Self::first_run_from(default_config_text(), &is_here)
     }
 
-    fn first_run_with(has: &impl Fn(&str) -> bool) -> Self {
-        let text = text_for(has);
+    fn first_run_from(text: String, has: &impl Fn(&str) -> bool) -> Self {
         let mut config = parse_sway_config(&text);
         if let Some(terminal) = command_for("terminal", has) {
             config.terminal = terminal.to_string();
@@ -245,6 +252,29 @@ mod tests {
     use super::*;
     use crate::InputAction;
 
+    impl PoiseConfig {
+        fn first_run_with(has: &impl Fn(&str) -> bool) -> Self {
+            Self::first_run_from(text_for(has, None), has)
+        }
+    }
+
+    #[test]
+    fn the_layout_of_the_computer_is_in_the_text() {
+        let text = text_for(
+            &|_| true,
+            Some("input type:keyboard {\n    xkb_layout se\n}\n"),
+        );
+        let config = PoiseConfig::first_run_from(text, &|_| true);
+        assert_eq!(config.parse_warnings, []);
+        assert_eq!(config.input.xkb_layout, "se");
+        assert!(
+            config
+                .first_run
+                .expect("the text")
+                .contains("xkb_layout se")
+        );
+    }
+
     fn key(config: &PoiseConfig, modifiers: Modifiers, key: &str) -> Option<InputAction> {
         let mut bindings = config.custom_keybindings.iter().rev();
         let found = bindings.find(|b| b.modifiers == modifiers && b.key == key);
@@ -257,7 +287,8 @@ mod tests {
             let config = PoiseConfig::first_run_with(&|_| has);
             assert_eq!(config.parse_warnings, []);
             config.validate().expect("valid");
-            assert!(!config.first_run.expect("the text").contains('{'));
+            let text = config.first_run.expect("the text");
+            assert!(!text.contains('{') && !text.contains(KEYBOARD));
         }
         for role in TEMPLATE.split('{').skip(1) {
             let role = role.split_once('}').expect("its end").0;
@@ -289,7 +320,7 @@ mod tests {
 
     /// The keys of the note, with `more` lines after those of Poise.
     fn note(more: &str) -> Vec<(&'static str, String)> {
-        let text = format!("{}\n{more}", text_for(&|_| true));
+        let text = format!("{}\n{more}", text_for(&|_| true, None));
         keys_to_show(&parse_sway_config(&text).build_keymap())
     }
 
