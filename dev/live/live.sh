@@ -59,7 +59,7 @@ main() {
         exec 8>"$common/poise-live.lock"
         flock -n 8 || refuse "another dev/live/live.sh is running"
     fi
-    git -C "$checkout" fetch --quiet origin main
+    git -C "$checkout" fetch --quiet origin main || refuse "GitHub does not answer"
     sha="$(git -C "$checkout" rev-parse --verify --quiet "$1^{commit}")" || refuse "no commit $1"
     git -C "$checkout" merge-base --is-ancestor "$sha" origin/main || refuse "${sha:0:12} is not on main at GitHub"
 
@@ -112,7 +112,8 @@ main() {
 # Each workflow's newest run for the commit on main. A pull request can come from anybody.
 passed_on_github() {
     local runs name state
-    runs="$(cd "$1" && gh run list --commit "$2" --branch main --limit 50 --json workflowName,event,status,conclusion,createdAt)"
+    runs="$(cd "$1" && gh run list --commit "$2" --branch main --limit 50 --json workflowName,event,status,conclusion,createdAt)" \
+        || refuse "GitHub does not answer"
     for name in Checks Main; do
         state="$(jq -r --arg name "$name" '[.[] | select(.workflowName == $name and .event != "pull_request")]
             | sort_by(.createdAt) | last | if . == null then "not run" else "\(.status) \(.conclusion)" end' <<<"$runs")"
