@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use poise_backend::counters::{FRAMES, SCENE_SYNCS};
+use poise_backend::counters::{FRAMES, PAINT_ORDERS, SCENE_SYNCS};
 use poise_harness::input_client::InputTestClient;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 
@@ -97,6 +97,24 @@ fn a_new_buffer_of_the_same_size_is_drawn_without_a_scene_rebuild() {
         syncs_after - syncs,
         0,
         "a buffer of the same size changes nothing in the world"
+    );
+}
+
+#[test]
+fn a_new_buffer_makes_the_paint_order_once() {
+    let _turn = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_comp, mut client) = one_window();
+    let orders = PAINT_ORDERS.load(Ordering::Relaxed);
+    for argb in [0xFF30_6090_u32, 0xFF40_70A0, 0xFF50_80B0] {
+        client.commit_solid_shm_buffer_damaged(argb, (10, 10, 20, 20));
+        rest(&mut client);
+    }
+    assert_eq!(
+        PAINT_ORDERS.load(Ordering::Relaxed) - orders,
+        3,
+        "the commit makes it, and the frame draws with that one"
     );
 }
 

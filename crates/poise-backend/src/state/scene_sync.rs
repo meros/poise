@@ -197,6 +197,8 @@ impl PoiseState {
         self.prune_what_was_let_go(shell);
         let _ = self.scene.commit_damage_diff();
         crate::counters::PAINT_PATCHES.store(self.scene.paint_order_patches(), Ordering::Relaxed);
+        let orders = self.scene.paint_order_cache_rebuilds();
+        crate::counters::PAINT_ORDERS.store(orders, Ordering::Relaxed);
         self.refresh_idle_inhibit();
         self.refresh_suspended();
     }

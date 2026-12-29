@@ -691,6 +691,17 @@ impl SurfaceStore {
         }
     }
 
+    /// Say where on the desktop the last commit can be seen ([`SurfaceSource::shown`]). Said with
+    /// every commit, so what stays as it is must not make the paint order out of date.
+    pub fn set_shown(&mut self, id: SurfaceId, shown: Option<Vec<Rect>>) {
+        if let Some(entry) = self.sources.get_mut(&id)
+            && entry.shown != shown
+        {
+            entry.shown = shown;
+            self.bump(id);
+        }
+    }
+
     /// Capture the surface's current live (or frozen) buffer as its pre-resize crossfade snapshot.
     pub fn capture_resize_snapshot(&mut self, id: SurfaceId) -> Option<ResizeSnapshot> {
         let entry = self.sources.get_mut(&id)?;
