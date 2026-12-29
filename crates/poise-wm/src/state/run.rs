@@ -1,5 +1,7 @@
 //! Running commands: which containers they are for, and what is tidied up after them.
 
+use std::collections::BTreeSet;
+
 use poise_shell::input_settings::{InputChange, LayoutStep};
 use poise_types::{PartStyles, Setting};
 
@@ -577,5 +579,24 @@ impl WmState {
         }
         self.settle_layouts();
         self.refresh_tiled_drag();
+        self.tell_urgent_workspaces(events);
+    }
+
+    /// Sway's `workspace_detect_urgent`, for all workspaces at once.
+    fn tell_urgent_workspaces(&mut self, events: &mut Vec<WmEvent>) {
+        let now: BTreeSet<WorkspaceId> = (self.workspaces.keys().copied())
+            .filter(|ws| self.is_workspace_urgent(*ws))
+            .collect();
+        if now == self.urgent_workspaces {
+            return;
+        }
+        let changed = now.symmetric_difference(&self.urgent_workspaces);
+        events.extend(
+            // One that went away has its `empty` event.
+            changed
+                .filter(|ws| self.workspaces.contains_key(ws))
+                .map(|ws| WmEvent::WorkspaceUrgent { workspace: *ws }),
+        );
+        self.urgent_workspaces = now;
     }
 }

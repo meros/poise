@@ -609,13 +609,8 @@ fn workspace_without_windows(wm: &WmState, id: WorkspaceId) -> Option<IpcTreeNod
     node.focus = focus_ids(wm, &children);
     node.representation = (!root.children().is_empty()).then(|| representation(wm, ws.root));
     node.visible = Some(output.is_some_and(|o| o.active_workspace == id));
-    node.urgent = ws_urgent(wm, ws);
+    node.urgent = wm.is_workspace_urgent(id);
     Some(node)
-}
-
-/// A workspace is urgent while a window on it is (sway's `workspace_detect_urgent`).
-fn ws_urgent(wm: &WmState, ws: &Workspace) -> bool {
-    wm.has_urgent(ws.root) || ws.floating.iter().any(|&f| wm.has_urgent(f))
 }
 
 /// What a container says without its children.

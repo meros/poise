@@ -72,6 +72,8 @@ pub struct WmState {
     pub(crate) next_focus_seq: u64,
     /// Workspaces that had the focus themselves last, and not something on them.
     pub(crate) focused_whole: BTreeSet<WorkspaceId>,
+    /// Workspaces that [`WmEvent::WorkspaceUrgent`] last told are urgent.
+    pub(crate) urgent_workspaces: BTreeSet<WorkspaceId>,
     /// What `focus <direction>` does at the edge (sway `focus_wrapping`).
     pub focus_wrapping: FocusWrapping,
     /// Where the pointer is, for `move position pointer`. Set by the backend.
@@ -224,6 +226,7 @@ impl WmState {
             focused_node: None,
             next_focus_seq: 1,
             focused_whole: BTreeSet::new(),
+            urgent_workspaces: BTreeSet::new(),
             focus_wrapping: FocusWrapping::default(),
             pointer: None,
             pending: PendingChanges::default(),

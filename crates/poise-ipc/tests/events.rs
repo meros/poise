@@ -168,6 +168,44 @@ fn empty_has_the_workspace_that_went_away() {
     assert_ne!(gone.id, current.id);
 }
 
+/// Bars that read the workspaces only on `workspace` events, as Noctalia does, need this one.
+#[test]
+fn urgent_comes_when_a_workspace_becomes_urgent_and_when_it_ends() {
+    let urgent = |wm: &WmState, events: &[WmEvent]| -> Vec<(Option<String>, bool)> {
+        let events = decode(wm, events);
+        workspaces(&events, WorkspaceChange::Urgent)
+            .iter()
+            .map(|ws| (ws.name.clone(), ws.urgent))
+            .collect()
+    };
+    let one = |name: &str, is: bool| vec![(Some(name.to_string()), is)];
+    let mut wm = session();
+    open(&mut wm, "a");
+    open(&mut wm, "b");
+    run(&mut wm, "workspace 2");
+    open(&mut wm, "c");
+
+    let events = run(&mut wm, "[app_id=a] urgent enable");
+    assert_eq!(urgent(&wm, &events), one("1", true));
+    // The workspace is urgent already.
+    let events = run(&mut wm, "[app_id=b] urgent enable");
+    assert_eq!(urgent(&wm, &events), []);
+    let events = run(&mut wm, "[app_id=b] urgent disable");
+    assert_eq!(urgent(&wm, &events), []);
+    let events = run(&mut wm, "[app_id=a] focus");
+    assert_eq!(urgent(&wm, &events), one("1", false));
+
+    // It goes along with the window, also a floating one.
+    run(&mut wm, "[app_id=c] floating enable, urgent enable");
+    let events = run(&mut wm, "[app_id=c] move container to workspace 3");
+    let mut told = urgent(&wm, &events);
+    told.sort();
+    assert!(told.contains(&(Some("3".to_string()), true)), "{told:?}");
+    let window = wm.window_to_node.keys().copied().max().expect("c");
+    let events = wm.close_window(window);
+    assert!(urgent(&wm, &events).iter().all(|(_, is)| !is));
+}
+
 /// The backend sends the events of a whole loop iteration with the state at its end.
 #[test]
 fn events_about_what_the_same_batch_removed_have_its_node() {

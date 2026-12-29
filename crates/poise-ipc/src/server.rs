@@ -291,6 +291,7 @@ impl IpcRouter {
                     | WmEvent::WorkspaceDestroyed { .. }
                     | WmEvent::WorkspaceRenamed { .. }
                     | WmEvent::WorkspaceMoved { .. }
+                    | WmEvent::WorkspaceUrgent { .. }
             )
         })
     }
@@ -426,6 +427,9 @@ fn encode_event(
         }
         WmEvent::WorkspaceMoved { workspace: id, .. } => {
             workspace("move", workspace_or_closed(batch, wm, *id)?, None)
+        }
+        WmEvent::WorkspaceUrgent { workspace: id } => {
+            workspace("urgent", workspace_or_closed(batch, wm, *id)?, None)
         }
         WmEvent::OverviewShown(open) => (
             EventType::PoiseOverview,
