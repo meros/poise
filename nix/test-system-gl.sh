@@ -33,7 +33,7 @@ expect "50_mesa 10_nvidia" "10_nvidia.json:50_mesa.json"
 expect "10_nvidia" "10_nvidia.json"
 expect "" "unset"
 
-# Not NixOS: nothing changes.
+# Without a system driver and a Mesa of our own nothing changes.
 (
     unset __EGL_VENDOR_LIBRARY_FILENAMES
     POISE_SYSTEM_GL="$dir/none"
@@ -41,4 +41,23 @@ expect "" "unset"
     . "$here/system-gl.sh"
     [ "$LD_LIBRARY_PATH" = /poise ] && [ -z "${__EGL_VENDOR_LIBRARY_FILENAMES-}" ]
 ) || { echo "a system without /run/opengl-driver got a change" >&2; exit 1; }
+# Another distribution: all from the package's Mesa, unless somebody chose.
+elsewhere() {
+    (
+        unset __EGL_VENDOR_LIBRARY_FILENAMES GBM_BACKENDS_PATH VK_DRIVER_FILES
+        [ -z "$1" ] || export __EGL_VENDOR_LIBRARY_FILENAMES="$1"
+        POISE_SYSTEM_GL="$dir/none"
+        POISE_OWN_MESA="$dir/mesa"
+        . "$here/system-gl.sh"
+        echo "${__EGL_VENDOR_LIBRARY_FILENAMES-} ${GBM_BACKENDS_PATH-} ${VK_DRIVER_FILES-}" | sed "s|$dir/||g"
+    )
+}
+mkdir -p "$dir/mesa/share/vulkan/icd.d"
+touch "$dir/mesa/share/vulkan/icd.d/intel.json" "$dir/mesa/share/vulkan/icd.d/radeon.json"
+vk=mesa/share/vulkan/icd.d
+got="$(elsewhere "")"
+want="mesa/share/glvnd/egl_vendor.d/50_mesa.json mesa/lib/gbm $vk/intel.json:$vk/radeon.json"
+[ "$got" = "$want" ] || { echo "another distribution: '$got', not '$want'" >&2; exit 1; }
+got="$(elsewhere /nvidia.json)"
+[ "$got" = "/nvidia.json  " ] || { echo "a driver that was chosen: '$got'" >&2; exit 1; }
 echo "system-gl ok"

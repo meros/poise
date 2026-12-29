@@ -22,5 +22,17 @@ if [ -d "$poise_gl/lib" ]; then
     if [ -d "$poise_gl/lib/dri" ]; then
         export LIBGL_DRIVERS_PATH="$poise_gl/lib/dri"
     fi
+elif [ -n "${POISE_OWN_MESA:-}" ] && [ -z "${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ]; then
+    # Another distribution. Its drivers are built against its own libraries, which do not go together
+    # with those from Nix, so everything comes from the Mesa that the package brings. Somebody who
+    # chose an EGL driver, as nixGL does, keeps it.
+    export __EGL_VENDOR_LIBRARY_FILENAMES="$POISE_OWN_MESA/share/glvnd/egl_vendor.d/50_mesa.json"
+    export GBM_BACKENDS_PATH="$POISE_OWN_MESA/lib/gbm"
+    export LIBGL_DRIVERS_PATH="$POISE_OWN_MESA/lib/dri"
+    poise_vk=
+    for poise_file in "$POISE_OWN_MESA"/share/vulkan/icd.d/*.json; do
+        [ ! -e "$poise_file" ] || poise_vk="${poise_vk:+$poise_vk:}$poise_file"
+    done
+    [ -z "$poise_vk" ] || export VK_DRIVER_FILES="$poise_vk"
 fi
-unset poise_gl poise_egl poise_file
+unset poise_gl poise_egl poise_vk poise_file POISE_OWN_MESA

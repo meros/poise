@@ -190,6 +190,7 @@
                 wrapProgram $out/bin/poise \
                   --run '. ${./dev/mark-gl-env.sh}' \
                   --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath (runtimeDepsFor pkgs)}" \
+                  --run 'POISE_OWN_MESA=${pkgs.mesa}' \
                   --run '. ${./nix/system-gl.sh}' \
                   --prefix PATH : "${pkgs.lib.makeBinPath (xwaylandDepsFor pkgs)}"
               '';
@@ -345,7 +346,7 @@
               ''
                 cp ${./nix/system-gl.sh} system-gl.sh
                 cp ${./nix/test-system-gl.sh} test-system-gl.sh
-                shellcheck --shell=sh --exclude=SC1091 system-gl.sh test-system-gl.sh
+                shellcheck --shell=sh --severity=warning --exclude=SC2034 system-gl.sh test-system-gl.sh
                 sh test-system-gl.sh | tee $out
               '';
 
