@@ -66,18 +66,20 @@ impl WmState {
         Ok(())
     }
 
-    /// A client may bring `window` forward: focus it, and show it from the scratchpad if it is
-    /// hidden there.
+    /// A client may bring `window` forward: focus it, show it from the scratchpad if it is hidden
+    /// there, and raise it if it floats.
     pub fn bring_forward(&mut self, window: WindowId) -> Vec<WmEvent> {
-        match self.window_to_node.get(&window) {
-            Some(&id) if self.is_scratchpad_hidden(id) => {
-                let mut events = Vec::new();
+        let mut events = Vec::new();
+        if let Some(&id) = self.window_to_node.get(&window) {
+            if self.is_scratchpad_hidden(id) {
                 self.focus_container(id, &mut events);
-                self.finish_changes(&mut events);
-                events
+            } else {
+                events = self.apply(WmCommand::FocusWindow(window));
+                self.raise_floating(id);
             }
-            _ => self.apply(WmCommand::FocusWindow(window)),
+            self.finish_changes(&mut events);
         }
+        events
     }
 
     /// Focus `id` whatever it takes: show it from the scratchpad, end the fullscreen of what

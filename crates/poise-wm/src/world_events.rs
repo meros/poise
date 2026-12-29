@@ -199,7 +199,7 @@ impl WmState {
                 }
             }
             Request::Unfullscreen => self.set_window_fullscreen(window, false),
-            Request::Focus => self.apply(crate::WmCommand::FocusWindow(window)),
+            Request::Focus => self.bring_forward(window),
             Request::Maximise | Request::Unmaximise => {
                 let mut events = Vec::new();
                 if let Some(&id) = self.window_to_node.get(&window)
