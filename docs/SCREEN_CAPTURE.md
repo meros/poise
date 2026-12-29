@@ -19,7 +19,8 @@ captured. To keep single windows out of shares and screenshots, see
 ## Screen sharing
 
 Browsers, Teams, Meet and OBS share through PipeWire and the desktop portal. On NixOS, Poise's
-module [sets this up](INSTALL.md#screen-sharing). Elsewhere:
+module [sets this up](INSTALL.md#screen-sharing). On another Linux with Nix, the first two steps are
+among [those for a login](INSTALL.md#without-nixos). Elsewhere:
 
 1. **Install** PipeWire, `xdg-desktop-portal`, `xdg-desktop-portal-wlr` and
    `xdg-desktop-portal-gtk`.
