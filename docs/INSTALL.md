@@ -5,11 +5,11 @@ had before.
 
 - [What you need](#what-you-need)
 - [Install](#install)
-- [Try it first](#try-it-first)
-- [Log in](#log-in)
-- [Screen sharing](#screen-sharing)
+- [Check that it works](#check-that-it-works)
+- [Your own config](#your-own-config)
 - [Update](#update)
-- [Go back](#go-back)
+- [Go back or remove it](#go-back-or-remove-it)
+- [Without NixOS](#without-nixos)
 
 ## What you need
 
@@ -21,14 +21,13 @@ had before.
   switch](LIVE_SWITCH.md). On an older kernel the apps survive too, but the screens go dark for a
   moment.
 
-On NixOS, Poise uses the system's graphics driver. On other distributions it uses the one that Nix
-provides.
+Nix compiles Poise on your computer, as there is no binary cache. That takes about ten minutes on four
+fast processor cores. An installed Poise takes 1.3 GB with everything it needs, most of it Mesa, which you
+may have already. The compiler comes on top while it builds.
 
 ## Install
 
-There is no binary cache, so Nix builds Poise on your computer.
-
-### NixOS
+This is for NixOS. For another Linux with Nix, see [without NixOS](#without-nixos).
 
 Add Poise to your system's flake and turn it on:
 
@@ -68,39 +67,6 @@ You need no login screen setup for GDM or SDDM. Whichever you use, choose Poise 
 There is no Home Manager module, and none is needed: Poise reads the sway config that Home Manager
 writes.
 
-### Any Linux with Nix
-
-```sh
-nix profile add github:meros/poise
-```
-
-Or from a checkout:
-
-```sh
-git clone https://github.com/meros/poise && cd poise && nix profile add .
-```
-
-You then set up the [login screen](#log-in) and [screen sharing](#screen-sharing) by hand.
-
-### Stay on one commit
-
-There is no release yet: `github:meros/poise` follows `main`. Your `flake.lock` holds the commit that you
-installed until you run `nix flake update`. To name one yourself, take a commit from
-[main's history](https://github.com/meros/poise/commits/main) with a green check mark:
-
-```nix
-inputs.poise.url = "github:meros/poise/<commit>";
-```
-
-With a Nix profile, use `nix profile add github:meros/poise/<commit>`.
-
-A commit never moves, so `nix flake update` and `nix profile upgrade` leave it alone. To move to another one:
-
-1. Read "What you must do" in the [release notes](RELEASE_NOTES.md).
-2. Write the new commit in your flake and rebuild. With a profile, run `nix profile remove poise` and
-   add the new one.
-3. [Switch](#update) to the new build.
-
 ### What you get
 
 The package contains `poise`, its command line tool `poisectl`, the X11 support, and two programs
@@ -108,7 +74,9 @@ that the login session uses: `poise-session`, which the login screen starts, and
 keeps your apps open while Poise is replaced. As with sway, the panel, launcher, lock screen and
 terminal are up to you.
 
-## Try it first
+## Check that it works
+
+### Try it in a window
 
 Neither of these touches your session:
 
@@ -121,11 +89,11 @@ Without a config of its own, Poise reads `~/.config/sway/config`. In a window it
 `exec` lines at the start, but a reload runs `exec_always`. The compositor you are in sees keys
 first, so a binding that both have may never reach the window.
 
-## Log in
+### Log in
 
 **A login screen that lists sessions** (GDM, SDDM, tuigreet with `--sessions`) shows Poise once it
-finds the package's `share/wayland-sessions/poise.desktop`. The NixOS module takes care of that. On
-a NixOS without a login screen, add one:
+finds the package's `share/wayland-sessions/poise.desktop`. The NixOS module takes care of that, and you
+choose Poise there once. On a NixOS without a login screen, add one:
 
 ```nix
 services.greetd = {
@@ -134,6 +102,8 @@ services.greetd = {
     "${pkgs.tuigreet}/bin/tuigreet --sessions ${config.services.displayManager.sessionData.desktops}/share/wayland-sessions";
 };
 ```
+
+**No login screen at all:** log in on a text console and run `poise-session`.
 
 **A login screen that runs one command** (greetd without a list) should run `poise-session`. To get
 its log in the journal:
@@ -154,15 +124,29 @@ config of your own.
 
 Log out with the `exit` command, which is Super+Shift+E without a config.
 
-## Screen sharing
+### Screen sharing
 
 On NixOS the module sets it up. When an app wants to share, `fuzzel` asks which screen or window to
 show. To use another program, set `xdg.portal.wlr.settings.screencast.chooser_cmd` to its full path.
 
-On other distributions, install `xdg-desktop-portal`, `xdg-desktop-portal-wlr` for the screen and
-`xdg-desktop-portal-gtk` for everything else, then follow
-[SCREEN_CAPTURE.md](SCREEN_CAPTURE.md#screen-sharing). Shortcuts of apps, such as push-to-talk, are in
-[GLOBAL_SHORTCUTS.md](GLOBAL_SHORTCUTS.md#set-it-up).
+[SCREEN_CAPTURE.md](SCREEN_CAPTURE.md) has the details, and [GLOBAL_SHORTCUTS.md](GLOBAL_SHORTCUTS.md)
+says how an app gets keys, such as push-to-talk.
+
+## Your own config
+
+Poise reads the sway config that you have, `~/.config/sway/config`, also when Home Manager writes it. That
+is why there is no Home Manager module. For a config that sway does not see, use `~/.config/poise/config`:
+
+```sh
+mkdir -p ~/.config/poise
+poise --default-config > ~/.config/poise/config     # the keys of a Poise without a config, as a start
+```
+
+Then change it, and press Super+Shift+C to load it. [SETTINGS.md](SETTINGS.md) says what there is.
+
+**Password dialogs:** an app that needs an administrator's password asks through a polkit agent. A desktop such
+as GNOME has one, and Poise leaves it to you, as sway does. Without one, no dialog shows. Install an agent, such
+as `lxqt-policykit`, and start it with an `exec` line.
 
 ## Update
 
@@ -195,7 +179,26 @@ module, login starts the one that your shell finds first. That is usually the pr
 `nix profile remove poise` to keep the module's, then log in again. `poisectl report` also points
 out a second Poise, or an update that waits for `ctl switch`.
 
-## Go back
+### Stay on one commit
+
+There is no release yet: `github:meros/poise` follows `main`. Your `flake.lock` holds the commit that you
+installed until you run `nix flake update`. To name one yourself, take a commit from
+[main's history](https://github.com/meros/poise/commits/main) with a green check mark:
+
+```nix
+inputs.poise.url = "github:meros/poise/<commit>";
+```
+
+With a Nix profile, use `nix profile add github:meros/poise/<commit>`.
+
+A commit never moves, so `nix flake update` and `nix profile upgrade` leave it alone. To move to another one:
+
+1. Read "What you must do" in the [release notes](RELEASE_NOTES.md).
+2. Write the new commit in your flake and rebuild. With a profile, run `nix profile remove poise` and
+   add the new one.
+3. [Switch](#update) to the new build.
+
+## Go back or remove it
 
 | To get | Do |
 | --- | --- |
@@ -203,3 +206,63 @@ out a second Poise, or an update that waits for `ctl switch`.
 | The previous build, from the next login | `sudo nixos-rebuild switch --rollback`, or `nix profile rollback` |
 | A login without `poise-host` | `mkdir -p ~/.config/poise && touch ~/.config/poise/no-host` |
 | No Poise at all | Choose another session, then remove the module or run `nix profile remove poise` |
+
+## Without NixOS
+
+On another Linux, Nix installs the programs. The login screen, the portals and the check of your password
+stay your distribution's. These steps are tested on Ubuntu 24.04 with GDM. Other distributions are
+unverified, and so is NVIDIA's own driver, because Poise then draws with the Mesa that Nix brings.
+
+Install Poise, and try it [in a window](#try-it-in-a-window):
+
+```sh
+nix profile add github:meros/poise
+```
+
+To log in to it, get these programs from your distribution. The names are Ubuntu's:
+
+<!-- dev/test-other-distribution.sh runs the commands between these two marks. -->
+
+```sh
+sudo apt install foot fuzzel swaylock grim slurp wl-clipboard brightnessctl \
+  xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
+```
+
+A lock screen from Nix cannot check your password there, so take the distribution's.
+
+Your login does not look into the Nix profile. Link what it needs from there; the links follow each upgrade:
+
+```sh
+from=~/.nix-profile/share
+mkdir -p ~/.config/systemd/user ~/.config/xdg-desktop-portal \
+  ~/.local/share/dbus-1/services ~/.local/share/xdg-desktop-portal/portals
+ln -sf $from/systemd/user/poise-session.target ~/.config/systemd/user/
+ln -sf $from/xdg-desktop-portal/poise-portals.conf ~/.config/xdg-desktop-portal/
+ln -sf $from/xdg-desktop-portal/portals/poise.portal ~/.local/share/xdg-desktop-portal/portals/
+ln -sf $from/dbus-1/services/org.freedesktop.impl.portal.desktop.poise.service \
+  ~/.local/share/dbus-1/services/
+systemctl --user daemon-reload
+```
+
+The login screen needs one file outside your home folder, `/usr/share/wayland-sessions/poise.desktop`:
+
+```sh
+sed "s|^Exec=.*|Exec=$HOME/.nix-profile/bin/poise-session|; /^TryExec=/d" \
+  ~/.nix-profile/share/wayland-sessions/poise.desktop \
+  | sudo tee /usr/share/wayland-sessions/poise.desktop
+```
+
+<!-- The second mark. -->
+
+Log out, choose Poise in the login screen, and log in. The file names your own Nix profile, so other users
+of the computer cannot start Poise with it.
+
+To update, run `nix profile upgrade poise` and then `poise-host ctl switch`. To remove all of it:
+
+```sh
+sudo rm /usr/share/wayland-sessions/poise.desktop
+rm ~/.config/systemd/user/poise-session.target ~/.config/xdg-desktop-portal/poise-portals.conf \
+  ~/.local/share/xdg-desktop-portal/portals/poise.portal \
+  ~/.local/share/dbus-1/services/org.freedesktop.impl.portal.desktop.poise.service
+nix profile remove poise
+```

@@ -23,6 +23,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   Before, screen sharing and file choosers there could stop working when you turned Poise on.
 - **NVIDIA on NixOS:** Poise forced Mesa's OpenGL also where NVIDIA's driver is installed. It now takes the
   drivers that the system lists. Still untested on a real card.
+- **Without NixOS:** `poise --nested` starts on distributions whose OpenGL setup does not name Mesa, where
+  it ended with an EGL error. [INSTALL.md](INSTALL.md#without-nixos) has the steps for a login, tested on Ubuntu.
 - **NixOS options:** `programs.poise.extraConfig` adds settings for everybody without a config, and
   `programs.poise.portal.enable` leaves the portals to you. With `services.pulseaudio` the system builds again, and
   GDM starts Poise when it is the only session.
