@@ -707,6 +707,8 @@ impl Resize {
         let layout_kept = match step {
             Step::Command(at) => COMMANDS[*at] == TOGGLE,
             Step::Open | Step::Close(_) | Step::Screen(_) => false,
+            // An app's window comes, goes or moves with its drag.
+            Step::DragOut(_) | Step::DragEnd(_) => false,
             _ => true,
         };
         let next = match self {
