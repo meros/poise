@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""dev/auto-live.sh: which commit it installs, when, and that it tries none for ever.
+"""dev/live/auto-live.sh: which commit it installs, when, and that it tries none for ever.
 
-Git is real. GitHub, Nix, the host, PipeWire and dev/live.sh are stand-ins that read files.
+Git is real. GitHub, Nix, the host, PipeWire and live.sh are stand-ins that read files.
 """
 
 import json
@@ -77,9 +77,9 @@ class AutoLive(unittest.TestCase):
         host.bind(f"{t}/run/wayland-1.host")
 
         self.git("init", "-q", "-b", "main", str(self.repo), cwd=t)
-        (self.repo / "dev").mkdir()
-        shutil.copy(SCRIPT, self.repo / "dev/auto-live.sh")
-        self.program(self.repo / "dev/live.sh", LIVE)
+        (self.repo / "dev/live").mkdir(parents=True)
+        shutil.copy(SCRIPT, self.repo / "dev/live/auto-live.sh")
+        self.program(self.repo / "dev/live/live.sh", LIVE)
         self.git("add", ".")
         self.old = self.commit("installed")
         self.git("clone", "-q", "--bare", str(self.repo), f"{t}/origin", cwd=t)
@@ -136,7 +136,7 @@ class AutoLive(unittest.TestCase):
         ]))
 
     def start(self, *args):
-        return subprocess.Popen([BASH, str(self.repo / "dev/auto-live.sh"), *args], env=self.env,
+        return subprocess.Popen([BASH, str(self.repo / "dev/live/auto-live.sh"), *args], env=self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
     def look(self, *args):

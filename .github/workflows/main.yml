@@ -1,6 +1,6 @@
 # The slow checks, on what has landed: the package, whole sessions in virtual machines, and the real
-# screen code on virtual screens. All beside each other, so the slowest one is the wait: dev/live.sh
-# installs a commit once this passed. Run it by hand on a branch that changes nix/, dist/, drm/ or the
+# screen code on virtual screens. All beside each other, so the slowest one is the wait.
+# Run it by hand on a branch that changes nix/, dist/, drm/ or the
 # flake.
 name: Main
 
@@ -154,19 +154,20 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The same package on the owner's own server (NixOS, a store that stays warm), where dev/live.sh
-  # takes it from: what runs on the owner's computer was built on the owner's computers.
+  # For a developer with a server of their own: the same package in the server's Nix store, where
+  # dev/live/live.sh can take it from. Off unless the repository has the variable HOME_RUNNER, a JSON
+  # list of the runner's labels, so a fork never waits for a runner that it does not have.
   # Pull requests never use it: checks.yml stays on GitHub's runners, and the repository asks for
   # approval before any outside contributor's workflow runs.
   home:
     name: Package at home
-    if: github.repository == 'meros/poise'
-    runs-on: [self-hosted, meros-server]
-    # Posture's runner is on the same server, and only one of the two works at a time. The wait counts.
+    if: vars.HOME_RUNNER != ''
+    runs-on: ${{ fromJSON(vars.HOME_RUNNER || '["self-hosted"]') }}
+    # The server can have another repository's build first. The wait counts.
     timeout-minutes: 180
     steps:
       - *checkout
-      # It has 8 GB of memory and other services: one build at a time, on half of its threads.
+      # Gentle, for a small server with other services: one build at a time, on four threads.
       - run: nix build --no-link --print-build-logs --max-jobs 1 --cores 4 .#poise
 
   package-arm:

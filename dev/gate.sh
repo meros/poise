@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Developer tool: the test of a release. Users do not need it (docs/INSTALL.md).
+#
 # Everything that a commit has to pass before a release, in one fixed worktree that keeps its target
 # folder: all tests (with a real graphics card, which GitHub does not have), the virtual screens, the
 # package and the sessions in VMs (or the run on GitHub that passed them on this commit). The last
@@ -8,7 +10,7 @@
 #   dev/gate.sh --baseline COMMIT   then also `just baseline --runs 3` (about 20 minutes)
 #   dev/gate.sh --here COMMIT       only what GitHub cannot run: the tests that touch the graphics
 #                                   card, and the switch from POISE_OLD, which it needs. A few minutes.
-#                                   All else has to pass on GitHub: dev/live.sh, which installs a
+#                                   All else has to pass on GitHub: dev/live/live.sh, which installs a
 #                                   commit, asks for both. It may start before GitHub has ended
 #
 # Why one place: cargo reuses what it built only under the same path, and sccache's key for Rust
@@ -121,7 +123,7 @@ main() {
     echo "gate: PASS $sha $store"
 }
 
-# The part of the gate that needs this computer. Leaves a note for dev/live.sh when it passes.
+# The part of the gate that needs this computer. Leaves a note for dev/live/live.sh when it passes.
 here() {
     local common="$1" gpu ok=1
     # Each file that opens the card or can skip itself without one, more rather than fewer.
