@@ -142,6 +142,20 @@ pub(crate) fn leaving(t: f32) -> f32 {
     curve(ACCELERATE, t)
 }
 
+/// The time after which a window that closes has come `far`: [`leaving`] the other way round.
+pub(crate) fn left_after(far: f32) -> f32 {
+    let (mut low, mut high) = (0.0_f32, 1.0_f32);
+    for _ in 0..18 {
+        let mid = (low + high) * 0.5;
+        if leaving(mid) < far {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    (low + high) * 0.5
+}
+
 pub(super) fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }

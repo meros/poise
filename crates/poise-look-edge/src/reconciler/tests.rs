@@ -2150,6 +2150,217 @@ fn a_tile_that_goes_behind_a_tab_disappears_where_it_is() {
     }
 }
 
+/// Windows hide in 200 ms here.
+fn hiding_rig() -> (WmState, SceneGraph, LookRig, WindowId, u64) {
+    let (mut wm, mut scene) = (WmState::new(), SceneGraph::new());
+    let mut reconciler = settle_rig();
+    reconciler.config.animation_duration_ms = 300.0;
+    let (w1, _, t) = two_tabs(&mut wm, &mut scene, &mut reconciler);
+    (wm, scene, reconciler, w1, t)
+}
+
+/// How large `w` is drawn and how much of it shows: the window, or the picture of it that hides.
+fn shown_as(scene: &SceneGraph, reconciler: &LookRig, w: WindowId) -> (f32, f32) {
+    let group = reconciler.window_nodes[&w].group_node;
+    let ghost = (reconciler.closing_windows.iter()).find(|c| c.source_window == Some(w));
+    let visible = scene.get(group).unwrap().visible;
+    assert!(!visible || ghost.is_none(), "it is drawn once");
+    let drawn = if visible {
+        Some(group)
+    } else {
+        ghost.map(|g| g.group_node)
+    };
+    drawn.map_or((0.92, 0.0), |id| {
+        let n = scene.get(id).unwrap();
+        (n.transform.cols[0][0], n.opacity)
+    })
+}
+
+/// Run `command`, and see how `w` is drawn every 10 ms from then on, `frames` times. What the
+/// reconciler holds waits for its clients first.
+fn watch(
+    (wm, scene, reconciler): (&mut WmState, &mut SceneGraph, &mut LookRig),
+    w: WindowId,
+    command: &str,
+    t: &mut u64,
+    frames: usize,
+) -> Vec<(f32, f32)> {
+    let before = shown_as(scene, reconciler, w);
+    run(wm, command);
+    if !reconciler.held.is_empty() {
+        for _ in 0..5 {
+            reconciler.reconcile(wm, scene, *t);
+            assert_eq!(shown_as(scene, reconciler, w), before, "{command} waits");
+            scene.tick(0.01);
+            *t += 10;
+        }
+        reconciler.held.clear();
+    }
+    let mut seen = Vec::new();
+    for _ in 0..frames {
+        reconciler.reconcile(wm, scene, *t);
+        seen.push(shown_as(scene, reconciler, w));
+        scene.tick(0.01);
+        *t += 10;
+    }
+    // The time of the last one.
+    *t -= 10;
+    seen
+}
+
+fn assert_same(a: &[(f32, f32)], b: impl Iterator<Item = (f32, f32)>, what: &str) {
+    for (i, (a, b)) in a.iter().zip(b).enumerate() {
+        let near = (a.0 - b.0).abs() < 2e-3 && (a.1 - b.1).abs() < 2e-3;
+        assert!(near, "{what}, {} ms: {a:?} and {b:?}", i * 10);
+    }
+}
+
+/// Behind a tab and out, into the scratchpad and out.
+const HIDE_AND_SHOW: [(&str, &str, &str); 3] = [
+    ("layout splith", "layout tabbed", "layout splith"),
+    ("layout splitv", "layout stacking", "layout splitv"),
+    (
+        "[title=one] floating enable",
+        "[title=one] move scratchpad",
+        "[title=one] scratchpad show",
+    ),
+];
+
+/// A window shows as it hides, backwards: as long, as large, and as much of it. So it does when the
+/// layout first waits for the apps to draw their new sizes, as it does with real ones.
+#[test]
+fn a_window_shows_as_it_hides_backwards() {
+    for ((first, hide, show), waits) in
+        (HIDE_AND_SHOW.into_iter()).flat_map(|c| [(c, false), (c, true)])
+    {
+        let (mut wm, mut scene, mut reconciler, w1, mut t) = hiding_rig();
+        // Of a floating window nothing waits when it comes and goes.
+        let waits = waits && first.starts_with("layout");
+        let mut at = |command, frames| {
+            if waits {
+                reconciler.held = reconciler.window_nodes.keys().copied().collect();
+            }
+            let rig = (&mut wm, &mut scene, &mut reconciler);
+            let seen = watch(rig, w1, command, &mut t, frames);
+            t += 10;
+            seen
+        };
+        at(first, 90);
+        let goes = at(hide, 90);
+        let comes = at(show, 90);
+        assert_eq!((goes[0], goes[20]), ((1.0, 1.0), (0.92, 0.0)), "{hide}");
+        assert!(goes[10].1 > 0.3 && goes[10].1 < 0.9 && goes[10].0 < 1.0);
+        let what = format!("{show}, waits: {waits}");
+        assert_same(&comes[..=20], goes[..=20].iter().rev().copied(), &what);
+        assert!(comes[20..].iter().all(|s| *s == (1.0, 1.0)), "{what}");
+        assert!(reconciler.open_anims.is_empty() && reconciler.closing_windows.is_empty());
+    }
+}
+
+/// Turned round on its way, it goes back the way it came, from where it is.
+#[test]
+fn a_window_that_hides_or_shows_turns_round_where_it_is() {
+    for (first, hide, show) in HIDE_AND_SHOW {
+        for (rest, away, back) in [(first, hide, show), (hide, show, hide)] {
+            let (mut wm, mut scene, mut reconciler, w1, mut t) = hiding_rig();
+            let mut at = |command, frames| {
+                let rig = (&mut wm, &mut scene, &mut reconciler);
+                watch(rig, w1, command, &mut t, frames)
+            };
+            if rest != first {
+                at(first, 90);
+            }
+            at(rest, 90);
+            let out = at(away, 11);
+            // The pass that turns it is at the time of the last one.
+            let home = at(back, 60);
+            assert_same(&home, out.iter().rev().copied(), back);
+            let end = if rest == hide { 0.0 } else { 1.0 };
+            assert!(home[10..].iter().all(|s| s.1 == end), "{away}, {back}");
+        }
+    }
+}
+
+/// It hides in one place and shows in another: the picture of it fades out where it was.
+#[test]
+fn a_window_that_shows_elsewhere_does_not_take_its_picture_along() {
+    let (mut wm, mut scene, mut reconciler, w1, t) = hiding_rig();
+    run(&mut wm, "layout splith");
+    let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w1), t, 90);
+    let tile = frame_of(&scene, &reconciler, w1);
+    run(&mut wm, "layout tabbed");
+    reconciler.reconcile(&wm, &mut scene, t);
+    run(&mut wm, "layout splitv");
+    reconciler.reconcile(&wm, &mut scene, t + 100);
+    let [ghost] = &reconciler.closing_windows[..] else {
+        panic!("its picture goes on")
+    };
+    assert_eq!(scene.frame(ghost.group_node).unwrap().rect(), tile);
+    assert!(scene.get(ghost.group_node).unwrap().opacity > 0.3);
+    let group = scene.get(reconciler.window_nodes[&w1].group_node).unwrap();
+    assert!(group.visible && group.opacity < 0.01);
+    reconciler.reconcile(&wm, &mut scene, t + 210);
+    assert!(reconciler.closing_windows.is_empty());
+}
+
+#[test]
+fn a_window_shows_at_once_where_nothing_moves() {
+    type Still = fn(&mut ReconcilerConfig);
+    let stills: [Still; 3] = [
+        |c| c.animate_layout = false,
+        |c| c.animation_duration_ms = 0.0,
+        |c| c.edge.settings.animation.close = Some(poise_types::MotionTime(0.0)),
+    ];
+    for (n, still) in stills.into_iter().enumerate() {
+        for (first, hide, show) in HIDE_AND_SHOW {
+            let (mut wm, mut scene, mut reconciler, w1, mut t) = hiding_rig();
+            still(&mut reconciler.config);
+            for (command, opacity) in [(first, 1.0), (hide, 0.0), (show, 1.0)] {
+                let rig = (&mut wm, &mut scene, &mut reconciler);
+                // The first frame of `first` still opens nothing.
+                let seen = watch(rig, w1, command, &mut t, 3);
+                assert!(
+                    seen.iter().all(|s| s.1 == opacity),
+                    "{n}, {command}: {seen:?}"
+                );
+                t += 10;
+            }
+        }
+    }
+}
+
+/// Turned off on its way, it is there at once.
+#[test]
+fn a_window_that_shows_is_there_once_animations_stop() {
+    let (mut wm, mut scene, mut reconciler, w1, mut t) = hiding_rig();
+    let rig = (&mut wm, &mut scene, &mut reconciler);
+    let seen = watch(rig, w1, "layout splith", &mut t, 6);
+    assert!(seen[5].1 < 0.9);
+    reconciler.config.animate_layout = false;
+    reconciler.reconcile(&wm, &mut scene, t + 10);
+    assert_eq!(shown_as(&scene, &reconciler, w1), (1.0, 1.0));
+    assert!(reconciler.open_anims.is_empty());
+}
+
+/// A workspace that comes into sight shows what is on it, it does not open it again.
+#[test]
+fn a_floating_window_does_not_open_again_with_its_workspace() {
+    let (mut wm, mut scene, mut reconciler, w1, mut t) = hiding_rig();
+    for command in ["[title=one] floating enable", "workspace 2", "workspace 1"] {
+        run(&mut wm, command);
+        for _ in 0..90 {
+            reconciler.reconcile(&wm, &mut scene, t);
+            assert!(
+                reconciler.open_anims.is_empty() || command.contains("floating"),
+                "{command}"
+            );
+            scene.tick(0.01);
+            t += 10;
+        }
+    }
+    assert_eq!(shown_as(&scene, &reconciler, w1), (1.0, 1.0));
+}
+
 #[test]
 fn a_new_window_that_never_commits_applies_the_layout_after_the_timeout() {
     let mut wm = WmState::new();

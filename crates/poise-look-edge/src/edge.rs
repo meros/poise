@@ -46,7 +46,7 @@ pub(crate) use strips::bar_of;
 use styles::Styles;
 
 pub(crate) use brush::{Draw, Place};
-pub(crate) use fade::{arriving, leaving};
+pub(crate) use fade::{arriving, leaving, left_after};
 
 /// Height of the tab strip, unless the config sets `titlebar_padding`.
 const STRIP_H: f32 = 32.0;

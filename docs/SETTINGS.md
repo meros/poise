@@ -137,7 +137,7 @@ poise_edge {
 | `tabs` | `glass`, `solid` | `glass` | `solid`: titles in the colours of `client.*`, as sway draws them |
 | `open_scale` | `0.5` to `1` | `0.96` | How small a window starts when it opens, and ends when it closes |
 | `animation open` | `off`, `1` to `5000` | `300` | How long, in ms, a window takes to open |
-| `animation close` | `off`, `1` to `5000` | `200` | How long it takes to close |
+| `animation close` | `off`, `1` to `5000` | `200` | How long it takes to close, to hide behind a tab or in the scratchpad, and to come back from there |
 | `animation move` | `off`, `1` to `5000` | the usual spring | How long a window takes to a place 1000 pixels away, until it is at rest. Also for workspaces and previews. It never bounces |
 | `animation ring` | `off`, `1` to `5000` | `150` | How long the ring, a tab and the dimming take to change |
 

@@ -10,7 +10,7 @@ use poise_types::WindowId;
 use super::nodes::{WindowNodes, write_part};
 use super::spaces::Z_FULLSCREEN;
 use super::window::CONTENT;
-use super::{OpenAnim, SceneReconciler, WindowVisualState};
+use super::{OpenAnim, SceneReconciler, WindowVisualState, part_of, started};
 use crate::edge;
 
 #[derive(Debug, Clone)]
@@ -28,6 +28,21 @@ pub(super) struct ClosingWindowAnim {
     alpha_start: f32,
     /// It was fullscreen, and still is above the panels.
     was_fullscreen: bool,
+}
+
+impl ClosingWindowAnim {
+    /// How large it is at `now_ms`, and how much of it shows. `None` once it is over.
+    fn at(&self, now_ms: u64) -> Option<(f32, f32)> {
+        let t = part_of(now_ms, self.started_ms, self.duration_ms);
+        let eased = edge::leaving(t);
+        let scale = if self.fade_only {
+            1.0
+        } else {
+            self.scale_start + (self.scale_end - self.scale_start) * eased
+        };
+        let alpha = (self.alpha_start * (1.0 - eased)).clamp(0.0, 1.0);
+        (t < 1.0).then_some((scale, alpha))
+    }
 }
 
 impl SceneReconciler {
@@ -88,16 +103,22 @@ impl SceneReconciler {
         ghosts.map(|c| c.center_rect)
     }
 
-    pub(super) fn cancel_hiding_ghost(&mut self, scene: &mut SceneGraph, win: WindowId) {
-        let mut idx = 0;
-        while idx < self.closing_windows.len() {
-            if self.closing_windows[idx].source_window == Some(win) {
-                let anim = self.closing_windows.swap_remove(idx);
-                scene.remove_node(anim.group_node);
-            } else {
-                idx += 1;
-            }
-        }
+    /// `win` shows at `place`. If it was hiding there until now, end that, and say how much of
+    /// that time had passed. What still goes in another place goes on.
+    pub(super) fn end_hiding(
+        &mut self,
+        scene: &mut SceneGraph,
+        win: WindowId,
+        place: Rect,
+        now_ms: u64,
+    ) -> Option<f32> {
+        let here = |c: &ClosingWindowAnim| {
+            c.source_window == Some(win) && c.center_rect.approx_eq(place, 0.5)
+        };
+        let ghost = self.closing_windows.iter().position(here)?;
+        let ghost = self.closing_windows.swap_remove(ghost);
+        scene.remove_node(ghost.group_node);
+        Some(part_of(now_ms, ghost.started_ms, ghost.duration_ms))
     }
 
     pub(super) fn step_closing_windows(&mut self, scene: &mut SceneGraph, now_ms: u64) {
@@ -105,19 +126,10 @@ impl SceneReconciler {
         let closes = self.config.close_ms() > 0.0;
         while idx < self.closing_windows.len() {
             let anim = &self.closing_windows[idx];
-            let t = ((now_ms.saturating_sub(anim.started_ms) as f32) / anim.duration_ms.max(1.0))
-                .clamp(0.0, 1.0);
-            if t >= 1.0 || !closes {
+            let Some((scale, alpha)) = anim.at(now_ms).filter(|_| closes) else {
                 let done = self.closing_windows.swap_remove(idx);
                 scene.remove_node(done.group_node);
                 continue;
-            }
-            let eased = edge::leaving(t);
-            let alpha = (anim.alpha_start * (1.0 - eased)).clamp(0.0, 1.0);
-            let scale = if anim.fade_only {
-                1.0
-            } else {
-                anim.scale_start + (anim.scale_end - anim.scale_start) * eased
             };
             scene.pop_frame(anim.group_node, scale);
             if let Some(group) = scene.get_mut(anim.group_node) {
@@ -209,23 +221,12 @@ impl SceneReconciler {
         else {
             return;
         };
-        self.cancel_hiding_ghost(scene, win);
         scene.surfaces.freeze_current_frame(surface_id);
         let opacity = scene.get(nodes.surface_node).map_or(1.0, |n| n.opacity);
 
         let fade_only = prev_vis.last_in_tabbed;
-        let (scale_start, alpha_start) =
-            prev_open.map_or((prev_vis.last_open_scale, prev_vis.last_open_alpha), |oa| {
-                let (s, a, _) = oa.eval(now_ms);
-                (s, a)
-            });
-        let scale_start = if fade_only { 1.0 } else { scale_start };
-        let scale_end = if fade_only {
-            1.0
-        } else {
-            self.config.open_scale.clamp(0.5, 1.0)
-        };
-
+        // One that was still coming turns round where it is.
+        let gone = prev_open.map_or(0.0, |coming| coming.hidden_part(now_ms));
         let center_rect = prev_vis.goal.rect();
         let ghost_group = scene.add_node(
             scene.root,
@@ -234,13 +235,27 @@ impl SceneReconciler {
             },
             center_rect,
         );
+        let ghost = ClosingWindowAnim {
+            source_window: Some(win),
+            buffer,
+            group_node: ghost_group,
+            center_rect,
+            started_ms: started(now_ms, gone, duration_ms),
+            duration_ms,
+            fade_only,
+            scale_start: 1.0,
+            scale_end: self.config.open_scale.clamp(0.5, 1.0),
+            alpha_start: 1.0,
+            was_fullscreen: false,
+        };
+        let (scale, alpha) = ghost.at(now_ms).unwrap_or((ghost.scale_end, 0.0));
         if let Some(gn) = scene.get_mut(ghost_group) {
             gn.z_index = prev_vis.last_base_z.saturating_sub(2);
-            gn.opacity = alpha_start;
+            gn.opacity = alpha;
         }
         let corner = self.config.corner_exponent;
         scene.move_frame(ghost_group, prev_vis.goal, None, corner, Transition::Jump);
-        scene.pop_frame(ghost_group, scale_start);
+        scene.pop_frame(ghost_group, scale);
         // Its shadow and ring go with it, as they were last drawn.
         let dimmer = self.edge.dim_node(win);
         for id in [nodes.shadow_node, nodes.border_node]
@@ -277,18 +292,6 @@ impl SceneReconciler {
         let ghost_surface = scene.add_node(ghost_group, kind.clone(), center_rect);
         let at = (ghost_group, ghost_surface);
         write_part(scene, at, CONTENT, true, 1, opacity, None, kind);
-        self.closing_windows.push(ClosingWindowAnim {
-            source_window: Some(win),
-            buffer,
-            group_node: ghost_group,
-            center_rect,
-            started_ms: now_ms,
-            duration_ms,
-            fade_only,
-            scale_start,
-            scale_end,
-            alpha_start,
-            was_fullscreen: false,
-        });
+        self.closing_windows.push(ghost);
     }
 }
