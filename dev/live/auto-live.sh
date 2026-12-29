@@ -10,15 +10,17 @@
 # live.sh, beside it, decides whether a commit may be installed, and installs it. This decides when:
 # - The tests and the package first (`live.sh --stage`), which change nothing and may run while the
 #   screen is locked. Not on battery.
-# - The install and the switch only while the screen is unlocked and not shared: a switch ends screen
-#   sharing.
+# - The install and the switch only while the screen is unlocked and not shared, because a switch ends
+#   screen sharing. Not in the first half minute after the unlock, and for up to ten minutes not while
+#   the computer is short of memory.
 # - Each commit is installed once. After a failed switch the profile goes back too, and the commit is
 #   left alone until main moves. So is one that you left with `poise-host ctl back`.
 #
 # It does nothing while ~/.config/poise/no-auto-live or no-host exists, while the session runs a
 # trial build (`ctl switch -- ...`), or when the installed Poise is not a commit of main.
 #
-# Environment, for its test: POISE_AUTO_LIVE_WAIT and POISE_AUTO_LIVE_POLL, in seconds.
+# Environment, for its test: POISE_AUTO_LIVE_WAIT, _POLL, _SETTLE and _BUSY, in seconds, and
+# POISE_AUTO_LIVE_PRESSURE, a file such as /proc/pressure/memory.
 set -euo pipefail
 
 say() { echo "auto-live: $*"; }
@@ -164,15 +166,40 @@ calm() {
     ! pgrep -x -u "$(id -u)" wf-recorder >/dev/null
 }
 
-# Until it was calm twice in a row, so not in the second of the unlock itself. Gives up after a
-# while, so that a night behind the lock screen still prepares the commits that come.
+# Whether tasks wait for memory for more than a twentieth of the time. Such a switch froze the screen
+# for 5 s: the graphics driver held its locks while pictures came back from swap. A high load alone does
+# no harm: 0.7 s at a load of 52.
+short_of_memory() {
+    awk '$1 == "some" { split($2, a, "="); found = a[2] > 5 } END { exit !found }' \
+        "${POISE_AUTO_LIVE_PRESSURE:-/proc/pressure/memory}" 2>/dev/null
+}
+
+# Until it has been calm for a while, so not right after the unlock, when everything wakes up, and until
+# the memory has recovered. That wait has an end: a computer that is always busy gets its updates too.
+# Gives up when the screen stays locked, so that a night still prepares the commits that come.
 wait_for_calm() {
-    local poll="${POISE_AUTO_LIVE_POLL:-2}" until=$((SECONDS + ${POISE_AUTO_LIVE_WAIT:-1200})) said=0 why
+    local poll="${POISE_AUTO_LIVE_POLL:-2}" until=$((SECONDS + ${POISE_AUTO_LIVE_WAIT:-1200}))
+    local settle="${POISE_AUTO_LIVE_SETTLE:-30}" busy="${POISE_AUTO_LIVE_BUSY:-600}" since="" said="" why
     while true; do
-        if calm && sleep "$poll" && calm; then break; fi
-        [[ $said == 1 ]] || say "ready; waiting until the screen is unlocked and not shared"
-        said=1
-        ((SECONDS < until)) || rest "still locked or shared"
+        if ! calm; then
+            why="ready; waiting until the screen is unlocked and not shared"
+            since=""
+            ((SECONDS < until)) || rest "still locked or shared"
+        else
+            since="${since:-$SECONDS}"
+            if ((SECONDS - since < settle)); then
+                why=""
+            elif ! short_of_memory; then
+                break
+            elif ((SECONDS - since >= busy)); then
+                say "still short of memory; it goes on now"
+                break
+            else
+                why="ready; waiting because the computer is short of memory"
+            fi
+        fi
+        [[ -z "$why" || "$why" == "$said" ]] || say "$why"
+        said="${why:-$said}"
         sleep "$poll"
     done
     # It may have been a while.

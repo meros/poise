@@ -4,6 +4,7 @@
 Git is real. GitHub, Nix, the host, PipeWire and live.sh are stand-ins that read files.
 """
 
+import fcntl
 import json
 import os
 import shutil
@@ -24,12 +25,19 @@ STUBS = {
     "systemd-ac-power": '[ ! -e "$T/battery" ]',
     "pw-dump": 'cat "$T/video"',
     "pgrep": "exit 1",
+    "busctl": "",
     "notify-send": 'echo "$*" >>"$T/told"',
     "nix": """
 case "$*" in
   "profile list --json") cat "$T/profile-$(cat "$T/generation")" ;;
   "profile rollback --to "*) echo "$4" >"$T/generation"; ln -sfn "profile-$4-link" "$T/profile" ;;
-  "eval --raw "*) echo "$T/store" ;;
+  "eval --raw "*) echo "$T/new-store" ;;
+  "profile upgrade poise") ln -sfn profile-3-link "$T/profile" ;;
+  # What the server says to `path-info`: an exit code. Without --store: this computer has none.
+  "path-info --store "*) exit "$(cat "$T/server")" ;;
+  "path-info "*) exit 1 ;;
+  "copy "*) echo copy >>"$T/calls"; . "$T/copy" ;;
+  "build "*) echo build >>"$T/calls" ;;
   *) exit 9 ;;
 esac""",
 }
@@ -61,14 +69,22 @@ class AutoLive(unittest.TestCase):
             "XDG_RUNTIME_DIR": f"{t}/run",
             "POISE_AUTO_LIVE_WAIT": "0",
             "POISE_AUTO_LIVE_POLL": "0.05",
+            "POISE_AUTO_LIVE_SETTLE": "0",
+            "POISE_AUTO_LIVE_BUSY": "20",
+            "POISE_AUTO_LIVE_PRESSURE": f"{t}/pressure",
+            "POISE_LIVE_POLL": "0.1",
+            "POISE_LIVE_STALL": "10",
             "GIT_CONFIG_GLOBAL": "/dev/null",
             **{f"GIT_{who}_{what}": "t@t" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")},
         }
-        for name in ("bin", "home/.config/poise", "run", "store/bin"):
+        for name in ("bin", "home/.config/poise", "run", "store/bin", "new-store/bin"):
             (t / name).mkdir(parents=True)
         for name, body in STUBS.items():
             self.program(t / "bin" / name, f"#!{BASH}\n{body}\n")
-        self.program(t / "store/bin/poise-host", f'#!{BASH}\ncat "$T/status"\n')
+        for store in ("store", "new-store"):
+            self.program(t / store / "bin/poise-host",
+                         f'#!{BASH}\n[ "$4" != switch ] || echo switch >>"$T/calls"\ncat "$T/status"\n')
+        (t / "profile-3-link").symlink_to("new-store")
         (t / "profile-1-link").symlink_to("store")
         (t / "profile-2-link").symlink_to("store")
         (t / "profile").symlink_to("profile-1-link")
@@ -97,6 +113,9 @@ class AutoLive(unittest.TestCase):
         }}}))
         self.status()
         self.video("suspended")
+        self.pressure(0)
+        self.write("server", "0")
+        self.write("copy", "")
         self.runs({self.old: "success", self.new: "success"})
 
     def program(self, path, text):
@@ -128,6 +147,10 @@ class AutoLive(unittest.TestCase):
     def video(self, state):
         self.write("video", json.dumps([{"type": "PipeWire:Interface:Node", "info": {
             "state": state, "props": {"media.class": "Video/Source"}}}]))
+
+    def pressure(self, memory):
+        self.write("pressure", f"some avg10={memory:.2f} avg60=0.00 avg300=9.00 total=1\n"
+                               f"full avg10=0.00 avg60=0.00 avg300=0.00 total=1\n")
 
     def runs(self, main, checks="success"):
         self.write("runs", json.dumps([
@@ -251,10 +274,121 @@ class AutoLive(unittest.TestCase):
         self.write("install", "0")
         self.assertEqual(self.look()[1], self.both(self.new))
 
+    def wait_for(self, run, text):
+        """Read what `run` prints until `text` comes."""
+        for line in run.stdout:
+            if text in line:
+                return
+        self.fail(f"it ended without: {text}")
+
+    def test_waits_until_the_memory_recovers(self):
+        self.pressure(13.17)
+        self.write("calls", "")
+        run = self.start()
+        self.wait_for(run, "short of memory")
+        time.sleep(0.5)
+        self.assertEqual(self.calls(), [f"--stage {self.new}"])
+        self.pressure(0.4)
+        output = run.communicate(timeout=20)[0]
+        self.assertEqual(self.calls(), self.both(self.new), output)
+
+    def test_a_busy_computer_gets_the_update_too(self):
+        self.pressure(80)
+        self.env["POISE_AUTO_LIVE_BUSY"] = "1"
+        output, calls = self.look()
+        self.assertEqual(calls, self.both(self.new), output)
+
+    def test_a_lock_while_the_memory_is_short_starts_the_wait_again(self):
+        self.pressure(80)
+        self.write("calls", "")
+        run = self.start()
+        self.wait_for(run, "short of memory")
+        self.status(locked=True, lock="locked")
+        run.communicate(timeout=20)
+        self.assertEqual(self.calls(), [f"--stage {self.new}"])
+
+    def test_waits_some_time_after_the_unlock(self):
+        self.env["POISE_AUTO_LIVE_SETTLE"] = "2"
+        started = time.monotonic()
+        self.assertEqual(self.look()[1], self.both(self.new))
+        self.assertGreater(time.monotonic() - started, 1)
+
+    def real_live(self, *args):
+        """The real live.sh, for a commit that has passed the tests of this computer."""
+        live = self.repo / "dev/live/real-live.sh"
+        self.program(live, (SCRIPT.parent / "live.sh").read_text())
+        passed = self.repo / ".git/poise-passed-here"
+        passed.mkdir(exist_ok=True)
+        (passed / self.new).write_text(f"{self.t}/store/bin/poise\n")
+        self.write("calls", "")
+        return subprocess.Popen([BASH, str(live), *args], env=self.env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def staged(self, server="0", copy=""):
+        """The exit code of --stage, its output, and whether it copied and built."""
+        self.env["POISE_LIVE_FROM"] = "ssh://builder"
+        self.write("server", server)
+        self.write("copy", copy)
+        run = self.real_live("--stage", self.new)
+        output = run.communicate(timeout=30)[0]
+        return run.returncode, output, self.calls()
+
+    def test_a_slow_copy_may_take_its_time(self):
+        """Longer than the time after which one that stands still is stopped."""
+        self.env["POISE_LIVE_STALL"] = "1"
+        code, output, calls = self.staged(copy="for i in {1..15}; do echo $i; sleep 0.2; done")
+        # `build` is for the link that keeps the package.
+        self.assertEqual((code, calls), (0, ["copy", "build"]), output)
+        self.assertIn("came from ssh://builder", output)
+
+    def test_a_copy_that_stands_still_is_tried_twice_and_never_built_here(self):
+        self.env["POISE_LIVE_STALL"] = "1"
+        code, output, calls = self.staged(copy="echo 1; exec sleep 30")
+        self.assertEqual((code, calls), (2, ["copy", "copy"]), output)
+        code, output, calls = self.staged(copy='[ "$(grep -c copy "$T/calls")" = 2 ]')
+        self.assertEqual((code, calls), (0, ["copy", "copy", "build"]), output)
+
+    def test_builds_here_what_the_server_does_not_have(self):
+        code, output, calls = self.staged(server="1")
+        self.assertEqual((code, calls), (0, ["build"]), output)
+        self.assertIn("built here", output)
+        code, output, calls = self.staged(server="124")
+        self.assertEqual((code, calls), (2, []), f"it was only slow: {output}")
+
+    def session_runs_the_new_build(self):
+        """A process whose program is the new Poise."""
+        shutil.copy(BASH, self.t / "new-store/bin/poise")
+        poise = subprocess.Popen([self.t / "new-store/bin/poise", "-c", "read x"], stdin=subprocess.PIPE)
+        self.addCleanup(poise.communicate)
+        self.status(poise_pid=poise.pid)
+
+    def test_one_switch_at_a_time(self):
+        self.session_runs_the_new_build()
+        with open(self.t / "run/desktop-switch.lock", "w") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            run = self.real_live(self.new)
+            self.wait_for(run, "another installer")
+            time.sleep(0.5)
+            self.assertNotIn("switch", self.calls())
+            self.assertEqual((self.t / "profile").readlink().name, "profile-1-link")
+        output = run.communicate(timeout=20)[0]
+        self.assertEqual(run.returncode, 0, output)
+        self.assertIn("switch", self.calls())
+
+    def test_the_wait_for_the_other_switch_ends(self):
+        self.session_runs_the_new_build()
+        self.env["POISE_LIVE_TURN"] = "1"
+        with open(self.t / "run/desktop-switch.lock", "w") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            run = self.real_live(self.new)
+            output = run.communicate(timeout=20)[0]
+        self.assertEqual(run.returncode, 0, output)
+        self.assertIn("switch", self.calls())
+
     def test_live_sh_calls_a_silent_github_a_refusal(self):
         """Not a failure of the commit, which auto-live.sh would leave alone after two."""
         live = self.repo / "dev/live/real-live.sh"
-        shutil.copy(SCRIPT.parent / "live.sh", live)
+        self.program(live, (SCRIPT.parent / "live.sh").read_text())
         for break_it in ((self.t / "runs").unlink, lambda: (self.t / "origin").rename(self.t / "gone")):
             break_it()
             run = subprocess.run([BASH, str(live), "--stage", self.new], env=self.env,
