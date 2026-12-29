@@ -29,6 +29,7 @@ STUBS = {
 case "$*" in
   "profile list --json") cat "$T/profile-$(cat "$T/generation")" ;;
   "profile rollback --to "*) echo "$4" >"$T/generation"; ln -sfn "profile-$4-link" "$T/profile" ;;
+  "eval --raw "*) echo "$T/store" ;;
   *) exit 9 ;;
 esac""",
 }
@@ -249,6 +250,17 @@ class AutoLive(unittest.TestCase):
         self.assertEqual(self.told(), "")
         self.write("install", "0")
         self.assertEqual(self.look()[1], self.both(self.new))
+
+    def test_live_sh_calls_a_silent_github_a_refusal(self):
+        """Not a failure of the commit, which auto-live.sh would leave alone after two."""
+        live = self.repo / "dev/live/real-live.sh"
+        shutil.copy(SCRIPT.parent / "live.sh", live)
+        for break_it in ((self.t / "runs").unlink, lambda: (self.t / "origin").rename(self.t / "gone")):
+            break_it()
+            run = subprocess.run([BASH, str(live), "--stage", self.new], env=self.env,
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 2, run.stderr)
+            self.assertIn("GitHub does not answer", run.stderr)
 
     def test_a_rollback_by_hand_stays(self):
         self.look()
