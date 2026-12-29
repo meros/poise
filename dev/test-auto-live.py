@@ -240,6 +240,16 @@ class AutoLive(unittest.TestCase):
             self.assertEqual(self.look()[1], self.both(self.new))
         self.assertEqual(self.told(), "")
 
+    def test_a_lock_after_the_install_is_no_failure(self):
+        """live.sh gave up behind the lock screen with the profile already moved."""
+        self.write("install", "2")
+        self.write("fails-after-install", "")
+        self.assertEqual(self.look()[1], self.both(self.new))
+        self.assertEqual((self.t / "generation").read_text().strip(), "1")
+        self.assertEqual(self.told(), "")
+        self.write("install", "0")
+        self.assertEqual(self.look()[1], self.both(self.new))
+
     def test_a_rollback_by_hand_stays(self):
         self.look()
         subprocess.run(["nix", "profile", "rollback", "--to", "1"], env=self.env, check=True)

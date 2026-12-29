@@ -87,9 +87,11 @@ main() {
         attempt_failed "$sha" "it could not be installed"
         exit 1
     else
-        failed "$sha" "the session did not move to it"
-        # The host has gone back to the build before. The next login must not start this one either.
+        # A lock in between, not a failure, is 2. Else the host has gone back to the build before.
+        [[ $code == 2 ]] || failed "$sha" "the session did not move to it"
+        # The next login must not start a build that the session does not run.
         [[ "$(installed_commit)" != "$sha" ]] || nix profile rollback --to "$generation"
+        [[ $code != 2 ]] || rest "the screen was locked before the session moved to ${sha:0:12}"
         exit 1
     fi
 }
