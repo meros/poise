@@ -185,7 +185,7 @@ impl KeptGraph {
     ) {
         let scale = caps.scale.clamp(0.25, 8.0);
         let cursor_plan = plan_cursor_plane(cursor, output_rect, &caps);
-        if analyze_direct_scanout(paint, output_rect, &caps, cursor_plan).is_ok() {
+        let Err(reason) = analyze_direct_scanout(paint, output_rect, &caps, cursor_plan) else {
             self.kept = None;
             self.graph = Some(RenderGraph::compile_for_output(
                 scene,
@@ -195,10 +195,6 @@ impl KeptGraph {
                 cursor,
             ));
             return;
-        }
-        let reason = match analyze_direct_scanout(paint, output_rect, &caps, cursor_plan) {
-            Err(reason) => reason,
-            Ok(_) => unreachable!("checked above"),
         };
         let mut rec = Recorded::default();
         let output_color = caps.output_color.clone();

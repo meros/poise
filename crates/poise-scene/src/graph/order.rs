@@ -649,13 +649,12 @@ impl SceneGraph {
             node.kind
             && let Some(clip) = node.clip
         {
-            let mut clips = parent_clips.to_vec();
-            clips.push(ResolvedClip {
+            let own = ResolvedClip {
                 world_transform,
                 local_rect: node.local_rect,
                 clip,
-            });
-            Some(clips.into())
+            };
+            Some(parent_clips.iter().copied().chain([own]).collect())
         } else {
             None
         };

@@ -674,9 +674,7 @@ impl PoiseState {
                 .flat_map(|d| shown.iter().filter_map(|s| s.intersection(*d)))
                 .collect();
         }
-        if let Some(source) = self.scene.surfaces.get_mut(surface_id) {
-            source.shown = shown;
-        }
+        self.scene.surfaces.set_shown(surface_id, shown);
 
         if matched_any {
             self.scene.damage.add_rects(world_damage);
