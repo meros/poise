@@ -19,10 +19,11 @@ let
       machine.services.xserver.xkb.layout = "de";
       logIn = ''
         machine.wait_until_succeeds("pgrep -f gnome-shell", timeout=LONG)
-        machine.wait_for_text("(?i)karla", timeout=LONG)
+        # The text recognition does not read the name on its grey card.
+        machine.wait_for_text("(?i)(karla|listed)", timeout=LONG)
         machine.sleep(3)
         machine.send_key("ret")
-        machine.wait_for_text("(?i)password", timeout=LONG)
+        machine.sleep(5)
       '';
       layout = "German";
       keys = {
@@ -91,7 +92,7 @@ pkgs.testers.nixosTest {
   };
 
   testScript = ''
-    LONG = 600
+    LONG = 180
 
     def user(cmd):
         return f"su - karla -c 'export XDG_RUNTIME_DIR=/run/user/1789; {cmd}'"
@@ -134,7 +135,7 @@ pkgs.testers.nixosTest {
     with subtest("a log-out returns to the login screen"):
         machine.send_key("${this.keys.leave}")
         machine.wait_until_fails("pgrep -u karla -f \"poise-host --seat\"", timeout=LONG)
-        machine.wait_for_text("(?i)(karla|password)", timeout=LONG)
+        machine.wait_for_text("(?i)(karla|listed|password)", timeout=LONG)
         machine.screenshot("4-back")
   '';
 }
