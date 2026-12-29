@@ -283,7 +283,8 @@
       );
 
       # programs.poise.enable: the login session and what it needs (docs/INSTALL.md).
-      nixosModules.default =
+      nixosModules.default = self.nixosModules.poise;
+      nixosModules.poise =
         { lib, pkgs, ... }:
         {
           imports = [ ./nix/module.nix ];
@@ -331,6 +332,22 @@
             inherit pkgs;
             inherit (self.packages.${system}) poise;
           };
+
+          # The NixOS module beside GNOME, Plasma, sway and others. Evaluates, and builds nothing.
+          module = import ./nix/module-test.nix {
+            inherit nixpkgs system;
+            module = self.nixosModules.default;
+          };
+
+          # Which graphics drivers the package's `poise` uses on NixOS.
+          system-gl =
+            pkgs.runCommand "poise-system-gl" { nativeBuildInputs = [ pkgs.shellcheck ]; }
+              ''
+                cp ${./nix/system-gl.sh} system-gl.sh
+                cp ${./nix/test-system-gl.sh} test-system-gl.sh
+                shellcheck --shell=sh --exclude=SC1091 system-gl.sh test-system-gl.sh
+                sh test-system-gl.sh | tee $out
+              '';
 
           # The vkms NixOS module evaluates, and its setup script passes shellcheck.
           vkms-module =

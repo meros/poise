@@ -55,11 +55,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - name: Format, crate rules, scripts, the vkms module
+      - name: Format, crate rules, scripts, the NixOS modules
         run: |
           c=.#checks.x86_64-linux
           nix build --no-link --print-build-logs --keep-going \
-            $c.fmt $c.crate-deps $c.bench-features $c.vkms-module
+            $c.fmt $c.crate-deps $c.bench-features $c.vkms-module $c.module $c.system-gl
 
   clippy:
     name: Clippy

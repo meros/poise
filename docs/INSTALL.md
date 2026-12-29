@@ -51,8 +51,19 @@ Add Poise to your system's flake and turn it on:
 Run `sudo nixos-rebuild switch --flake .` from that folder, and Poise appears as a session in the login screen.
 
 The module also sets up screen sharing, polkit and the password check for `swaylock`, and installs a
-terminal, a launcher, a screen lock and tools for screenshots, the clipboard and brightness. Set
-`programs.poise.extraPackages` to choose those programs yourself.
+terminal, a launcher, a screen lock and tools for screenshots, the clipboard and brightness. Its options, all
+under `programs.poise`:
+
+| Option | What it does |
+| --- | --- |
+| `extraPackages` | The programs that come along. Set your own list to choose others, or `[ ]` for none |
+| `extraConfig` | Settings in sway's syntax for everybody [without a config of their own](SETTINGS.md#keys-without-a-config) |
+| `portal.enable` | `false` leaves screen sharing, file choosers and global shortcuts to you |
+| `package` | The Poise to run: by default the one that this repository builds and tests |
+
+GNOME, Plasma, COSMIC, sway, Hyprland or niri can be installed beside Poise, and keep their own settings.
+
+You need no login screen setup for GDM or SDDM. Whichever you use, choose Poise there once.
 
 There is no Home Manager module, and none is needed: Poise reads the sway config that Home Manager
 writes.
@@ -71,25 +82,24 @@ git clone https://github.com/meros/poise && cd poise && nix profile add .
 
 You then set up the [login screen](#log-in) and [screen sharing](#screen-sharing) by hand.
 
-### Stay on one version
+### Stay on one commit
 
-`github:meros/poise` follows `main`. To stay on one version, add a release's tag or a commit:
+There is no release yet: `github:meros/poise` follows `main`. Your `flake.lock` holds the commit that you
+installed until you run `nix flake update`. To name one yourself, take a commit from
+[main's history](https://github.com/meros/poise/commits/main) with a green check mark:
 
 ```nix
-inputs.poise.url = "github:meros/poise/<tag or commit>";
+inputs.poise.url = "github:meros/poise/<commit>";
 ```
 
-With a Nix profile, use `nix profile add github:meros/poise/<tag or commit>`.
+With a Nix profile, use `nix profile add github:meros/poise/<commit>`.
 
-Neither ever moves, so `nix flake update` and `nix profile upgrade` leave them alone. To move to another
-version:
+A commit never moves, so `nix flake update` and `nix profile upgrade` leave it alone. To move to another one:
 
 1. Read "What you must do" in the [release notes](RELEASE_NOTES.md).
-2. Write the new tag or commit in your flake and rebuild. With a profile, run `nix profile remove poise` and
+2. Write the new commit in your flake and rebuild. With a profile, run `nix profile remove poise` and
    add the new one.
 3. [Switch](#update) to the new build.
-
-The release notes say which version of Posture goes with each release.
 
 ### What you get
 

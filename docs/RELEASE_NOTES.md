@@ -12,13 +12,20 @@ must do". Where possible, the old name keeps working or an error says what is wr
 cover Poise's own names.
 
 [Posture](https://github.com/meros/posture), the desktop shell made with Poise, checks features
-by name ([PANELS.md](PANELS.md)) and never compares versions. You can update the two separately;
-each release says which pair was tested together. Tags never move. The `main` branch is newer
-and passes the same automatic checks, but has been used for less time. Fixes go into the next
-version; older versions get none, and no support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
+by name ([PANELS.md](PANELS.md)) and never compares versions. You can update the two separately.
+There is no release yet, and no tag: `main` is what you install, and you can
+[stay on one commit](INSTALL.md#stay-on-one-commit). Fixes go into `main`; older commits get none, and no
+support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **Beside GNOME, Plasma or COSMIC:** The NixOS module no longer replaces the portal settings of another desktop.
+  Before, screen sharing and file choosers there could stop working when you turned Poise on.
+- **NVIDIA on NixOS:** Poise forced Mesa's OpenGL also where NVIDIA's driver is installed. It now takes the
+  drivers that the system lists. Still untested on a real card.
+- **NixOS options:** `programs.poise.extraConfig` adds settings for everybody without a config, and
+  `programs.poise.portal.enable` leaves the portals to you. With `services.pulseaudio` the system builds again, and
+  GDM starts Poise when it is the only session.
 - **Your keyboard layout, without a config:** Poise uses the layout that the computer is set to, where it always
   used the American one. With a config of your own nothing changes.
 - **The pointer follows the focus:** When a key or a command takes the focus to another screen, the
@@ -64,7 +71,9 @@ version; older versions get none, and no support is promised ([../CONTRIBUTING.m
 
 ## 0.10.0
 
-This is the first tagged release of Poise, a tiling Wayland compositor for Linux written in Rust
+**Not released:** there is no tag or download for this version. What it describes is in `main`.
+
+This will be the first release of Poise, a tiling Wayland compositor for Linux written in Rust
 that reads a sway config. It is for people who like sway's keys and config and want updates
 without logging out, a calm look, and an overview. Poise is not a full desktop: panels, a
 launcher, and a lock screen are separate programs. Tested with Posture 0.1.0. Earlier builds
@@ -144,19 +153,13 @@ New users can skip to "Install, and go back". If you ran a build that says 0.9.0
 
 ### Install, and go back
 
-```nix
-inputs.poise.url = "github:meros/poise/v0.10.0";
-# modules: poise.nixosModules.default  and  { programs.poise.enable = true; }
-```
-
-With Nix on another Linux: `nix profile add github:meros/poise/v0.10.0`.
+[INSTALL.md](INSTALL.md) has the steps.
 
 `poise --nested --exec alacritty` tries it in a window first. Keep another session in the login
 screen.
 
 To go back, run `poise-host ctl back` to return to the previous build with your apps open, or
 `nixos-rebuild switch --rollback` for the next login (`nix profile rollback` in a profile).
-Full steps are in [INSTALL.md](INSTALL.md).
 
 ### New since 0.9
 
