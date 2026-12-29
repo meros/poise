@@ -76,6 +76,8 @@ pub enum EventType {
     PoiseConfig = EVENT_MASK | 0x1001,
     /// Poise's own: pins came, went or moved.
     PoisePins = EVENT_MASK | 0x1002,
+    /// Poise's own: what a command did, in words for a panel to show.
+    PoiseNews = EVENT_MASK | 0x1003,
 }
 
 impl EventType {
@@ -95,6 +97,7 @@ impl EventType {
             "poise_overview" => Some(Self::PoiseOverview),
             "poise_config" => Some(Self::PoiseConfig),
             "poise_pins" => Some(Self::PoisePins),
+            "poise_news" => Some(Self::PoiseNews),
             _ => None,
         }
     }

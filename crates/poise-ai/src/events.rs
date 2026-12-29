@@ -686,7 +686,8 @@ pub fn translate_wm_event(
         | WmEvent::OverviewShown(_)
         | WmEvent::SwitcherStepped { .. }
         | WmEvent::WorkspaceTitleChanged { .. }
-        | WmEvent::PinsChanged { .. } => None,
+        | WmEvent::PinsChanged { .. }
+        | WmEvent::News { .. } => None,
     }
 }
 

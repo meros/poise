@@ -179,12 +179,16 @@ impl WmState {
             } => self.run_with_criteria(&criteria, same_match, *inner, events)?,
             WmCommand::SetWorkspaceEngine(kind) => {
                 let ws = self.focused_workspace()?;
+                let old = self.layout_shown(ws);
                 self.choose_layout(ws, kind);
                 self.set_floats(ws, false, events);
+                self.tell_layout(ws, old, events);
             }
             WmCommand::FloatWorkspace => {
                 let ws = self.focused_workspace()?;
+                let old = self.layout_shown(ws);
                 self.set_floats(ws, true, events);
+                self.tell_layout(ws, old, events);
             }
             WmCommand::Layout(cmd) => self.say_to_layout(&cmd, events)?,
             WmCommand::ToggleFloatingSnap => {
@@ -238,14 +242,10 @@ impl WmState {
                 self.ask_background(&target, path, mode, events)?
             }
             WmCommand::Undo => {
-                let step = self.undo();
-                let step = step.ok_or_else(|| CommandError::failed("There is nothing to undo"))?;
-                events.extend(step.events);
+                self.step_history(false, events)?;
             }
             WmCommand::Redo => {
-                let step = self.redo();
-                let step = step.ok_or_else(|| CommandError::failed("There is nothing to redo"))?;
-                events.extend(step.events);
+                self.step_history(true, events)?;
             }
             WmCommand::AnnotateWindow { window, annotation } => {
                 events.extend(self.annotate_window(window, annotation));
@@ -255,6 +255,24 @@ impl WmState {
                 events.push(WmEvent::OutputConfigRequested { target, directives });
             }
             tree_command => return self.run_tree_command(tree_command, selected, events),
+        }
+        Ok(())
+    }
+
+    /// `poise_undo` and `poise_redo`. Another layout on the workspace that one sees is news.
+    fn step_history(&mut self, redo: bool, events: &mut Vec<WmEvent>) -> Result<(), CommandError> {
+        let before = self.active_workspace_id();
+        let before = before.map(|ws| (ws, self.layout_shown(ws)));
+        let (step, nothing) = match redo {
+            false => (self.undo(), "There is nothing to undo"),
+            true => (self.redo(), "There is nothing to redo"),
+        };
+        events.extend(step.ok_or_else(|| CommandError::failed(nothing))?.events);
+        if let Some((ws, old)) = before
+            && self.active_workspace_id() == Some(ws)
+            && self.layout_shown(ws) != old
+        {
+            self.tell_layout(ws, old, events);
         }
         Ok(())
     }
