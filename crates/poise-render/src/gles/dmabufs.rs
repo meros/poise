@@ -184,7 +184,7 @@ fn make_image(
     for ([fd_name, offset_name, stride_name, low, high], (fd, (offset, stride))) in
         PLANES.into_iter().zip(planes)
     {
-        let fd = fd.as_raw_fd().cast_unsigned();
+        let fd = fd.as_raw_fd() as u32;
         attributes.extend([fd_name, fd, offset_name, offset, stride_name, stride]);
         if dmabuf.has_modifier() {
             attributes.extend([low, modifier as u32, high, (modifier >> 32) as u32]);
