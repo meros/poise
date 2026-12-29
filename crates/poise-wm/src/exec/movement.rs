@@ -360,7 +360,9 @@ impl WmState {
             return;
         }
         self.reset_size(id);
-        if self.is_window(destination) {
+        if self.is_window(destination) && self.is_floating_toplevel(destination) {
+            self.float_beside(destination, id);
+        } else if self.is_window(destination) {
             self.add_sibling(destination, id, true);
         } else {
             self.add_child(destination, id);
