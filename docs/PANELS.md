@@ -242,11 +242,23 @@ global.
 
 | Global | What for |
 | --- | --- |
+| `ext_background_effect_manager_v1` | A blur behind the part of your surface that you name. It needs nothing in the config, and works for windows too |
 | `wlrfx_background_effect_shape_manager_v1` | The exact shape of the glass in your surface: [the protocol](../crates/poise-backend/protocols/wlrfx-background-effect-shape-v1.xml) |
 | `wp_alpha_modifier_v1` | Fade a surface without drawing it again |
 | `poise_window_view_manager_v1` | Show a window live in your surface: you say where, and Poise draws it. [The protocol](../crates/poise-backend/protocols/poise-window-view-v1.xml), and [how it works](internals/ENGINE_AND_SHELL.md) |
 
 Programs from a sandbox do not see `poise_window_view_manager_v1`.
+
+How blur and glass go together:
+
+- `layer_effects` for your namespace says what is drawn. Without it, `ext_background_effect_v1` gives
+  a plain blur, and the other protocol nothing. With it, a block that has neither `blur` nor
+  `liquid_glass` on turns the blur off: so a user can say no.
+- The protocols say where. When a surface uses both, the shapes of
+  `wlrfx_background_effect_shape_v1` count, as they are exact.
+- A `wl_region` has no round corners. Send yours in rows of one pixel: Poise finds the round
+  rectangles in them again and draws smooth corners, at any scale. At most 16 shapes are drawn for a
+  surface, and what is more is put together.
 
 If Poise is replaced by a build without it, your panel stays connected and its views show nothing.
 The registry says when the manager goes and when it comes back. Then make the views again: the old

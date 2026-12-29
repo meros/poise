@@ -381,6 +381,7 @@ fn daily_driver_protocols_and_session_lock_work_end_to_end() {
         "zxdg_decoration_manager_v1",
         "zwlr_layer_shell_v1",
         "wlrfx_background_effect_shape_manager_v1",
+        "ext_background_effect_manager_v1",
         "poise_window_view_manager_v1",
         "poise_global_shortcuts_manager_v1",
         "wp_alpha_modifier_v1",

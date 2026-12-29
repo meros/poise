@@ -1,16 +1,23 @@
 //! From a node to what the renderer draws: in the coordinates of the world, with its buffer, its
 //! clips and its glass.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use poise_math::{ColorDescription, Mat4, Rect, RenderingIntent, Squircle};
 use poise_types::{FillKey, LayerEffects, WindowId};
 
 use super::SceneGraph;
 use super::node::{CrossfadeParams, HeavySides, HitTag, SceneNode, SceneNodeId, SceneNodeKind};
+use crate::blur_region::shapes_within;
 use crate::surface::{
     BufferHandle, EffectShape, InputRegion, SurfaceEffectShapeState, SurfaceId, SurfaceSource,
 };
+
+/// What a client gets that asks for a blur and has no `layer_effects` of its own.
+static ASKED_BLUR: LazyLock<LayerEffects> = LazyLock::new(|| LayerEffects {
+    blur: true,
+    ..LayerEffects::default()
+});
 
 /// Flattened, transform-resolved draw/hit-test item in back-to-front paint order.
 #[derive(Debug, Clone, PartialEq)]
@@ -346,7 +353,12 @@ impl SceneGraph {
                 let (src_rect, draw_rect) = clipped_sample(src, *use_frozen_snapshot, local_rect);
                 // No buffer, nothing on screen: see `resolve_surface_glass`.
                 let glass = media.buffer.and(src).and_then(|s| {
-                    self.resolve_surface_glass(s, None, local_rect, node_opacity * media.surf_alpha)
+                    self.resolve_surface_glass(
+                        s,
+                        None,
+                        (local_rect, clip),
+                        node_opacity * media.surf_alpha,
+                    )
                 });
                 ResolvedMedia {
                     src_rect,
@@ -377,7 +389,12 @@ impl SceneGraph {
                     _ => (None, local_rect),
                 };
                 let glass = src.and_then(|s| {
-                    self.resolve_surface_glass(s, None, local_rect, node_opacity * media.surf_alpha)
+                    self.resolve_surface_glass(
+                        s,
+                        None,
+                        (local_rect, clip),
+                        node_opacity * media.surf_alpha,
+                    )
                 });
                 ResolvedMedia {
                     buffer: media.buffer.or(Some(params.old_buffer)),
@@ -396,7 +413,7 @@ impl SceneGraph {
                     self.resolve_surface_glass(
                         s,
                         Some(namespace.as_str()),
-                        local_rect,
+                        (local_rect, clip),
                         node_opacity * media.surf_alpha,
                     )
                 });
@@ -470,30 +487,41 @@ impl SceneGraph {
     /// first new buffer stood where the card was then, which may be on a larger output, and jumped
     /// when the buffer came. The shapes stay, because a client that opens at the same place does
     /// not send them again.
+    ///
+    /// A material that the config has for the namespace goes before the plain blur of a client
+    /// that asks for one, also when it says no. Of the two protocols that say where,
+    /// `wlrfx_background_effect_shape_v1` goes first: its shapes are exact.
     fn resolve_surface_glass(
         &self,
         src: &SurfaceSource,
         explicit_ns: Option<&str>,
-        local_rect: Rect,
+        (local_rect, clip): (Rect, Option<Squircle>),
         effective_alpha: f32,
     ) -> Option<ResolvedGlass> {
         if effective_alpha <= 0.001 {
             return None;
         }
-        let ns = explicit_ns.or(src.layer_namespace.as_deref())?;
-        let material = self.layer_effects.get(ns)?;
+        let region = src.blur_region.as_deref();
+        let configured = explicit_ns
+            .or(src.layer_namespace.as_deref())
+            .and_then(|ns| self.layer_effects.get(ns));
+        let material = match (configured, region) {
+            (Some(material), _) => material,
+            (None, Some(_)) => &ASKED_BLUR,
+            (None, None) => return None,
+        };
         if !material.has_backdrop_effect() {
             return None;
         }
-        let shapes = match &src.effect_shape {
-            SurfaceEffectShapeState::Explicit(list) => {
-                if list.is_empty() {
-                    // Explicit empty shape list means zero background effect this commit.
-                    return None;
-                }
-                list.clone()
+        let shapes = match (&src.effect_shape, region) {
+            (SurfaceEffectShapeState::Explicit(list), _) => list.clone(),
+            (SurfaceEffectShapeState::Unset, Some(region)) => {
+                let offset = src.content_offset();
+                let corner = clip.map_or(0.0, |c| c.radius);
+                let size = (local_rect.w, local_rect.h);
+                shapes_within(region, (offset.x, offset.y), size, corner)
             }
-            SurfaceEffectShapeState::Unset => {
+            (SurfaceEffectShapeState::Unset, None) => {
                 // As in SwayFX, glass needs the client to say where its cards are: filling the
                 // whole surface would turn a transparent apron into glass.
                 if material.liquid_glass || local_rect.is_empty() {
@@ -506,6 +534,10 @@ impl SceneGraph {
                 }]
             }
         };
+        // No shapes: the client wants no effect this commit.
+        if shapes.is_empty() {
+            return None;
+        }
         Some(ResolvedGlass {
             shapes,
             material: material.clone(),

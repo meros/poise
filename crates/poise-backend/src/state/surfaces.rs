@@ -24,6 +24,7 @@ use wayland_server::Resource;
 
 use super::{PoiseClientState, PoiseState};
 use crate::protocols::alpha_modifier::commit_surface_alpha;
+use crate::protocols::background_effect::committed_blur_region;
 use crate::protocols::color_management::commit_surface_color_description;
 use crate::protocols::color_representation::check_pixel_format;
 use crate::protocols::effect_shape::commit_surface_effect_shape;
@@ -370,29 +371,13 @@ impl PoiseState {
                 .set_color_description(sid, color_desc, intent);
         }
 
+        let blur = with_states(surface, committed_blur_region);
+        self.scene.surfaces.set_blur_region(sid, blur);
         if let Some(views) = with_states(surface, committed_views) {
             self.set_views(sid, views);
         }
 
         // Sync buffer scale, input/opaque regions, and wp_viewporter src/dst.
-        let region_ops = |region: &RegionAttributes| -> Vec<InputRegionOp> {
-            region
-                .rects
-                .iter()
-                .map(|(kind, r)| {
-                    let rect = Rect::new(
-                        r.loc.x as f32,
-                        r.loc.y as f32,
-                        r.size.w as f32,
-                        r.size.h as f32,
-                    );
-                    match kind {
-                        RectangleKind::Add => InputRegionOp::Add(rect),
-                        RectangleKind::Subtract => InputRegionOp::Subtract(rect),
-                    }
-                })
-                .collect()
-        };
         let (buffer_scale, input_region, opaque_region, viewport_src, viewport_dst) =
             with_states(surface, |states| {
                 let mut attr_guard = states.cached_state.get::<SurfaceAttributes>();
@@ -426,6 +411,26 @@ impl PoiseState {
             .surfaces
             .set_viewport(sid, viewport_src, viewport_dst);
     }
+}
+
+/// The steps of a client's `wl_region`, for the scene.
+pub(crate) fn region_ops(region: &RegionAttributes) -> Vec<InputRegionOp> {
+    region
+        .rects
+        .iter()
+        .map(|(kind, r)| {
+            let rect = Rect::new(
+                r.loc.x as f32,
+                r.loc.y as f32,
+                r.size.w as f32,
+                r.size.h as f32,
+            );
+            match kind {
+                RectangleKind::Add => InputRegionOp::Add(rect),
+                RectangleKind::Subtract => InputRegionOp::Subtract(rect),
+            }
+        })
+        .collect()
 }
 
 // ── Smithay & Poise Protocol Handlers ────────────────────────────────────
