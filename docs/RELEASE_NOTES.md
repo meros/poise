@@ -19,6 +19,8 @@ version; older versions get none, and no support is promised ([../CONTRIBUTING.m
 
 ## Not released yet
 
+- **Your keyboard layout, without a config:** Poise uses the layout that the computer is set to, where it always
+  used the American one. With a config of your own nothing changes.
 - **The pointer follows the focus:** When a key or a command takes the focus to another screen, the
   pointer goes along, as in sway. `mouse_warping none` keeps it where it is, as before, and
   `container` moves it to each window that gets the focus.
