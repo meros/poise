@@ -1,7 +1,7 @@
 //! The answers to sway's IPC messages, and the events for subscribers. It knows no socket.
 
 use poise_types::ConfigReport;
-use poise_wm::{NodeId, PinEvent, PinInfo, WindowId, WmEvent, WmState, WorkspaceId};
+use poise_wm::{News, NodeId, PinEvent, PinInfo, WindowId, WmEvent, WmState, WorkspaceId};
 use serde_json::{Value, json};
 
 use crate::protocol::{EventType, IpcError, IpcMessage, MessageType};
@@ -439,6 +439,14 @@ fn encode_event(
             EventType::PoisePins,
             pins_payload(wm, *change, pin.as_deref(), false),
         ),
+        WmEvent::News {
+            workspace: id,
+            news,
+            by_binding,
+        } => (
+            EventType::PoiseNews,
+            news_payload(wm, *id, *news, *by_binding)?,
+        ),
         WmEvent::ConfigRead(report) => (EventType::PoiseConfig, config_payload(report, false)),
         WmEvent::InputChanged { change, device } => (
             EventType::Input,
@@ -509,6 +517,36 @@ fn pins_payload(wm: &WmState, change: PinEvent, pin: Option<&PinInfo>, first: bo
         "pins": wm.pin_infos(),
         "tucked": wm.pins.tucked(),
     })
+}
+
+/// The `poise_news` event. `None` when the workspace is gone or on no output: nobody sees it then.
+fn news_payload(wm: &WmState, id: WorkspaceId, news: News, by_binding: bool) -> Option<Value> {
+    let workspace = wm.workspaces.get(&id)?;
+    let output = wm.outputs.get(&workspace.output?)?;
+    let now = wm.layout_shown(id);
+    let (old, new, container) = match news {
+        News::Layout { old, new } => (old, new, None),
+        News::Container { old, new } => (now, now, Some((old, new))),
+        News::NotShown(_) => (now, now, None),
+    };
+    let asked = match news {
+        News::NotShown(why) => Some(why.asked.name()),
+        News::Layout { .. } | News::Container { .. } => None,
+    };
+    Some(json!({
+        "topic": news.topic(),
+        "text": news.text(),
+        "done": news.done(),
+        "by": if by_binding { "binding" } else { "command" },
+        "workspace": workspace.name,
+        "output": output.name,
+        "visible": output.active_workspace == id,
+        "layout": new.name(),
+        "old": old.name(),
+        "container": container.map(|(_, new)| new.sway_name()),
+        "old_container": container.map(|(old, _)| old.sway_name()),
+        "asked": asked,
+    }))
 }
 
 /// The `poise_config` event. `first`: nothing was read just now, the client only subscribed.

@@ -112,6 +112,8 @@ Poise offers to bars and launchers.
   `true`, so that a panel that starts later knows the state too.
 - **`poise_pins`**, when a [pin](PINS.md) comes, goes or changes, and once right after you subscribe.
   [PANELS.md](PANELS.md#pins) lists the fields.
+- **`poise_news`**, when a command did something that the screen may not say by itself, such as another
+  layout. [PANELS.md](PANELS.md#news_event) lists the fields.
 
 | Field of `poise_config` | Holds |
 | --- | --- |
@@ -259,9 +261,10 @@ focus takes it along; one that opens fullscreen on another output does not take 
 
 ### Other layouts
 
-[Dwindle, master-stack and scrolling](LAYOUTS.md) have an order of their own, so `split` and
-`layout` change only the tree below them. `focus` and `move` go by where the windows are, and
-`focus next|prev` through the order. In master-stack `resize width` moves the edge between the
+[Dwindle, master-stack and scrolling](LAYOUTS.md) have an order of their own and show no
+splits or tabs, so `split` and `layout` fail there and change nothing, except in a floating or
+fullscreen container. `focus` and `move` go by where the windows are, and `focus next|prev` through
+the order. `focus parent` goes to the next container with more windows. In master-stack `resize width` moves the edge between the
 columns, and `resize height` gives an error.
 
 ## Programs for sway

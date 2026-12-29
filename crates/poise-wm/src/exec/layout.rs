@@ -3,7 +3,7 @@
 use poise_desktop::Side;
 
 use super::{CommandResult, Target};
-use crate::command::{CommandError, LayoutChoice, LayoutToggle};
+use crate::command::{Asked, CommandError, LayoutChoice, LayoutToggle};
 use crate::id::{NodeId, WorkspaceId};
 use crate::state::WmState;
 use crate::tree::{FullscreenMode, LayoutMode};
@@ -34,7 +34,17 @@ impl WmState {
         }
     }
 
+    /// Whether what `target` is in may change ([`Self::check_shown`]).
+    fn check_around(&self, target: Target, asked: Asked) -> CommandResult {
+        let around = match target.container {
+            Some(id) => Some(self.parent(id).unwrap_or(id)),
+            None => self.root_of(target.workspace),
+        };
+        around.map_or(Ok(()), |id| self.check_shown(id, asked))
+    }
+
     pub(super) fn split(&mut self, target: Target, layout: LayoutMode) -> CommandResult {
+        self.check_around(target, Asked::Splits)?;
         let Some(id) = target.container else {
             self.split_workspace(target.workspace, layout);
             return Ok(());
@@ -91,6 +101,7 @@ impl WmState {
     }
 
     pub(super) fn split_none(&mut self, target: Target) -> CommandResult {
+        self.check_around(target, Asked::Splits)?;
         let parent = target
             .container
             .and_then(|id| self.parent_container(id))
@@ -165,6 +176,8 @@ impl WmState {
             && let [only] = *self.children(inner)
             && let Some(outer) = self.parent_container(inner)
             && self.children(outer).len() == 1
+            // Out of something fullscreen in a flat layout, nobody sees the outer one.
+            && self.has_titles(outer)
         {
             redundant = Some((inner, only));
             branch = Some(outer);
@@ -176,8 +189,10 @@ impl WmState {
         let (Some(now), previous) = (container.layout_mode(), container.prev_split_layout) else {
             return Ok(());
         };
-        let next = pick(now, previous)
-            .ok_or_else(|| CommandError::invalid("There is no other layout to change to"))?;
+        let next = pick(now, previous);
+        self.check_around(target, next.map_or(Asked::Splits, Asked::from))?;
+        let next =
+            next.ok_or_else(|| CommandError::invalid("There is no other layout to change to"))?;
         if let Some((inner, only)) = redundant {
             self.dissolve(inner, only);
         }

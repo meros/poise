@@ -47,7 +47,7 @@ fn decode(wm: &WmState, events: &[WmEvent]) -> Vec<Event> {
                     assert!(event["change"] == "open" || event["change"] == "close");
                 }
                 EventType::Input => drop(parse::<InputEvent>(payload)),
-                EventType::PoiseConfig | EventType::PoisePins => {
+                EventType::PoiseConfig | EventType::PoisePins | EventType::PoiseNews => {
                     drop(parse::<serde_json::Value>(payload))
                 }
                 other => panic!("unexpected event {other:?}"),
@@ -586,4 +586,165 @@ fn an_output_in_the_tree_names_the_workspace_it_shows() {
     let output = &tree["nodes"][1];
     assert_eq!(output["name"], "DP-1");
     assert_eq!(output["current_workspace"], "3");
+}
+
+/// The `poise_news` events that `line` sends.
+fn news(wm: &mut WmState, line: &str) -> Vec<serde_json::Value> {
+    let (events, _) = wm.run_commands(line);
+    news_in(wm, &events)
+}
+
+fn news_in(wm: &WmState, events: &[WmEvent]) -> Vec<serde_json::Value> {
+    let sent = IpcRouter::encode_wm_events(events, wm, None);
+    let news = sent
+        .iter()
+        .filter(|(kind, _)| *kind == EventType::PoiseNews);
+    news.map(|(_, msg)| parse(&msg.payload)).collect()
+}
+
+#[test]
+fn a_chosen_layout_is_news_with_what_it_was_before() {
+    let mut wm = session();
+    let told = news(&mut wm, "poise_engine dwindle");
+    let expected = serde_json::json!({
+        "topic": "layout", "text": "Dwindle", "done": true, "by": "command",
+        "workspace": "1", "output": wm.outputs.values().next().unwrap().name, "visible": true,
+        "layout": "dwindle", "old": "manual", "container": null, "old_container": null, "asked": null,
+    });
+    assert_eq!(told, [expected]);
+
+    for (line, layout, old, text) in [
+        ("poise_engine dwindle", "dwindle", "dwindle", "Dwindle"),
+        (
+            "poise_engine master",
+            "master-stack",
+            "dwindle",
+            "Master-stack",
+        ),
+        (
+            "poise_engine floating",
+            "floating",
+            "master-stack",
+            "Floating desktop",
+        ),
+        (
+            "poise_engine scrolling",
+            "scrolling",
+            "floating",
+            "Scrolling",
+        ),
+        ("poise_engine manual", "manual", "scrolling", "Manual"),
+    ] {
+        let told = news(&mut wm, line);
+        assert_eq!(told.len(), 1, "{line}");
+        assert_eq!(told[0]["layout"], layout, "{line}");
+        assert_eq!(told[0]["old"], old, "{line}");
+        assert_eq!(told[0]["text"], text, "{line}");
+    }
+}
+
+#[test]
+fn a_binding_says_that_it_was_one() {
+    let mut wm = session();
+    wm.active_binding_trigger = Some(poise_wm::BindingEventInfo::keyboard(Vec::new(), 0, None));
+    assert_eq!(news(&mut wm, "poise_engine dwindle")[0]["by"], "binding");
+}
+
+#[test]
+fn a_workspace_that_was_left_again_is_not_visible() {
+    let mut wm = session();
+    let _a = open(&mut wm, "a");
+    let line = "workspace 2; poise_engine scrolling; exec true; workspace 1";
+    let _b = {
+        wm.run_commands("workspace 2");
+        open(&mut wm, "b")
+    };
+    wm.run_commands("workspace 1");
+    let told = news(&mut wm, line);
+    assert_eq!(told[0]["workspace"], "2");
+    assert_eq!(told[0]["visible"], false);
+}
+
+#[test]
+fn a_layout_of_the_tree_is_news_where_the_tree_shows() {
+    let mut wm = session();
+    let _a = open(&mut wm, "a");
+    let _b = open(&mut wm, "b");
+    for (line, container, old, text) in [
+        ("layout tabbed", "tabbed", "splith", "Tabbed"),
+        ("layout tabbed", "tabbed", "tabbed", "Tabbed"),
+        ("layout stacking", "stacked", "tabbed", "Stacked"),
+        ("layout toggle split", "splith", "stacked", "Side by side"),
+        ("layout splitv", "splitv", "splith", "One above the other"),
+    ] {
+        let told = news(&mut wm, line);
+        assert_eq!(told.len(), 1, "{line}");
+        assert_eq!(told[0]["container"], container, "{line}");
+        assert_eq!(told[0]["old_container"], old, "{line}");
+        assert_eq!(told[0]["text"], text, "{line}");
+        assert_eq!(told[0]["layout"], "manual", "{line}");
+    }
+}
+
+#[test]
+fn a_command_that_its_layout_cannot_show_says_so() {
+    let mut wm = session();
+    let _a = open(&mut wm, "a");
+    wm.run_commands("poise_engine dwindle");
+    for (line, asked, text) in [
+        ("layout tabbed", "tabs", "No tabs in Dwindle"),
+        ("layout stacking", "stacks", "No stacks in Dwindle"),
+        ("splitv", "splits", "No splits in Dwindle"),
+        ("focus parent", "groups", "No larger group"),
+        ("poise_layout expel", "expel", "Not in Dwindle"),
+        ("poise_layout center", "center", "Not in Dwindle"),
+    ] {
+        let told = news(&mut wm, line);
+        assert_eq!(told.len(), 1, "{line}");
+        assert_eq!(told[0]["done"], false, "{line}");
+        assert_eq!(told[0]["asked"], asked, "{line}");
+        assert_eq!(told[0]["text"], text, "{line}");
+        assert_eq!(told[0]["layout"], "dwindle", "{line}");
+        assert!(told[0]["container"].is_null(), "{line}");
+    }
+    let fingers = news(&mut wm, "poise_layout scroll 10; poise_layout scroll end");
+    assert_eq!(fingers, [] as [serde_json::Value; 0]);
+}
+
+#[test]
+fn what_nobody_chose_is_no_news() {
+    let mut wm = session();
+    let nothing: [serde_json::Value; 0] = [];
+    wm.run_commands("for_window [app_id=\"x\"] poise_engine dwindle, layout tabbed");
+    let (_, events) = wm.open_window("x", "x");
+    assert_eq!(news_in(&wm, &events), nothing, "a rule");
+    let ws = wm.active_workspace_id().expect("a workspace");
+    assert_eq!(wm.layout_shown(ws).name(), "dwindle", "the rule ran");
+    for line in [
+        "workspace 5",
+        "reload",
+        "splitv",
+        "floating toggle",
+        "focus left",
+        "poise_engine nosuch",
+    ] {
+        assert_eq!(news(&mut wm, line), nothing, "{line}");
+    }
+}
+
+#[test]
+fn an_undo_that_brings_a_layout_back_is_news() {
+    let mut wm = session();
+    let _a = open(&mut wm, "a");
+    wm.apply_transaction(
+        "layout",
+        poise_wm::parse_sway_commands("poise_engine dwindle").unwrap(),
+    );
+    let told = news(&mut wm, "poise_undo");
+    assert_eq!(told.len(), 1);
+    assert_eq!(
+        (&told[0]["layout"], &told[0]["old"]),
+        (&"manual".into(), &"dwindle".into())
+    );
+    assert_eq!(news(&mut wm, "poise_redo")[0]["text"], "Dwindle");
 }
