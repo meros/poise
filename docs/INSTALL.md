@@ -235,34 +235,36 @@ Your login does not look into the Nix profile. Link what it needs from there; th
 ```sh
 from=~/.nix-profile/share
 mkdir -p ~/.config/systemd/user ~/.config/xdg-desktop-portal \
-  ~/.local/share/dbus-1/services ~/.local/share/xdg-desktop-portal/portals
+  ~/.local/share/dbus-1/services
 ln -sf $from/systemd/user/poise-session.target ~/.config/systemd/user/
 ln -sf $from/xdg-desktop-portal/poise-portals.conf ~/.config/xdg-desktop-portal/
-ln -sf $from/xdg-desktop-portal/portals/poise.portal ~/.local/share/xdg-desktop-portal/portals/
 ln -sf $from/dbus-1/services/org.freedesktop.impl.portal.desktop.poise.service \
   ~/.local/share/dbus-1/services/
 systemctl --user daemon-reload
 ```
 
-The login screen needs one file outside your home folder, `/usr/share/wayland-sessions/poise.desktop`:
+Two files go outside your home folder, because nothing looks for them inside it:
+`/usr/share/wayland-sessions/poise.desktop` for the login screen, and
+`/usr/share/xdg-desktop-portal/portals/poise.portal` for global shortcuts:
 
 ```sh
 sed "s|^Exec=.*|Exec=$HOME/.nix-profile/bin/poise-session|; /^TryExec=/d" \
   ~/.nix-profile/share/wayland-sessions/poise.desktop \
   | sudo tee /usr/share/wayland-sessions/poise.desktop
+sudo cp -L ~/.nix-profile/share/xdg-desktop-portal/portals/poise.portal \
+  /usr/share/xdg-desktop-portal/portals/
 ```
 
 <!-- The second mark. -->
 
-Log out, choose Poise in the login screen, and log in. The file names your own Nix profile, so other users
+Log out, choose Poise in the login screen, and log in. `poise.desktop` names your own Nix profile, so other users
 of the computer cannot start Poise with it.
 
 To update, run `nix profile upgrade poise` and then `poise-host ctl switch`. To remove all of it:
 
 ```sh
-sudo rm /usr/share/wayland-sessions/poise.desktop
+sudo rm /usr/share/wayland-sessions/poise.desktop /usr/share/xdg-desktop-portal/portals/poise.portal
 rm ~/.config/systemd/user/poise-session.target ~/.config/xdg-desktop-portal/poise-portals.conf \
-  ~/.local/share/xdg-desktop-portal/portals/poise.portal \
   ~/.local/share/dbus-1/services/org.freedesktop.impl.portal.desktop.poise.service
 nix profile remove poise
 ```
