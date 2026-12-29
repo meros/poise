@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Developer tool: makes a release. Users do not need it (docs/INSTALL.md).
+#
 # Tag a commit of main and make its GitHub release from docs/RELEASE_NOTES.md. Poise and Posture
 # have the same script.
 #

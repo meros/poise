@@ -23,30 +23,11 @@ GitHub's runners have no graphics card, so tests that need one skip themselves t
 does. With `POISE_OLD=<an older poise>` it also tests a live switch from that build. `dev/release.sh` checks that
 a commit can be released, and its first lines explain the steps around it.
 
-### From main to the owner's computer
+### Optional: run main on your own computer
 
-The owner's computer updates itself. A systemd user timer, `poise-auto-live`, runs `dev/auto-live.sh` every few
-minutes. It takes the newest commit of `main` whose Checks and Main workflows both passed, and `dev/live.sh` does the
-work in two parts:
-
-1. `--stage`: the tests that need this computer (`dev/gate.sh --here`), and the package. They may run while the
-   screen is locked, but not on battery.
-2. The Nix profile and the live switch. They wait until the screen is unlocked and no app shares or records it,
-   because a [switch ends that](../LIVE_SWITCH.md#what-survives).
-
-A commit that fails is left alone until `main` moves, and a notification says so. After a failed switch
-`poise-host` brings the old build back, and the profile goes back to it too. A build you left with
-`poise-host ctl back` does not return by itself either; the next commit is installed as usual.
-
-| To | Do |
-| --- | --- |
-| Stop the updates | `touch ~/.config/poise/no-auto-live`. `no-host` stops them too |
-| See what it does | `journalctl --user -u poise-auto-live` |
-| Try a commit again | `dev/auto-live.sh --again <commit>` |
-| Look for a new commit now | `systemctl --user start poise-auto-live` |
-
-It also stands still while you try a build with `poise-host ctl switch -- <poise>`, or when the profile holds a
-commit that is not on `main`.
+If you develop Poise and also use it, `dev/live/` can install each commit of `main` that has passed and move your
+session to it. It is a developer tool, and nothing starts it by itself.
+[Its README](../../dev/live/README.md) says what it needs, what it changes and how to stop it.
 
 Give each git worktree a `target` folder of its own. With one `CARGO_TARGET_DIR` for several, cargo can mistake a
 crate from another branch for a finished build, and a check passes that should fail. The dev shell shares
