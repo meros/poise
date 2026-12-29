@@ -21,7 +21,7 @@ const BAR: Rect = Rect::new(0.0, 362.0, 640.0, 38.0);
 const LEFT: Rect = Rect::new(8.0, 8.0, 308.0, 346.0);
 const RIGHT: Rect = Rect::new(324.0, 8.0, 308.0, 346.0);
 const FLOATING: Rect = Rect::new(210.0, 110.0, 220.0, 160.0);
-const OWNERS: &str = "liquid_glass_surface droplet; liquid_glass_frost_radius 18; \
+const DROPLET: &str = "liquid_glass_surface droplet; liquid_glass_frost_radius 18; \
     liquid_glass_frost 0.35; liquid_glass_bezel 18; liquid_glass_thickness 84; \
     liquid_glass_reflection 0.08; liquid_glass_reflect_blur 0.07";
 const SEE_THROUGH: u64 = 1;
@@ -168,9 +168,9 @@ impl Stage {
         }
     }
 
-    /// The owner's bar: glass whose edge bends what is behind it.
+    /// A bar: glass whose edge bends what is behind it.
     fn bar(&mut self) {
-        self.glass(BAR, 12.0, OWNERS);
+        self.glass(BAR, 12.0, DROPLET);
     }
 
     /// `material`: the directives that differ from one glass to another.
@@ -410,7 +410,7 @@ fn glass_shows_the_same_with_a_small_margin() {
     gpus[0].set_blurs_all(true);
     let card = Rect::new(250.0, 170.0, 120.0, 60.0);
     for material in [
-        OWNERS,
+        DROPLET,
         // A strong mirror at a wide rim.
         "liquid_glass_surface convex_squircle; liquid_glass_frost_radius 6; \
          liquid_glass_bezel 40; liquid_glass_thickness 200; liquid_glass_reflection 1; \

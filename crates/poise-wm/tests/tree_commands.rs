@@ -1590,25 +1590,25 @@ fn a_workspace_keeps_the_focus_on_a_group() {
 fn a_group_tiled_on_a_strip_is_where_its_window_is() {
     for engine in ["scrolling", "master-stack", "dwindle"] {
         let mut desk = Desk::build(
-            "open fyr; open term; focus parent; floating enable; move position 80 60; \
-             [title=term] focus; move container to workspace 3; [title=fyr] focus",
+            "open chat; open term; focus parent; floating enable; move position 80 60; \
+             [title=term] focus; move container to workspace 3; [title=chat] focus",
         );
-        assert_eq!(desk.tree(), "H[] ~ H[fyr*]");
+        assert_eq!(desk.tree(), "H[] ~ H[chat*]");
         desk.run(&format!("poise_engine {engine}; floating toggle"));
-        assert_eq!(desk.tree(), "H[H[fyr*]]");
-        let group = desk.wm.containers[&desk.node("fyr")]
+        assert_eq!(desk.tree(), "H[H[chat*]]");
+        let group = desk.wm.containers[&desk.node("chat")]
             .parent
             .expect("a group");
         assert_eq!(
             desk.wm.containers[&group].rect,
-            desk.rect("fyr"),
+            desk.rect("chat"),
             "{engine}"
         );
         let full = Rect::new(0.0, 0.0, 1000.0, 500.0);
-        assert_eq!(desk.rect("fyr"), full, "{engine}");
+        assert_eq!(desk.rect("chat"), full, "{engine}");
         // Back on the manual tree, the only window has all of the workspace.
         desk.run("poise_engine manual");
-        assert_eq!(desk.rect("fyr"), full);
+        assert_eq!(desk.rect("chat"), full);
         assert_eq!(desk.stale(), None);
     }
 }

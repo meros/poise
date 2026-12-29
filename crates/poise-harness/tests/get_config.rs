@@ -20,7 +20,7 @@ fn get_config(comp: &HeadlessCompositor) -> String {
         .to_string()
 }
 
-const MAIN: &str = r#"# a sway config, as the owner writes it
+const MAIN: &str = r#"# a sway config, as people write it
 set $mod Mod4
 floating_modifier $mod
 bindsym $mod+Return exec alacritty

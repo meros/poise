@@ -1,5 +1,5 @@
 //! Tier 3: the workspace that the switcher left is drawn again when a binding or IPC switches to
-//! it, on the owner's desk (a panel at scale 2, a monitor at 1.25), also with a lock and an unlock
+//! it, on a laptop's desk (a panel at scale 2, a monitor at 1.25), also with a lock and an unlock
 //! in between.
 
 use std::time::Duration;

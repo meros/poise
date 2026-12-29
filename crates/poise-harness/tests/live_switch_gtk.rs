@@ -91,7 +91,7 @@ fn devices(desk: &HostedDesk, what: &str, kinds: &[&str]) {
     }
 }
 
-/// Touch and pen are in use, as when the owner writes while the switch comes.
+/// Touch and pen are in use, as when someone writes while the switch comes.
 fn use_them(desk: &HostedDesk, kinds: &[&str]) {
     if kinds.contains(&"touch") {
         ok(desk, &format!("poise_test_touch {FINGER} down 0 0.5 0.5"));

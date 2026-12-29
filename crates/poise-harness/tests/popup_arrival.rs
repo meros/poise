@@ -24,7 +24,7 @@ use wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface;
 /// The menu, in the window's logical coordinates.
 const MENU: (i32, i32, i32, i32) = (200, 120, 240, 160);
 
-/// A desk at the owner's scale, 1.5.
+/// A desk at scale 1.5.
 fn desk() -> HeadlessCompositor {
     let comp = HeadlessCompositor::start_with_gles(1280, 720, flat_config(), true);
     let reply = comp.run_command("output HEADLESS-1 scale 1.5");
@@ -209,7 +209,7 @@ use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 /// The dropdown below the address bar, in the window's logical coordinates.
 const DROPDOWN_AT: (i32, i32) = (60, 36);
 
-/// The owner's look: rounded windows (SwayFX `corner_radius 14`), at a window origin that is
+/// Rounded windows (SwayFX `corner_radius 14`), at a window origin that is
 /// not on a whole output pixel at scale 1.5.
 fn rounded_config() -> PoiseConfig {
     let mut config = PoiseConfig::default();

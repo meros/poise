@@ -2,7 +2,7 @@
 //! The wallpaper is uploaded only as large as the largest output's aspect-fill samples it
 //! (`wallpaper_upload_size`). This checks, on a GPU render node, that the picture drawn from
 //! the smaller upload matches the picture drawn from the full-size one within a small limit,
-//! on the owner's two outputs, and that a larger output loads it again. Run as `gpu_reuse.rs`
+//! on a laptop's panel and a 4K screen, and that a larger output loads it again. Run as `gpu_reuse.rs`
 //! says.
 
 use crate::support::render_node;
