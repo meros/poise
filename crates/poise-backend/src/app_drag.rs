@@ -17,7 +17,7 @@ use poise_math::{Point, Rect};
 use poise_shell::{Event, Request};
 use poise_types::WindowId;
 use smithay::input::Seat;
-use smithay::input::pointer::MotionEvent;
+use smithay::input::pointer::{MotionEvent, PointerHandle};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::XdgToplevel;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ObjectId;
@@ -25,7 +25,7 @@ use smithay::reexports::wayland_server::protocol::wl_data_device::{self, WlDataD
 use smithay::reexports::wayland_server::protocol::wl_data_device_manager::DndAction;
 use smithay::reexports::wayland_server::protocol::wl_data_source::{self, WlDataSource};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{SERIAL_COUNTER, Serial};
+use smithay::utils::{Logical, Point as SmithayPoint, SERIAL_COUNTER, Serial};
 use smithay::wayland::compositor::give_role;
 use smithay::wayland::selection::data_device::{self, DND_ICON_ROLE, ServerDndGrabHandler};
 use tracing::debug;
@@ -40,6 +40,8 @@ pub(crate) struct AppDrag {
     source: WlDataSource,
     /// The window that the shell carries for it.
     carried: Option<WindowId>,
+    /// The surface that the pointer is over, and where its corner is.
+    over: Option<(WlSurface, SmithayPoint<f64, Logical>)>,
     phase: Phase,
 }
 
@@ -92,6 +94,7 @@ impl PoiseState {
         self.app_drag = Some(AppDrag {
             source: source.clone(),
             carried: None,
+            over: None,
             phase: Phase::Runs,
         });
         let metadata = data_device::with_source_metadata(source, Clone::clone);
@@ -146,6 +149,30 @@ impl PoiseState {
     pub(crate) fn drop_carried_window(&mut self, window: WindowId) {
         if let Some(drag) = &mut self.app_drag {
             drag.carried.take_if(|carried| *carried == window);
+        }
+    }
+
+    /// The pointer leaves a surface: that hears first where it went. A browser that only hears
+    /// `leave` takes the tab to be where it heard of it last, at the edge of its page, and a wait
+    /// there means to it that the tab is to be next to the page.
+    pub(crate) fn lead_app_drag_out(
+        &mut self,
+        pointer: &PointerHandle<Self>,
+        to: Option<&(WlSurface, SmithayPoint<f64, Logical>)>,
+        time: u32,
+    ) {
+        let Some(drag) = self.app_drag.as_mut().filter(|drag| drag.runs()) else {
+            return;
+        };
+        let from = std::mem::replace(&mut drag.over, to.cloned());
+        let left = from.filter(|(from, _)| from.is_alive() && to.is_none_or(|(to, _)| to != from));
+        if left.is_some() {
+            let event = MotionEvent {
+                location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y)).into(),
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            };
+            pointer.motion(self, left, &event);
         }
     }
 

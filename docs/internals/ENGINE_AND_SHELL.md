@@ -347,6 +347,32 @@ ends what it holds, whatever the reason:
   the config, the stage, the system menu, `floating_modifier`, an edge, a part that the look drew, the
   client.
 
+### A drag of an app that has a window
+
+With `xdg_toplevel_drag_v1` an app hangs one of its windows on its own drag and drop: a browser does it with a
+tab. Two things then go on at once.
+
+- **The drag is the app's.** The engine (`poise-backend/src/app_drag.rs`) offers it to what the pointer is
+  over. The window in the hand takes no hits, so the target is what lies below it.
+- **The window is the shell's.** The engine sends `Request::Carry` with the point it is held by, and
+  `Request::CarryEnd` when the drag is over. In between it is a window that the pointer carries, with the
+  table above. The shell decides alone where it lands.
+
+What ends the drag early:
+
+| | The app hears | The window |
+| --- | --- | --- |
+| Escape, also while the app has the keyboard | `cancelled` | Lands as if let go over nothing, unless the app closes it |
+| Lock, live switch | The same | The same |
+| The window closes | Nothing: the drag goes on, and may take another window | Is gone |
+| The app or its source goes away | – | Its other windows stay, and nothing holds the pointer |
+
+A drop that nobody takes is `dnd_drop_performed` and then `cancelled`, so the app can tell it from one that was
+given up. Smithay does not say the first for a client's drag, which is why this one runs as a drag of the
+compositor's. Before the pointer leaves a surface, the surface hears once where it went, outside its edge: Chrome
+takes a tab that waits at the edge of its page for one that is to be shown beside the page, and `leave` alone
+does not stop that.
+
 The touchpad has an owner of its own (`gesture::Claim`): the client, a `bindgesture`, the stage or the
 scrolling strip.
 

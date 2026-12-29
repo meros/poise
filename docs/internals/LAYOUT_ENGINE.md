@@ -183,6 +183,12 @@ sides of a tabbed or stacked container.
 - **The look draws what the desktop says:** `Placement.view` and `Placement.carried` for the copy, and the
   previews `Well`, `Drop` and `DropTitle`.
 
+**A window that an app drags,** such as a tab out of a browser, is the same drag with another start:
+[`Request::Carry`](ENGINE_AND_SHELL.md#a-drag-of-an-app-that-has-a-window) instead of a press. It has no old
+place, so there is no well. It floats in the hand, outside the layout and without the focus (`is_in_hand`).
+`finish_changes` makes a tile of it once the hand is empty, whatever emptied it, so no end of a drag can leave
+it in between. Landing is no step to undo.
+
 | Part | Code |
 | --- | --- |
 | From a point to a target, and where that puts the window | `poise-wm/src/tiled_drop.rs` |

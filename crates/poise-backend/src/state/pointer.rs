@@ -151,11 +151,12 @@ impl PoiseState {
         self.send_motion_to_scene(time_msec);
     }
 
-    /// The pointer's motion goes to what is under it: to no client where an overlay mode is.
+    /// The pointer's motion goes to what is under it. A drag of an app does not ask the shell first,
+    /// so in an overlay mode it goes to panels only: the windows there are pictures.
     pub(crate) fn send_motion_to_scene(&mut self, time_msec: u32) {
-        let hit = (!self.shell_drawn().overlay)
-            .then(|| poise_input::hit_test(&self.scene, self.pointer_pos))
-            .flatten();
+        let pictures = self.app_drag_runs() && self.shell_drawn().overlay;
+        let hit = poise_input::hit_test(&self.scene, self.pointer_pos)
+            .filter(|hit| hit.is_layer || !pictures);
         self.pointer_rebase.target = hit.map(|h| (h.surface_id, h.local_pos));
         if let Some(pointer) = self.seat.get_pointer() {
             let focus = hit.and_then(|h| {
@@ -173,6 +174,7 @@ impl PoiseState {
                     SmithayPoint::<f64, Logical>::from((origin_x, origin_y)),
                 ))
             });
+            self.lead_app_drag_out(&pointer, focus.as_ref(), time_msec);
             let serial = SERIAL_COUNTER.next_serial();
             pointer.motion(
                 self,

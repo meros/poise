@@ -130,6 +130,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | How windows move | `poise-look-edge/src/reconciler.rs`; the motions: `poise-scene/src/motion.rs`, `poise-scene/src/frame.rs` (a window's geometry), `poise-math/src/motion.rs` (the formula) |
 | When a new layout shows | `poise-backend/src/transaction.rs` (the settle rule) |
 | A Wayland protocol | `poise-backend/src/protocols/`, or by subject in `poise-backend/src/state/` |
+| A tab dragged out of a browser | `poise-backend/src/protocols/toplevel_drag.rs` (the protocol), `poise-backend/src/app_drag.rs` (the drag), `poise-wm/src/tiled_drag.rs` (the window in the hand) |
 | The session lock | `poise-backend/src/state/lock.rs` and `poise-backend/src/session_lock.rs` |
 | Screens, modes and scale | `poise-backend/src/outputs.rs`; on real hardware: `poise-backend/src/drm/connectors.rs` |
 | When a real screen draws, and how the frame gets there | `poise-backend/src/drm/frames.rs`, then `poise-backend/src/drm/scanout.rs` |
@@ -222,7 +223,9 @@ switching on a virtual screen.
 - **Wayland.** The adapters are in `poise-backend/src/protocols/` and `poise-backend/src/state/`. A
   client from a sandbox (`wp-security-context-v1`) does not see the protocols for capture, injected
   input and window lists. `ext-workspace`, `xdg-foreign`, `fifo`, `commit-timing` and
-  `ext-background-effect` are not implemented. Poise adds two protocols: `poise_window_view_v1`
+  `ext-background-effect` are not implemented. `xdg-toplevel-drag` is written here, as Smithay has only
+  the bindings: see [a drag of an app that has a window](ENGINE_AND_SHELL.md#a-drag-of-an-app-that-has-a-window).
+  Poise adds two protocols: `poise_window_view_v1`
   lets a panel [show a window live](ENGINE_AND_SHELL.md#windows-in-a-panel), and
   `poise_global_shortcuts_v1` lets a portal register
   [shortcuts for apps](ENGINE_AND_SHELL.md#shortcuts-of-apps).

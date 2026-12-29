@@ -19,6 +19,9 @@ version; older versions get none, and no support is promised ([../CONTRIBUTING.m
 
 ## Not released yet
 
+- **Tabs out of the browser:** Drag a tab out of Chrome, or another app that can do it, and it is a window that
+  follows the pointer. Drop it where a tile can go, or on a row of tabs to put it back. See
+  [a tab dragged out of an app](LAYOUTS.md#a-tab-dragged-out-of-an-app).
 - **Pins:** `poise_pin` keeps a workspace, or a part of a window, in sight as a small live picture.
   Click it to go there, drag it to move it. See [PINS.md](PINS.md).
 - **Fullscreen on all screens:** A window made fullscreen on all screens inside a fullscreen container

@@ -144,10 +144,8 @@ impl Browser {
 
     /// The surface that the drag is over.
     fn over(&self) -> Option<u32> {
-        let events = self.app.events.iter().filter(|e| e.object == self.device);
-        let last = events
-            .filter(|e| e.name == "enter" || e.name == "leave")
-            .last()?;
+        let mut events = self.app.events.iter().filter(|e| e.object == self.device);
+        let last = events.rfind(|e| e.name == "enter" || e.name == "leave")?;
         (last.name == "enter").then(|| last.word(1))
     }
 
@@ -336,6 +334,12 @@ fn a_tab_goes_out_follows_the_pointer_and_goes_back_in() {
     }
     assert_eq!(d.tree().0, focus, "nobody gets the focus before the drop");
     assert_eq!(d.browser.over(), Some(d.browser.windows[0].0.surface));
+    // Its own window heard that the pointer went out of it, not only that it is gone.
+    let drags = d.browser.app.events.iter();
+    let drags: Vec<_> = drags.filter(|e| e.object == d.browser.device).collect();
+    let left = drags.iter().rposition(|e| e.name == "leave").expect("left");
+    assert_eq!(drags[left - 1].name, "motion");
+    assert!((drags[left - 1].word(1) as i32) < 0, "out to the left");
 
     // Over the row of tabs again it is a tab: its window goes, and the drag goes on.
     d.to(from);
