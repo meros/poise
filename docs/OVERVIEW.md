@@ -114,9 +114,10 @@ has the rest.
 ## For panels and scripts
 
 `poise_workspace_title <workspace> <text>` sets the name that the overview and the switcher show for
-a workspace. Without a text, the workspace has its own name again. Poise sends the IPC event
-[`poise_overview`](SWAY_PARITY.md#poises-own-events) when the overview opens or closes, so that a
-panel can make room.
+a workspace. Without a text, the workspace has its own name again. When the last word of the text is
+what the key beside it says, it is left out: with `$mod+m`, "Mail m" is shown as "Mail". Poise sends
+the IPC event [`poise_overview`](SWAY_PARITY.md#poises-own-events) when the overview opens or
+closes, so that a panel can make room.
 
 A lock or a [live switch](LIVE_SWITCH.md) closes the overview.
 [internals/ENGINE_AND_SHELL.md](internals/ENGINE_AND_SHELL.md) explains how it is built.
