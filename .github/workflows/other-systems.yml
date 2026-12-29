@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: other-systems-${{ github.ref }}
+  group: other-systems-2-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
