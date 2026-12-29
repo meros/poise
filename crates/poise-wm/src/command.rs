@@ -523,6 +523,48 @@ pub enum CommandError {
     /// The command is fine but cannot be done now (sway `CMD_FAILURE`): the list goes on.
     #[error("{0}")]
     Failed(String),
+    /// It would only change what the workspace does not show now, so nothing changed.
+    #[error("{0}")]
+    NotShown(NotShown),
+}
+
+/// A part of the tree that a command was about, where the layout does not show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotShown {
+    pub what: TreePart,
+    pub layout: LayoutEngineKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreePart {
+    Tabs,
+    Stacks,
+    Splits,
+}
+
+impl From<LayoutMode> for TreePart {
+    fn from(mode: LayoutMode) -> Self {
+        match mode {
+            LayoutMode::Tabbed => Self::Tabs,
+            LayoutMode::Stacked => Self::Stacks,
+            LayoutMode::SplitH | LayoutMode::SplitV => Self::Splits,
+        }
+    }
+}
+
+impl std::fmt::Display for NotShown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let what = match self.what {
+            TreePart::Tabs => "tabs",
+            TreePart::Stacks => "stacks",
+            TreePart::Splits => "splits",
+        };
+        let (here, there) = (self.layout.name(), LayoutEngineKind::ManualTree.name());
+        write!(
+            f,
+            "{what} are not shown in {here}; poise_engine {there} shows them"
+        )
+    }
 }
 
 /// What came of one command of a list.

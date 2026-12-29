@@ -128,18 +128,24 @@ impl WmState {
         }
     }
 
-    /// `id` went next to `destination` in the tree, as with `move container to mark`: so it does in the
-    /// flat layout there.
-    pub(crate) fn follow_to(&mut self, id: NodeId, destination: NodeId) {
+    /// `move container to mark` between two tiles of one flat workspace, which is all in its layout.
+    pub(crate) fn go_beside(&mut self, id: NodeId, destination: NodeId) -> Put {
         let what = self.windows_under(id);
         let there = self.windows_under(destination);
         let next_to = there.into_iter().rfind(|w| !what.contains(w));
-        if let (Some(ws), Some(next_to)) = (self.workspace_of(destination), next_to)
-            && matches!(self.arrangement_of(destination), Arrangement::Flat(..))
-            && matches!(self.arrangement_of(id), Arrangement::Flat(..))
-            && self.workspace_of(id) == Some(ws)
-        {
-            self.put_flat(ws, &what, Spot::Beside(next_to, Direction::Right));
+        match (self.workspace_of(destination), next_to) {
+            (Some(ws), Some(next_to)) => {
+                self.put_flat(ws, &what, Spot::Beside(next_to, Direction::Right))
+            }
+            _ => Put::Same,
+        }
+    }
+
+    /// `id` went next to `destination` in the tree, as with `move container to mark`: so it does in the
+    /// flat layout there.
+    pub(crate) fn follow_to(&mut self, id: NodeId, destination: NodeId) {
+        if self.share_flat(id, destination) {
+            self.go_beside(id, destination);
         }
     }
 
@@ -302,7 +308,9 @@ impl WmState {
     ) -> Result<(), CommandError> {
         let no_workspace = || CommandError::failed("No workspace is focused");
         let ws = self.active_workspace_id().ok_or_else(no_workspace)?;
-        if word.reorders() && !self.is_tree_seen(ws) && self.fullscreen_on(ws).is_some() {
+        // Fingers may still hold the strip that a window covers now.
+        let hidden = !self.is_tree_seen(ws) && self.fullscreen_on(ws).is_some();
+        if hidden && !matches!(word, EngineCommand::Scroll(_)) {
             return Err(CommandError::failed("A window is fullscreen here"));
         }
         let outcome = self

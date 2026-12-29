@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 use poise_desktop::Side;
 use poise_math::{Point, Rect};
 
-use crate::command::Direction;
-use crate::exec::FocusWrapping;
+use crate::command::{CommandError, Direction, NotShown, TreePart};
+use crate::exec::{CommandResult, FocusWrapping};
 use crate::id::{NodeId, WindowId, WorkspaceId};
 use crate::layout::{
     EngineCommand, Layout, Placed, ScrollCommand, Tile, View, Viewport, questions,
@@ -195,6 +195,39 @@ impl WmState {
         self.is_floating(id)
             || self.fullscreen_ancestor(id).is_some()
             || self.workspace_of(id).is_none_or(|ws| self.is_tree_seen(ws))
+    }
+
+    /// Whether a command may change how the tree arranges what is in `container`: only where that is
+    /// seen. Every command that edits the tree within a workspace asks this before it changes
+    /// anything, so that going back to the manual tree finds it as it was left.
+    pub(crate) fn check_shown(&self, container: NodeId, what: TreePart) -> CommandResult {
+        let on = self.workspace_of(container);
+        match on.and_then(|ws| self.workspaces.get(&ws)) {
+            Some(ws) if !self.has_titles(container) => Err(CommandError::NotShown(NotShown {
+                what,
+                layout: ws.layout_engine,
+            })),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether a flat layout has both `a` and `b`, on one workspace: what is between them is its own,
+    /// and the tree there is not seen.
+    pub(crate) fn share_flat(&self, a: NodeId, b: NodeId) -> bool {
+        self.workspace_of(a) == self.workspace_of(b)
+            && [a, b].map(|id| self.has_titles(id)) == [false; 2]
+    }
+
+    /// The nearest of `groups`, which go up or down the tree from `id`, that is seen to be another
+    /// selection. The tree's own nesting is not seen in a flat layout, only which windows are in it.
+    pub(crate) fn seen_group(
+        &self,
+        id: NodeId,
+        groups: impl IntoIterator<Item = NodeId>,
+    ) -> Option<NodeId> {
+        let count = self.windows_under(id).len();
+        let mut groups = groups.into_iter();
+        groups.find(|g| self.has_titles(*g) || self.windows_under(*g).len() != count)
     }
 
     /// Whether `id` has a place of its own: it is in front in every group of tabs around it whose

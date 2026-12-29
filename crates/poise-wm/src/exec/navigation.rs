@@ -101,8 +101,17 @@ impl WmState {
     ) -> CommandResult {
         if let Some(id) = target.container
             && !self.fullscreen_mode(id).is_fullscreen()
-            && let Some(parent) = self.parent(id).or_else(|| self.root_of(target.workspace))
         {
+            let around = std::iter::successors(self.parent(id), |n| self.parent(*n));
+            // What floats has no parent, and goes to the workspace.
+            let root = self.root_of(target.workspace);
+            let parent = match self.parent(id) {
+                Some(_) => self.seen_group(id, around),
+                None => root,
+            };
+            let parent = parent.ok_or_else(|| {
+                CommandError::failed("There is no larger group around it in this layout")
+            })?;
             self.set_focus(parent, events);
             events.push(WmEvent::POINTER_FOLLOWS);
         }
@@ -115,7 +124,15 @@ impl WmState {
         events: &mut Vec<WmEvent>,
     ) -> CommandResult {
         let from = target.container.or_else(|| self.root_of(target.workspace));
-        if let Some(child) = from.and_then(|id| self.active_child(id)) {
+        if let Some(from) = from
+            && let Some(child) = self.active_child(from)
+        {
+            let inside = std::iter::successors(Some(child), |n| self.active_child(*n));
+            let child = self.seen_group(from, inside).unwrap_or(child);
+            // A container around one window is not seen in a flat layout, so it is that window.
+            let alone = !self.has_titles(child) && self.windows_under(child).len() == 1;
+            let window = self.focus_inactive_window(child).filter(|_| alone);
+            let child = window.unwrap_or(child);
             self.set_focus(child, events);
             events.push(WmEvent::POINTER_FOLLOWS);
         }

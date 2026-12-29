@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 
 use poise_math::{Point, Rect};
 use poise_wm::{
-    ALL_LAYOUTS, FloatReason, LayoutEngineKind, OutputId, WindowId, WmCommand, WmSnapshot, WmState,
+    ALL_LAYOUTS, FloatReason, LayoutEngineKind, NodeId, OutputId, WindowId, WmCommand, WmSnapshot,
+    WmState,
 };
 use proptest::prelude::*;
 
@@ -141,6 +142,60 @@ fn cases() -> u32 {
 }
 
 const FLAT: &[LayoutEngineKind] = ALL_LAYOUTS.split_at(1).1;
+
+/// What a key can say about tiles without taking one off its workspace.
+const AMONG_TILES: [&str; 33] = [
+    "splitv",
+    "splith",
+    "split toggle",
+    "split none",
+    "layout tabbed",
+    "layout stacking",
+    "layout splitv",
+    "layout default",
+    "layout toggle",
+    "layout toggle split",
+    "layout toggle tabbed split",
+    "focus parent",
+    "focus child",
+    "focus left",
+    "focus down",
+    "focus next",
+    "move left",
+    "move right",
+    "move up",
+    "move down",
+    "mark m",
+    "mark --add n",
+    "swap container with mark m",
+    "move container to mark m",
+    "move container to workspace current-one",
+    "move container to output current",
+    "resize grow width 80 px",
+    "poise_layout preselect up",
+    "poise_layout toggle_split",
+    "poise_layout balance",
+    "poise_layout column_width cycle",
+    "poise_layout consume left",
+    "poise_layout promote",
+];
+
+/// The tree of tiles below `id`, as text. A container around a single other one says nothing.
+fn shape(wm: &WmState, id: NodeId) -> String {
+    let c = &wm.containers[&id];
+    match (c.as_leaf(), c.children()) {
+        (Some(meta), _) => meta.title.clone(),
+        (None, [only]) if !wm.containers[only].children().is_empty() => shape(wm, *only),
+        (None, children) => {
+            let parts: Vec<String> = children.iter().map(|n| shape(wm, *n)).collect();
+            format!(
+                "{:?}[{}]",
+                c.layout_mode().expect("a branch"),
+                parts.join(" ")
+            )
+        }
+    }
+}
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(cases()))]
@@ -326,6 +381,62 @@ proptest! {
             }
             prop_assert!(before.structural_eq(&WmSnapshot::capture(&wm)), "keep: {keep}");
         }
+    }
+
+    /// Law 11: a command that fails changed nothing at all, and made no step to undo.
+    #[test]
+    fn a_refused_command_leaves_everything_equal(
+        desk in desks(&ALL_LAYOUTS),
+        commands in prop::collection::vec(0..AMONG_TILES.len(), 1..6),
+    ) {
+        let mut wm = desk.build();
+        for command in commands.into_iter().map(|at| AMONG_TILES[at]) {
+            let covered = wm.containers.values().any(|c| c.fullscreen.is_fullscreen());
+            let flat = layout_on(&wm, wm.focused_output.expect("an output")) != LayoutEngineKind::ManualTree;
+            let (before, undo) = (WmSnapshot::capture(&wm), wm.history.undo_depth());
+            let parsed = poise_wm::parse_sway_commands(command).expect("a command");
+            let done = wm.apply_transaction(command, parsed);
+            wm.check_invariants().expect("a sound tree");
+            if done.failures.is_empty() || !flat || covered {
+                continue;
+            }
+            prop_assert!(before.structural_eq(&WmSnapshot::capture(&wm)), "{command}");
+            prop_assert_eq!(wm.history.undo_depth(), undo, "{}", command);
+            prop_assert!(done.events.is_empty(), "{command}: {:?}", done.events);
+        }
+    }
+
+    /// Law 11: what a flat layout does not show stays as it was left, whatever the keys say
+    /// meanwhile. Back in the tree every window is where it was.
+    #[test]
+    fn the_tree_is_as_it_was_left(
+        desk in desks(&ALL_LAYOUTS[..1]),
+        kind in prop::sample::select(FLAT),
+        commands in prop::collection::vec(0..AMONG_TILES.len(), 1..12),
+    ) {
+        let mut wm = desk.build();
+        let output = wm.focused_output.expect("an output");
+        let ws = wm.outputs[&output].active_workspace;
+        // Something that floats or is fullscreen shows a tree of its own.
+        if wm.containers.values().any(|c| c.fullscreen.is_fullscreen() || c.floating) {
+            return Ok(());
+        }
+        wm.apply(WmCommand::SetWorkspaceEngine(LayoutEngineKind::ManualTree));
+        let name = wm.workspaces[&ws].name.clone();
+        let root = wm.workspaces[&ws].root;
+        let (tree, places) = (shape(&wm, root), tiles(&wm, output));
+        wm.apply(WmCommand::SetWorkspaceEngine(kind));
+        for command in commands.into_iter().map(|at| AMONG_TILES[at]) {
+            wm.run_commands(&command.replace("current-one", &name));
+            wm.check_invariants().expect("a sound tree");
+            if wm.focused_output != Some(output) || !tiles(&wm, output).keys().eq(places.keys()) {
+                // A window went to the other screen, or came from there.
+                return Ok(());
+            }
+            prop_assert_eq!(&shape(&wm, root), &tree, "{}", command);
+        }
+        wm.apply(WmCommand::SetWorkspaceEngine(LayoutEngineKind::ManualTree));
+        prop_assert_eq!(tiles(&wm, output), places);
     }
 
     /// `focus next` meets every tile of a flat layout once.
