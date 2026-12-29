@@ -22,6 +22,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **Blur for apps and panels that ask for it:** Poise speaks `ext_background_effect_v1`. Shells such as Noctalia, and
   apps that use it, get a blur behind their translucent parts without a line in your config. `layer_effects` with
   `blur disable` turns it off for one panel ([PANELS.md](PANELS.md#wayland-protocols)).
+- **Tabs in your colours:** `poise_style title.current` and `title.focused` give the tab that shows a fill and a
+  text colour. The title bar of a floating window now takes the `fill` of `poise_style title`. See
+  [LOOK_EDGE.md](LOOK_EDGE.md).
 - **A guide for Noctalia:** [NOCTALIA.md](NOCTALIA.md) sets up this desktop shell on Poise, and gives the windows the
   colours of its theme.
 - **Colours of video:** Apps can say how the colours of their video are coded

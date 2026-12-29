@@ -50,6 +50,13 @@ Sizes are logical pixels. The colours of `client.*` are named as in sway.
 
 The glass of titles is the material that `poise_style title "material <name>"` names, else that of
 `layer_effects "tab-strip"`, so that titles can match your bar. Without them it is a built-in one.
+`poise_style title` also sets the colours of text and glass, and `title.current` and `title.focused` those of
+the tab that shows, as in the first line without the focus and in the second with it:
+
+```
+poise_style title.current "fill #504945"
+poise_style title.focused "fill #689d6a; text #1d2021"
+```
 
 Pins, notices, labels and tags take their colours, shape and font from
 [`poise_style`](SETTINGS.md#the-parts-beside-the-windows).

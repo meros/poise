@@ -96,7 +96,14 @@ impl Tone {
             return self;
         }
         let title = Styles::of(None, StyledPart::Title, config);
+        // Behind the title of a floating window is nothing to see through to.
+        let glass = title.tinted.then_some(Srgba {
+            a: 1.0,
+            ..title.fill
+        });
         Self {
+            glass: glass.unwrap_or(self.glass),
+            glass_seen: glass.unwrap_or(self.glass_seen),
             ink: title.text,
             ink_soft: title.text_soft,
             danger: title.danger,

@@ -110,6 +110,8 @@ layer_effects "tab-strip" {
     liquid_glass_fill_color {{colors.surface_container.default.hex}}
     liquid_glass_fill_alpha 0.72
 }
+poise_style title.current "fill {{colors.surface_variant.default.hex}}; text {{colors.on_surface.default.hex}}"
+poise_style title.focused "fill {{colors.primary.default.hex}}; text {{colors.on_primary.default.hex}}"
 poise_style * "text {{colors.on_surface.default.hex}}; text_soft {{colors.on_surface_variant.default.hex}}; fill {{colors.surface_container.default.hex}}; danger {{colors.error.default.hex}}"
 ```
 

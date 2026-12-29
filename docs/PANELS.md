@@ -112,6 +112,8 @@ moves.
   where they differ. A part that a later Poise adds then has your style too.
 - **Glass** comes from `layer_effects`: `material <name>` takes what you set for that name, which can
   be the namespace of a surface of your own. When you change that glass, the part follows.
+- **The tab that shows** has a neutral fill until you give it one with `title.current`, and with
+  `title.focused` for the group that has the focus.
 - Each command adds to what the part has. `poise_style reset` takes back what commands set, so send
   `reset` and all your styles in one message: nothing in between is drawn.
 - A part or a property that Poise does not know is skipped, with a `warning` in the reply. A value
