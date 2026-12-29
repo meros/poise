@@ -728,3 +728,36 @@ fn sway_seat_cursor_move_and_set_move_the_pointer() {
     let (x, y) = pointer();
     assert!(x < 1280.0 && y == 180.0, "({x}, {y})");
 }
+
+/// `mouse_warping container`: as in sway, the pointer goes to the window that a click in a taskbar
+/// gives the focus.
+#[test]
+fn the_pointer_follows_a_taskbar_click() {
+    let mut config = HeadlessCompositor::plain_config();
+    config.mouse_warping = poise_config::MouseWarping::Container;
+    let comp = HeadlessCompositor::start_with_config(1280, 720, config);
+    let mut bar = DesktopClient::connect(&comp.wayland_socket);
+    let mut alpha = WaylandTestClient::connect(&comp.wayland_socket);
+    alpha.open_toplevel("Alpha", "org.poise.alpha");
+    let mut beta = WaylandTestClient::connect(&comp.wayland_socket);
+    beta.open_toplevel("Beta", "org.poise.beta");
+    assert!(bar.pump_until(|s| s.toplevels.values().filter(|t| t.done > 0).count() == 2));
+    let pointer = || {
+        let input: serde_json::Value = serde_json::from_str(&comp.inspect("input")).expect("json");
+        (
+            input["pointer"]["x"].as_f64(),
+            input["pointer"]["y"].as_f64(),
+        )
+    };
+    run(&comp, "seat - cursor set 1000 100");
+    assert_eq!(pointer(), (Some(1000.0), Some(100.0)));
+
+    let (handle, _) = bar.toplevel_by_title("Alpha").expect("Alpha listed");
+    handle.activate(bar.state.seat.as_ref().expect("wl_seat"));
+    assert!(
+        bar.pump_until(|s| { (s.toplevels.values()).any(|t| t.title == "Alpha" && t.activated) })
+    );
+    wait::wait_for("the pointer on Alpha", || {
+        pointer() == (Some(320.0), Some(360.0))
+    });
+}

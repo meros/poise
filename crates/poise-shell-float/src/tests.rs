@@ -223,7 +223,8 @@ fn the_title_bar_drags_and_the_close_box_closes() {
         rig.send(&Event::PointerMotion {
             at: to,
             hit: None,
-            time_ms: 1
+            time_ms: 1,
+            to_focus: false,
         }),
         Handled::Yes
     );
@@ -293,6 +294,7 @@ fn a_snapshot_restores_frames_stacking_and_focus() {
         at: Point::new(grab.x + 70.0, grab.y + 30.0),
         hit: None,
         time_ms: 1,
+        to_focus: false,
     });
     let _ = rig.click(grab, false);
     let bytes = rig.shell.snapshot();

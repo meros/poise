@@ -94,6 +94,31 @@ impl<'de> Deserialize<'de> for FocusFollowsMouse {
     }
 }
 
+/// Sway `mouse_warping output|container|none`: how far the pointer goes along with a focus that
+/// something else than the pointer moved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MouseWarping {
+    /// To another output, when the focus goes there.
+    #[default]
+    Output,
+    /// Into the container that gets the focus.
+    Container,
+    None,
+}
+
+impl MouseWarping {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "output" => Some(Self::Output),
+            "container" => Some(Self::Container),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
 /// Sway `focus_on_window_activation smart|urgent|focus|none`.
 ///
 /// Accepts legacy TOML booleans (`true` = `Smart`, `false` = `None`) as well as strings.
@@ -258,6 +283,7 @@ pub use poise_types::LookKind;
 pub struct PoiseConfig {
     pub terminal: String,
     pub focus_follows_mouse: FocusFollowsMouse,
+    pub mouse_warping: MouseWarping,
     /// What `focus <direction>` does at the edge (sway `focus_wrapping`).
     pub focus_wrapping: poise_wm::FocusWrapping,
     pub focus_on_window_activation: FocusOnWindowActivation,
@@ -356,6 +382,7 @@ impl Default for PoiseConfig {
         Self {
             terminal: "alacritty".to_string(),
             focus_follows_mouse: FocusFollowsMouse::Yes,
+            mouse_warping: MouseWarping::default(),
             focus_wrapping: poise_wm::FocusWrapping::default(),
             focus_on_window_activation: FocusOnWindowActivation::Smart,
             floating_modifier: FloatingModifierConfig::default(),

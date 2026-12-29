@@ -105,7 +105,7 @@ pub(crate) fn take_bad_values(src: &str, file: &mut Table) -> Vec<ConfigWarning>
 }
 
 /// Settings that Poise had once. A file that still has one is right, and nothing reads it.
-const GONE: [(&str, &str); 3] = [
+const GONE: [(&str, &str); 2] = [
     (
         "appearance.tab_bar_height",
         "the font gives the height of titles",
@@ -113,10 +113,6 @@ const GONE: [(&str, &str); 3] = [
     (
         "appearance.unfocused_border",
         "`client.unfocused` has the colour",
-    ),
-    (
-        "mouse_warping",
-        "the pointer stays where it is when the focus moves",
     ),
 ];
 
@@ -286,7 +282,8 @@ inner = 600
     fn an_unknown_key_is_named_with_its_line() {
         let src = "\
 terminl = \"foot\"
-mouse_warping = \"none\"
+[appearance]
+tab_bar_height = 20
 [[outputs]]
 name = \"A\"
 [[outputs]]
@@ -303,9 +300,9 @@ tapp = true
             shown,
             [
                 (1, "terminl", true),
-                (2, "mouse_warping", false),
-                (7, "outputs.1.scael", true),
-                (9, "input.touchpad.tapp", true),
+                (3, "appearance.tab_bar_height", false),
+                (8, "outputs.1.scael", true),
+                (10, "input.touchpad.tapp", true),
             ]
         );
         assert_eq!(config.outputs.len(), 2);

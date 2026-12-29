@@ -7,7 +7,7 @@ use poise_wm::{
 };
 
 use super::*;
-use crate::{AccelProfile, FocusFollowsMouse, FocusOnWindowActivation, InputAction};
+use crate::{AccelProfile, FocusFollowsMouse, FocusOnWindowActivation, InputAction, MouseWarping};
 
 #[test]
 fn font_directive_sets_title_font_last_one_wins_and_survives_toml() {
@@ -593,6 +593,12 @@ unknown_magic_directive 42
     assert_eq!(cfg.appearance.border_width, 3.0);
     assert_eq!(cfg.appearance.floating_border_width, Some(1.0));
     assert_eq!(cfg.focus_follows_mouse, FocusFollowsMouse::Always);
+    assert_eq!(cfg.mouse_warping, MouseWarping::Container);
+    assert_eq!(
+        parse_sway_config("").mouse_warping,
+        MouseWarping::Output,
+        "as in sway"
+    );
     assert_eq!(
         cfg.focus_on_window_activation,
         FocusOnWindowActivation::Urgent

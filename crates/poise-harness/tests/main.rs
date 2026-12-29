@@ -74,6 +74,7 @@ mod overview_moves;
 mod part_styles;
 mod per_output_scale;
 mod pins;
+mod pointer_follows_focus;
 mod pointer_hides;
 mod pointer_on_screens;
 mod pointer_rebase;

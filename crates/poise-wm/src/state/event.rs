@@ -107,6 +107,12 @@ pub enum WmEvent {
     ExitRequested,
     /// `seat <name> cursor move|set`: the backend moves the pointer as if by input.
     CursorWarpRequested(CursorWarp),
+    /// Something else than the pointer gave the focus: the pointer goes along as `mouse_warping`
+    /// says (sway's `seat_consider_warp_to_focus`). `other_layer`: from tiles to floating windows
+    /// or back, which can be in the same place.
+    PointerFollowsFocus {
+        other_layer: bool,
+    },
     /// `input <selector> ...` was run.
     InputRequested {
         selector: String,
@@ -169,6 +175,11 @@ pub enum ContainerChange {
     FullscreenMode,
     Mark,
     Urgent,
+}
+
+impl WmEvent {
+    /// [`Self::PointerFollowsFocus`] within a layer.
+    pub(crate) const POINTER_FOLLOWS: Self = Self::PointerFollowsFocus { other_layer: false };
 }
 
 impl ContainerChange {

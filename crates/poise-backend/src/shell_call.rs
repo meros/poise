@@ -2,7 +2,6 @@
 //! engine runs the effects it asked for in order, tells clients the plan inside one transaction,
 //! and draws.
 
-use poise_math::Point;
 use poise_shell::{Effect, Effects, PointerWarp, Shell};
 use tracing::info;
 
@@ -136,17 +135,11 @@ impl PoiseState {
             Effect::DamageAll => self.scene.damage.mark_full(),
             Effect::DismissPopups => self.dismiss_grabbed_popups(),
             Effect::WarpPointer(warp) => {
-                let target = match warp {
-                    PointerWarp::Relative { dx, dy } => {
-                        let base = self.pending_pointer_warps.last().copied();
-                        let base = base.unwrap_or(self.pointer_pos);
-                        self.along_screens(base, Point::new(base.x + dx, base.y + dy))
-                    }
-                    PointerWarp::Absolute(at) => at,
-                };
-                self.pointer_is_back(false);
+                if !matches!(warp, PointerWarp::ToFocus { .. }) {
+                    self.pointer_is_back(false);
+                }
                 // Moving the pointer gives the shell events: after the call.
-                self.pending_pointer_warps.push(target);
+                self.pending_pointer_warps.push(warp);
             }
             Effect::OutputPower { output, on } => {
                 if let Some(id) = self.world.output_named(&output) {
@@ -203,9 +196,8 @@ impl PoiseState {
     /// switch bindings.
     pub(crate) fn after_shell_call(&mut self) {
         if !self.defer_pointer_warps && !self.pending_pointer_warps.is_empty() {
-            let now = self.now_ms() as u32;
-            for target in std::mem::take(&mut self.pending_pointer_warps) {
-                self.forward_pointer_motion_unconstrained(target, now);
+            for warp in std::mem::take(&mut self.pending_pointer_warps) {
+                self.warp_pointer(warp);
             }
             self.cursor_dirty = true;
         }

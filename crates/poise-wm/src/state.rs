@@ -734,6 +734,7 @@ impl WmState {
             target_ws_id = self.find_or_create_workspace(&prev, false);
         }
         self.activate_workspace_by_id(target_ws_id, events);
+        events.push(WmEvent::POINTER_FOLLOWS);
         Ok(())
     }
 

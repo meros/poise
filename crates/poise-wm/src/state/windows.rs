@@ -253,6 +253,7 @@ impl WmState {
     fn focus_new_window(&mut self, id: NodeId, events: &mut Vec<WmEvent>) {
         if self.obstructing_fullscreen(id).is_none() {
             self.set_focus(id, events);
+            events.push(WmEvent::POINTER_FOLLOWS);
         }
     }
 
@@ -443,6 +444,7 @@ impl WmState {
             && self.workspace_of(id) == self.active_workspace_id()
         {
             self.set_focus(id, events);
+            events.push(WmEvent::POINTER_FOLLOWS);
         }
     }
 
@@ -586,6 +588,7 @@ impl WmState {
         self.applied_window_rules.remove(&window);
         self.applied_window_assigns.remove(&window);
         let parent = self.parent(id);
+        let had_focus = self.focused_node == Some(id);
         self.remove_container(id);
         if let Some(parent) = parent {
             self.reap_empty(parent);
@@ -595,6 +598,9 @@ impl WmState {
             last: Box::new(last),
         });
         self.finish_changes(&mut events);
+        if had_focus {
+            events.push(WmEvent::POINTER_FOLLOWS);
+        }
         events
     }
 }

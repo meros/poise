@@ -243,9 +243,9 @@ pub struct PoiseState {
     pub pending_output_power: Vec<(OutputId, bool)>,
     /// Outputs that should be on, but whose last commit was refused.
     pub(crate) failed_to_light: HashSet<OutputId>,
-    /// Pointer targets from `seat - cursor move|set`. When `defer_pointer_warps` is set (DRM),
-    /// the backend applies them like libinput motion; otherwise they apply at once.
-    pub pending_pointer_warps: Vec<Point>,
+    /// Where the shell moves the pointer ([`poise_shell::Effect::WarpPointer`]). When
+    /// `defer_pointer_warps` is set (DRM), the backend applies them like libinput motion; otherwise they apply at once.
+    pub pending_pointer_warps: Vec<poise_shell::PointerWarp>,
     pub defer_pointer_warps: bool,
     pub wallpaper: Option<Wallpaper>,
     /// The serial of each window's plan that its client was last configured for.

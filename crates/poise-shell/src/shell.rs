@@ -132,6 +132,13 @@ pub enum PointerWarp {
         dy: f32,
     },
     Absolute(Point),
+    /// To `to`, where the focus is, unless the pointer is in one of `unless_in` already. Not
+    /// while the pointer is in use: a button is down, something is dragged, an app has locked or
+    /// confined it, or the session is locked.
+    ToFocus {
+        to: Point,
+        unless_in: [Option<Rect>; 2],
+    },
 }
 
 /// Cursor shapes the shell may ask for over its own parts.

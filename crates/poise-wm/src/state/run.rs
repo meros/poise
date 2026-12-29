@@ -150,6 +150,7 @@ impl WmState {
                 events.push(WmEvent::SettingsChanged);
             }
             WmCommand::SeatCursor(warp) => events.push(WmEvent::CursorWarpRequested(warp)),
+            WmCommand::PointerToFocus => events.push(WmEvent::POINTER_FOLLOWS),
             WmCommand::SetBindingMode(mode) => self.enter_mode(mode, events)?,
             WmCommand::LayerEffects {
                 namespace,
@@ -219,6 +220,7 @@ impl WmState {
                 kind,
                 value,
             } => self.name_gaps(&workspace, kind, value, events),
+            // The pointer went there itself.
             WmCommand::FocusOutput(out_id) => {
                 self.focus_output(out_id, events);
             }
@@ -227,6 +229,7 @@ impl WmState {
                     .resolve_output_target(&name)
                     .ok_or_else(|| CommandError::invalid("There is no output with that name."))?;
                 self.focus_output(out_id, events);
+                events.push(WmEvent::POINTER_FOLLOWS);
             }
             WmCommand::OutputPower { target, action } => {
                 self.power_outputs(&target, action, events)?

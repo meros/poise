@@ -47,6 +47,7 @@ impl WmState {
     ) -> CommandResult {
         let id = target.container_or("No container to focus was specified.")?;
         self.focus_container(id, events);
+        events.push(WmEvent::POINTER_FOLLOWS);
         Ok(())
     }
 
@@ -103,6 +104,7 @@ impl WmState {
             && let Some(parent) = self.parent(id).or_else(|| self.root_of(target.workspace))
         {
             self.set_focus(parent, events);
+            events.push(WmEvent::POINTER_FOLLOWS);
         }
         Ok(())
     }
@@ -115,6 +117,7 @@ impl WmState {
         let from = target.container.or_else(|| self.root_of(target.workspace));
         if let Some(child) = from.and_then(|id| self.active_child(id)) {
             self.set_focus(child, events);
+            events.push(WmEvent::POINTER_FOLLOWS);
         }
         Ok(())
     }
@@ -139,6 +142,7 @@ impl WmState {
                 ))
             })?;
         self.set_focus(self.focus_inactive_window(id).unwrap_or(id), events);
+        events.push(WmEvent::PointerFollowsFocus { other_layer: true });
         Ok(())
     }
 
@@ -152,6 +156,7 @@ impl WmState {
         if let Some(next) = (target.container).and_then(|id| self.flat_next(id, forward)) {
             if let Some(next) = next {
                 self.set_focus(next, events);
+                events.push(WmEvent::POINTER_FOLLOWS);
             }
             return Ok(());
         }
@@ -203,6 +208,7 @@ impl WmState {
         if let Some(next) = next {
             self.set_focus(next, events);
             self.raise_floating(next);
+            events.push(WmEvent::POINTER_FOLLOWS);
         }
         Ok(())
     }

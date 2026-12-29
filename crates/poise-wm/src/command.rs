@@ -219,6 +219,8 @@ pub enum WmCommand {
     FocusParent,
     FocusChild,
     FocusWindow(WindowId),
+    /// The pointer goes along to what has the focus, as after `focus`.
+    PointerToFocus,
     /// Show `child` of a tabbed or stacked container and focus it (a click on its title).
     ActivateTab {
         container: NodeId,

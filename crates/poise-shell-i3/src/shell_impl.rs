@@ -171,7 +171,9 @@ impl ShellI3 {
                 self.pin_timer_due(eng.now_ms(), fx);
                 Handled::No
             }
-            Event::PointerMotion { at, .. } => self.pointer_motion_event(eng, *at, fx),
+            Event::PointerMotion { at, to_focus, .. } => {
+                self.pointer_motion_event(eng, *at, *to_focus, fx)
+            }
             Event::PointerButton {
                 button,
                 pressed,

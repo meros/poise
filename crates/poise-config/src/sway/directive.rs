@@ -15,12 +15,7 @@ use super::{
     At, ParseCtx, Refused, parse_floating_modifier, parse_size_pair, parse_sway_bool,
     parse_zoom_modifier,
 };
-use crate::{FocusFollowsMouse, FocusOnWindowActivation, PoiseConfig, XwaylandMode};
-
-const MOUSE_WARPING: NoEffect = NoEffect {
-    what: "mouse_warping",
-    instead: "the pointer stays where it is when the focus moves",
-};
+use crate::{FocusFollowsMouse, FocusOnWindowActivation, MouseWarping, PoiseConfig, XwaylandMode};
 
 const TITLEBAR_BORDER: NoEffect = NoEffect {
     what: "titlebar_border_thickness",
@@ -152,11 +147,12 @@ impl ParseCtx {
                     c.layout.workspace_auto_back_and_forth = on;
                 });
             }
-            "mouse_warping" => match value {
-                Some("none") => {}
-                Some("output" | "container") => self.no_effect(d.at, MOUSE_WARPING),
-                _ => self.expected(d, "expected output|container|none"),
-            },
+            "mouse_warping" => {
+                let mode = value.and_then(MouseWarping::parse);
+                self.set(d, mode, "expected output|container|none", |c, mode| {
+                    c.mouse_warping = mode;
+                });
+            }
             "xwayland" => {
                 let mode = value.and_then(XwaylandMode::parse);
                 self.set(d, mode, "expected enable|disable|force", |c, mode| {
