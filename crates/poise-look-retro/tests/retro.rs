@@ -131,6 +131,7 @@ impl Engine {
             surface: &surface,
             menu,
             shell_menu: false,
+            above: &|_| false,
         };
         look.scene(&input, &mut self.scene)
     }

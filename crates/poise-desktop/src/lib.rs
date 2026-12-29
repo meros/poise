@@ -9,6 +9,7 @@ mod camera;
 mod frame;
 mod hit;
 mod look;
+mod over_panels;
 
 use poise_math::{Point, Rect};
 use poise_shell::{Edges, Focus, Plan, WindowPlan};
@@ -22,6 +23,7 @@ pub use hit::{
     Part, PartKind, PartSet, ResizeEdge, frame_tag, slot_of_tag, slot_tag, window_of_frame,
 };
 pub use look::{Look, Panels, PartAt, Surroundings};
+pub use over_panels::OverPanels;
 
 define_id!(SpaceId, "space");
 define_id!(GroupId, "group");

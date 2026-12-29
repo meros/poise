@@ -213,6 +213,8 @@ These are about `bindsym` and `bindcode` for mouse buttons:
 - `bottom` and `top` layer surfaces, such as bars, are hidden on an output that something fullscreen
   covers, so they do not show through gaps or translucent windows. A `top` surface with exclusive
   keyboard focus, such as a launcher, stays above. `overlay` surfaces always show.
+- While workspaces change places, these surfaces stay where they are: a workspace with something
+  fullscreen moves above them, every other one below them.
 - At most one container on a workspace is fullscreen. One that arrives, even deep inside another
   container, stays fullscreen, and the one that was there ends. Sway checks only the container
   itself, and can then have two.

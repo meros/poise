@@ -35,6 +35,7 @@ mod explicit_sync;
 mod first_run;
 mod floating_snap;
 mod fullscreen_motion;
+mod fullscreen_switch;
 mod get_config;
 mod global_shortcuts;
 mod host_relay;
