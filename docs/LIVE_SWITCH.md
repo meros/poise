@@ -76,7 +76,7 @@ the next login.
 | A touch or pen stroke | Ends. Touch and pen go on working |
 | Animations | Jump to their end |
 | Screen recording and sharing | Stop. Start them again in the app |
-| Night light (`wlr-gamma-control`) | The program is told, and has to set it again |
+| Night light (`wlr-gamma-control`) | Stays |
 | Undo history, sessions of AI agents | Lost. Clients of `POISE_AI_SOCK` connect again |
 
 ### Settings

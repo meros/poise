@@ -619,3 +619,37 @@ fn a_protocol_can_disappear() {
     app.call(viewport, "destroy", vec![]);
     app.roundtrip();
 }
+
+/// Night light: the ramp is the client's file, so the next Poise reads it again.
+#[test]
+fn night_light_stays() {
+    let desk = HostedDesk::start_with(&["--probation", "0"], &[]);
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let manager = app.global("zwlr_gamma_control_manager_v1");
+    let output = app.global("wl_output");
+    let control = app.call(manager, "get_gamma_control", vec![A::O(output)]);
+    let size = app.expect(control, "gamma_size").word(0) as usize;
+    let mut table = tempfile::tempfile().expect("table");
+    // Red ends at 0xffff, green and blue lower.
+    for top in [0xffff_usize, 0x9000, 0x4000] {
+        for at in 0..size {
+            let level = (top * at / (size - 1)) as u16;
+            table.write_all(&level.to_ne_bytes()).expect("write");
+        }
+    }
+    app.call(control, "set_gamma", vec![A::Fd(table.into())]);
+    app.roundtrip();
+    let head = |desk: &HostedDesk| {
+        let seen: serde_json::Value = serde_json::from_str(&desk.inspect("v2")).expect("json");
+        seen["heads"][0].clone()
+    };
+    for _ in 0..3 {
+        let head = head(&desk);
+        assert_eq!(head["gamma_control"], true, "{head}");
+        assert_eq!(head["gamma_ramp_len"], size * 3, "{head}");
+        assert_eq!(head["gamma_ramp_red_last"], 0xffff, "{head}");
+        assert_eq!(app.count(control, "failed"), 0);
+        desk.kill_and_wait();
+        app.roundtrip();
+    }
+}
