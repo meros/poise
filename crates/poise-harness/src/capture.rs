@@ -222,7 +222,20 @@ impl CaptureClient {
         &mut self,
         region: Option<(i32, i32, i32, i32)>,
     ) -> Result<RgbaFrame, String> {
-        let frame = self.wlr_request(false, region);
+        self.capture_wlr_frame(false, region)
+    }
+
+    /// The same of the whole output, with the pointer.
+    pub fn capture_wlr_with_pointer(&mut self) -> Result<RgbaFrame, String> {
+        self.capture_wlr_frame(true, None)
+    }
+
+    fn capture_wlr_frame(
+        &mut self,
+        pointer: bool,
+        region: Option<(i32, i32, i32, i32)>,
+    ) -> Result<RgbaFrame, String> {
+        let frame = self.wlr_request(pointer, region);
         let Some((format, w, h, _stride)) = self.state.events.wlr_buffer else {
             return Err("no buffer event".into());
         };

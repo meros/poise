@@ -473,7 +473,8 @@ fn compile_capture(
         ..KmsCapabilities::default()
     };
     let toplevel = matches!(source, CaptureSource::Toplevel(_));
-    let cursor = (paint_cursor && !locked && !toplevel).then(|| state.cursor_descriptor((24, 24)));
+    let cursor = (paint_cursor && !locked && !toplevel)
+        .then(|| state.cursor_descriptor(geo.scale, (24, 24)));
 
     let transparent = LinearRgba::new(0.0, 0.0, 0.0, 0.0);
     let replacement = if locked {

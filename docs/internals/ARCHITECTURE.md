@@ -324,6 +324,12 @@ that many pixels per logical pixel, and Poise scales the result through `wp_view
 publishes the matching `Xft/DPI` and `Gdk/WindowScalingFactor` over XSETTINGS, unless another XSETTINGS
 manager runs.
 
+An X11 app loads the pointer theme by itself, in `XCURSOR_SIZE` pixels, which is too small on a dense
+screen. X11 has no scale to tell it, and not every toolkit names its pointer. So Poise reads all pictures of
+the installed themes when the first X11 pointer shows (`poise-backend/src/xcursor/pictures.rs`, on a thread
+of its own). A pointer that is exactly one of them is drawn from the theme, in the size of Poise's own
+(`state/x11_pointer.rs`). Any other picture is the app's own and keeps its pixels.
+
 GTK and Qt apps are sharp at integer scales. With screens of different density, text is sized for the
 least dense one. Apps that ignore XSETTINGS, such as Wine and some Java programs, need settings of their
 own: `GDK_SCALE`, `QT_SCALE_FACTOR`, or Wine's DPI setting.

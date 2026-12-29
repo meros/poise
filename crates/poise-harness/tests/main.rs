@@ -119,6 +119,7 @@ mod workspace_switch;
 mod workspace_switch_visible;
 mod workspace_switcher;
 mod workspace_to_output;
+mod x11_pointer;
 mod xdg_ping;
 mod xwayland;
 

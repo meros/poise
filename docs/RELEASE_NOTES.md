@@ -27,6 +27,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   [LOOK_EDGE.md](LOOK_EDGE.md).
 - **A guide for Noctalia:** [NOCTALIA.md](NOCTALIA.md) sets up this desktop shell on Poise, and gives the windows the
   colours of its theme.
+- **The pointer over X11 apps:** It was half as large as elsewhere on a screen at scale 2 (Steam, for one). It now
+  has the same size over every app and at every scale. A pointer that an app draws itself, such as a game's
+  crosshair, keeps its size, and its hot spot is right. The pointers of Wayland apps follow the scale that the app says.
 - **Colours of video:** Apps can say how the colours of their video are coded
   (`wp_color_representation_manager_v1`). A video that says nothing is now read as BT.709 instead of BT.601, as in
   other desktops, so its colours change a little.
