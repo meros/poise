@@ -1208,7 +1208,8 @@ pub(crate) fn key_of(
 }
 
 /// What the workspace is called below its picture: the title it was given, or its name without
-/// the number, or the number when the key does not say it already.
+/// the number, or the number. What the key says already is left out: the number, or the last word
+/// of the title.
 pub(crate) fn name_of(
     title: Option<&str>,
     name: &str,
@@ -1216,9 +1217,15 @@ pub(crate) fn name_of(
     key: Option<&str>,
 ) -> String {
     let label = poise_wm::workspace_label(title, name, num);
-    let is_num = title.is_none() && num.is_some_and(|num| num.to_string() == label);
-    if is_num && key == Some(label.as_str()) {
-        String::new()
+    let is_num = num.is_some_and(|num| num.to_string() == label);
+    if title.is_none() && !is_num {
+        return label;
+    }
+    let (rest, last) = (label.trim_end())
+        .rsplit_once(char::is_whitespace)
+        .unwrap_or(("", label.trim_end()));
+    if key.is_some_and(|key| key.to_lowercase() == last.to_lowercase()) {
+        rest.trim_end().to_string()
     } else {
         label
     }
@@ -1287,7 +1294,18 @@ mod tests {
         assert_eq!(of("3", Some(3), Some("E")), "3");
         assert_eq!(of("3: mail", Some(3), Some("3")), "mail");
         assert_eq!(of("web", None, Some("W")), "web");
-        let titled = name_of(Some("Taxes"), "3: mail", Some(3), Some("3"));
-        assert_eq!(titled, "Taxes");
+    }
+
+    #[test]
+    fn a_title_does_not_end_with_what_the_key_says() {
+        let of = |title: &str, key| name_of(Some(title), "3: mail", Some(3), key);
+        assert_eq!(of("Taxes", Some("3")), "Taxes");
+        assert_eq!(of("✉ m", Some("M")), "✉");
+        assert_eq!(of("Mail 3", Some("3")), "Mail");
+        assert_eq!(of("m", Some("M")), "");
+        assert_eq!(of("✉ m", None), "✉ m");
+        assert_eq!(of("m mail", Some("M")), "m mail");
+        assert_eq!(of("team", Some("M")), "team");
+        assert_eq!(of("", Some("M")), "");
     }
 }

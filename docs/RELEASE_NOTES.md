@@ -41,6 +41,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   [a tab dragged out of an app](LAYOUTS.md#a-tab-dragged-out-of-an-app).
 - **Pins:** `poise_pin` keeps a workspace, or a part of a window, in sight as a small live picture.
   Click it to go there, drag it to move it. See [PINS.md](PINS.md).
+- **Workspace titles:** The overview and the switcher leave out the last word of a title when the key beside it
+  says the same: "Mail m" with the key M is "Mail".
 - **Fullscreen on all screens:** A window made fullscreen on all screens inside a fullscreen container
   leaves that container fullscreen, as in sway: it covers its workspace again afterwards.
 - **Taskbar clicks:** A click on a window hidden in the scratchpad shows it, and a floating window that

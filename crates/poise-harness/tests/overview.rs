@@ -713,6 +713,11 @@ fn every_workspace_is_a_picture_with_its_key_and_name() {
         ])
     );
 
+    // The key is not said again at the end of a title.
+    run(&comp, "poise_workspace_title 3 Notes n");
+    comp.tick_ms(16.0);
+    assert_eq!(inspect(&comp)["labels"][2][1], "Notes");
+
     // Without a title it has its own name again.
     run(&comp, "poise_workspace_title 2");
     comp.tick_ms(16.0);
