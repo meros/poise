@@ -401,7 +401,7 @@
                 touch $out
               '';
 
-          # Which commit the owner's computer installs by itself, and when.
+          # A developer tool: which commit dev/live/ installs by itself, and when.
           auto-live =
             pkgs.runCommand "poise-auto-live"
               {
@@ -414,9 +414,8 @@
                 ];
               }
               ''
-                cp ${./dev/auto-live.sh} auto-live.sh
-                cp ${./dev/test-auto-live.py} test-auto-live.py
-                shellcheck auto-live.sh
+                cp ${./dev/live}/* .
+                shellcheck auto-live.sh live.sh
                 python3 test-auto-live.py
                 touch $out
               '';
