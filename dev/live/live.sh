@@ -19,6 +19,8 @@
 # are variables, from the environment or from ~/.config/poise/dev-live.conf:
 #   POISE_LIVE_FROM   a Nix store, such as ssh://builder. Its packages are taken without a signature
 #   POISE_LIVE_WAIT   how many seconds to wait for the unlock (3000)
+#   POISE_LIVE_TURN   how many seconds to wait for another installer that switches now (180)
+#   POISE_LIVE_STALL  after how many seconds without progress a copy is stopped (120)
 # Back: `poise-host ctl back`, and `nix profile rollback`.
 set -euo pipefail
 
@@ -97,7 +99,7 @@ main() {
     # profile and the old one in the session.
     local socket
     socket="$(host_socket)"
-    [[ -z "$socket" ]] || wait_for_unlock "$socket"
+    [[ -z "$socket" ]] || wait_for_turn "$socket"
     git -C "$checkout" merge --quiet --ff-only "$sha"
     nix profile upgrade poise
     [[ "$(readlink -f "$HOME/.nix-profile/bin/poise")" == "$store/bin/poise" ]] \
@@ -126,15 +128,56 @@ passed_on_github() {
 fetch() {
     local from="${POISE_LIVE_FROM:-}"
     # Unsigned: it is the developer's own computer, named in the settings.
+    # -C: packed, for a slow line.
+    export NIX_SSHOPTS="-C -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30"
     if nix path-info "$1" >/dev/null 2>&1; then
         say "the package is here"
-    elif [[ -n "$from" ]] && NIX_SSHOPTS="-o BatchMode=yes -o ConnectTimeout=5" \
-        timeout 120 nix copy --no-check-sigs --substitute-on-destination --from "$from" "$1"; then
+    elif [[ -n "$from" ]] && offers "$from" "$1"; then
+        copy "$from" "$1" || copy "$from" "$1" \
+            || refuse "$from has the package, but the copy failed twice. Not built here, which costs much more"
         say "the package came from $from"
     else
         say "the package is built here"
     fi
     nix build --out-link "$common/poise-live" "git+file://$2?rev=$3#poise"
+}
+
+# Whether the store $1 can be reached and has $2. Asked twice, because a build here is the other way.
+offers() {
+    local code
+    for _ in 1 2; do
+        code=0
+        timeout 120 nix path-info --store "$1" "$2" >/dev/null 2>&1 || code=$?
+        [[ $code != 0 ]] || return 0
+    done
+    [[ $code != 124 ]] || refuse "$1 is too slow to say whether it has the package"
+    return 1
+}
+
+# Package $2 from the store $1, however long it takes: 50 MB took 14 minutes on a bad line, and a build
+# here 15 minutes of the whole computer. It is stopped when nothing arrives any more.
+copy() {
+    local log="$common/poise-live-copy.log" pid size last=0 still=0 poll="${POISE_LIVE_POLL:-5}"
+    # Nix writes a line for each piece that arrives.
+    nix copy --no-check-sigs --substitute-on-destination --log-format internal-json -v \
+        --from "$1" "$2" >"$log" 2>&1 8>&- &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep "$poll"
+        size="$(stat -c %s "$log")"
+        # Rounds, not the clock: a computer that slept did not wait.
+        if [[ $size != "$last" ]]; then still=0; else still=$((still + 1)); fi
+        last=$size
+        if jq -en "$still * $poll >= ${POISE_LIVE_STALL:-120}" >/dev/null; then
+            say "nothing arrives from $1 any more"
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" || true
+            return 1
+        fi
+    done
+    wait "$pid" && return
+    sed -n 's/^@nix //p' "$log" | jq -r 'select(.action == "msg" and .level == 0) | .raw_msg // .msg' | tail -n 3
+    return 1
 }
 
 HOST="$HOME/.nix-profile/bin/poise-host"
@@ -163,6 +206,23 @@ wait_for_unlock() {
     done
 }
 
+# Until the screen is unlocked and no other installer replaces a part of the desktop. Two at once made
+# a switch of half a second take five. The file is shared with Posture's dev/live/live.sh, which takes
+# it around its restart. Held until this script ends.
+wait_for_turn() {
+    while true; do
+        wait_for_unlock "$1"
+        exec 7>"$XDG_RUNTIME_DIR/desktop-switch.lock"
+        if ! flock -n 7; then
+            say "another installer switches now; it goes on after that"
+            flock -w "${POISE_LIVE_TURN:-180}" 7 || say "that takes too long: it goes on now"
+        fi
+        # Locked meanwhile: the others must not wait for the unlock too.
+        locked "$1" || return 0
+        exec 7>&-
+    done
+}
+
 # Move the session under the host at $2 to $1.
 switch() {
     local want="$1" socket="$2" reply pid
@@ -173,7 +233,8 @@ switch() {
     # Locked again since: an older host refuses then.
     while ! reply="$("$HOST" --admin-socket "$socket" ctl switch 2>&1)"; do
         locked "$socket" || { echo "live: FAIL: not switched: $reply" >&2; exit 1; }
-        wait_for_unlock "$socket"
+        exec 7>&-
+        wait_for_turn "$socket"
     done
     pid="$("$HOST" --admin-socket "$socket" ctl status | jq -r .poise_pid)"
     [[ "$(readlink -f "/proc/$pid/exe")" == "$want"/* ]] || { echo "live: FAIL: the session runs $(readlink -f "/proc/$pid/exe")" >&2; exit 1; }

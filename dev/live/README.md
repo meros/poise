@@ -25,6 +25,8 @@ Settings are shell variables in the environment or in `~/.config/poise/dev-live.
 | --- | --- | --- |
 | `POISE_LIVE_FROM` | empty: build it here | A Nix store to copy the package from, such as `ssh://builder`. Signatures are not checked, so name only a computer of your own |
 | `POISE_LIVE_WAIT` | `3000` | How many seconds `live.sh` waits for you to unlock the screen |
+| `POISE_LIVE_TURN` | `180` | How many seconds it waits for another installer that switches at that moment |
+| `POISE_LIVE_STALL` | `120` | After how many seconds without progress it stops a copy. A slow copy may go on |
 | `POISE_GATE_DIR` | `.claude/worktrees/gate` in the checkout | Where `dev/gate.sh` runs the tests |
 
 To have your own server build the package after each merge, give it a GitHub runner and set the repository variable
@@ -38,9 +40,16 @@ skipped.
 - Notes go to `.git/poise-*` in the checkout and to `~/.local/state/poise/auto-live/`.
 
 `auto-live.sh` runs the tests also behind the lock screen, but not on battery. It installs only while the screen is
-unlocked and no app shares or records it, because [a switch ends that](../../docs/LIVE_SWITCH.md#what-survives). A
-commit that fails is left alone until `main` moves, and a notification says so. After a failed switch `poise-host`
+unlocked and no app shares or records it, because [a switch ends that](../../docs/LIVE_SWITCH.md#what-survives). It
+also waits for the first half minute after the unlock, and for up to ten minutes while the computer is short of
+memory, because the screen would freeze for seconds. A commit that fails is left alone until `main` moves, and a notification says so. After a failed switch `poise-host`
 brings the old build back, and the profile goes back too.
+
+The package is built on this computer only when `POISE_LIVE_FROM` cannot be reached or does not have it. When a copy
+fails twice, nothing is built, and the next look tries again.
+
+While `live.sh` switches, it holds `flock` on `$XDG_RUNTIME_DIR/desktop-switch.lock`. Another program that restarts
+a part of the desktop, such as Posture's installer, can take the same lock, so that the two never do it at once.
 
 ## Run it on a timer
 
