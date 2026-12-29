@@ -26,6 +26,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **NixOS options:** `programs.poise.extraConfig` adds settings for everybody without a config, and
   `programs.poise.portal.enable` leaves the portals to you. With `services.pulseaudio` the system builds again, and
   GDM starts Poise when it is the only session.
+- **Your keyboard layout, without a config:** Poise uses the layout that the computer is set to, where it always
+  used the American one. With a config of your own nothing changes.
 - **The pointer follows the focus:** When a key or a command takes the focus to another screen, the
   pointer goes along, as in sway. `mouse_warping none` keeps it where it is, as before, and
   `container` moves it to each window that gets the focus.
