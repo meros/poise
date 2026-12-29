@@ -15,8 +15,8 @@ use poise_math::Rect;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    APART, Edge, EngineCommand, Layout, LayoutEngineKind, NOT_HERE, Outcome, Placed, Put,
-    ScrollCommand, Spot, TilePlace, View, Viewport, WidthChange, unknown_word,
+    APART, Edge, EngineCommand, Layout, NOT_HERE, Outcome, Placed, Put, ScrollCommand, Spot,
+    TilePlace, Unsaid, View, Viewport, WidthChange,
 };
 use crate::command::{Direction, ResizeEdge};
 use crate::id::WindowId;
@@ -444,7 +444,7 @@ impl Layout for ScrollingLayout {
         self.scroll_to(v, to);
     }
 
-    fn say(&mut self, v: &View, word: &EngineCommand) -> Result<Outcome, String> {
+    fn say(&mut self, v: &View, word: &EngineCommand) -> Result<Outcome, Unsaid> {
         let column = |layout: &Self| {
             let at = layout.position(v.focused()?);
             at.ok_or_else(|| "No column is focused".to_string())
@@ -495,7 +495,7 @@ impl Layout for ScrollingLayout {
                 };
                 self.columns.insert(c + 1, expelled);
             }
-            _ => return Err(unknown_word(LayoutEngineKind::Scrolling)),
+            _ => return Err(Unsaid::NoSuchWord),
         }
         Ok(Outcome::RELAYOUT)
     }

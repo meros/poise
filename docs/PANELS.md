@@ -210,7 +210,8 @@ itself. The display that you show for the volume is a good place. Poise draws no
 ```json
 { "topic": "layout", "text": "Dwindle", "done": true, "by": "binding",
   "workspace": "2", "output": "DP-1", "visible": true,
-  "layout": "dwindle", "old": "manual", "container": null, "old_container": null }
+  "layout": "dwindle", "old": "manual", "container": null, "old_container": null,
+  "asked": null }
 ```
 
 | Field | What it is |
@@ -228,9 +229,9 @@ which one that is. There is none for the start, a `reload`, a live switch, a new
 
 | `topic` | Comes with | Fields of its own |
 | --- | --- | --- |
-| `layout` | `poise_engine`, `layout ...`, and an undo that brings another layout back | `layout` and `old`: the [layout](LAYOUTS.md) of the workspace now and before, as `poise_engine` names it. `container` and `old_container`: for `layout ...`, `splith`, `splitv`, `tabbed` or `stacked`, otherwise `null` |
+| `layout` | `poise_engine`, `layout ...`, and an undo that brings another layout back | `layout` and `old`: the [layout](LAYOUTS.md) of the workspace now and before, as `poise_engine` names it. `container` and `old_container`: for `layout ...`, `splith`, `splitv`, `tabbed` or `stacked`, otherwise `null`. `asked`: with `done` false, what [the layout does not show](LAYOUTS.md#change-the-layout), so that nothing changed: `tabs`, `stacks`, `splits`, `groups` for `focus parent`, or the word after `poise_layout` that is for another layout |
 
-`split` is no news: the look marks the side where the next window opens. What waits for an answer or
+`split` is no news where it works: the look marks the side where the next window opens. What waits for an answer or
 stays wrong is none either. Poise shows a question itself, and `poise_config` tells of
 [errors in the config](#config_event).
 

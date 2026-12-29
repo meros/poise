@@ -261,11 +261,28 @@ pub trait Layout {
     ///
     /// # Errors
     /// It has no such word, or that is not possible now.
-    fn say(&mut self, v: &View, word: &EngineCommand) -> Result<Outcome, String>;
+    fn say(&mut self, v: &View, word: &EngineCommand) -> Result<Outcome, Unsaid>;
 }
 
-pub(crate) fn unknown_word(kind: LayoutEngineKind) -> String {
-    format!("The {} layout has no such command", kind.name())
+/// Why a layout did not do what it was told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unsaid {
+    /// The word is for another layout.
+    NoSuchWord,
+    /// Not possible now, with the message for the user.
+    Because(String),
+}
+
+impl From<String> for Unsaid {
+    fn from(why: String) -> Self {
+        Self::Because(why)
+    }
+}
+
+impl From<&str> for Unsaid {
+    fn from(why: &str) -> Self {
+        Self::Because(why.into())
+    }
 }
 
 /// The state of every layout of one workspace. Each keeps its own, so switching to another one and

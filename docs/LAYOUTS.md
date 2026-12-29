@@ -47,12 +47,18 @@ bindsym Mod4+Ctrl+t poise_engine manual
 - `focus <direction>` goes to the nearest window on that side, and past the edge to the next screen.
   Among several it picks the one you used last. `focus next|prev` goes through the order.
 - `move <direction>` trades places with that window.
-- `split` and `layout tabbed` change the tree underneath, so you see the result when you go back to
-  `manual`. All members of a tab group are shown side by side meanwhile.
-- A group chosen with `focus parent` moves as one if its windows lie together. Otherwise the command
-  fails and says so.
+- `split` and `layout tabbed` do nothing, because these layouts show no splits, tabs or stacks. All
+  members of a tab group are shown side by side.
+- `focus parent` selects the next larger group of windows. The group moves as one if its windows lie
+  together. Otherwise the command fails and says so.
 
-`poise_layout` holds the commands that only one layout understands.
+A command only changes what you can see now. Where it would change something hidden it does nothing at
+all. `swaymsg` prints the reason, such as "tabs are not shown in dwindle; poise_engine manual shows
+them". After a key a panel can [say it for a moment](PANELS.md#news_event). Tabs in a floating or fullscreen group are seen in every layout, so
+there `layout tabbed` works.
+
+`poise_layout` holds the commands that only one layout understands. In another layout, or behind a
+fullscreen window, they fail and change nothing.
 
 ## Manual
 

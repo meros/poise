@@ -1083,11 +1083,12 @@ fn an_engine_that_was_only_looked_at_leaves_the_manual_tree_as_it_was() {
         desk.run("workspace other; workspace main; poise_engine manual");
         assert_eq!(desk.all(), before, "{engine}");
         assert_eq!(rects_by_name(&desk, &names), rects, "{engine}");
-        // A tree command meanwhile changes the tree below the engine.
-        desk.run(&format!(
-            "poise_engine {engine}; layout stacking; poise_engine manual"
-        ));
-        assert_ne!(desk.all(), before, "{engine}");
+        // Nor does a tree command change it meanwhile.
+        desk.run(&format!("poise_engine {engine}"));
+        let (_, results) = desk.wm.run_commands("layout stacking");
+        assert!(results[0].is_err(), "{engine}");
+        desk.run("poise_engine manual");
+        assert_eq!(desk.all(), before, "{engine}");
     }
 }
 

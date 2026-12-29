@@ -153,8 +153,13 @@ impl WmState {
             self.is_scratchpad_hidden(other),
         );
         let focused = self.focused_node;
+        let in_layout = self.share_flat(id, other);
         if let Put::Refused(why) = self.swap_flat(id, other) {
             return Err(CommandError::failed(why));
+        }
+        if in_layout {
+            self.lifted = Some(id);
+            return Ok(());
         }
         self.swap_places(id, other);
         self.lifted = Some(id);

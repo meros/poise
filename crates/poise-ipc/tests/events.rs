@@ -571,7 +571,7 @@ fn a_chosen_layout_is_news_with_what_it_was_before() {
     let expected = serde_json::json!({
         "topic": "layout", "text": "Dwindle", "done": true, "by": "command",
         "workspace": "1", "output": wm.outputs.values().next().unwrap().name, "visible": true,
-        "layout": "dwindle", "old": "manual", "container": null, "old_container": null,
+        "layout": "dwindle", "old": "manual", "container": null, "old_container": null, "asked": null,
     });
     assert_eq!(told, [expected]);
 
@@ -646,8 +646,31 @@ fn a_layout_of_the_tree_is_news_where_the_tree_shows() {
         assert_eq!(told[0]["text"], text, "{line}");
         assert_eq!(told[0]["layout"], "manual", "{line}");
     }
+}
+
+#[test]
+fn a_command_that_its_layout_cannot_show_says_so() {
+    let mut wm = session();
+    let _a = open(&mut wm, "a");
     wm.run_commands("poise_engine dwindle");
-    assert_eq!(news(&mut wm, "layout tabbed"), [] as [serde_json::Value; 0]);
+    for (line, asked, text) in [
+        ("layout tabbed", "tabs", "No tabs in Dwindle"),
+        ("layout stacking", "stacks", "No stacks in Dwindle"),
+        ("splitv", "splits", "No splits in Dwindle"),
+        ("focus parent", "groups", "No larger group"),
+        ("poise_layout expel", "expel", "Not in Dwindle"),
+        ("poise_layout center", "center", "Not in Dwindle"),
+    ] {
+        let told = news(&mut wm, line);
+        assert_eq!(told.len(), 1, "{line}");
+        assert_eq!(told[0]["done"], false, "{line}");
+        assert_eq!(told[0]["asked"], asked, "{line}");
+        assert_eq!(told[0]["text"], text, "{line}");
+        assert_eq!(told[0]["layout"], "dwindle", "{line}");
+        assert!(told[0]["container"].is_null(), "{line}");
+    }
+    let fingers = news(&mut wm, "poise_layout scroll 10; poise_layout scroll end");
+    assert_eq!(fingers, [] as [serde_json::Value; 0]);
 }
 
 #[test]

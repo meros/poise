@@ -101,6 +101,9 @@ impl WmState {
         {
             self.tell(target.workspace, News::Container { old, new }, events);
         }
+        if let Err(CommandError::NotShown(why)) = result {
+            self.tell(target.workspace, News::NotShown(why), events);
+        }
         result
     }
 

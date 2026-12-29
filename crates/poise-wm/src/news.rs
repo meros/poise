@@ -4,6 +4,9 @@
 //! Every such message comes from here, so that a panel needs one place for all of them. What stays
 //! wrong until somebody acts, and what waits for an answer, is not news: Poise draws that itself.
 
+use std::borrow::Cow;
+
+use crate::command::{Asked, NotShown};
 use crate::exec::Target;
 use crate::id::WorkspaceId;
 use crate::layout::LayoutEngineKind;
@@ -20,6 +23,8 @@ pub enum News {
     },
     /// `layout ...` chose how a container of the tree shows its windows.
     Container { old: LayoutMode, new: LayoutMode },
+    /// Nothing changed, as the layout of the workspace does not show what the command is about.
+    NotShown(NotShown),
 }
 
 /// What `poise_engine` can choose: a layout for the tiles, or a floating desktop.
@@ -34,27 +39,32 @@ impl News {
     #[must_use]
     pub const fn topic(self) -> &'static str {
         match self {
-            Self::Layout { .. } | Self::Container { .. } => "layout",
+            Self::Layout { .. } | Self::Container { .. } | Self::NotShown(_) => "layout",
         }
     }
 
     /// A few words that stand alone, in those of docs/LAYOUTS.md.
     #[must_use]
-    pub const fn text(self) -> &'static str {
+    pub fn text(self) -> Cow<'static, str> {
         match self {
-            Self::Layout { new, .. } => match new {
-                WorkspaceLayout::Tiles(LayoutEngineKind::ManualTree) => "Manual",
-                WorkspaceLayout::Tiles(LayoutEngineKind::Dwindle) => "Dwindle",
-                WorkspaceLayout::Tiles(LayoutEngineKind::MasterStack) => "Master-stack",
-                WorkspaceLayout::Tiles(LayoutEngineKind::Scrolling) => "Scrolling",
-                WorkspaceLayout::Floating => "Floating desktop",
-            },
+            Self::Layout { new, .. } => new.label().into(),
             Self::Container { new, .. } => match new {
                 LayoutMode::Tabbed => "Tabbed",
                 LayoutMode::Stacked => "Stacked",
                 LayoutMode::SplitH => "Side by side",
                 LayoutMode::SplitV => "One above the other",
-            },
+            }
+            .into(),
+            Self::NotShown(NotShown { asked, layout }) => {
+                let here = WorkspaceLayout::Tiles(layout).label();
+                match asked {
+                    Asked::Tabs | Asked::Stacks | Asked::Splits => {
+                        format!("No {} in {here}", asked.name()).into()
+                    }
+                    Asked::Groups => "No larger group".into(),
+                    Asked::Word(_) => format!("Not in {here}").into(),
+                }
+            }
         }
     }
 
@@ -63,11 +73,22 @@ impl News {
     pub const fn done(self) -> bool {
         match self {
             Self::Layout { .. } | Self::Container { .. } => true,
+            Self::NotShown(_) => false,
         }
     }
 }
 
 impl WorkspaceLayout {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Tiles(LayoutEngineKind::ManualTree) => "Manual",
+            Self::Tiles(LayoutEngineKind::Dwindle) => "Dwindle",
+            Self::Tiles(LayoutEngineKind::MasterStack) => "Master-stack",
+            Self::Tiles(LayoutEngineKind::Scrolling) => "Scrolling",
+            Self::Floating => "Floating desktop",
+        }
+    }
+
     /// The word for it after `poise_engine`.
     #[must_use]
     pub const fn name(self) -> &'static str {

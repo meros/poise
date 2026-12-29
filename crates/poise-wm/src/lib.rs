@@ -39,11 +39,11 @@ mod world_events;
 pub use poise_types::{glass, layer, output, wallpaper, window_effects};
 
 pub use command::{
-    Amount, Beyond, CommandError, CommandOutcome, CursorWarp, Direction, FocusLayer, LayoutChoice,
-    LayoutToggle, OutputPowerAction, ParseCommandError, PositionTarget, ResizeEdge,
-    SplitOrientation, SwapTarget, Unit, WmCommand, is_word_of_sway_only, parse_assign_rule,
-    parse_command_list, parse_for_window_rule, parse_private_layer, parse_sway_commands,
-    parse_workspace_num,
+    Amount, Asked, Beyond, CommandError, CommandOutcome, CursorWarp, Direction, FocusLayer,
+    LayoutChoice, LayoutToggle, NotShown, OutputPowerAction, ParseCommandError, PositionTarget,
+    ResizeEdge, SplitOrientation, SwapTarget, Unit, WmCommand, is_word_of_sway_only,
+    parse_assign_rule, parse_command_list, parse_for_window_rule, parse_private_layer,
+    parse_sway_commands, parse_workspace_num,
 };
 pub use criteria::{WindowCriteria, pattern_matches};
 pub use exec::{FLOATING_MIN, FocusWrapping, Grab};

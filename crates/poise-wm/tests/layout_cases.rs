@@ -2,7 +2,9 @@
 //! screen beside them do.
 
 use poise_math::Rect;
-use poise_wm::{ALL_LAYOUTS, LayoutEngineKind, WindowId, WmCommand, WmState};
+use poise_wm::{
+    ALL_LAYOUTS, LayoutEngineKind, NodeId, WindowId, WmCommand, WmEvent, WmSnapshot, WmState,
+};
 
 /// `outputs` screens of 1000x500 side by side, the first with the focus.
 fn desk(outputs: usize) -> WmState {
@@ -585,4 +587,199 @@ fn a_strip_that_is_not_in_front_is_held_by_nobody() {
         Some(1000.0),
         "it shows what was used last"
     );
+}
+
+fn leaves(wm: &WmState, id: NodeId) -> usize {
+    let c = &wm.containers[&id];
+    let below: usize = c.children().iter().map(|n| leaves(wm, *n)).sum();
+    below + usize::from(c.as_leaf().is_some())
+}
+
+/// The commands of `line` fail, in a line that says `why`, and change nothing.
+#[track_caller]
+fn refused(wm: &mut WmState, line: &str, why: &str) {
+    let before = WmSnapshot::capture(wm);
+    let (events, results) = wm.run_commands(line);
+    for result in results {
+        let error = result.expect_err(line).to_string();
+        assert!(
+            error.contains(why) && !error.contains('\n'),
+            "{line}: {error}"
+        );
+    }
+    let quiet = events.iter().all(|e| matches!(e, WmEvent::News { .. }));
+    assert!(quiet, "{line}: {events:?}");
+    assert!(before.structural_eq(&WmSnapshot::capture(wm)), "{line}");
+}
+
+#[test]
+fn what_a_layout_does_not_show_cannot_be_changed_there() {
+    for layout in FLAT {
+        let mut wm = desk(1);
+        run(&mut wm, "open a; open b; splitv; open c");
+        let places = ["a", "b", "c"].map(|w| rect(&wm, w));
+        run(&mut wm, &format!("poise_engine {layout}"));
+        for (line, what) in [
+            ("layout tabbed", "tabs are"),
+            ("layout stacking", "stacks are"),
+            ("splitv; splith; split toggle; split none", "splits are"),
+            ("layout splitv; layout toggle; layout default", "splits are"),
+            ("[title=a] layout tabbed", "tabs are"),
+            ("focus parent; layout tabbed", "tabs are"),
+        ] {
+            let line = line.strip_prefix("focus parent; ").map_or(line, |rest| {
+                run(&mut wm, "focus parent");
+                rest
+            });
+            let why = format!("{what} not shown in {layout}; poise_engine manual shows them");
+            refused(&mut wm, line, &why);
+        }
+        run(&mut wm, "poise_engine manual");
+        assert_eq!(["a", "b", "c"].map(|w| rect(&wm, w)), places, "{layout}");
+        // There the same command does it.
+        run(&mut wm, "[title=c] focus; layout tabbed");
+        assert_eq!(wm.visible_tab_bars().len(), 1);
+    }
+}
+
+#[test]
+fn an_empty_workspace_keeps_what_it_does_not_show() {
+    let mut wm = desk(1);
+    run(&mut wm, "poise_engine dwindle");
+    refused(&mut wm, "layout tabbed; splitv", "not shown in dwindle");
+}
+
+#[test]
+fn tabs_that_are_seen_can_be_changed_in_every_layout() {
+    for layout in FLAT {
+        // In a group that floats.
+        let mut wm = desk(1);
+        run(
+            &mut wm,
+            &format!(
+                "poise_engine {layout}; open a; open b; floating enable; splith; layout tabbed; open c"
+            ),
+        );
+        assert_eq!(wm.visible_tab_bars().len(), 1, "{layout}");
+        run(&mut wm, "layout splitv");
+        assert_eq!(wm.visible_tab_bars().len(), 0, "{layout}");
+
+        // In a fullscreen one, but not around it.
+        let mut wm = desk(1);
+        run(
+            &mut wm,
+            &format!(
+                "open a; open b; splitv; open c; focus parent; poise_engine {layout}; \
+                 fullscreen enable; focus child; layout tabbed"
+            ),
+        );
+        assert_eq!(wm.visible_tab_bars().len(), 1, "{layout}");
+        run(&mut wm, "focus parent");
+        refused(&mut wm, "layout tabbed; splitv", "not shown in");
+        refused(&mut wm, "[title=a] layout tabbed", "tabs are not shown in");
+
+        // A window that is fullscreen shows nothing of what is around it.
+        let mut wm = desk(1);
+        run(
+            &mut wm,
+            &format!("poise_engine {layout}; open a; open b; fullscreen enable"),
+        );
+        refused(&mut wm, "layout tabbed; splitv", "not shown in");
+    }
+}
+
+#[test]
+fn focus_parent_goes_to_a_group_that_is_seen_to_be_larger() {
+    for layout in FLAT {
+        let mut wm = desk(1);
+        // H[a V[b H[c]]]
+        run(&mut wm, "open a; open b; splitv; open c; splith");
+        run(&mut wm, &format!("poise_engine {layout}; focus parent"));
+        let windows = |wm: &WmState| leaves(wm, wm.focused_node.expect("a focus"));
+        assert_eq!(windows(&wm), 2, "{layout}");
+        run(&mut wm, "focus parent");
+        assert_eq!(windows(&wm), 3, "{layout}");
+        run(&mut wm, "focus child; focus child");
+        assert_eq!(focused(&wm), "c", "{layout}");
+
+        let mut wm = desk(1);
+        run(&mut wm, &format!("poise_engine {layout}; open a"));
+        refused(&mut wm, "focus parent", "no larger group");
+    }
+}
+
+#[test]
+fn a_window_goes_to_a_mark_or_trades_places_only_in_what_is_shown() {
+    for layout in FLAT {
+        let mut wm = desk(1);
+        run(&mut wm, "open a; mark a; open b; splitv; open c");
+        let places = ["a", "b", "c"].map(|w| rect(&wm, w));
+        run(
+            &mut wm,
+            &format!(
+                "poise_engine {layout}; move container to mark a; swap container with mark a; \
+                 move container to workspace 1; poise_engine manual"
+            ),
+        );
+        assert_eq!(["a", "b", "c"].map(|w| rect(&wm, w)), places, "{layout}");
+    }
+}
+
+#[test]
+fn undo_goes_back_over_a_refused_command_and_a_switch_of_the_layout() {
+    let mut wm = desk(1);
+    run(&mut wm, "open a; open b");
+    let step = |wm: &mut WmState, line: &str| {
+        let commands = poise_wm::parse_sway_commands(line).expect("a command");
+        wm.apply_transaction(line, commands).checkpoint_id.is_some()
+    };
+    assert!(step(&mut wm, "layout tabbed"));
+    assert!(step(&mut wm, "poise_engine dwindle"));
+    assert!(!step(&mut wm, "layout splitv"));
+    assert!(!step(&mut wm, "splitv"));
+    run(&mut wm, "poise_undo");
+    assert_eq!(wm.visible_tab_bars().len(), 1);
+    run(&mut wm, "poise_undo");
+    assert_eq!(wm.visible_tab_bars().len(), 0);
+    assert_eq!(in_order(&wm), "a b");
+}
+
+#[test]
+fn a_word_for_another_layout_changes_nothing() {
+    let words = [
+        ("preselect left", "dwindle"),
+        ("toggle_split", "dwindle"),
+        ("swap_split", "dwindle"),
+        ("balance", "dwindle"),
+        ("column_width cycle", "scrolling"),
+        ("consume left", "scrolling"),
+        ("expel", "scrolling"),
+        ("center", "scrolling"),
+        ("promote", "master-stack"),
+        ("master_ratio 70", "master-stack"),
+        ("master_count 2", "master-stack"),
+        ("stack_zoom on", "master-stack"),
+    ];
+    for layout in ["manual", "master-stack", "scrolling", "dwindle"] {
+        let mut wm = desk(1);
+        run(
+            &mut wm,
+            &format!("poise_engine {layout}; open a; open b; open c"),
+        );
+        for (word, _) in words.iter().filter(|(_, of)| *of != layout) {
+            refused(
+                &mut wm,
+                &format!("poise_layout {word}"),
+                "has no such command",
+            );
+        }
+        // Nor does its own while something else covers it.
+        run(&mut wm, "fullscreen enable");
+        for (word, _) in words
+            .iter()
+            .filter(|(word, of)| *of == layout && *word != "center")
+        {
+            refused(&mut wm, &format!("poise_layout {word}"), "fullscreen");
+        }
+    }
 }
