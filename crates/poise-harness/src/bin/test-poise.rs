@@ -5,12 +5,12 @@ use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use poise_backend::HeadlessConfig;
 use poise_backend::headless::run_headless;
 use poise_backend::host::{Pretend, take_host_fd};
+use poise_backend::{HeadlessConfig, RendererPreference};
+use poise_config::sway::parse_sway_config;
 use poise_config::{DeviceSettings, InputAction, Keybinding, LookKind, PoiseConfig, XwaylandMode};
 use poise_input::Modifiers;
-use poise_render::RendererPreference;
 use poise_wm::WmCommand;
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::utils::DeviceFd;
@@ -53,6 +53,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--gles" => cfg.enable_offscreen_gles = true,
             // Pictures come from Lavapipe instead, with `--gles`.
             "--vulkan" => cfg.renderer = RendererPreference::Vulkan,
+            // Draw every frame on the graphics card, at most once per refresh, as on a screen. For
+            // measuring; nothing is read back, so a picture taken of it is black.
+            "--draw" => {
+                let renderer = value()?;
+                cfg.renderer = RendererPreference::parse(&renderer)
+                    .ok_or(format!("unknown renderer {renderer}"))?;
+                cfg.render_gles = true;
+                cfg.gles_hardware = true;
+            }
+            "--size" => {
+                let size = value()?;
+                let (w, h) = size.split_once('x').ok_or("--size takes 1920x1080")?;
+                (cfg.width, cfg.height) = (w.parse()?, h.parse()?);
+            }
+            // A config as somebody would have it, in place of the plain one of the tests.
+            "--config" => config = parse_sway_config(&std::fs::read_to_string(value()?)?),
             // Explicit sync on this render node.
             "--render-node" => {
                 let file = OpenOptions::new().read(true).write(true).open(value()?)?;

@@ -39,6 +39,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **The pointer follows the focus:** When a key or a command takes the focus to another screen, the
   pointer goes along, as in sway. `mouse_warping none` keeps it where it is, as before, and
   `container` moves it to each window that gets the focus.
+- **A video as the wallpaper costs less:** Only the part of it that shows between the windows is drawn again,
+  and a video that windows cover is not asked for more pictures, so its player rests.
 - **Tabs out of the browser:** Drag a tab out of Chrome, or another app that can do it, and it is a window that
   follows the pointer. Drop it where a tile can go, or on a row of tabs to put it back. See
   [a tab dragged out of an app](LAYOUTS.md#a-tab-dragged-out-of-an-app).
