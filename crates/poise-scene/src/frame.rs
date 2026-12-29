@@ -387,13 +387,15 @@ impl SceneGraph {
         let before = (self.motion.frames.get(&id).and_then(|f| f.through))
             .filter(|(node, _)| Some(*node) == through)
             .map(|(_, place)| seen(self, place));
-        let frame = self.motion.frames.entry(id).or_insert_with(|| Frame {
-            shape: Moving::resting(goal),
-            parts: Vec::new(),
-            through: None,
-            corner,
-            pop: 1.0,
-            hits: None,
+        let frame = self.motion.frames.entry(id).or_insert_with(|| {
+            Box::new(Frame {
+                shape: Moving::resting(goal),
+                parts: Vec::new(),
+                through: None,
+                corner,
+                pop: 1.0,
+                hits: None,
+            })
         });
         if let Some(before) = before {
             frame.shape.goal = before;

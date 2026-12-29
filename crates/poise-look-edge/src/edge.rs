@@ -246,7 +246,8 @@ pub(crate) const GROUP: SceneNodeKind = SceneNodeKind::Group {
 /// What this look drew last, kept by the reconciler.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EdgeState {
-    windows: BTreeMap<WindowId, EdgeWindow>,
+    /// Boxed: each is taken out and put back in every frame that draws it.
+    windows: BTreeMap<WindowId, Box<EdgeWindow>>,
     /// Those of them that [`EdgeWindow::changes`]: it is asked many times in a frame.
     changing: Vec<WindowId>,
     strips: BTreeMap<GroupId, Strip>,
@@ -545,7 +546,7 @@ impl SceneReconciler {
             .edge
             .windows
             .entry(p.window)
-            .or_insert_with(|| EdgeWindow::new(ring, palettes, lift, dim, shows));
+            .or_insert_with(|| Box::new(EdgeWindow::new(ring, palettes, lift, dim, shows)));
         if border_w > 0.0
             && !fullscreen
             && let Some(opens) = p.opens_at
