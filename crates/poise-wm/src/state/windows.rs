@@ -1,7 +1,7 @@
 //! The life of a window: where it opens, what is known about it, and how it closes.
 
 use poise_desktop::FrameKind;
-use poise_math::{Rect, Size};
+use poise_math::{Point, Rect, Size};
 use poise_shell::DecorationWish;
 use poise_types::Privacy;
 
@@ -29,6 +29,9 @@ pub struct OpenWindowOptions {
     pub decoration: DecorationWish,
     /// The size its app gave it.
     pub size: Option<Size>,
+    /// The pointer carries it already, by this point of its content
+    /// ([`poise_shell::WindowInfo::carried`]). Where it goes is said by the drop alone.
+    pub carried: Option<Point>,
 }
 
 impl WmState {
@@ -82,7 +85,10 @@ impl WmState {
 
         // An explicit target first, then Sway `assign [criteria] [→] [number] <workspace>`, then
         // where the app was started.
-        let (ws_id, assigned_by_sway) = if let Some(explicit_ws) = options
+        let carried = options.carried;
+        let (ws_id, assigned_by_sway) = if carried.is_some() {
+            (active_ws_id, true)
+        } else if let Some(explicit_ws) = options
             .target_workspace
             .filter(|id| self.workspaces.contains_key(id))
         {
@@ -99,12 +105,15 @@ impl WmState {
         if assigned_by_sway {
             self.applied_window_assigns.insert(window_id);
         }
-        let node_id = self.insert_new_window(ws_id, meta, options.size);
+        let node_id = self.insert_new_window(ws_id, meta, options.size, carried.is_some());
+        if let Some(held) = carried {
+            self.open_in_hand(node_id, held);
+        }
         if let Some(c) = self.containers.get_mut(&node_id) {
             c.marks = options.marks;
         }
 
-        let should_focus = ws_id == active_ws_id && !options.skip_focus;
+        let should_focus = ws_id == active_ws_id && !options.skip_focus && carried.is_none();
         if should_focus {
             self.focus_new_window(node_id, &mut events);
         } else {
@@ -142,7 +151,7 @@ impl WmState {
         let mut events = Vec::new();
         let window_id = self.fresh_window_id();
         let meta = self.new_window_meta(window_id, title.into(), app_id.into());
-        let node_id = self.insert_new_window(ws_id, meta, None);
+        let node_id = self.insert_new_window(ws_id, meta, None, false);
         self.focus_new_window(node_id, &mut events);
         events.push(WmEvent::WindowOpened {
             window: window_id,
@@ -207,19 +216,20 @@ impl WmState {
 
     /// Put a new window on `ws`: after the container that was last focused there, and tiled even
     /// when that one floats, unless it is inside a floating split. On a floating desktop it
-    /// floats, as large as its app wants.
+    /// floats, as large as its app wants, and so it does in the hand ([`Self::is_in_hand`]).
     fn insert_new_window(
         &mut self,
         ws: WorkspaceId,
         meta: WindowMeta,
         size: Option<Size>,
+        in_hand: bool,
     ) -> NodeId {
         let window = meta.window;
         let id = self.alloc_node_id();
         self.containers
             .insert(id, Container::new_leaf(id, ws, meta));
         self.window_to_node.insert(window, id);
-        if self.floats_at(id, ws) {
+        if in_hand || self.floats_at(id, ws) {
             self.float_on(ws, id, size);
             return id;
         }

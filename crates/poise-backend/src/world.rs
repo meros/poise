@@ -155,6 +155,7 @@ impl PoiseState {
             size: says.size.or(drawn).unwrap_or_default(),
             has_content: drawn.is_some(),
             started_at,
+            carried: self.app_drag_holds(surface),
         }
     }
 
@@ -198,6 +199,7 @@ impl PoiseState {
     ) {
         let info = self.toplevel_info(surface, &toplevel, sid, true);
         let (title, app_id) = (info.title.clone(), info.app_id.clone());
+        let carried = info.carried;
         // The window and the configures its arrival sends the others form one transaction: it
         // shows when the layout it maps into applies.
         self.transactions.begin();
@@ -235,6 +237,10 @@ impl PoiseState {
                 return;
             }
             me.deliver_in_call(shell, &Event::WindowOpened { window: window_id }, fx);
+            if let Some(held) = carried {
+                let event = me.carry_for_app(window_id, held);
+                let _ = shell.event(me, &event, fx);
+            }
             if let Some(output) = early_fullscreen {
                 let request = Request::Fullscreen {
                     output,
@@ -330,6 +336,7 @@ impl PoiseState {
     ) -> Option<ToplevelSurface> {
         self.keep_last_picture(window);
         self.surface_to_window.remove(&surface.id());
+        self.toplevel_drag.detach(&surface.id());
         self.transactions.forget(window);
         let toplevel = self.window_toplevels.remove(&window);
         if let Some(toplevel) = &toplevel {
@@ -343,6 +350,7 @@ impl PoiseState {
 
     /// The window is gone from `World`; the shell gets its last state.
     pub(crate) fn close_toplevel(&mut self, window: WindowId) {
+        self.drop_carried_window(window);
         let last = self.world.close_window(window).unwrap_or_default();
         self.forget_closed_window(window);
         self.deliver(&Event::WindowClosed {

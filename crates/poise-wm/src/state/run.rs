@@ -543,6 +543,7 @@ impl WmState {
     /// Bring everything in line with the changed tree: focus, empty workspaces, and the layout
     /// of the workspaces that were touched.
     pub(crate) fn finish_changes(&mut self, events: &mut Vec<WmEvent>) {
+        self.tile_what_was_in_hand(events);
         self.refresh_focus(events);
         self.reap_empty_workspaces(events);
         self.settle_pins(events);

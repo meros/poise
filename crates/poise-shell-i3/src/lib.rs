@@ -505,7 +505,7 @@ impl ShellI3 {
             wp.states.resizing = Some(*window) == resizing;
         }
         self.plan.focused_output = self.wm.focused_output;
-        self.plan.dragging = self.owner.captures();
+        self.plan.dragging = self.owner.captures() || self.owner.is_app_drag();
         self.plan.resize_serial = self.wm.resize_command_seq;
         let private_layers = self.wm.private_layers();
         if !self.plan.private_layers.iter().eq(private_layers.clone()) {

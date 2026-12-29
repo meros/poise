@@ -56,6 +56,7 @@ use crate::protocols::foreign_toplevel_list::ForeignToplevelList;
 use crate::protocols::global_shortcuts::GlobalShortcuts;
 use crate::protocols::layer_shell::LayerShellGlobalState;
 use crate::protocols::screencopy::ScreencopyState;
+use crate::protocols::toplevel_drag::ToplevelDragState;
 use crate::protocols::window_view::WindowViewGlobalState;
 
 mod buffers;
@@ -284,6 +285,9 @@ pub struct PoiseState {
     pub cursor_status: CursorImageStatus,
     /// The icon of a client drag in progress (`dnd_icon.rs`).
     pub(crate) dnd_icon: Option<crate::dnd_icon::DndIcon>,
+    /// Which windows go with drags of their apps, and the last such drag (`app_drag.rs`).
+    pub(crate) toplevel_drag: ToplevelDragState,
+    pub(crate) app_drag: Option<crate::app_drag::AppDrag>,
     pub cursor_dirty: bool,
     /// A surface asked for a frame callback since callbacks were last answered without a
     /// frame. A backend that draws nothing answers them from a timer at the refresh rate.
@@ -496,6 +500,7 @@ impl PoiseState {
         let window_view_state = WindowViewGlobalState::new(&display_handle);
         let global_shortcuts = GlobalShortcuts::new(&display_handle);
         let color_management_state = ColorManagementState::new::<Self>(&display_handle);
+        let toplevel_drag = ToplevelDragState::new::<Self>(&display_handle);
         let input_protocols = InputProtocolState::new(&display_handle, &config.input);
         let desktop_compat = DesktopCompatState::new(&display_handle, &primary_selection_state);
         let screencopy = ScreencopyState::new(&display_handle);
@@ -609,6 +614,8 @@ impl PoiseState {
             screen_input: ScreenInput::default(),
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
+            toplevel_drag,
+            app_drag: None,
             cursor_dirty: true,
             frame_callbacks_waiting: false,
             scene_sync_pending: false,

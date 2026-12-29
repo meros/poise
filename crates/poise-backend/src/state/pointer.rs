@@ -122,6 +122,15 @@ impl PoiseState {
             return;
         }
 
+        // An app drags one of its windows. The shell hears of it with the next frame, and what is
+        // below that window at once.
+        if self.app_drag_carries() {
+            self.held_motion = Some(time_msec);
+            self.held_since_ms = self.now_ms();
+            self.send_motion_to_scene(time_msec);
+            return;
+        }
+
         // A motion hits the scene as last drawn and runs no pass of its own (step 7a). While
         // something moves, frames come anyway, and each one looks again under the pointer
         // ([`Self::rebase_pointer`]): a window fading in under it gets the pointer in the first
@@ -139,7 +148,14 @@ impl PoiseState {
             }
             return;
         }
-        let hit = poise_input::hit_test(&self.scene, self.pointer_pos);
+        self.send_motion_to_scene(time_msec);
+    }
+
+    /// The pointer's motion goes to what is under it: to no client where an overlay mode is.
+    pub(crate) fn send_motion_to_scene(&mut self, time_msec: u32) {
+        let hit = (!self.shell_drawn().overlay)
+            .then(|| poise_input::hit_test(&self.scene, self.pointer_pos))
+            .flatten();
         self.pointer_rebase.target = hit.map(|h| (h.surface_id, h.local_pos));
         if let Some(pointer) = self.seat.get_pointer() {
             let focus = hit.and_then(|h| {
@@ -206,7 +222,7 @@ impl PoiseState {
         let Some(time_ms) = self.held_motion.take() else {
             return;
         };
-        if !self.shell_pointer_capture {
+        if !self.shell_pointer_capture && !self.app_drag_carries() {
             return;
         }
         let _ = self.deliver_pointer_motion(time_ms);
@@ -290,7 +306,7 @@ impl PoiseState {
     }
 
     /// Give the pointer to what is under it, if the scene decides that.
-    pub(super) fn refocus_pointer(&mut self) {
+    pub(crate) fn refocus_pointer(&mut self) {
         self.pointer_rebase.paint = None;
         if self.scene_owns_pointer() {
             self.point_pointer_at_scene();
@@ -478,7 +494,7 @@ impl PoiseState {
         // For that frame; a screen came, went or changed, which draws them all anyway.
         self.scene.damage.mark_full();
         self.sync_dnd_icon();
-        if self.shell_pointer_capture {
+        if self.shell_pointer_capture || self.app_drag_carries() {
             self.held_since_ms = self.now_ms();
             self.held_motion = Some(self.held_since_ms as u32);
         }
@@ -570,6 +586,7 @@ impl PoiseState {
             },
         );
         pointer.frame(self);
+        self.settle_app_drag();
     }
 
     pub(super) fn deliver_pointer_button(

@@ -7,6 +7,10 @@
 //! While the shell shows the workspaces as pictures, it says what the pointer is over ([`Over`]):
 //! a workspace need not be shown to be dropped on. A floating window is carried so too there, as
 //! what the pointer moves is only its picture.
+//!
+//! A window can also open in the hand: an app drags a tab out of its window, and the tab is a window
+//! from there on. It has no place yet, so it floats with the size its app gave it, and the tiles
+//! stay as they are until it lands ([`WmState::is_in_hand`]).
 
 use poise_desktop::{Motion, View};
 use poise_math::{Point, Rect};
@@ -175,6 +179,65 @@ impl WmState {
         true
     }
 
+    /// The pointer at `at` has `window` because a drag of its app says so, by the point `held` of
+    /// its content: a tile, or what opened in the hand. `false` when it is neither.
+    pub fn begin_app_drag(
+        &mut self,
+        window: WindowId,
+        held: Point,
+        at: Point,
+        over: Option<Over>,
+    ) -> bool {
+        if (self.tiled_drag.as_ref()).is_some_and(|drag| drag.window == window) {
+            self.carry_on(at, over);
+            return true;
+        }
+        if !self.can_carry(window, over) || self.floats_for_itself(window) {
+            return false;
+        }
+        let place = |id| Some(self.containers.get(id)?.rect);
+        let Some(rect) = self.window_to_node.get(&window).and_then(place) else {
+            return false;
+        };
+        if rect.is_empty() {
+            return false;
+        }
+        // Below the pointer already, it does not move there.
+        let held = if self.is_window_visible(window) && rect.contains(at) {
+            at
+        } else {
+            Point::new(rect.x + held.x, rect.y + held.y)
+        };
+        self.carry_copy(window, grip(rect, held), at, over);
+        true
+    }
+
+    /// The same for a window that floats for itself: the pointer moves the window. Returns where that
+    /// is, and how the pointer holds its corner.
+    pub fn begin_app_move(
+        &mut self,
+        window: WindowId,
+        held: Point,
+        at: Point,
+    ) -> Option<(Rect, Grab)> {
+        let start = self.begin_floating_drag(window)?;
+        let top = self.toplevel(*self.window_to_node.get(&window)?);
+        let content = self.containers.get(&top)?.floating_rect;
+        let held = if self.is_window_visible(window) && start.contains(at) {
+            at
+        } else {
+            Point::new(content.x + held.x, content.y + held.y)
+        };
+        let offset = Point::new(start.x - held.x, start.y - held.y);
+        Some((
+            start,
+            Grab {
+                offset,
+                scale: None,
+            },
+        ))
+    }
+
     fn carry_copy(&mut self, window: WindowId, grip: (f32, f32), at: Point, over: Option<Over>) {
         self.tiled_drag = Some(TiledDrag {
             window,
@@ -233,9 +296,63 @@ impl WmState {
             })
     }
 
+    /// Whether `id` opened in the hand and did not land yet: it floats, though nobody asked for that
+    /// and its workspace has tiles.
+    pub(crate) fn is_in_hand(&self, id: NodeId) -> bool {
+        self.is_floating_toplevel(id)
+            && !self.is_scratchpad_hidden(id)
+            && (self.workspace_of(id)).is_some_and(|ws| !self.floats_at(id, ws))
+    }
+
+    /// The new window `id` is in the hand of the pointer, by the point `held` of its content.
+    pub(crate) fn open_in_hand(&mut self, id: NodeId, held: Point) {
+        let Some(c) = self.containers.get(&id) else {
+            return;
+        };
+        let (Some(window), content) = (c.as_leaf().map(|m| m.window), c.floating_rect) else {
+            return;
+        };
+        if !self.is_in_hand(id) {
+            return;
+        }
+        let area = self.workspace_area(c.workspace);
+        let at = self.pointer.unwrap_or_else(|| area.center());
+        let held = Point::new(content.x + held.x, content.y + held.y);
+        self.tiled_drag = Some(TiledDrag {
+            window,
+            grip: grip(self.floating_outer(id), held),
+            pointer: at,
+            drawn: self.drawn_pointer(at),
+            output: self.output_at(at),
+            over: None,
+            landing: None,
+            layout_rev: self.layout_rev,
+        });
+    }
+
+    /// What opened in the hand and is held no more is a tile. Part of [`Self::finish_changes`], so no
+    /// change leaves one floating.
+    pub(crate) fn tile_what_was_in_hand(&mut self, events: &mut Vec<WmEvent>) {
+        let held = (self.tiled_drag.as_ref())
+            .filter(|drag| self.can_carry(drag.window, drag.over))
+            .and_then(|drag| self.window_to_node.get(&drag.window).copied());
+        let let_go = |id: &NodeId| Some(*id) != held && self.is_in_hand(*id);
+        let floating = self.workspaces.values().filter(|ws| !ws.floats);
+        let loose: Vec<NodeId> = floating
+            .flat_map(|ws| ws.floating.iter().copied().filter(let_go))
+            .collect();
+        for id in loose {
+            self.set_floating(id, false, events);
+        }
+    }
+
     fn can_carry(&self, window: WindowId, over: Option<Over>) -> bool {
+        let in_hand = |id: &NodeId| self.is_in_hand(*id) && self.fullscreen_ancestor(*id).is_none();
         match over {
-            None => self.is_draggable_tile(window),
+            None => {
+                self.is_draggable_tile(window)
+                    || self.window_to_node.get(&window).is_some_and(in_hand)
+            }
             Some(_) => self.is_carriable(window),
         }
     }
@@ -265,7 +382,7 @@ impl WmState {
         let window = drag.window;
         let target = match over {
             None => self.drop_target(window, at),
-            Some(Over::Workspace(..)) if self.floating_rect(window).is_some() => None,
+            Some(Over::Workspace(..)) if self.floats_for_itself(window) => None,
             Some(Over::Workspace(ws, p)) => self.drop_target_on(window, ws, p),
             Some(Over::NewWorkspace(output)) => Some(Drop::NewWorkspace(output)),
             Some(Over::Nothing) => None,
@@ -283,6 +400,13 @@ impl WmState {
         }
     }
 
+    /// Whether the carried `window` floats where it is let go. One that opened in the hand does not.
+    #[must_use]
+    pub fn floats_for_itself(&self, window: WindowId) -> bool {
+        self.floating_rect(window).is_some()
+            && !(self.window_to_node.get(&window)).is_some_and(|&id| self.is_in_hand(id))
+    }
+
     /// Something changed while a tile is carried: it may be no tile any more, or have another
     /// target under the pointer.
     pub(crate) fn refresh_tiled_drag(&mut self) {
@@ -296,13 +420,39 @@ impl WmState {
         }
     }
 
-    /// Give the drag up. The tile is where it was, and goes back there above the others.
-    pub fn cancel_tiled_drag(&mut self) {
+    /// Give the drag up. The tile is where it was, and goes back there above the others. A window
+    /// that opened in the hand was nowhere: it is a tile where it would have opened.
+    pub fn cancel_tiled_drag(&mut self) -> Vec<WmEvent> {
+        let mut events = Vec::new();
         if let Some(drag) = self.tiled_drag.take()
             && let Some(&id) = self.window_to_node.get(&drag.window)
         {
             self.lifted = Some(id);
+            if self.is_in_hand(id) {
+                self.finish_changes(&mut events);
+            }
         }
+        events
+    }
+
+    /// The window `id`, which opened in the hand, is let go where it has no target: it is a tile
+    /// of what `output` shows, with the focus.
+    fn land_anywhere(&mut self, id: NodeId, output: Option<OutputId>) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        self.tiled_drag = None;
+        self.lifted = Some(id);
+        let shown = output.and_then(|o| Some(self.outputs.get(&o)?.active_workspace));
+        if let Some(ws) = shown {
+            self.move_to_workspace_node(id, ws);
+        }
+        if self.is_in_hand(id) {
+            self.set_floating(id, false, &mut events);
+        }
+        if self.obstructing_fullscreen(id).is_none() {
+            self.set_focus(id, &mut events);
+        }
+        self.finish_changes(&mut events);
+        events
     }
 
     /// The pointer lets the tile go: it lands, as one step to undo, or stays without a target.
@@ -313,9 +463,15 @@ impl WmState {
             let landing = drag.landing.map(|(target, _)| target);
             landing.or_else(|| self.floating_target(drag))
         });
+        let new = self.tiled_drag.as_ref().and_then(|drag| {
+            let id = *self.window_to_node.get(&drag.window)?;
+            self.is_in_hand(id).then_some((id, drag.output))
+        });
         let Some(to) = target else {
-            self.cancel_tiled_drag();
-            return Vec::new();
+            return match new {
+                Some((id, output)) => self.land_anywhere(id, output),
+                None => self.cancel_tiled_drag(),
+            };
         };
         let Some(drag) = self.tiled_drag.take() else {
             return Vec::new();
@@ -324,6 +480,14 @@ impl WmState {
             window: drag.window,
             to,
         };
+        if let Some((id, output)) = new {
+            // The end of its opening, and as that no step to undo.
+            let (events, result) = self.try_apply(drop);
+            return match result {
+                Ok(()) => events,
+                Err(_) => self.land_anywhere(id, output),
+            };
+        }
         self.apply_transaction("move window", vec![drop]).events
     }
 

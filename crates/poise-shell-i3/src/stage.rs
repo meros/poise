@@ -658,7 +658,7 @@ impl Stage {
         let Some(drag) = wm.tiled_drag().filter(|d| d.over().is_some()) else {
             return;
         };
-        let floats = wm.floating_rect(drag.window()).is_some();
+        let floats = wm.floats_for_itself(drag.window());
         let scale = match &self.overview {
             Some(overview) => overview.arranged.scale_under(drag),
             None => Some(if floats { 1.0 } else { CARRY_SCALE }),

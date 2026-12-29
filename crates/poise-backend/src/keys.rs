@@ -52,6 +52,8 @@ pub(crate) struct KeyRouter {
     down: HashSet<KeyId>,
     /// Keys whose press the client did not get, so it does not get the release either.
     intercepted: HashSet<KeyId>,
+    /// Escape was pressed during a drag of an app; [`PoiseState::finish_key`] ends it.
+    gives_up_drag: bool,
     /// Behind the lock: the locked binding each press used, and the one bound to its release.
     locked_keys: HashMap<KeyId, (Option<usize>, Option<usize>)>,
     /// What the shell asked for on a key event inside the keyboard's filter, where keyboard focus
@@ -306,6 +308,9 @@ impl PoiseState {
             me.keys.pending_fx = fx;
         });
         self.after_shell_call();
+        if std::mem::take(&mut self.keys.gives_up_drag) {
+            self.cancel_app_drag();
+        }
     }
 
     /// Give the shell an event from inside the keyboard's filter; its effects wait for
@@ -342,6 +347,16 @@ impl PoiseState {
         let held = self.input_held;
         if self.is_session_locked() {
             return self.route_locked_key(id, readings, pressed, held);
+        }
+        // Escape gives up the drag that an app is in the middle of.
+        let escapes = |r: &KeyReading| r.key.eq_ignore_ascii_case("escape");
+        if pressed
+            && self.app_drag_runs()
+            && (escapes(&readings.text) || readings.binding.iter().any(escapes))
+        {
+            self.keys.gives_up_drag = true;
+            self.keys.intercepted.insert(id);
+            return false;
         }
         let inhibitor = self.focused_inhibitor_state();
         let event = Event::Key {

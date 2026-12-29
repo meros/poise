@@ -23,6 +23,20 @@ impl WmState {
         let Some(&id) = self.window_to_node.get(&window) else {
             return Err(CommandError::failed("No such window"));
         };
+        if self.is_in_hand(id) {
+            // It has no place that another window could take: first it is a tile there.
+            let there = match to {
+                Drop::Tile { ws, .. } | Drop::Float { ws, .. } => Some(ws),
+                Drop::Tree { container, .. } => self.workspace_of(container),
+                Drop::NewWorkspace(_) => None,
+            };
+            if let Some(ws) = there.filter(|ws| self.workspaces.contains_key(ws)) {
+                self.move_to_workspace_node(id, ws);
+            }
+            if self.is_in_hand(id) {
+                self.set_floating(id, false, events);
+            }
+        }
         let tiled = matches!(to, Drop::Tile { .. } | Drop::Tree { .. });
         if tiled && !self.is_draggable_tile(window) {
             return Err(CommandError::failed("Only a tiled window can be dropped"));

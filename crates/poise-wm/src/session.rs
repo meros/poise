@@ -80,6 +80,12 @@ impl WmState {
     /// What the next Poise needs to show the same windows in the same places.
     #[must_use]
     pub fn session(&self) -> WmSession {
+        if self.containers.keys().any(|id| self.is_in_hand(*id)) {
+            // Nobody holds it any more once this is read.
+            let mut landed = self.clone_without_history();
+            landed.finish_changes(&mut Vec::new());
+            return landed.session();
+        }
         WmSession {
             next_workspace_id: self.next_workspace_id_raw(),
             next_node_id: self.next_node_id_raw(),

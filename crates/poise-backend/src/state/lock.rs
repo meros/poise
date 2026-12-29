@@ -279,6 +279,7 @@ impl SessionLockHandler for PoiseState {
                 "ext-session-lock-v1 lock requested; clearing regular client focus and hiding scene"
             ),
         }
+        self.cancel_app_drag();
         // First of all, so that the shell can give up what the pointer holds.
         self.world.set_locked(true);
         self.deliver(&Event::LockChanged);

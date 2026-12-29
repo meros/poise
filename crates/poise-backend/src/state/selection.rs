@@ -10,10 +10,10 @@ use smithay::reexports::wayland_protocols::wp::primary_selection::zv1::server::z
 use smithay::reexports::wayland_server::backend::{ClientId, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_data_device::{self, WlDataDevice};
 use smithay::reexports::wayland_server::protocol::wl_data_device_manager::WlDataDeviceManager;
-use smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource;
+use smithay::reexports::wayland_server::protocol::wl_data_source::{self, WlDataSource};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource, delegate_dispatch, delegate_global_dispatch};
-use smithay::wayland::selection::data_device::{self, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, DataDeviceUserData, DataSourceUserData, ServerDndGrabHandler};
+use smithay::wayland::selection::data_device::{self, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, DataDeviceUserData, DataSourceUserData};
 use smithay::wayland::selection::primary_selection::{self, PrimaryDeviceManagerGlobalData, PrimaryDeviceUserData, PrimarySelectionHandler, PrimarySelectionState, PrimarySourceUserData};
 use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 
@@ -161,6 +161,22 @@ impl Dispatch<WlDataDevice, DataDeviceUserData> for PoiseState {
         display: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
+        let source = match &request {
+            wl_data_device::Request::StartDrag { source, .. }
+            | wl_data_device::Request::SetSelection { source, .. } => source.as_ref(),
+            _ => None,
+        };
+        if let Some(source) = source {
+            if let wl_data_device::Request::StartDrag { icon, serial, .. } = &request
+                && state.toplevel_drag.waits(source)
+            {
+                state.start_app_drag(device, source, icon.clone(), *serial);
+                return;
+            }
+            if !state.toplevel_drag.use_otherwise(source) {
+                return;
+            }
+        }
         if let wl_data_device::Request::SetSelection { source, .. } = &request
             && state.is_returning(client)
         {
@@ -291,10 +307,35 @@ impl ClientDndGrabHandler for PoiseState {
     }
 }
 
-impl ServerDndGrabHandler for PoiseState {}
+impl Dispatch<WlDataSource, DataSourceUserData> for PoiseState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        source: &WlDataSource,
+        request: wl_data_source::Request,
+        data: &DataSourceUserData,
+        display: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        <DataDeviceState as Dispatch<WlDataSource, DataSourceUserData, Self>>::request(
+            state, client, source, request, data, display, data_init,
+        );
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        client: ClientId,
+        source: &WlDataSource,
+        data: &DataSourceUserData,
+    ) {
+        state.drag_source_destroyed(&source.id());
+        <DataDeviceState as Dispatch<WlDataSource, DataSourceUserData, Self>>::destroyed(
+            state, client, source, data,
+        );
+    }
+}
 
 delegate_global_dispatch!(PoiseState: [WlDataDeviceManager: ()] => DataDeviceState);
 delegate_dispatch!(PoiseState: [WlDataDeviceManager: ()] => DataDeviceState);
-delegate_dispatch!(PoiseState: [WlDataSource: DataSourceUserData] => DataDeviceState);
 delegate_global_dispatch!(PoiseState: [ZwpPrimarySelectionDeviceManagerV1: PrimaryDeviceManagerGlobalData] => PrimarySelectionState);
 delegate_dispatch!(PoiseState: [ZwpPrimarySelectionDeviceManagerV1: ()] => PrimarySelectionState);

@@ -9,6 +9,9 @@
 //! | a pin | given back | given back | given back | given back |
 //! | nothing, or a client has it | – | – | – | – |
 //!
+//! A window that a drag of its app carries ([`Carry::by_app`]) goes the way of a window it carries, but
+//! the pointer is not the shell's alone: the drag goes on in the app, whose button it is.
+//!
 //! The switcher ends it as Escape does: a window that is carried goes back.
 //!
 //! What can't go on so, such as the resize of a floating window, is let go where it is. A button
@@ -100,13 +103,14 @@ enum End {
 
 impl Owner {
     /// The button whose release ends it, if it is known: a client asks to be moved without one.
-    /// `None` when nothing is held.
+    /// `None` when no button of the shell's holds anything.
     const fn button(&self) -> Option<Option<u32>> {
         match self {
             Self::Free | Self::ClientGrab => None,
             Self::Press { button, .. } | Self::Seam { button, .. } | Self::Pin { button, .. } => {
                 Some(Some(*button))
             }
+            Self::Carry(Carry { by_app: true, .. }) => None,
             Self::Carry(carry) => Some(carry.button),
         }
     }
@@ -116,8 +120,14 @@ impl Owner {
         match self {
             Self::Free | Self::ClientGrab => false,
             Self::Press { on, .. } => matches!(on, On::Window(_) | On::Pin(..)),
-            Self::Carry(_) | Self::Seam { .. } | Self::Pin { .. } => true,
+            Self::Carry(carry) => !carry.by_app,
+            Self::Seam { .. } | Self::Pin { .. } => true,
         }
+    }
+
+    /// Whether a drag of an app carries a window.
+    pub(crate) const fn is_app_drag(&self) -> bool {
+        matches!(self, Self::Carry(Carry { by_app: true, .. }))
     }
 
     /// Whether a button may take something else.
@@ -231,14 +241,19 @@ impl ShellI3 {
         };
         // Another button changes nothing while one is held.
         if held.is_none_or(|b| b == button) {
-            if matches!(self.owner, Owner::Carry(_)) && !self.stage.at_rest() {
-                // It lands where the places are now, not where the last frame had them.
-                self.settle_scene(eng, fx);
-            }
-            self.follow_stage(eng, fx);
-            self.end_hold(eng, Why::Up, fx);
+            self.drop_carried(eng, fx);
         }
         true
+    }
+
+    /// What the pointer holds is let go where it is now.
+    pub(crate) fn drop_carried(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
+        if matches!(self.owner, Owner::Carry(_)) && !self.stage.at_rest() {
+            // It lands where the places are now, not where the last frame had them.
+            self.settle_scene(eng, fx);
+        }
+        self.follow_stage(eng, fx);
+        self.end_hold(eng, Why::Up, fx);
     }
 
     /// End what the pointer holds, as far as `why` ends it. Returns whether something ended. This

@@ -7,6 +7,9 @@
 //! ([`Stage::over`](crate::stage::Stage::over)). It goes from one form to the other as the
 //! workspaces do, so what is in the hand stays there.
 //!
+//! A drag of an app can carry a window too, a tab that is dragged out ([`ShellI3::app_carries`]).
+//! It is carried just so; only the pointer stays the app's, and the engine says when that ends.
+//!
 //! When it begins and ends is in [`crate::hold`].
 
 use poise_desktop::View;
@@ -25,6 +28,9 @@ pub(crate) struct Carry {
     pub window: WindowId,
     /// What lets it go. `None`: any button.
     pub button: Option<u32>,
+    /// A drag of its app carries it: the pointer is the app's, and the drag's end lets it go
+    /// ([`poise_shell::Request::CarryEnd`]).
+    pub by_app: bool,
     pub how: How,
 }
 
@@ -82,7 +88,8 @@ impl ShellI3 {
         edges: impl FnOnce(Rect, Point) -> Option<DragEdges>,
         fx: &mut Effects,
     ) -> bool {
-        if matches!(self.owner, Owner::Carry(Carry { button: None, .. })) {
+        let no_button = |c: Carry| c.button.is_none() && !c.by_app;
+        if matches!(self.owner, Owner::Carry(c) if no_button(c)) {
             self.end_hold(eng, Why::Up, fx);
         }
         if !self.owner.is_free() {
@@ -99,6 +106,7 @@ impl ShellI3 {
         let carry = Carry {
             window,
             button: self.pressed_button(),
+            by_app: false,
             how: How::Floating {
                 edges,
                 start,
@@ -122,6 +130,64 @@ impl ShellI3 {
         self.begin_drag(eng, window, |_, _| edges, fx);
     }
 
+    /// A drag of its app carries `window`, by the point `held` of its content.
+    pub(crate) fn app_carries(
+        &mut self,
+        eng: &mut dyn Engine,
+        window: WindowId,
+        held: Point,
+        fx: &mut Effects,
+    ) {
+        let at = eng.world().seat().pointer;
+        let over = self.stage.over(at, &self.wm);
+        let how = if !self.owner.is_free() {
+            None
+        } else if self.wm.floats_for_itself(window) {
+            let moved = self.wm.begin_app_move(window, held, at);
+            moved.map(|(start, grab)| How::Floating {
+                edges: None,
+                start,
+                hand: Hand::Holds(grab),
+            })
+        } else {
+            let picked = self.wm.begin_app_drag(window, held, at, over);
+            picked.then_some(How::Copy)
+        };
+        let Some(how) = how else {
+            // It opened in the hand, and there is none.
+            if (self.wm.tiled_drag()).is_some_and(|drag| drag.window() == window) {
+                let events = self.wm.cancel_tiled_drag();
+                self.handle_wm_events(eng, events, fx);
+            }
+            return;
+        };
+        let carry = Carry {
+            window,
+            button: None,
+            by_app: true,
+            how,
+        };
+        self.hold(Owner::Carry(carry), fx);
+        self.carry_to(eng, carry, at, fx);
+    }
+
+    /// The drag of its app that carried `window` is over.
+    pub(crate) fn app_lets_go(
+        &mut self,
+        eng: &mut dyn Engine,
+        window: WindowId,
+        dropped: bool,
+        fx: &mut Effects,
+    ) {
+        if matches!(self.owner, Owner::Carry(c) if c.by_app && c.window == window) {
+            if dropped {
+                self.drop_carried(eng, fx);
+            } else {
+                self.end_hold(eng, Why::Gone, fx);
+            }
+        }
+    }
+
     /// The pointer went to `at` from `from`, where `button` went down on `window`: it takes that
     /// along. A window that can't be carried stays pressed.
     pub(crate) fn pick_up(
@@ -140,6 +206,7 @@ impl ShellI3 {
             let carry = Carry {
                 window,
                 button: Some(button),
+                by_app: false,
                 how: How::Copy,
             };
             self.hold(Owner::Carry(carry), fx);
@@ -163,7 +230,7 @@ impl ShellI3 {
         at: Point,
         fx: &mut Effects,
     ) {
-        let copy_floats = || self.wm.floating_rect(carry.window).is_some();
+        let copy_floats = || self.wm.floats_for_itself(carry.window);
         match (carry.how, self.stage.over(at, &self.wm)) {
             (How::Floating { edges, start, hand }, None) => {
                 self.carry_floating(eng, carry, (edges, start, hand), at, fx);
@@ -302,7 +369,14 @@ impl ShellI3 {
     pub(crate) fn land(&mut self, eng: &mut dyn Engine, carry: Carry, fx: &mut Effects) {
         let window = carry.window;
         let events = match carry.how {
-            How::Floating { .. } => self.wm.end_floating_drag(window),
+            How::Floating { .. } => {
+                let mut events = self.wm.end_floating_drag(window);
+                if carry.by_app {
+                    // No press on it gave it the focus.
+                    events.extend(self.wm.apply(WmCommand::FocusWindow(window)));
+                }
+                events
+            }
             How::Copy => {
                 if let Some(Over::Workspace(ws, _)) = self.wm.tiled_drag().and_then(TiledDrag::over)
                     && let Some(name) = self.stage.land(ws)
@@ -328,7 +402,10 @@ impl ShellI3 {
                 let events = self.wm.cancel_floating_drag(carry.window);
                 self.handle_wm_events(eng, events, fx);
             }
-            How::Copy => self.wm.cancel_tiled_drag(),
+            How::Copy => {
+                let events = self.wm.cancel_tiled_drag();
+                self.handle_wm_events(eng, events, fx);
+            }
         }
     }
 
