@@ -58,6 +58,8 @@ const SCENARIOS: &[&str] = &[
     "open|open|splitv|open|focus parent|move container to workspace 3|workspace 3",
     "open|open|move container to output right|focus output right|open|move container to output left",
     "open|mark a|open|mark --add b|mark --add --toggle c|splitv|open|[con_mark=a] focus|move container to mark b|unmark b|unmark",
+    // To the mark of a floating window: it floats too.
+    "open|floating enable|mark m|open|open|move container to mark m|focus tiling|move container to mark m",
     "open|mark a|open|splitv|open|focus parent|mark p|workspace 3|open|move container to mark p|swap container with mark a",
     "open|mark a|open|splitv|open|swap container with mark a|focus parent|swap container with mark a",
     // Scratchpad and floating.

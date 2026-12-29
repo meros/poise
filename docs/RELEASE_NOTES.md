@@ -63,6 +63,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   A window that `swap` brings out of the scratchpad gets the focus, not the split it comes into. With
   a whole workspace focused, a new window opens beside the window that you used last, and
   `move workspace to output` to the output where it is already focuses that window.
+- **A tile moved to a floating window:** `move container to mark` with the mark of a floating window made the
+  tile float almost too small to see, in the corner of the screen. It now stays where it is, a little smaller.
 - **Push-to-talk and other shortcuts of apps:** An app can have keys that work while you use another one.
   Poise asks you first. See [GLOBAL_SHORTCUTS.md](GLOBAL_SHORTCUTS.md).
 - **Bindings for mouse buttons:** `bindsym` and `bindcode` take mouse buttons and the wheel, as in sway:

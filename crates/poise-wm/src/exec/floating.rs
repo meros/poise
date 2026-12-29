@@ -683,6 +683,36 @@ impl WmState {
         Ok(())
     }
 
+    /// Where the tiled container `id` goes when it starts to float: where it is, a little smaller.
+    fn place_to_float(&self, id: NodeId) -> Rect {
+        let Some(c) = self.containers.get(&id) else {
+            return Rect::ZERO;
+        };
+        let shown_tiled = !c.rect.is_empty() && !c.fullscreen.is_fullscreen();
+        if c.is_leaf() && shown_tiled {
+            let seen = self.seen_rect(id, self.workspace_area(c.workspace));
+            seen.unwrap_or(c.rect).inset(FLOAT_INSET)
+        } else if c.is_leaf() && !c.floating_rect.is_empty() {
+            self.floating_place(id)
+        } else {
+            self.default_floating_rect(id)
+        }
+    }
+
+    /// Put the tiled container `id` right above the floating container `fixed`, so that it floats
+    /// too.
+    pub(super) fn float_beside(&mut self, fixed: NodeId, id: NodeId) {
+        let rect = self.place_to_float(id);
+        self.add_sibling(fixed, id, true);
+        if let Some(c) = self.containers.get_mut(&id) {
+            c.float_reason = FloatReason::Asked;
+        }
+        self.set_floating_outer(id, rect);
+        // `fixed` may be on another output.
+        self.restore_floating_place(id);
+        self.remember_area(id);
+    }
+
     /// Make a container that is on a workspace float, or tile it next to what was last focused
     /// among the tiled ones.
     pub(crate) fn set_floating(&mut self, id: NodeId, on: bool, events: &mut Vec<WmEvent>) {
@@ -700,16 +730,7 @@ impl WmState {
         }
         let ws = c.workspace;
         if on {
-            let (rect, was) = (c.rect, c.floating_rect);
-            let shown_tiled = !rect.is_empty() && !c.fullscreen.is_fullscreen();
-            let seen = self.seen_rect(id, self.workspace_area(ws));
-            let rect = if c.is_leaf() && shown_tiled {
-                seen.unwrap_or(rect).inset(FLOAT_INSET)
-            } else if c.is_leaf() && !was.is_empty() {
-                self.floating_place(id)
-            } else {
-                self.default_floating_rect(id)
-            };
+            let rect = self.place_to_float(id);
             let parent = self.parent_container(id);
             self.add_floating(ws, id);
             if let Some(c) = self.containers.get_mut(&id) {
