@@ -86,7 +86,8 @@ class AutoLive(unittest.TestCase):
             self.program(t / "bin" / name, f"#!{BASH}\n{body}\n")
         for store in ("store", "new-store"):
             self.program(t / store / "bin/poise-host",
-                         f'#!{BASH}\n[ "$4" != switch ] || echo switch >>"$T/calls"\ncat "$T/status"\n')
+                         f'#!{BASH}\n[ "$4" != switch ] || {{ echo switch >>"$T/calls"; cp "$T/switched" "$T/status"; }}\n'
+                         'cat "$T/status"\n')
         (t / "profile-3-link").symlink_to("new-store")
         (t / "profile-1-link").symlink_to("store")
         (t / "profile-2-link").symlink_to("store")
@@ -379,13 +380,14 @@ class AutoLive(unittest.TestCase):
         self.assertEqual(self.look()[1], self.both(self.new))
         self.assertGreater(time.monotonic() - started, 1)
 
-    def real_live(self, *args):
-        """The real live.sh, for a commit that has passed the tests of this computer."""
+    def real_live(self, *args, passed=True):
+        """The real live.sh, for a commit that has passed the tests of this computer, or not yet."""
         live = self.repo / "dev/live/real-live.sh"
         self.program(live, (SCRIPT.parent / "live.sh").read_text())
-        passed = self.repo / ".git/poise-passed-here"
-        passed.mkdir(exist_ok=True)
-        (passed / self.new).write_text(f"{self.t}/store/bin/poise\n")
+        notes = self.repo / ".git/poise-passed-here"
+        notes.mkdir(exist_ok=True)
+        if passed:
+            (notes / self.new).write_text(f"{self.t}/store/bin/poise\n")
         self.write("calls", "")
         return subprocess.Popen([BASH, str(live), *args], env=self.env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -421,15 +423,19 @@ class AutoLive(unittest.TestCase):
         code, output, calls = self.staged(server="124")
         self.assertEqual((code, calls), (2, []), f"it was only slow: {output}")
 
-    def session_runs_the_new_build(self):
-        """A process whose program is the new Poise."""
+    def the_new_build_runs(self, name="switched"):
+        """From the switch on, or already with the name `status`: a process whose program is the new Poise."""
         shutil.copy(BASH, self.t / "new-store/bin/poise")
         poise = subprocess.Popen([self.t / "new-store/bin/poise", "-c", "read x"], stdin=subprocess.PIPE)
         self.addCleanup(poise.communicate)
+        before = (self.t / "status").read_text()
         self.status(poise_pid=poise.pid)
+        self.write(name, (self.t / "status").read_text())
+        if name != "status":
+            self.write("status", before)
 
     def test_one_switch_at_a_time(self):
-        self.session_runs_the_new_build()
+        self.the_new_build_runs()
         with open(self.t / "run/desktop-switch.lock", "w") as other:
             fcntl.flock(other, fcntl.LOCK_EX)
             run = self.real_live(self.new)
@@ -441,8 +447,44 @@ class AutoLive(unittest.TestCase):
         self.assertEqual(run.returncode, 0, output)
         self.assertIn("switch", self.calls())
 
+    def test_no_switch_to_the_package_that_the_session_runs(self):
+        """Also behind the lock screen: it disturbs nobody."""
+        self.the_new_build_runs("status")
+        self.status(**json.loads((self.t / "status").read_text()) | {"locked": True})
+        self.git("reset", "-q", "--hard", self.old)
+        run = self.real_live(self.new)
+        output = run.communicate(timeout=20)[0]
+        self.assertEqual(run.returncode, 0, output)
+        self.assertNotIn("switch", self.calls())
+        self.assertEqual((self.t / "profile").readlink().name, "profile-3-link")
+        self.assertEqual(self.git("rev-parse", "main"), self.new)
+
+    def test_switches_to_an_installed_package_that_the_session_does_not_run(self):
+        self.the_new_build_runs()
+        (self.t / "profile").unlink()
+        (self.t / "profile").symlink_to("profile-3-link")
+        run = self.real_live(self.new)
+        output = run.communicate(timeout=20)[0]
+        self.assertEqual(run.returncode, 0, output)
+        self.assertIn("switch", self.calls())
+
+    def test_a_package_is_tested_here_once(self):
+        """Not again for a later commit that leaves it the same."""
+        self.program(self.repo / "dev/gate.sh", f"""#!{BASH}
+echo gate >>"$T/calls"
+echo "$POISE_OLD" >"{self.repo}/.git/poise-passed-here/$2"
+""")
+        newer = self.commit("only a document")
+        self.push()
+        self.runs({self.new: "success", newer: "success"})
+        self.git("reset", "-q", "--hard", self.old)
+        for sha, gates in ((self.new, 1), (newer, 0)):
+            run = self.real_live("--stage", sha, passed=False)
+            output = run.communicate(timeout=20)[0]
+            self.assertEqual((run.returncode, self.calls().count("gate")), (0, gates), output)
+
     def test_the_wait_for_the_other_switch_ends(self):
-        self.session_runs_the_new_build()
+        self.the_new_build_runs()
         self.env["POISE_LIVE_TURN"] = "1"
         with open(self.t / "run/desktop-switch.lock", "w") as other:
             fcntl.flock(other, fcntl.LOCK_EX)

@@ -36,7 +36,8 @@ skipped.
 ## What they change
 
 - `main` in the checkout moves forward to the commit.
-- Poise in your Nix profile is upgraded, and the session switches to it as with `poise-host ctl switch`.
+- Poise in your Nix profile is upgraded, and the session switches to it as with `poise-host ctl switch`. It does not
+  switch when it runs the same package already, for example after a change to the documentation.
 - Notes go to `.git/poise-*` in the checkout and to `~/.local/state/poise/auto-live/`.
 
 `auto-live.sh` runs the tests also behind the lock screen, but not on battery. It installs only while the screen is
