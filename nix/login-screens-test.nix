@@ -137,5 +137,17 @@ pkgs.testers.nixosTest {
         machine.wait_until_fails("pgrep -u karla -f \"poise-host --seat\"", timeout=LONG)
         machine.wait_for_text("(?i)(karla|listed|password)", timeout=LONG)
         machine.screenshot("4-back")
+
+    with subtest("poise-session starts from a text console too"):
+        machine.send_key("ctrl-alt-f3")
+        machine.wait_until_tty_matches("3", "login: ", timeout=LONG)
+        machine.send_chars("karla\n")
+        machine.wait_until_tty_matches("3", "Password: ", timeout=LONG)
+        machine.send_chars("${password}\n")
+        machine.wait_until_tty_matches("3", "karla@", timeout=LONG)
+        machine.send_chars("poise-session\n")
+        machine.wait_until_succeeds("pgrep -u karla -f \"poise-host --seat\"", timeout=LONG)
+        machine.wait_until_succeeds(poise("poisectl debug dump") + " | jq -e '[.backend.gpus[].outputs[]] | length > 0 and all(.lit and .stats.frames_presented > 0)'", timeout=LONG)
+        machine.screenshot("5-console")
   '';
 }

@@ -109,7 +109,9 @@ let
     "alone: no warnings" = alone.warnings == [ ];
     "alone: writes no config" = !(alone.environment.etc ? "poise/config.d/nixos.conf");
     "GDM starts Poise when there is nothing else" =
-      evaluates gdm && gdm.services.displayManager.defaultSession == "poise";
+      evaluates gdm
+      && gdm.services.displayManager.defaultSession == "poise"
+      && gdm.services.displayManager.gdm.settings.daemon.FallbackSession == "poise";
     "PulseAudio keeps the sound, PipeWire the screen sharing" =
       evaluates pulse && pulse.services.pipewire.enable && !pulse.services.pipewire.pulse.enable;
     "without portals and programs" =

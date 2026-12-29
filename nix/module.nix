@@ -10,6 +10,7 @@
 }:
 let
   cfg = config.programs.poise;
+  onlySession = config.services.displayManager.sessionPackages == [ cfg.package ];
 in
 {
   options.programs.poise = {
@@ -69,11 +70,12 @@ in
     };
 
     services.displayManager.sessionPackages = [ cfg.package ];
-    # GDM starts "gnome-session" for somebody who never chose a session, and the login screen comes
-    # straight back. Beside another desktop the choice is not Poise's.
-    services.displayManager.defaultSession = lib.mkIf (
-      config.services.displayManager.sessionPackages == [ cfg.package ]
-    ) (lib.mkOverride 1400 "poise");
+    # GDM starts "gnome" for somebody who never chose a session, and the login screen comes straight
+    # back. It has a setting of its own for that. Beside another desktop the choice is not Poise's.
+    services.displayManager.defaultSession = lib.mkIf onlySession (lib.mkOverride 1400 "poise");
+    services.displayManager.gdm.settings = lib.mkIf onlySession {
+      daemon.FallbackSession = lib.mkDefault "poise";
+    };
     # poise-session.target, which starts graphical-session.target.
     systemd.packages = [ cfg.package ];
 

@@ -26,8 +26,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **Without NixOS:** `poise --nested` starts on distributions whose OpenGL setup does not name Mesa, where
   it ended with an EGL error. [INSTALL.md](INSTALL.md#without-nixos) has the steps for a login, tested on Ubuntu.
 - **NixOS options:** `programs.poise.extraConfig` adds settings for everybody without a config, and
-  `programs.poise.portal.enable` leaves the portals to you. With `services.pulseaudio` the system builds again, and
-  GDM starts Poise when it is the only session.
+  `programs.poise.portal.enable` leaves the portals to you. With `services.pulseaudio` the system builds again.
+- **GDM on NixOS:** GDM left Poise out, or came straight back after the password, because it looked for `poise`
+  where NixOS does not put it. It now offers Poise, and starts it when it is the only session.
 - **Poise with your own nixpkgs:** `overlays.default` builds Poise with the packages it is added to. Before, it
   brought the ones from Poise's own flake along.
 - **Your keyboard layout, without a config:** Poise uses the layout that the computer is set to, where it always
