@@ -1,7 +1,7 @@
 //! Tier 3: a surface gets `wl_surface.leave` and `enter` when its window goes to another output,
 //! so that clients without `wp_fractional_scale_v1` draw for the right one.
 //!
-//! The desk is the owner's: a panel at scale 2 (`HEADLESS-1`) and a monitor at 1.25 (`DP-1`).
+//! The desk has a laptop's panel at scale 2 (`HEADLESS-1`) and a monitor at 1.25 (`DP-1`).
 
 use std::time::Duration;
 

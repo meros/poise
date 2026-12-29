@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run `poise --drm` on the virtual KMS card (vkms) and check the real DRM/KMS backend: no screen,
-# no VT, no root, never the real GPU. Agents run this before handing a bare-metal run to the owner.
+# no VT, no root, never the real GPU. Run it before a run on real hardware.
 #
 #   dev/run-vkms.sh            start, run the checks, save screenshots, stop (exit 0 = pass)
 #   dev/run-vkms.sh --keep     start and keep running (Ctrl+C / SIGTERM stops it); prints the
@@ -16,7 +16,7 @@
 #   - only a card whose udev ID_SEAT is $VKMS_SEAT (seat-vkms, never seat0) is used, and poise
 #     gets it as its only --drm-device on --seat $VKMS_SEAT: card0 is never opened;
 #   - LIBSEAT_BACKEND=noop: no logind/seatd session, no VT, no DRM master taken from anyone;
-#   - --no-libinput: the owner's keyboard and mouse are never read (the user is in group input);
+#   - --no-libinput: your keyboard and mouse are never read (the user is in group input);
 #   - --no-startup, POISE_SYSTEMD_SESSION=0, a private XDG_RUNTIME_DIR and a minimal config: the
 #     running sway session, its systemd environment and its sockets are left alone.
 #

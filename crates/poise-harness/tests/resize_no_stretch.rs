@@ -1,4 +1,4 @@
-//! Tier 3: a window that changes size never shows its content stretched (the owner's look rule,
+//! Tier 3: a window that changes size never shows its content stretched (a look rule,
 //! docs/internals/ENGINE_AND_SHELL.md "Motion and velocity").
 //!
 //! The client draws a 1 px checkerboard, so any frame that draws a buffer at a size it was not

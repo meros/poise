@@ -1,5 +1,5 @@
-//! Tier 3: the owner's sway key bindings, pressed as real keycodes on a Swedish layout, and the
-//! IPC commands their workspace scripts send, against a real headless Poise.
+//! Tier 3: a full set of sway key bindings, pressed as real keycodes on a Swedish layout, and the
+//! IPC commands that workspace scripts send, against a real headless Poise.
 
 use std::io::Write;
 use std::os::fd::AsFd;
@@ -40,7 +40,7 @@ const SHIFT: u32 = 42;
 const ALTGR: u32 = 100;
 const SUPER: u32 = 125;
 
-/// The workspace part of the owner's config. `@LOG@` takes the place of the task scripts, which
+/// The workspace part of a sway config. `@LOG@` takes the place of the task scripts, which
 /// record how they were called. A press is two IPC calls, which a loaded machine can take longer
 /// than a repeat delay to make: keys repeat only in the test that asks for it.
 const CONFIG: &str = r#"

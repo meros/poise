@@ -15,14 +15,13 @@ on:
       - .github/workflows/other-systems.yml
   schedule:
     - cron: "17 4 * * 1"
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: other-systems-2-${{ github.ref }}
+  group: other-systems-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

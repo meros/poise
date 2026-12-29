@@ -174,7 +174,7 @@ struct Screen {
     windows: &'static [(u64, usize)],
 }
 
-/// The owner's two screens and windows on 27 December 2026: a workspace and how many it has.
+/// A laptop and an external screen with a day's windows: a workspace and how many it has.
 const LAPTOP: Screen = Screen {
     name: "eDP-1, 2880x1800",
     rect: Rect {

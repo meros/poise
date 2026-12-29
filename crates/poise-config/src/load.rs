@@ -1,5 +1,6 @@
 //! Finding the config file and reading it, in sway's syntax or as TOML.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use poise_input::KeyCombo;
@@ -84,11 +85,11 @@ impl PoiseConfig {
         if let Some(p) = explicit {
             return Some(p.to_path_buf());
         }
-        let cfg_home = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-
-        if let Some(base) = cfg_home {
+        let base = config_home(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        );
+        if let Some(base) = base {
             let poise_toml = base.join("poise").join("config.toml");
             if poise_toml.exists() {
                 return Some(poise_toml);
@@ -222,5 +223,29 @@ impl PoiseConfig {
             }
         }
         Ok(())
+    }
+}
+
+/// The folder of the user's config files. An empty variable counts as unset.
+fn config_home(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let given = |dir: Option<OsString>| dir.filter(|d| !d.is_empty()).map(PathBuf::from);
+    given(xdg).or_else(|| Some(given(home)?.join(".config")))
+}
+
+#[cfg(test)]
+mod config_home_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_xdg_config_home_counts_as_unset() {
+        let home = |xdg: Option<&str>, home: Option<&str>| {
+            config_home(xdg.map(Into::into), home.map(Into::into))
+        };
+        let dot_config = Some(PathBuf::from("/home/me/.config"));
+        assert_eq!(home(None, Some("/home/me")), dot_config);
+        assert_eq!(home(Some(""), Some("/home/me")), dot_config);
+        assert_eq!(home(Some("/cfg"), Some("/home/me")), Some("/cfg".into()));
+        assert_eq!(home(Some(""), Some("")), None);
+        assert_eq!(home(None, None), None);
     }
 }

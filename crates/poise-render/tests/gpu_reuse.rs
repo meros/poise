@@ -225,7 +225,7 @@ fn steady_frames_allocate_no_render_targets() {
     }
 }
 
-/// Both outputs with a wallpaper and blurred windows over it, as the owner runs them: two on the
+/// Both outputs with a wallpaper and blurred windows over it, as a real desk has them: two on the
 /// laptop's panel, one on the external screen.
 fn blurred(gpu: &mut OffscreenGlesRenderer, scale: f32) -> SceneGraph {
     let mut scene = SceneGraph::new();

@@ -19,7 +19,7 @@ use poise_wm::WindowBlur;
 
 const W: u32 = 256;
 const H: u32 = 128;
-/// SDR white of the owner's panel at full brightness.
+/// SDR white of a laptop's OLED panel at full brightness.
 const WHITE: f32 = 496.0;
 const GREYS: [u8; 8] = [0, 8, 24, 64, 118, 186, 230, 255];
 
@@ -27,7 +27,7 @@ fn screen() -> Rect {
     Rect::new(0.0, 0.0, W as f32, H as f32)
 }
 
-/// The owner's OLED panel.
+/// A laptop's OLED panel.
 fn oled(white: f32) -> ColorDescription {
     ColorDescription::hdr10_for_display(
         993.0,

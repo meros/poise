@@ -1,5 +1,5 @@
 //! Tier 3: the window the user moves draws above every window it passes, until its move settles
-//! (the owner's report: "the actively moved window (or group of windows) should always be on
+//! (the rule: "the actively moved window (or group of windows) should always be on
 //! top"). A container that is moved goes on top as a whole, its windows in their own order.
 //!
 //! Each client fills its window with one colour. Every frame of the move is captured, and on a

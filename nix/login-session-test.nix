@@ -326,7 +326,7 @@ pkgs.testers.runNixOSTest {
     ];
     hardware.graphics.enable = true;
     programs.sway.enable = true;
-    # Poise comes from the user's profile only, as on the owner's machine.
+    # Poise comes from the user's profile only, as after `nix profile install`.
     environment.systemPackages = [
       pkgs.jq
       pkgs.wl-clipboard

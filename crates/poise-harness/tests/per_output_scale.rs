@@ -1,6 +1,6 @@
 //! Tier 3: every surface is told the scale of the output it is on, whichever output has the focus.
 //!
-//! The desk is the owner's: a panel at scale 2 (`HEADLESS-1`) and a monitor at 1.25 (`DP-1`).
+//! The desk has a laptop's panel at scale 2 (`HEADLESS-1`) and a monitor at 1.25 (`DP-1`).
 
 use std::time::Duration;
 
