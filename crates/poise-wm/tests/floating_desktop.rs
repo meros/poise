@@ -358,26 +358,89 @@ fn a_maximised_window_fills_the_work_area_and_comes_back() {
     );
 }
 
+const MAXIMISE: Request = Request::Maximise { before_open: false };
+
+fn ask(desk: &mut Desk, window: WindowId, request: Request) {
+    let event = Event::Request { window, request };
+    desk.wm.event(&desk.world, &event);
+}
+
 #[test]
-fn only_a_floating_desktop_lets_an_app_maximise_itself() {
+fn an_app_maximises_its_floating_window_on_every_workspace() {
     let mut desk = Desk::new();
     let a = desk.app("a");
-    let ask = |desk: &mut Desk, request| {
-        let event = Event::Request { window: a, request };
-        desk.wm.event(&desk.world, &event);
-    };
     let tiled = desk.outer(a);
-    ask(&mut desk, Request::Maximise);
-    assert_eq!(desk.outer(a), tiled);
+    ask(&mut desk, a, MAXIMISE);
+    assert_eq!(desk.outer(a), tiled, "a tile keeps its place");
+    for float in ["floating enable", "poise_engine floating"] {
+        desk.run(float);
+        let own = desk.outer(a);
+        ask(&mut desk, a, MAXIMISE);
+        assert_eq!(desk.outer(a), WORK, "{float}");
+        ask(&mut desk, a, Request::Unmaximise);
+        assert_eq!(desk.outer(a), own, "{float}");
+    }
+}
+
+/// The app drew it as large as it was told, which is not the size that it goes back to.
+#[test]
+fn a_floating_window_that_opens_maximised_has_a_smaller_size_to_go_back_to() {
+    let early = Request::Maximise { before_open: true };
+    let mut desk = Desk::new();
+    let tile = desk.app("tile");
+    let place = desk.outer(tile);
+    ask(&mut desk, tile, early);
+    assert_eq!(desk.outer(tile), place);
+
+    desk.run("floating enable, resize set 1600 px 860 px, move position 0 40");
+    ask(&mut desk, tile, early);
+    assert_eq!(desk.outer(tile), WORK);
+    ask(&mut desk, tile, Request::Unmaximise);
+    let own = desk.outer(tile);
+    assert!(own.w < WORK.w * 0.9 && own.h < WORK.h * 0.9, "{own:?}");
+}
+
+#[test]
+fn a_floating_window_is_minimised_into_the_scratchpad() {
+    let mut desk = Desk::new();
+    let a = desk.app("a");
+    let b = desk.app("b");
+    let hidden = |desk: &Desk, w| desk.wm.is_scratchpad_hidden(desk.wm.window_to_node[&w]);
+    ask(&mut desk, b, Request::Minimise);
+    assert!(!hidden(&desk, b), "a tile stays");
     desk.run("floating enable");
-    let own = desk.outer(a);
-    ask(&mut desk, Request::Maximise);
-    assert_eq!(desk.outer(a), own);
-    desk.run("poise_engine floating");
-    ask(&mut desk, Request::Maximise);
-    assert_eq!(desk.outer(a), WORK);
-    ask(&mut desk, Request::Unmaximise);
-    assert_eq!(desk.outer(a), own);
+    let own = desk.outer(b);
+    desk.run("fullscreen enable");
+    ask(&mut desk, b, Request::Minimise);
+    assert!(!hidden(&desk, b), "what is fullscreen stays");
+    desk.run("fullscreen disable");
+
+    for back in ["the taskbar", "the scratchpad"] {
+        ask(&mut desk, b, Request::Minimise);
+        assert!(hidden(&desk, b), "{back}");
+        assert_eq!(desk.wm.focused_window(), Some(a), "{back}");
+        // Asked again, or to be maximised, it stays away.
+        ask(&mut desk, b, Request::Minimise);
+        ask(&mut desk, b, MAXIMISE);
+        assert!(hidden(&desk, b), "{back}");
+        if back == "the taskbar" {
+            ask(&mut desk, b, Request::Unminimise);
+        } else {
+            desk.run("scratchpad show");
+        }
+        assert_eq!(desk.wm.focused_window(), Some(b), "{back}");
+        assert_eq!(desk.outer(b), own, "{back}");
+    }
+
+    // One that shows is not asked to come back.
+    desk.run("focus mode_toggle");
+    ask(&mut desk, b, Request::Unminimise);
+    assert_eq!(desk.wm.focused_window(), Some(a));
+
+    ask(&mut desk, b, MAXIMISE);
+    ask(&mut desk, b, Request::Minimise);
+    ask(&mut desk, b, Request::Unminimise);
+    assert_eq!(desk.outer(b), WORK, "it comes back maximised");
 }
 
 #[test]

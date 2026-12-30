@@ -186,12 +186,10 @@ impl WmState {
         top.is_some_and(|c| c.floating && c.maximised)
     }
 
-    /// Whether the app of `id` may maximise it.
-    pub(crate) fn can_maximise(&self, id: NodeId) -> bool {
-        self.may_fill(id)
-            && (self.workspace_of(id))
-                .and_then(|ws| self.workspaces.get(&ws))
-                .is_some_and(|ws| ws.floats)
+    /// Whether an app or a taskbar can put `id` away in the scratchpad: what floats, as a tile
+    /// would lose its place, and not what is fullscreen.
+    pub(crate) fn may_minimise(&self, id: NodeId) -> bool {
+        self.is_floating(id) && !self.has_fullscreen(self.toplevel(id))
     }
 
     /// Where the floating container `id` goes, unless it is fullscreen.

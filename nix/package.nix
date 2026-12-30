@@ -46,6 +46,8 @@ let
     # - scale-size-limits: the smallest and largest size of a new window are not scaled, so a
     #   dialog of a fixed size is twice too large at scale 2.
     # - apps-that-ignore-scale: windows of Wine and Proton are enlarged by the compositor.
+    # - maximize-and-minimize: it passes on only fullscreen, so those buttons of an X11 app do
+    #   nothing. Goes after apps-that-ignore-scale.
     patches = (old.patches or [ ]) ++ [
       (pkgs.fetchpatch {
         name = "drain-x11-events-before-sleep.patch";
@@ -60,6 +62,7 @@ let
         hash = "sha256-CSqbDy8YmY5Dv7BXCNGObKac4UGlqo0FrgYnF5858U4=";
       })
       ./patches/xwayland-satellite-apps-that-ignore-scale.patch
+      ./patches/xwayland-satellite-maximize-and-minimize.patch
     ];
   });
 

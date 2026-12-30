@@ -157,8 +157,6 @@ swaymsg poise_engine floating
 - A window that you send to a workspace with tiles becomes a tile there, and floats again when it
   comes back. Dialogs, scratchpad windows and those you floated with `floating enable` float
   everywhere.
-- Apps may maximise their own window on such a workspace. Elsewhere that request changes nothing, as
-  in sway.
 
 ## Floating windows
 
@@ -169,10 +167,16 @@ These work on every workspace:
 | Move | Drag the title bar, or hold `floating_modifier` and drag with the left button |
 | Resize | Drag an edge, or hold `floating_modifier` and drag with the right button |
 | Maximise | Double click the title bar, click its button, or run `poise_maximize`. The same again goes back |
+| Minimise | Click the button that the app draws, or minimise it from a taskbar |
 | Close | Click the button in the title bar, or run `kill` |
 
 A maximised window fills the space that the panels leave, without gaps. Drag it away and it has its
-old size again, under the pointer. Dialogs cannot be maximised, and there is no minimise.
+old size again, under the pointer. Dialogs cannot be maximised.
+
+The buttons that an app draws itself work too, also those of X11 apps such as Steam. A minimised
+window goes to the scratchpad. It comes back with `scratchpad show`, or with a click on it in a
+taskbar. For a tile and a fullscreen window these buttons do nothing, and apps are told so. Steam's
+close button minimises too: Steam keeps running, and its own menu ends it.
 
 A size that you set is that of the window's content. The border and title bar go around it.
 

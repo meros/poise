@@ -455,7 +455,7 @@ fn a_floating_desktop_opens_apps_in_their_own_size() {
         assert!(x > 0.0 && y > 0.0 && x + dw < f64::from(W) && y + dh < f64::from(H));
         let can = &d.apps[app].state.wm_capabilities;
         assert!(can.contains(&CAN_MAXIMISE), "{can:?}");
-        assert!(!can.contains(&CAN_MINIMISE), "{can:?}");
+        assert!(can.contains(&CAN_MINIMISE), "{can:?}");
     }
     assert!(!close(d.drawn(a), d.drawn(b)));
 

@@ -227,9 +227,14 @@ pub enum Request {
         before_open: bool,
     },
     Unfullscreen,
-    Maximise,
+    /// `before_open`: as for [`Self::Fullscreen`].
+    Maximise {
+        before_open: bool,
+    },
     Unmaximise,
     Minimise,
+    /// A taskbar asks that a minimised window come back.
+    Unminimise,
     /// An interactive move or resize with the pointer (`edges` are the ones that move).
     Move,
     Resize {

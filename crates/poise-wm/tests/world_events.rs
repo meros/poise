@@ -165,7 +165,7 @@ fn changes_and_requests_reach_the_tree() {
     let request = Request::Unfullscreen;
     wm.event(&world, &Event::Request { window: a, request });
     assert!(!wm.is_window_fullscreen(a));
-    let request = Request::Maximise;
+    let request = Request::Maximise { before_open: false };
     assert!(
         wm.event(&world, &Event::Request { window: a, request })
             .is_empty()
