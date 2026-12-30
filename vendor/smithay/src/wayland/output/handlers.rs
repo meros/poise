@@ -177,7 +177,18 @@ where
                 id,
                 output: wl_output,
             } => {
-                let output = Output::from_resource(&wl_output).unwrap();
+                let Some(output) = Output::from_resource(&wl_output) else {
+                    // The output is gone, and the client may not know that yet.
+                    data_init.init(
+                        id,
+                        XdgOutputUserData {
+                            xdg_output: XdgOutput::gone(),
+                            last_client_scale: AtomicF64::new(1.0),
+                            client_scale: state.client_compositor_state(client).clone_client_scale(),
+                        },
+                    );
+                    return;
+                };
                 let mut inner = output.inner.0.lock().unwrap();
 
                 let xdg_output = XdgOutput::new(&inner);
