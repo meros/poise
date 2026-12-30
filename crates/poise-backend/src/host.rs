@@ -165,6 +165,9 @@ pub struct Pretend {
     pub protocol: Option<u32>,
 }
 
+/// For tests: a fault in Poise that an app sets off with a window of this title.
+pub static CRASH_ON_TITLE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// What the seat session hears from the host, for the DRM backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeatSignal {

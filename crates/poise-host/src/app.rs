@@ -238,6 +238,14 @@ impl App {
         fault(text)
     }
 
+    /// Poise cannot live with what this app did.
+    pub fn drop_as_culprit(&mut self) -> End {
+        let name = std::fs::read_to_string(format!("/proc/{}/comm", self.info.pid));
+        let name = name.unwrap_or_default();
+        let text = format!("{} ended Poise twice in a row", name.trim());
+        self.fail(1, IMPLEMENTATION, text.trim())
+    }
+
     fn full(&mut self) -> End {
         self.fail(1, NO_MEMORY, "too many objects")
     }

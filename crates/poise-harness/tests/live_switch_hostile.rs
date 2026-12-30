@@ -364,6 +364,49 @@ fn bad_admin_requests_are_harmless() {
     assert_eq!(desk.poise_pid(), pid);
 }
 
+/// The host sends what an app did again to the next Poise, so a request that ends Poise ends the
+/// next one too. The host finds the app that does it and drops it, instead of the session.
+#[test]
+fn an_app_that_ends_every_poise_is_dropped() {
+    let args = ["--crash-on-title", "deadly"];
+    let desk = HostedDesk::start_with(&["--probation", "0"], &args);
+    let mut witness = Witness::new(&desk);
+    let mut others: Vec<_> = (0..3).map(|_| Witness::new(&desk)).collect();
+    let mut bad = RawClient::connect(&desk.wayland_socket);
+    let w = bad.window("bad");
+    let mut last = Witness::new(&desk);
+    bad.call(w.role, "set_title", vec![A::S("deadly")]);
+    assert!(!bad.try_roundtrip(), "nothing happened");
+    let error = bad.error.expect("it is told why");
+    assert!(error.contains("ended Poise twice"), "{error}");
+    // The first end, one with all apps, and one with this app alone.
+    desk.wait_for(4);
+    witness.works();
+    last.works();
+    others.iter_mut().for_each(Witness::works);
+    assert_eq!(desk.windows().len(), 5);
+    assert_eq!(desk.generation(), 4, "{}", desk.log());
+    let log = desk.log();
+    let dropped = log.lines().filter(|l| l.contains("ended Poise twice"));
+    assert_eq!(dropped.count(), 1, "{log}");
+}
+
+/// Somebody else ended Poise while an app came back: that is not the app's fault.
+#[test]
+fn an_app_is_not_dropped_for_a_kill() {
+    let desk = HostedDesk::start();
+    let mut apps: Vec<_> = (0..4).map(|_| Witness::new(&desk)).collect();
+    for wait in [0, 10, 20, 40] {
+        for _ in 0..3 {
+            desk.kill();
+            std::thread::sleep(Duration::from_millis(wait));
+        }
+        desk.kill_and_wait();
+    }
+    apps.iter_mut().for_each(Witness::works);
+    assert_eq!(desk.windows().len(), 4);
+}
+
 /// Windows, menus, subsurfaces, drawings and layouts in random order, with kills in between.
 fn random_session(seed: u64, steps: usize) {
     let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;

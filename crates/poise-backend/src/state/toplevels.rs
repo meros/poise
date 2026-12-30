@@ -9,8 +9,9 @@ use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::Size as SmithaySize;
+use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationHandler;
-use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelState, ToplevelSurface, XdgShellHandler, XdgShellState};
+use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData};
 use smithay::{delegate_xdg_decoration, delegate_xdg_shell};
 
 use super::PoiseState;
@@ -125,6 +126,16 @@ impl XdgDecorationHandler for PoiseState {
 impl XdgShellHandler for PoiseState {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
+    }
+
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        if let Some(deadly) = crate::host::CRASH_ON_TITLE.get() {
+            let title = with_states(surface.wl_surface(), |states| {
+                let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+                data.lock().ok()?.title.clone()
+            });
+            assert!(title.as_ref() != Some(deadly), "asked to crash on {deadly}");
+        }
     }
 
     fn client_pong(&mut self, client: smithay::wayland::shell::xdg::ShellClient) {
