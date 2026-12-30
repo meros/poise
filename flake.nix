@@ -258,10 +258,11 @@
                 python3 test-check-crate-deps.py
                 python3 check-crate-deps.py --metadata metadata.json \
                   --allowlist ${./dev/crate-deps-allowlist.txt} --wm ${./crates/poise-wm/src}
-                mkdir -p tree/dev tree/vendor
+                mkdir -p tree/dev tree/scripts tree/vendor
                 ln -s ${./docs} tree/docs
                 ln -s ${./crates} tree/crates
                 ln -s ${./vendor/smithay} tree/vendor/smithay
+                ln -s ${./scripts/only-documents.sh} tree/scripts/only-documents.sh
                 python3 ${./dev/check-files.py} tree
                 cp ${./dev/check-smithay-uses.py} tree/dev/check-smithay-uses.py
                 cp ${./dev/test-check-smithay-uses.py} tree/dev/test-check-smithay-uses.py

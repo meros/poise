@@ -15,9 +15,11 @@ own session. `nix develop` has everything these need, and `just` lists the short
 | Before a release | `just gate <commit>` | Everything, on a computer with a graphics card and KVM |
 
 CI runs the checks of `just check` and every test on each pull request (`.github/workflows/checks.yml`). It
-compiles only what differs from `main` there (`scripts/ci-sources.sh`), and all of Poise on `main`. On `main` it
-also builds the package for x86 and ARM, tries real clients against it, logs in and upgrades in virtual
-machines, and runs the checks on virtual screens (`.github/workflows/main.yml`).
+compiles only what differs from `main` there (`scripts/ci-sources.sh`), and all of Poise on `main`. After the
+merge the tests run again only if no pull request has passed them on exactly the same files, and a change to
+documents alone runs none (`scripts/ci-tested.sh`). On `main` it also builds the package for x86 and ARM, tries
+real clients against it, logs in and upgrades in virtual machines, and runs the checks on virtual screens
+(`.github/workflows/main.yml`).
 
 GitHub's runners have no graphics card, so tests that need one skip themselves there. `just gate` fails when one
 does. With `POISE_OLD=<an older poise>` it also tests a live switch from that build. `dev/release.sh` checks that

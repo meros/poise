@@ -3,7 +3,9 @@
 
 1. A page in docs/ names no source file or folder that is gone.
 2. Every source file starts with a line that says what it is about.
-3. In poise-backend nothing outside src/drm/ uses what is in it, but lib.rs, which offers its start.
+3. A document that a source file reads is in scripts/only-documents.sh, so that a change to it runs the
+   tests.
+4. In poise-backend nothing outside src/drm/ uses what is in it, but lib.rs, which offers its start.
 
 Usage: check-files.py [ROOT]
 """
@@ -14,6 +16,9 @@ from pathlib import Path
 
 # `crates/a/src/b.rs`, `a/src/b/`, `b.rs:12`: a source file, or a folder under src/ or tests/.
 NAMED = re.compile(r"`([\w./-]+\.rs|[\w./-]*(?:src|tests)/[\w./-]*/|[\w-]+/(?:src|tests)/)(?::\d+)?`")
+
+# `"../../../docs/SETTINGS.md"` in a source file, which a test or a build then reads.
+READ = re.compile(r'\.\./(docs/[\w./-]+)"')
 
 DRM = "crates/poise-backend/src/drm/"
 USES_DRM = re.compile(r"\bcrate::(?:drm\b|\{[^}]*\bdrm\b)")
@@ -44,7 +49,11 @@ def check(root):
         for number, name in named_in(page.read_text()):
             if gone(name, folders if name.endswith("/") else paths):
                 errors.append(f"{page.relative_to(root)}:{number}: `{name}` does not exist")
+    known = (root / "scripts/only-documents.sh").read_text()
     for source, path in zip(sources, paths):
+        for page in READ.findall(source.read_text()):
+            if page not in known:
+                errors.append(f"{path}: reads {page}, which scripts/only-documents.sh does not name")
         relative = Path(path)
         if "src" in relative.parts and not is_test(relative) and not source.read_text().startswith("//!"):
             errors.append(f"{path}: the first line does not say what the file is about (`//! ...`)")
