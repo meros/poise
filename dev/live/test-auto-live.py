@@ -58,6 +58,28 @@ fi
 exit "$code"
 """
 
+# live.sh counts rounds of `sleep` in which a copy brought nothing. Here a round is over when the copy has
+# answered it or has ended, so how fast this computer is does not matter.
+SLEEP = f"""#!{BASH}
+echo >>"$T/rounds"
+round="$(wc -l <"$T/rounds")"
+until [ "$(cat "$T/answered")" = "$round" ]; do
+  children="$(cat "/proc/$PPID/task/$PPID/children")" || exit
+  [ "${{children% }}" != $$ ] || exit 0  # only this one is left: the copy has ended
+  {shutil.which("sleep")} 0.01
+done
+"""
+# For a copy: `round COMMAND` waits for the next round, does COMMAND in it and answers.
+ROUND = f"""round() {{
+  local now
+  while now="$(wc -l <"$T/rounds")" || exit; [ "$(cat "$T/answered")" = "$now" ]; do
+    {shutil.which("sleep")} 0.01
+  done
+  "$@"
+  echo "$now" >"$T/answered"
+}}
+"""
+
 
 class AutoLive(unittest.TestCase):
     def setUp(self):
@@ -414,22 +436,26 @@ class AutoLive(unittest.TestCase):
         """The exit code of --stage, its output, and whether it copied and built."""
         self.env["POISE_LIVE_FROM"] = "ssh://builder"
         self.write("server", server)
-        self.write("copy", copy)
+        self.write("copy", ROUND + copy)
+        self.write("rounds", "")
+        self.write("answered", "0")
+        self.program(self.t / "bin/sleep", SLEEP)
         run = self.real_live("--stage", self.new)
         output = run.communicate(timeout=30)[0]
         return run.returncode, output, self.calls()
 
     def test_a_slow_copy_may_take_its_time(self):
-        """Longer than the time after which one that stands still is stopped."""
+        """Twice as long as the time after which one that stands still is stopped: ten rounds."""
         self.env["POISE_LIVE_STALL"] = "1"
-        code, output, calls = self.staged(copy="for i in {1..15}; do echo $i; sleep 0.2; done")
+        code, output, calls = self.staged(copy="for i in {1..20}; do ((i % 5)) && round : || round echo $i; done")
         # `build` is for the link that keeps the package.
         self.assertEqual((code, calls), (0, ["copy", "build"]), output)
         self.assertIn("came from ssh://builder", output)
+        self.assertGreaterEqual(len((self.t / "rounds").read_text()), 20)
 
     def test_a_copy_that_stands_still_is_tried_twice_and_never_built_here(self):
         self.env["POISE_LIVE_STALL"] = "1"
-        code, output, calls = self.staged(copy="echo 1; exec sleep 30")
+        code, output, calls = self.staged(copy="round echo 1; while true; do round :; done")
         self.assertEqual((code, calls), (2, ["copy", "copy"]), output)
         code, output, calls = self.staged(copy='[ "$(grep -c copy "$T/calls")" = 2 ]')
         self.assertEqual((code, calls), (0, ["copy", "copy", "build"]), output)
