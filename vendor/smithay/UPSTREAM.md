@@ -90,6 +90,27 @@ one, and a workflow writes them into [#314](https://github.com/meros/poise/issue
 | `0753341c`, `18f2d67a`, `963c0a60`, `50848a3c`, `774f2ab0` | not needed | Functions for waits on the graphics card that Poise does not call |
 | `06c9930f`, `2716ba05` | not needed | Which card shows a picture directly is Poise's choice |
 | `13f07dd1`, `6441deb2` | not needed | Taken back upstream |
+### Keyboards, input methods and pointer locks
+
+| Upstream | Decision | Why |
+| --- | --- | --- |
+| `33323a91` | taken | The keymap for old apps lacked its last zero (`keyboards_and_locks.rs`) |
+| `904d3bda` | taken | A second input method is refused, and the first goes on. It was the other way round (`keyboards_and_locks.rs`) |
+| `8a270232` | taken | An input method hears of another layout before the next key (`keyboards_and_locks.rs`) |
+| `bc36993a` | taken | Each virtual keyboard has its own keymap (`keyboards_and_locks.rs`) |
+| `1eb03be9` | taken | A lock of the pointer that ended does not take the next one with it (`keyboards_and_locks.rs`) |
+| `732d06bb` | not needed | Poise scales no client |
+| `df73da71`, `a12d486b`, `e3d461a0` | not needed | Poise looks at the locks itself (`input_protocols/constraints.rs`), and the deadlock came with these |
+| `5a7e248c`, `553eaf9d`, `61eb2e00` | not needed | Ours does it right already |
+| `51dd62ee`, `c3a96c78` | replaced | Poise has its own answer to a window that moves under a held button (`state/pointer.rs`) |
+| `ae1faaeb`, `909d0bee` | not needed | Poise has one seat |
+| `b43494b0`, `c82edb4b`, `f5a6d421`, `52a5b180` | not needed | `wl_touch` is Poise's own (`state/touch.rs`) |
+| `2e001190`, `89e58f77`, `7454d68a`, `9786228e`, `254f8873`, `6b37edc0` | not needed | Virtual keyboards written anew |
+| `6bc53e3c`, `ef8cb061`, `2bfaac35` | not needed | More errors for apps, and a version of `wl_seat` without a use here |
+| `ee5f7873`, `8fd72710`, `f2e37dba`, `bca0e022`, `cdf10648`, `945f3309`, `2aa63295`, `f6daddc4`, `2928e4f3`, `6a75634b`, `85de6d6e` | not needed | Functions around keymaps that Poise does not call |
+| `d2079108`, `39044641`, `5c2ba413`, `65fa3102`, `06093b66`, `4d80d1c5`, `a8834bd4`, `1d05641d`, `80ddb66d`, `92ba0e92` | not needed | Input written anew |
+| `19c16d3e`, `3ce1db16`, `91aa20ad`, `be920fb5`, `492497f0`, `7878e6ed`, `2bf8be86`, `a92540d5` | not needed | Features. What Poise has of them is its own |
+| `d1ae169d` | not needed | For XWayland inside the compositor |
 
 ## What is not here
 

@@ -497,6 +497,7 @@ impl RawClient {
     ///
     /// # Panics
     /// It does not come.
+    #[track_caller]
     pub fn expect(&mut self, object: u32, name: &str) -> Event {
         let came = self.wait(|c| c.count(object, name) > 0);
         assert!(came, "no {name}; error: {:?}", self.error);

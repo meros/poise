@@ -47,6 +47,7 @@ mod input_per_device;
 mod keep_ready;
 mod keyboard_focus;
 mod keyboard_leds;
+mod keyboards_and_locks;
 mod late_client;
 mod layer_closed;
 mod layer_popup;
