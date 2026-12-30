@@ -22,6 +22,7 @@ use smithay::wayland::viewporter::ViewportCachedState;
 use smithay::{delegate_compositor, delegate_fractional_scale, delegate_viewporter};
 use wayland_server::Resource;
 
+use super::toplevels::take_acked;
 use super::{PoiseClientState, PoiseState};
 use crate::desktop_compat::monotonic_now;
 use crate::protocols::alpha_modifier::commit_surface_alpha;
@@ -666,7 +667,7 @@ impl CompositorHandler for PoiseState {
             // A commit after an ack answers the transaction that waits for it; the
             // last answer lets the settle phase apply the layout after this dispatch.
             let lagged = self.transactions.lags(window_id);
-            world_changed |= self.transactions.commit(window_id);
+            world_changed |= self.transactions.commit(window_id, take_acked(surface));
             world_changed |= self.transactions.lags(window_id) != lagged;
             if self
                 .scene

@@ -39,6 +39,8 @@ These changes are Poise's own; upstream had none of them on 30 December 2026:
   (`src/wayland/dmabuf/mod.rs`).
 - The keymap of a virtual keyboard is read and not mapped, so one that is shorter than the app says ends
   nothing (`read_keymap` in `src/wayland/virtual_keyboard`).
+- The numbers that place a menu are limited to about a million, so that their sums fit (`limit` in
+  `src/wayland/shell/xdg/handlers/positioner.rs`).
 
 The exact source of the first copy is commit `74e380f6f6b766ab5fa2f80f09339160dfb3768c` of
 <https://github.com/meros/smithay>.
@@ -124,6 +126,29 @@ one, and a workflow writes them into [#314](https://github.com/meros/poise/issue
 | `38397204`, `c226fa6c`, `27af99ef` | replaced | Poise ends a drag itself when the session locks (`state/lock.rs`) |
 | `807111e4`, `6ee04e78`, `5891d260`, `0a4586bb`, `fb4fcd18`, `172a0e02`, `719b1231`, `c376ab04`, `eae3eeb0`, `3294e4ef`, `bf4c412a` | not needed | Repairs of dragging written anew |
 | `24823201`, `ac394229`, `614ac232`, `bfc58ecf`, `c1e9c7bd`, `58bb048c`, `80900478`, `9f8c7c04` | not needed | Dragging written anew, for XWayland and `libei` |
+### Resizing, OpenGL and the rest
+
+| Upstream | Decision | Why |
+| --- | --- | --- |
+| `2e9df7cc`, `641d2ad0` | replaced | A picture that the graphics card still draws does not answer a size that the app took later. Poise keeps what was acked with the picture itself (`state/toplevels.rs`, `explicit_sync.rs`) |
+| `d1da9512`, `9479cd6c` | taken | Memory of the graphics card was lost when a picture could not be read in or out. Only read |
+| `4fbcc925` | taken | A linear picture is handed to the driver as linear. Only read |
+| `08bb2aea`, `e76b1eec` | replaced | Poise uploads what apps draw itself (`gles/uploads.rs`): another size or format gets a new texture |
+| `f581531d`, `d28cf380`, `cd0d9f2f`, `fd855d12`, `457e6a8f` | not needed | Poise draws with its own shaders, and copies no picture with this renderer |
+| `d3427dc4`, `0c955645`, `99e3ef07`, `fa509c7b` | not needed | Repairs for cards with OpenGL ES 2 only, and of upstream's new way to draw into a buffer |
+| `57e69728` | not needed | Every card that Poise runs on has these fences |
+| `79bbed5e` | not needed | Poise cleans up only the cards that it draws with |
+| `8f0e8400` | not needed | Ours says what the buffer is for: the CPU reads it. Poise's screenshots have shown no fault |
+| `7a4f80bd`, `4e8da008` | not needed | Several cards in one renderer are not in our copy |
+| `b551a05e`, `5aa2680c`, `7305bc76`, `20d2dacd`, `aca33b88`, `81191be5`, `eda9f80c`, `cb9ea262`, `e84a4ca8`, `5219e893`, `181d3172`, `551a3c7f`, `805654f0`, `432cefa3`, `9cf08401`, `812bd332`, `ff410f61`, `33d0e3ea`, `a96a4fb1`, `263e57a2`, `2dd7e0d8` | not needed | The renderer written anew, and functions that Poise does not call |
+| `ab7a3f1d`, `82b574b7`, `b5040fdc`, `f0907b0c`, `1623fab4`, `3aa5ab7c`, `93bf3e85`, `2fab511f`, `f2fabbbf`, `cdc03f73` | not needed | Buffers written anew, and formats and versions without a use here |
+| `0bb29c0e`, `9de40c4d` | not needed | Poise in a window takes no touch |
+| `928d4a9b`, `ec18b193`, `614baab0`, `5470feec`, `f1c29704`, `47404d0f`, `5627819c`, `f949fa48`, `73f2570c`, `905ecda4`, `71871342` | not needed | Gestures and pens for Poise in a window, and a newer `winit` |
+| `8ed76f1d`, `436d82a4`, `74c51e3d`, `7ff0ede4`, `732a21ae`, `22920152`, `caba3cd4`, `ebdd5705`, `ca5e77cc`, `3d6f08e0`, `4c1836dd`, `1ce7b74d`, `1602f961`, `2608eb12`, `f106c620` | not needed | Functions and protocols that Poise does not call. What it has of them is its own |
+| `0b7a490a`, `0d14cd65`, `447f22ca`, `162dad5e`, `1ca641f5`, `8fd9fe0c`, `9d6b3e36`, `30bd06e0`, `72a81567`, `c1328901` | not needed | Written anew without another behaviour, or for XWayland inside the compositor |
+| `4d6cac00`, `8e12be53`, `138ddbb6`, `c7a26ade`, `590862c7`, `b252c0fa`, `62ec78db`, `ddc4c126`, `0ebbbe95`, `dba255cd`, `f3177bd0`, `925a412a` | not needed | Other processors and systems, newer Rust, and upstream's CI |
+| `b6a89125`, `22cb70dc`, `07f9db54`, `5184a0c5`, `c114b88e`, `c90be25c`, `cc1a0ec7`, `e99ca0c1`, `506fda05`, `09dd70e2`, `bb104c32`, `fd8e3f50`, `1c962f97` | not needed | Lints |
+| `3db1eca7`, `a9fa65e3`, `87e6d886`, `41ff9c4c`, `7c9191cd`, `59b5dcc7`, `3c56055d`, `9219bf8a`, `95a8e450`, `cfb70426`, `f153f608` | not needed | Comments |
 
 ## What is not here
 

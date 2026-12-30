@@ -735,12 +735,11 @@ impl EGLDisplay {
             ]));
         }
 
-        if dmabuf.has_modifier()
-            && !self
-                .extensions
-                .iter()
-                .any(|s| s == "EGL_EXT_image_dma_buf_import_modifiers")
-        {
+        let import_modifiers = self
+            .extensions
+            .iter()
+            .any(|s| s == "EGL_EXT_image_dma_buf_import_modifiers");
+        if dmabuf.has_modifier() && !import_modifiers {
             return Err(Error::EglExtensionNotSupported(&[
                 "EGL_EXT_image_dma_buf_import_modifiers",
             ]));
@@ -802,7 +801,8 @@ impl EGLDisplay {
                 names[i][2] as i32,
                 stride as i32,
             ]);
-            if dmabuf.has_modifier() {
+            // Linear too: without its modifier the driver may take it for one of its own layouts.
+            if dmabuf.format().modifier != Modifier::Invalid && import_modifiers {
                 out.extend([
                     names[i][3] as i32,
                     (Into::<u64>::into(dmabuf.format().modifier) & 0xFFFFFFFF) as i32,

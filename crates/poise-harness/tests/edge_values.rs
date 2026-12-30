@@ -77,6 +77,45 @@ fn a_subsurface_beside_itself_ends_only_its_app() {
     }
 }
 
+/// The place of a menu is a sum of what its app says.
+#[test]
+fn a_menu_at_the_edge_of_the_numbers_ends_nothing() {
+    const MAX: i32 = i32::MAX;
+    const MIN: i32 = i32::MIN;
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut other = Other::new(&comp);
+    // The size, the place and size of the anchor, and the offset, the same both ways.
+    for (size, at, anchor, offset) in [
+        (MAX, 0, 1, MAX),
+        (MAX, MIN, MAX, MIN),
+        (10, 0, 1, MIN),
+        (10, MAX, 1, 0),
+        (10, MAX, MAX, MAX),
+    ] {
+        // In the middle, and at the corners top left and bottom right.
+        for edge in [0, 5, 8] {
+            let mut app = RawClient::connect(&comp.wayland_socket);
+            let w = app.window("app");
+            let shell = app.global("xdg_wm_base");
+            let positioner = app.call(shell, "create_positioner", vec![]);
+            app.call(positioner, "set_size", vec![A::I(size), A::I(size)]);
+            let rect = [at, at, anchor, anchor].map(A::I);
+            app.call(positioner, "set_anchor_rect", rect.into());
+            app.call(positioner, "set_offset", vec![A::I(offset), A::I(offset)]);
+            app.call(positioner, "set_anchor", vec![A::U(edge)]);
+            app.call(positioner, "set_gravity", vec![A::U(edge)]);
+            // Every way to make it fit.
+            app.call(positioner, "set_constraint_adjustment", vec![A::U(63)]);
+            let surface = app.surface();
+            let xdg = app.call(shell, "get_xdg_surface", vec![A::O(surface)]);
+            app.call(xdg, "get_popup", vec![A::O(w.xdg), A::O(positioner)]);
+            app.call(surface, "commit", vec![]);
+            assert!(app.try_roundtrip(), "{:?}", app.error);
+            other.goes_on();
+        }
+    }
+}
+
 type Live = BTreeMap<u32, (Rc<Interface>, u32)>;
 
 /// A file that is shorter than the app says: reading it as mapped memory would end Poise.
