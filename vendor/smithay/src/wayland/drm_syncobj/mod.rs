@@ -59,14 +59,14 @@ use super::{
     compositor::{self, with_states, BufferAssignment, Cacheable, HookId, SurfaceAttributes},
     dmabuf::get_dmabuf,
 };
-use crate::backend::drm::DrmDeviceFd;
+use poise_buffer::CardFile;
 
 mod sync_point;
 pub use sync_point::*;
 
 /// Test if DRM device supports `syncobj_eventfd`.
 // Similar to test used in Mutter
-pub fn supports_syncobj_eventfd(device: &DrmDeviceFd) -> bool {
+pub fn supports_syncobj_eventfd(device: &CardFile) -> bool {
     // Pass device as palceholder for eventfd as well, since `drm_ffi` requires
     // a valid fd.
     match drm_ffi::syncobj::eventfd(device.as_fd(), 0, 0, device.as_fd(), false) {
@@ -121,7 +121,7 @@ impl Cacheable for DrmSyncobjCachedState {
 #[derive(Debug)]
 pub struct DrmSyncobjState {
     global: GlobalId,
-    import_device: DrmDeviceFd,
+    import_device: CardFile,
     known_timelines: Vec<Weak<DrmTimelineInner>>,
 }
 
@@ -129,7 +129,7 @@ impl DrmSyncobjState {
     /// Create a new `wp_linux_drm_syncobj_manager_v1` global
     ///
     /// The `import_device` will be used to import the syncobj fds, and wait on them.
-    pub fn new<D>(display: &DisplayHandle, import_device: DrmDeviceFd) -> Self
+    pub fn new<D>(display: &DisplayHandle, import_device: CardFile) -> Self
     where
         D: GlobalDispatch<WpLinuxDrmSyncobjManagerV1, DrmSyncobjGlobalData>,
         D: 'static,
@@ -140,7 +140,7 @@ impl DrmSyncobjState {
     /// Create a new `wp_linuxdrm_syncobj_manager_v1` global with a client filter
     ///
     /// The `import_device` will be used to import the syncobj fds, and wait on them.
-    pub fn new_with_filter<D, F>(display: &DisplayHandle, import_device: DrmDeviceFd, filter: F) -> Self
+    pub fn new_with_filter<D, F>(display: &DisplayHandle, import_device: CardFile, filter: F) -> Self
     where
         D: GlobalDispatch<WpLinuxDrmSyncobjManagerV1, DrmSyncobjGlobalData>,
         D: 'static,
@@ -164,7 +164,7 @@ impl DrmSyncobjState {
     ///
     /// Note: This will not update already existing timeline objects,
     /// which will continue to use the previous device.
-    pub fn update_device(&mut self, import_device: DrmDeviceFd) {
+    pub fn update_device(&mut self, import_device: CardFile) {
         for timeline in self.known_timelines.iter().filter_map(Weak::upgrade) {
             if let Err(err) = timeline.update_device(&import_device) {
                 warn!(?err, "Failed to update existing timeline");

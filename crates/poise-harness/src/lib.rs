@@ -1,6 +1,7 @@
 //! Starts a whole Poise without a screen, on sockets of its own, and drives it with real Wayland
 //! clients, keys, pointer and IPC. How to write a test: `docs/internals/TESTING.md`.
 
+use poise_buffer::CardFile;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,7 +23,6 @@ use poise_config::PoiseConfig;
 use poise_ipc::{IpcClient, IpcOutput, IpcTreeNode, IpcWorkspace};
 use poise_render::{RendererPreference, RgbaFrame};
 use shm::{shm_buffer, solid};
-use smithay::backend::drm::DrmDeviceFd;
 use tempfile::TempDir;
 use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region,
@@ -321,7 +321,7 @@ impl HeadlessCompositor {
     }
 
     /// Start with `linux-drm-syncobj-v1` explicit sync on a DRM render node.
-    pub fn start_with_syncobj(device: DrmDeviceFd) -> Self {
+    pub fn start_with_syncobj(device: CardFile) -> Self {
         Self::start_cfg(HeadlessConfig {
             syncobj_device: Some(device),
             shell: poise_shell_i3::ShellI3::factory(PoiseConfig::default(), None),
@@ -330,7 +330,7 @@ impl HeadlessCompositor {
     }
 
     /// [`Self::start_with_syncobj`] with a clock that stands still between ticks.
-    pub fn start_with_syncobj_and_manual_clock(device: DrmDeviceFd, config: PoiseConfig) -> Self {
+    pub fn start_with_syncobj_and_manual_clock(device: CardFile, config: PoiseConfig) -> Self {
         Self::start_cfg(HeadlessConfig {
             syncobj_device: Some(device),
             shell: poise_shell_i3::ShellI3::factory(config, None),

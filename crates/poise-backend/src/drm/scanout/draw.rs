@@ -23,7 +23,7 @@ impl KmsOutputPresenter {
         &mut self,
         state: &mut PoiseState,
         screen: &mut ScreenRenderer<'_>,
-        dmabuf: &mut smithay::backend::allocator::dmabuf::Dmabuf,
+        dmabuf: &mut poise_buffer::Dmabuf,
         graph: &RenderGraph,
         physical_size: Size<i32, Physical>,
         buffer_age: u8,
@@ -67,7 +67,7 @@ impl KmsOutputPresenter {
         );
         self.frame_steps.wallpaper += wallpaper_started.elapsed();
 
-        let is_10bit_target = is_10bit(self.swapchain_format.0);
+        let is_10bit_target = is_10bit(self.swapchain.fourcc());
 
         let (frame_stats, sync_point) = gles_backend
             .render_output_frame_with_options(
@@ -108,7 +108,7 @@ impl KmsOutputPresenter {
         &mut self,
         state: &mut PoiseState,
         scene: &mut VulkanScene,
-        buffer: &smithay::backend::allocator::dmabuf::Dmabuf,
+        buffer: &poise_buffer::Dmabuf,
         graph: &RenderGraph,
         age: u8,
     ) -> Result<Option<std::os::fd::OwnedFd>, String> {

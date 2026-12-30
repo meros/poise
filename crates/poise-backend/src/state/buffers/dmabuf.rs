@@ -7,11 +7,7 @@ use std::sync::atomic::Ordering;
 
 use calloop::generic::Generic;
 use calloop::{EventSource, Interest, Mode as CalloopMode, PostAction};
-use poise_buffer::FormatSet;
-use poise_buffer::{Format as DrmFormat, Fourcc, Modifier};
-use smithay::backend::allocator::Buffer;
-use smithay::backend::allocator::dmabuf::Dmabuf;
-use smithay::backend::drm::DrmDeviceFd;
+use poise_buffer::{CardFile, Dmabuf, Format as DrmFormat, FormatSet, Fourcc, Modifier};
 use smithay::backend::egl::EGLDevice;
 use smithay::backend::renderer::ImportDma;
 use smithay::backend::renderer::gles::GlesRenderer;
@@ -23,7 +19,7 @@ use smithay::wayland::compositor::{
 };
 use smithay::wayland::dmabuf::{
     DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState,
-    ImportNotifier, get_dmabuf,
+    ImportNotifier, get_dmabuf, wait_until_written,
 };
 use smithay::wayland::drm_syncobj::{
     DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, supports_syncobj_eventfd,
@@ -139,7 +135,7 @@ impl PoiseState {
 
     /// Initialize or update `linux-drm-syncobj-v1` explicit sync when the DRM kernel driver
     /// supports `DRM_IOCTL_SYNCOBJ_EVENTFD`.
-    pub fn init_drm_syncobj(&mut self, import_device: DrmDeviceFd) -> bool {
+    pub fn init_drm_syncobj(&mut self, import_device: CardFile) -> bool {
         if !supports_syncobj_eventfd(&import_device) {
             warn!("DRM device does not support syncobj_eventfd; linux-drm-syncobj-v1 disabled");
             return false;
@@ -190,7 +186,7 @@ impl PoiseState {
                 Err(err) => warn!("cannot wait for a client's acquire point: {err}"),
             }
         } else if let Some(dmabuf) = dmabuf
-            && let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ)
+            && let Some((blocker, source)) = wait_until_written(&dmabuf)
         {
             self.hold_commit(surface, blocker, source);
         }
@@ -298,11 +294,6 @@ impl DmabufHandler for PoiseState {
         dmabuf: Dmabuf,
         notifier: ImportNotifier,
     ) {
-        let size = dmabuf.size();
-        if size.w <= 0 || size.h <= 0 || dmabuf.num_planes() == 0 {
-            notifier.failed();
-            return;
-        }
         if self.dmabuf_formats.iter().next().is_some()
             && !self.dmabuf_formats.contains(&dmabuf.format())
         {

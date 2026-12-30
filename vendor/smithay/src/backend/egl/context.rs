@@ -6,10 +6,11 @@ use std::{
 
 use libc::c_void;
 
+use poise_buffer::FormatSet;
+
 use super::{ffi, wrap_egl_call_bool, wrap_egl_call_ptr, EGLError, Error, MakeCurrentError};
 use crate::{
     backend::{
-        allocator::format::FormatSet,
         egl::{
             display::{EGLDisplay, PixelFormat},
             EGLSurface,

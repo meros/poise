@@ -54,7 +54,7 @@
 //! The drm infrastructure makes no assumptions about the used renderer and does not interface with them directly.
 //! It just provides a way to create framebuffers from various buffer types (mainly `DumbBuffer`s and hardware-backed gbm `BufferObject`s).
 //!
-//! Buffer management and details about the various types can be found in the [`allocator`-Module](crate::backend::allocator) and
+//! Buffer management and details about the various types can be found in `poise-buffer` and
 //! rendering abstractions, which can target these buffers can be found in the [`renderer`-Module](crate::backend::renderer).
 //!
 //! ### Hardware composition
@@ -82,8 +82,8 @@ use std::sync::Once;
 
 use crate::utils::{DevPath, Physical, Size};
 pub use device::{
-    DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, EventMetadata as DrmEventMetadata, PlaneClaim,
-    Time as DrmEventTime, WeakDrmDeviceFd,
+    DrmDevice, DrmDeviceNotifier, DrmEvent, EventMetadata as DrmEventMetadata, PlaneClaim,
+    Time as DrmEventTime,
 };
 pub use drm::node::{CreateDrmNodeError, DrmNode, NodeType};
 use drm_fourcc::{DrmFormat, DrmFourcc, DrmModifier};
@@ -100,7 +100,7 @@ use tracing::trace;
 
 use self::error::AccessError;
 
-use super::allocator::format::FormatSet;
+use poise_buffer::FormatSet;
 
 fn warn_legacy_fb_export() {
     static WARN_LEGACY_FB_EXPORT: Once = Once::new();

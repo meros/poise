@@ -185,6 +185,7 @@
 //! // Rest of the compositor goes here...
 //! ```
 
+mod blocker;
 mod dispatch;
 
 use std::{
@@ -212,15 +213,14 @@ use wayland_server::{
     Client, Dispatch, DisplayHandle, GlobalDispatch, Resource, WEnum,
 };
 
-#[cfg(feature = "backend_drm")]
-use crate::backend::drm::DrmNode;
+use poise_buffer::dmabuf::{DmabufFlags, Plane};
+use poise_buffer::{Dmabuf, DrmNode, Format, Fourcc, Modifier};
+
 use crate::{
-    backend::allocator::{
-        dmabuf::{Dmabuf, DmabufFlags, Plane},
-        Format, Fourcc, Modifier,
-    },
     utils::{ids::id_gen, SealedFile, UnmanagedResource},
 };
+
+pub use blocker::{wait_until_written, DmabufBlocker, DmabufSource};
 
 use super::{buffer::BufferHandler, compositor};
 
@@ -835,7 +835,7 @@ pub struct DmabufParamsData {
 
     /// Pending planes for the params.
     modifier: Mutex<Option<Modifier>>,
-    planes: Mutex<Vec<Plane>>,
+    planes: Mutex<Vec<(u32, Plane)>>,
 }
 
 /// A handle to a registered dmabuf global.
@@ -1054,7 +1054,7 @@ macro_rules! delegate_dmabuf {
             __ZwpLinuxBufferParamsV1: $crate::wayland::dmabuf::DmabufParamsData
         ] => $crate::wayland::dmabuf::DmabufState);
         $crate::reexports::wayland_server::delegate_dispatch!($(@< $( $lt $( : $clt $(+ $dlt )* )? ),+ >)? $ty: [
-            $crate::reexports::wayland_server::protocol::wl_buffer::WlBuffer: $crate::backend::allocator::dmabuf::Dmabuf
+            $crate::reexports::wayland_server::protocol::wl_buffer::WlBuffer: poise_buffer::Dmabuf
         ] => $crate::wayland::dmabuf::DmabufState);
         $crate::reexports::wayland_server::delegate_dispatch!($(@< $( $lt $( : $clt $(+ $dlt )* )? ),+ >)? $ty: [
             __ZwpLinuxDmabufFeedbackv1: $crate::wayland::dmabuf::DmabufFeedbackData
@@ -1093,7 +1093,7 @@ impl DmabufParamsData {
         height: i32,
         format: u32,
         flags: WEnum<zwp_linux_buffer_params_v1::Flags>,
-        _node: Option<libc::dev_t>,
+        node: Option<libc::dev_t>,
     ) -> Option<Dmabuf> {
         // We cannot create a dmabuf if the parameters have already been used.
         if !self.ensure_unused(params) {
@@ -1145,7 +1145,7 @@ impl DmabufParamsData {
         // 3. Validate all the planes
         let mut planes = self.planes.lock().unwrap();
 
-        for plane in &*planes {
+        for (plane_idx, plane) in &*planes {
             // Must not overflow
             let end = match plane
                 .stride
@@ -1157,7 +1157,7 @@ impl DmabufParamsData {
                 None => {
                     params.post_error(
                         zwp_linux_buffer_params_v1::Error::OutOfBounds,
-                        format!("Size overflow for plane {}.", plane.plane_idx),
+                        format!("Size overflow for plane {}.", plane_idx),
                     );
 
                     return None;
@@ -1171,7 +1171,7 @@ impl DmabufParamsData {
                 if plane.offset as u64 > size {
                     params.post_error(
                         zwp_linux_buffer_params_v1::Error::OutOfBounds,
-                        format!("Invalid offset {} for plane {}.", plane.offset, plane.plane_idx),
+                        format!("Invalid offset {} for plane {}.", plane.offset, plane_idx),
                     );
 
                     return None;
@@ -1180,19 +1180,19 @@ impl DmabufParamsData {
                 if (plane.offset + plane.stride) as u64 > size {
                     params.post_error(
                         zwp_linux_buffer_params_v1::Error::OutOfBounds,
-                        format!("Invalid stride {} for plane {}.", plane.stride, plane.plane_idx),
+                        format!("Invalid stride {} for plane {}.", plane.stride, plane_idx),
                     );
 
                     return None;
                 }
 
                 // Planes > 0 can be subsampled, in which case 'size' will be smaller than expected.
-                if plane.plane_idx == 0 && end as u64 > size {
+                if *plane_idx == 0 && end as u64 > size {
                     params.post_error(
                         zwp_linux_buffer_params_v1::Error::OutOfBounds,
                         format!(
                             "Invalid stride ({}) or height ({}) for plane {}.",
-                            plane.stride, height, plane.plane_idx
+                            plane.stride, height, plane_idx
                         ),
                     );
 
@@ -1202,40 +1202,30 @@ impl DmabufParamsData {
         }
 
         let modifier = self.modifier.lock().unwrap().unwrap_or(Modifier::Invalid);
-        let mut buf = Dmabuf::builder(
-            (width, height),
-            format,
+        planes.sort_by_key(|(idx, _)| *idx);
+        if planes.iter().enumerate().any(|(i, (idx, _))| *idx != i as u32) {
+            // After sorting, plane indices should be consecutive and start at 0.
+            params.post_error(
+                zwp_linux_buffer_params_v1::Error::Incomplete,
+                "missing or too many planes to create a buffer",
+            );
+            return None;
+        }
+        let planes = planes.drain(..).map(|(_, plane)| plane).collect();
+        let size = (width as u32, height as u32);
+        let format = Format {
+            code: format,
             modifier,
-            DmabufFlags::from_bits_truncate(flags.into()),
-        );
+        };
+        let flags = DmabufFlags::from_bits_truncate(flags.into());
+        let node = node.and_then(|node| DrmNode::from_dev_id(node).ok());
+        let dmabuf = match Dmabuf::new(planes, size, format, flags, node) {
+            Ok(dmabuf) => dmabuf,
 
-        planes.sort_by_key(|plane| plane.plane_idx);
-        for (i, plane) in planes.drain(..).enumerate() {
-            if plane.plane_idx != i as u32 {
-                // After sorting, plane indices should be consecutive and start at 0.
-                params.post_error(
-                    zwp_linux_buffer_params_v1::Error::Incomplete,
-                    "missing or too many planes to create a buffer",
-                );
-                return None;
-            }
-            let offset = plane.offset;
-            let stride = plane.stride;
-            buf.add_plane(plane.into(), i as u32, offset, stride);
-        }
-
-        #[cfg(feature = "backend_drm")]
-        if let Some(node) = _node.and_then(|node| DrmNode::from_dev_id(node).ok()) {
-            buf.set_node(node);
-        }
-
-        let dmabuf = match buf.build() {
-            Some(buf) => buf,
-
-            None => {
+            Err(err) => {
                 params.post_error(
                     zwp_linux_buffer_params_v1::Error::Incomplete as u32,
-                    "Provided buffer is incomplete, it has zero planes",
+                    format!("Provided buffer is incomplete: {err}"),
                 );
                 return None;
             }

@@ -8,15 +8,15 @@
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
-use poise_buffer::{Fourcc, Modifier};
+use poise_buffer::{
+    Allocator, CardFile, Fourcc, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Modifier,
+};
 use poise_math::{Rect, Squircle, YuvCoding};
 use poise_render::{
     DmabufDesc, DmabufPlane, RenderGraph, VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_scene::{BufferHandle, CrossfadeParams, SceneGraph, SceneNodeKind};
 use poise_types::WindowBlur;
-use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Allocator, Buffer as _};
 
 struct Shared {
     buffer: GbmBuffer,
@@ -27,8 +27,8 @@ impl Shared {
     fn desc(&self) -> DmabufDesc<'_> {
         let b = &self.buffer;
         DmabufDesc {
-            width: b.size().w as u32,
-            height: b.size().h as u32,
+            width: b.size().0,
+            height: b.size().1,
             fourcc: b.format().code as u32,
             modifier: b.format().modifier.into(),
             planes: self
@@ -48,7 +48,7 @@ impl Shared {
 }
 
 struct Maker {
-    gbm: GbmAllocator<std::fs::File>,
+    gbm: GbmAllocator,
     modifiers: Vec<Modifier>,
 }
 
@@ -59,7 +59,10 @@ impl Maker {
             .write(true)
             .open("/dev/dri/renderD128")
             .expect("a render node");
-        let gbm = GbmAllocator::new(GbmDevice::new(node).unwrap(), GbmBufferFlags::RENDERING);
+        let gbm = GbmAllocator::new(
+            GbmDevice::new(CardFile::new(node.into())).unwrap(),
+            GbmBufferFlags::RENDERING,
+        );
         let modifiers = vk
             .dmabuf_formats()
             .iter()
@@ -72,7 +75,7 @@ impl Maker {
     fn make(&mut self, w: u32, h: u32) -> Shared {
         let buffer = self
             .gbm
-            .create_buffer(w, h, Fourcc::Xrgb8888, &self.modifiers)
+            .create_buffer((w, h), Fourcc::Xrgb8888, &self.modifiers)
             .expect("a GBM buffer");
         let planes = buffer.plane_count() as i32;
         let fds = (0..planes)

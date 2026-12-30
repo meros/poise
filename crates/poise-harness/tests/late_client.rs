@@ -13,13 +13,12 @@ use std::time::{Duration, Instant};
 
 use ash::{khr, vk};
 use poise_backend::renderer::TEST_UNSHOWN_KEPT_MS;
-use poise_buffer::{Fourcc, Modifier};
+use poise_buffer::{
+    Allocator, Fourcc, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Modifier,
+};
 use poise_harness::HeadlessCompositor;
 use poise_harness::common::render_node;
 use poise_render::{VulkanDevicePreference, VulkanRenderBackend};
-use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Allocator, Buffer as _};
-use smithay::backend::drm::DrmDeviceFd;
 use wayland_client::protocol::{wl_buffer, wl_callback, wl_compositor, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -105,9 +104,9 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(gbm: &mut GbmAllocator<DrmDeviceFd>, modifiers: &[Modifier], size: (u32, u32)) -> Self {
+    fn new(gbm: &mut GbmAllocator, modifiers: &[Modifier], size: (u32, u32)) -> Self {
         let buffer = gbm
-            .create_buffer(size.0, size.1, Fourcc::Xrgb8888, modifiers)
+            .create_buffer((size.0, size.1), Fourcc::Xrgb8888, modifiers)
             .expect("a GBM buffer");
         let fds = (0..buffer.plane_count() as i32)
             .map(|i| buffer.fd_for_plane(i).unwrap())
@@ -130,8 +129,9 @@ impl Shared {
                 modifier as u32,
             );
         }
-        let (w, h) = (b.size().w, b.size().h);
-        params.create_immed(w, h, b.format().code as u32, Flags::empty(), qh, ())
+        let (w, h) = b.size();
+        let format = b.format().code as u32;
+        params.create_immed(w as i32, h as i32, format, Flags::empty(), qh, ())
     }
 
     /// Whether nobody writes it any more.

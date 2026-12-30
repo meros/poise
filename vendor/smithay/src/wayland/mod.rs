@@ -37,7 +37,7 @@
 //! contents of their windows using shared memory. This is the main mechanism used by clients
 //! that are not hardware accelerated. As a complement, the [`dmabuf`] module provides support
 //! hardware-accelerated clients; it is tightly linked to the
-//! [`backend::allocator`](crate::backend::allocator) module.
+//! `poise-buffer` crate.
 //!
 //! The [`output`] module helps forwarding to clients information about the display monitors that
 //! are available. This notably plays a key role in HiDPI handling, and more generally notifying

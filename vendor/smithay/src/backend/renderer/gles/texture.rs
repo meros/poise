@@ -176,7 +176,7 @@ impl Texture for GlesTexture {
         if self.0.has_alpha {
             fmt
         } else {
-            fmt.and_then(get_opaque)
+            fmt.and_then(without_alpha)
         }
     }
 }
@@ -208,7 +208,7 @@ impl Texture for GlesMapping {
         if self.has_alpha {
             fmt
         } else {
-            fmt.and_then(get_opaque)
+            fmt.and_then(without_alpha)
         }
     }
 }

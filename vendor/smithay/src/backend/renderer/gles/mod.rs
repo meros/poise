@@ -34,17 +34,15 @@ pub use uniform::*;
 
 use self::version::GlVersion;
 
+use poise_buffer::format::{bits_per_pixel, has_alpha, without_alpha};
+use poise_buffer::{Dmabuf, Format, FormatSet, Fourcc, WeakDmabuf};
+
 use super::{
     sync::SyncPoint, Bind, Blit, BlitFrame, Color32F, ContextId, DebugFlags, ExportMem, Frame, ImportDma,
     ImportMem, Offscreen, Renderer, RendererSuper, Texture, TextureFilter, TextureMapping,
 };
 use crate::{
     backend::{
-        allocator::{
-            dmabuf::{Dmabuf, WeakDmabuf},
-            format::{get_bpp, get_opaque, has_alpha, FormatSet},
-            Buffer, Format, Fourcc,
-        },
         egl::{
             fence::EGLFence,
             ffi::egl::{self as ffi_egl, types::EGLImage},
@@ -117,7 +115,7 @@ impl GlesRenderbuffer {
         if self.0.has_alpha {
             fmt
         } else {
-            fmt.and_then(get_opaque)
+            fmt.and_then(without_alpha)
         }
     }
 }
@@ -168,7 +166,10 @@ impl Texture for GlesTarget<'_> {
 
     fn size(&self) -> Size<i32, BufferCoord> {
         match &self.0 {
-            GlesTargetInternal::Image { dmabuf, .. } => dmabuf.size(),
+            GlesTargetInternal::Image { dmabuf, .. } => {
+                let (w, h) = dmabuf.size();
+                (w as i32, h as i32).into()
+            }
             GlesTargetInternal::Surface { surface } => surface
                 .get_size()
                 .expect("a bound EGLSurface needs to have a size")
@@ -189,7 +190,7 @@ impl GlesTargetInternal<'_> {
     fn format(&self) -> Option<(ffi::types::GLenum, bool)> {
         match self {
             GlesTargetInternal::Image { dmabuf, .. } => {
-                let format = crate::backend::allocator::Buffer::format(*dmabuf).code;
+                let format = dmabuf.format().code;
                 let has_alpha = has_alpha(format);
                 let (format, _, _) = fourcc_to_gl_formats(format)?;
 
@@ -941,7 +942,7 @@ impl ImportMem for GlesRenderer {
     ) -> Result<GlesTexture, GlesError> {
         if data.len()
             < (size.w * size.h) as usize
-                * (get_bpp(format).ok_or(GlesError::UnsupportedPixelFormat(format))? / 8)
+                * (bits_per_pixel(format).ok_or(GlesError::UnsupportedPixelFormat(format))? / 8)
         {
             return Err(GlesError::UnexpectedSize);
         }
@@ -1170,7 +1171,6 @@ impl ImportDma for GlesRenderer {
         buffer: &Dmabuf,
         _damage: Option<&[Rectangle<i32, BufferCoord>]>,
     ) -> Result<GlesTexture, GlesError> {
-        use crate::backend::allocator::Buffer;
         if !self.extensions.iter().any(|ext| ext == "GL_OES_EGL_image") {
             return Err(GlesError::GLExtensionNotSupported(&["GL_OES_EGL_image"]));
         }
@@ -1196,6 +1196,7 @@ impl ImportDma for GlesRenderer {
                 .map(|(internal, _, _)| internal)
                 .unwrap_or(ffi::RGBA8);
             let has_alpha = has_alpha(buffer.format().code);
+            let (width, height) = buffer.size();
             let texture = GlesTexture(Arc::new(GlesTextureInternal {
                 texture: tex,
                 sync: RwLock::default(),
@@ -1203,7 +1204,7 @@ impl ImportDma for GlesRenderer {
                 has_alpha,
                 is_external,
                 y_inverted: buffer.y_inverted(),
-                size: buffer.size(),
+                size: (width as i32, height as i32).into(),
                 egl_images: Some(vec![image]),
                 destruction_callback_sender: self.destruction_callback_sender.clone(),
             }));

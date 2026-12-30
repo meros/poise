@@ -21,7 +21,7 @@
 //! To create OpenGL contexts you may create [`EGLContext`]s from the display and if the context is initialized with a config
 //! it may also be used to initialize an [`EGLSurface`], which can be [bound](crate::backend::renderer::Bind) to some renderers.
 //!
-//! Alternatively you may import [`dmabuf`](crate::backend::allocator::dmabuf)s using the display, which result
+//! Alternatively you may import [`dmabuf`](poise_buffer::Dmabuf)s using the display, which result
 //! in an [`EGLImage`], which can be rendered into by OpenGL. This is preferable to using surfaces as the dmabuf can be
 //! passed around freely making resource-management and more complex use-cases like Multi-GPU rendering easier to manage.
 //! Renderers based on EGL may support doing this for you by allowing you to [`Bind`](crate::backend::renderer::Bind) a dmabuf directly.

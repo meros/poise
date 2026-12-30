@@ -3,13 +3,12 @@
 mod dmabuf;
 mod pixels;
 
+use poise_buffer::Dmabuf;
 use poise_math::{Rect, YuvCoding, is_yuv_format};
 use poise_render::RgbaFrame;
 use poise_scene::{BufferHandle, ResolvedNode, SceneNodeId, SurfaceId};
 use poise_shell::Shell;
 use poise_types::{LayerPlane, WindowId};
-use smithay::backend::allocator::Buffer;
-use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::buffer_dimensions;
 use smithay::backend::renderer::utils::{Buffer as RendererBuffer, RendererSurfaceStateUserData};
 use smithay::input::pointer::CursorImageStatus;
@@ -403,9 +402,7 @@ impl PoiseState {
     ) {
         // 1. DMA-BUF (`zwp-linux-dmabuf-v1`) — zero-copy direct scanout & lazy GLES import.
         if let Ok(dmabuf) = get_dmabuf(&renderer_buffer) {
-            let size = dmabuf.size();
-            let width = size.w.max(1) as u32;
-            let height = size.h.max(1) as u32;
+            let (width, height) = dmabuf.size();
             let opaque = is_fourcc_opaque(dmabuf.format().code);
             let coding = self.coding_of(surface, surface_id, dmabuf);
             let before = (self.surface_latest_buffer.get(&surface_id))

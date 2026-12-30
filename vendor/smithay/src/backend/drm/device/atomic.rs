@@ -10,7 +10,7 @@ use drm::control::{
     PropertyValueSet, ResourceHandle,
 };
 
-use super::DrmDeviceFd;
+use poise_buffer::CardFile;
 use crate::backend::drm::error::AccessError;
 use crate::{backend::drm::error::Error, utils::DevPath};
 
@@ -82,7 +82,7 @@ impl PropMapping {
 
 #[derive(Debug)]
 pub struct AtomicDrmDevice {
-    pub(crate) fd: DrmDeviceFd,
+    pub(crate) fd: CardFile,
     pub(crate) active: Arc<AtomicBool>,
     old_state: OldState,
     pub(crate) prop_mapping: Arc<RwLock<PropMapping>>,
@@ -90,7 +90,7 @@ pub struct AtomicDrmDevice {
 }
 
 impl AtomicDrmDevice {
-    pub fn new(fd: DrmDeviceFd, active: Arc<AtomicBool>, disable_connectors: bool) -> Result<Self, Error> {
+    pub fn new(fd: CardFile, active: Arc<AtomicBool>, disable_connectors: bool) -> Result<Self, Error> {
         let span = info_span!("drm_atomic");
         let mut dev = AtomicDrmDevice {
             fd,

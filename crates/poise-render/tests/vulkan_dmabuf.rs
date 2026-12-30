@@ -11,7 +11,10 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use mirror::Mirror;
-use poise_buffer::{Fourcc, Modifier};
+use poise_buffer::dmabuf::{DmabufFlags, Plane};
+use poise_buffer::{
+    Allocator, Dmabuf, Format, Fourcc, GbmAllocator, GbmBufferFlags, GbmDevice, Modifier,
+};
 use poise_math::{
     ColorDescription, LinearRgba, Mat4, Rect, RenderingIntent, Squircle, YuvCoding, YuvMatrix,
     YuvRange,
@@ -21,9 +24,6 @@ use poise_render::{
     RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SurfaceId};
-use smithay::backend::allocator::dmabuf::{AsDmabuf, Dmabuf, DmabufFlags};
-use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Allocator, Buffer as _};
 
 const OUTPUT: Rect = Rect::new(0.0, 0.0, 320.0, 240.0);
 const LINEAR: u64 = 0;
@@ -198,13 +198,23 @@ impl Buffer {
     }
 
     fn smithay(&self) -> Dmabuf {
-        let size = (self.size.0 as i32, self.size.1 as i32);
-        let mut out = Dmabuf::builder(size, self.fourcc, Modifier::Linear, DmabufFlags::empty());
-        for (i, (offset, stride)) in self.planes.iter().enumerate() {
-            let fd = self.memory.dmabuf.try_clone().unwrap();
-            assert!(out.add_plane(fd, i as u32, *offset, *stride));
-        }
-        out.build().unwrap()
+        let planes = self.planes.iter().map(|&(offset, stride)| Plane {
+            fd: self.memory.dmabuf.try_clone().unwrap(),
+            offset,
+            stride,
+        });
+        let format = Format {
+            code: self.fourcc,
+            modifier: Modifier::Linear,
+        };
+        Dmabuf::new(
+            planes.collect(),
+            self.size,
+            format,
+            DmabufFlags::empty(),
+            None,
+        )
+        .unwrap()
     }
 
     /// Its pixels as 8-bit RGBA with full alpha, top row first.
@@ -612,7 +622,7 @@ fn tiled_video_looks_as_with_gles_on_the_gpu() {
         let (mut gpu, node) = Mirror::new_on_the_gpu().expect("a GPU");
         let gbm = GbmDevice::new(node).expect("GBM");
         let mut allocator = GbmAllocator::new(gbm, GbmBufferFlags::empty());
-        let carrier = allocator.create_buffer(w * bytes, h * 3 / 2, Fourcc::R8, &[modifier]);
+        let carrier = allocator.create_buffer((w * bytes, h * 3 / 2), Fourcc::R8, &[modifier]);
         let mut carrier = match carrier {
             Ok(b) => b,
             Err(e) => {
@@ -633,20 +643,20 @@ fn tiled_video_looks_as_with_gles_on_the_gpu() {
             })
             .expect("mapped");
         let whole = carrier.export().expect("a dmabuf");
-        let stride = whole.strides().next().unwrap();
-        let start = whole.offsets().next().unwrap();
-        let size = (w as i32, h as i32);
-        let mut video = Dmabuf::builder(size, fourcc, modifier, DmabufFlags::empty());
-        for (i, offset) in [start, start + stride * h].into_iter().enumerate() {
-            let fd = whole
-                .handles()
-                .next()
-                .unwrap()
-                .try_clone_to_owned()
-                .unwrap();
-            assert!(video.add_plane(fd, i as u32, offset, stride));
-        }
-        compare_yuv(&mut gpu, &video.build().unwrap());
+        let first = &whole.planes()[0];
+        let stride = first.stride;
+        let planes = [first.offset, first.offset + stride * h].map(|offset| Plane {
+            fd: first.fd.try_clone().unwrap(),
+            offset,
+            stride,
+        });
+        let format = Format {
+            code: fourcc,
+            modifier,
+        };
+        let none = DmabufFlags::empty();
+        let video = Dmabuf::new(planes.into(), (w, h), format, none, None).unwrap();
+        compare_yuv(&mut gpu, &video);
         eprintln!("{fourcc:?} {modifier:?}: as with GLES");
         tiled += u32::from(modifier != Modifier::Linear);
     }
@@ -674,7 +684,7 @@ fn tiled_buffers_are_drawn_to_and_read_on_the_gpu() {
         let (mut gpu, node) = Mirror::new_on_the_gpu().expect("a GPU");
         let gbm = GbmDevice::new(node).expect("GBM");
         let mut allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING);
-        let buffer = match allocator.create_buffer(w, h, fourcc, &[modifier]) {
+        let buffer = match allocator.create_buffer((w, h), fourcc, &[modifier]) {
             Ok(b) => b.export().expect("a dmabuf"),
             // Such as layouts only the media engine makes.
             Err(e) => {
@@ -692,9 +702,13 @@ fn tiled_buffers_are_drawn_to_and_read_on_the_gpu() {
             fourcc: format.code as u32,
             modifier: format.modifier.into(),
             planes: buffer
-                .handles()
-                .zip(buffer.offsets().zip(buffer.strides()))
-                .map(|(fd, (offset, stride))| DmabufPlane { fd, offset, stride })
+                .planes()
+                .iter()
+                .map(|p| DmabufPlane {
+                    fd: p.fd.as_fd(),
+                    offset: p.offset,
+                    stride: p.stride,
+                })
                 .collect(),
             y_inverted: false,
             coding: YuvCoding::default(),

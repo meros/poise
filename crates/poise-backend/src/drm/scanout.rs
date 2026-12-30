@@ -23,7 +23,10 @@ mod mode;
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
-use poise_buffer::{FormatSet, Fourcc, Layouts, Modifier};
+use poise_buffer::{
+    DrmNode, FormatSet, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Layouts, Slot,
+    Swapchain,
+};
 use poise_math::{Point, Rect, is_yuv_format};
 use poise_render::gles::ImportedTexture;
 use poise_render::{
@@ -32,17 +35,13 @@ use poise_render::{
 };
 use poise_scene::DamageTracker;
 use poise_types::{AdaptiveSync, OutputId, OutputTransform};
-use smithay::backend::allocator::dmabuf::AsDmabuf;
-use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Buffer as _, Slot, Swapchain};
 use smithay::backend::drm::exporter::ExportBuffer;
 use smithay::backend::drm::exporter::ExportFramebuffer;
-use smithay::backend::drm::{DrmDeviceFd, DrmSurface, PlaneClaim, PlaneDamageClips};
+use smithay::backend::drm::{DrmSurface, PlaneClaim, PlaneDamageClips};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::reexports::drm::Device as DrmCapDevice;
 use smithay::reexports::drm::DriverCapability;
 use smithay::reexports::drm::control::{Mode, connector, crtc, plane, property};
-use smithay::reexports::drm::node::DrmNode;
 use smithay::utils::{Buffer as BufferCoords, Physical, Rectangle, Size};
 use tracing::{debug, trace, warn};
 
@@ -194,11 +193,11 @@ pub struct KmsOutputPresenter {
     pub hardware_cursor_enabled: bool,
     /// Whether `overlay_planes` may be used: `overlays on|off`, else what the driver is good for.
     pub overlays_enabled: bool,
-    pub swapchain: Swapchain<GbmAllocator<DrmDeviceFd>>,
+    pub swapchain: Swapchain<GbmAllocator>,
     pub exporter: KmsExporter,
     /// Allocates the swapchain: on Poise's own render file under `poise-host`, else the KMS file's
     /// (cursor buffers too).
-    pub gbm: GbmDevice<DrmDeviceFd>,
+    pub gbm: GbmDevice,
     /// Commits that needed a modeset. After a takeover with the same mode this stays 0.
     pub modesets: std::cell::Cell<u32>,
     pub cursor_plane: Option<(plane::Handle, PlaneClaim)>,
@@ -266,8 +265,6 @@ pub struct KmsOutputPresenter {
     pub last_hardware_cursor: bool,
     pub last_overlay_count: usize,
     pub last_async_flip: bool,
-    /// The format and the layouts of the buffers now: a step of the layouts below.
-    pub swapchain_format: (Fourcc, Vec<Modifier>),
     /// Frame-time / VBlank health counters (`poisectl debug dump`).
     pub stats: OutputStats,
     /// Where the time of the last `render_and_present` went, for the slow frame log.
@@ -284,8 +281,6 @@ pub struct KmsOutputPresenter {
     /// What the buffers may be in SDR, and in HDR if there is a format with 10 bits.
     sdr_layouts: Layouts,
     hdr_layouts: Option<Layouts>,
-    /// How many of [`Layouts::steps`] the card refused in this mode.
-    layout_step: usize,
     /// The gamma-control ramp while the output is HDR: Poise applies it to SDR light then, since
     /// the CRTC's LUT would apply it to PQ codes.
     pub hdr_ramp: Option<std::sync::Arc<[u16]>>,
@@ -346,7 +341,7 @@ impl KmsOutputPresenter {
         scale: f32,
         direct_scanout_enabled: bool,
         hardware_cursor_enabled: bool,
-        gbm: GbmDevice<DrmDeviceFd>,
+        gbm: GbmDevice,
         split: bool,
         import_node: Option<DrmNode>,
         drawn_formats: &FormatSet,
@@ -356,11 +351,10 @@ impl KmsOutputPresenter {
         let shown = &surface.plane_info().formats;
         let sdr_layouts = Layouts::for_screen(shown, drawn_formats);
         let hdr_layouts = Layouts::for_hdr(shown, drawn_formats);
-        let (fourcc, modifiers) = (sdr_layouts.fourcc(), sdr_layouts.steps()[0].clone());
         tracing::info!(
             output = %name,
-            ?fourcc,
-            modifiers = ?modifiers,
+            fourcc = ?sdr_layouts.fourcc(),
+            modifiers = ?sdr_layouts.steps()[0],
             hdr_fourcc = ?hdr_layouts.as_ref().map(Layouts::fourcc),
             "selected KMS swapchain format"
         );
@@ -370,10 +364,8 @@ impl KmsOutputPresenter {
         );
         let swapchain = Swapchain::new(
             allocator,
-            u32::from(phys_w).max(1),
-            u32::from(phys_h).max(1),
-            fourcc,
-            modifiers.clone(),
+            (u32::from(phys_w).max(1), u32::from(phys_h).max(1)),
+            sdr_layouts.clone(),
         );
         let exporter = KmsExporter::new(gbm.clone(), split, import_node);
 
@@ -483,7 +475,6 @@ impl KmsOutputPresenter {
             last_hardware_cursor: false,
             last_overlay_count: 0,
             last_async_flip: false,
-            swapchain_format: (fourcc, modifiers),
             stats: OutputStats::default(),
             frame_steps: FrameSteps::default(),
             slow_frames: (None, 0),
@@ -492,7 +483,6 @@ impl KmsOutputPresenter {
             hdr: ConnectorHdrState::default(),
             sdr_layouts,
             hdr_layouts,
-            layout_step: 0,
             hdr_ramp: None,
             sdr_brightness: None,
             vrr: Vrr::new(AdaptiveSync::Off),
@@ -512,7 +502,7 @@ impl KmsOutputPresenter {
         self.last_hardware_cursor = false;
         self.last_overlay_count = 0;
         self.last_async_flip = false;
-        self.swapchain.reset_buffer_ages();
+        self.swapchain.forget_contents();
     }
 
     /// Whether the picture on this output is to change, apart from the cursor.
@@ -722,10 +712,10 @@ impl KmsOutputPresenter {
             "video_coding": self.plane_colors.iter().map(PlaneColor::debug_json).collect::<Vec<_>>(),
             "has_fb_damage_clips": self.has_fb_damage_clips,
             "async_flip_supported": self.async_flip_supported,
-            "swapchain_fourcc": format!("{:?}", self.swapchain_format.0),
+            "swapchain_fourcc": format!("{:?}", self.swapchain.fourcc()),
             "swapchain_modifiers": self
-                .swapchain_format
-                .1
+                .swapchain
+                .modifiers()
                 .iter()
                 .map(|m| format!("{m:?}"))
                 .collect::<Vec<_>>(),
@@ -754,7 +744,7 @@ impl KmsOutputPresenter {
 
     /// Draws the whole next frame, into new buffers: another renderer took over.
     pub fn renderer_changed(&mut self) {
-        self.swapchain.reset_buffers();
+        self.swapchain.free_buffers();
         self.pending_damage.mark_full();
         self.needs_redraw = true;
         self.cursor_dirty = true;
@@ -1113,8 +1103,7 @@ impl KmsOutputPresenter {
             self.needs_redraw = true;
             return Ok(PresentOutcome::WaitingVBlank);
         };
-        let age = slot.age();
-        let mut drawn = self.draw_into(state, renderer, &slot, &graph, age)?;
+        let mut drawn = self.draw_into(state, renderer, &slot, &graph)?;
 
         let (fb_w, fb_h) = self.framebuffer_size();
         let primary_src =
@@ -1176,7 +1165,7 @@ impl KmsOutputPresenter {
                 frame.compile_without_overlays(state)
             };
             drop(drawn);
-            drawn = self.draw_into(state, renderer, &slot, &graph, 0)?;
+            drawn = self.draw_into(state, renderer, &slot, &graph)?;
             damage_clips = None;
         }
 
@@ -1209,15 +1198,15 @@ impl KmsOutputPresenter {
         })
     }
 
-    /// Draws `graph` into `slot`, whose picture is `age` frames old (0: draw all of it).
+    /// Draws `graph` into `slot`: what changed since its picture, or all of it.
     fn draw_into(
         &mut self,
         state: &mut PoiseState,
         renderer: &mut ScreenRenderer<'_>,
         slot: &Slot<GbmBuffer>,
         graph: &RenderGraph,
-        age: u8,
     ) -> Result<Drawn, String> {
+        let age = self.swapchain.begin(slot);
         let mut dmabuf = slot
             .export()
             .map_err(|e| format!("swapchain dmabuf export failed: {e}"))?;
@@ -1229,7 +1218,7 @@ impl KmsOutputPresenter {
             .exporter
             .add_framebuffer(
                 self.surface.device_fd(),
-                ExportBuffer::Allocator(&**slot),
+                ExportBuffer::Allocator(slot),
                 true,
             )
             .map_err(|e| format!("swapchain fb export failed: {e}"))?

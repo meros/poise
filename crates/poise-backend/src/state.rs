@@ -385,8 +385,7 @@ pub struct PoiseState {
     /// Client DMA-BUFs GLES has imported (made an EGLImage of). Each commit gets a new buffer
     /// id, but the renderer keeps one texture per DMA-BUF, so only a buffer it has not seen
     /// costs an import.
-    pub imported_dmabufs:
-        std::collections::HashSet<smithay::backend::allocator::dmabuf::WeakDmabuf>,
+    pub imported_dmabufs: std::collections::HashSet<poise_buffer::WeakDmabuf>,
     /// DMA-BUFs imported for the first time since start. A steady frame adds none.
     pub dmabuf_imports: u64,
     pub committed_buffers: HashMap<u64, CommittedBufferRecord>,

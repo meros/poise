@@ -1,5 +1,6 @@
 use drm::control::{connector, crtc, encoder, framebuffer, Device as ControlDevice, Mode, PageFlipFlags};
 
+use poise_buffer::CardFile;
 use std::collections::HashSet;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -9,7 +10,7 @@ use std::sync::{
 use crate::backend::drm::error::AccessError;
 use crate::{
     backend::drm::{
-        device::legacy::set_connector_state, device::DrmDeviceInternal, error::Error, DrmDeviceFd,
+        device::legacy::set_connector_state, device::DrmDeviceInternal, error::Error,
     },
     utils::DevPath,
 };
@@ -465,7 +466,7 @@ impl LegacyDrmSurface {
         Ok(())
     }
 
-    pub(crate) fn device_fd(&self) -> &DrmDeviceFd {
+    pub(crate) fn device_fd(&self) -> &CardFile {
         self.fd.device_fd()
     }
 

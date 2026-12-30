@@ -1,5 +1,6 @@
 //! What several tests set up or look up in the same way.
 
+use poise_buffer::CardFile;
 use std::fs::OpenOptions;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
@@ -7,8 +8,6 @@ use std::time::Duration;
 use poise_config::PoiseConfig;
 use poise_ipc::IpcTreeNode;
 use serde_json::Value;
-use smithay::backend::drm::DrmDeviceFd;
-use smithay::utils::DeviceFd;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use crate::{HeadlessCompositor, WaylandTestClient, wait};
@@ -165,11 +164,11 @@ pub fn find_app<'a>(node: &'a IpcTreeNode, app_id: &str) -> Option<&'a IpcTreeNo
 }
 
 /// The GPU render node, or `None` on a machine without one.
-pub fn render_node() -> Option<DrmDeviceFd> {
+pub fn render_node() -> Option<CardFile> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/dri/renderD128")
         .ok()?;
-    Some(DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file))))
+    Some(CardFile::new(OwnedFd::from(file)))
 }

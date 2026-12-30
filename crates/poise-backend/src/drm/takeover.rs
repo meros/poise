@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use smithay::backend::drm::{DrmDevice, DrmDeviceFd};
+use poise_buffer::CardFile;
+use smithay::backend::drm::DrmDevice;
 use smithay::reexports::drm::control::{Device as ControlDevice, crtc};
 use tracing::{debug, info, warn};
 
@@ -21,7 +22,7 @@ pub(super) struct Takeover {
 const DRM_IOCTL_MODE_CLOSEFB: u64 = 0xC008_64D0;
 
 /// Read and drop every DRM event waiting on `fd` now.
-pub(super) fn drain_kms_events(fd: &DrmDeviceFd) -> usize {
+pub(super) fn drain_kms_events(fd: &CardFile) -> usize {
     use std::os::fd::{AsFd, AsRawFd};
     let mut count = 0;
     loop {
@@ -44,7 +45,7 @@ pub(super) fn drain_kms_events(fd: &DrmDeviceFd) -> usize {
 /// Take the last Poise's framebuffers off the shared KMS file. A shown one stays on the screen
 /// until this Poise's first flip replaces it (`CLOSEFB`); a kernel without `CLOSEFB` removes them,
 /// which takes them off the screen at once.
-pub(super) fn release_foreign_framebuffers(fd: &DrmDeviceFd, path: &Path) {
+pub(super) fn release_foreign_framebuffers(fd: &CardFile, path: &Path) {
     use std::os::fd::{AsFd, AsRawFd};
     #[repr(C)]
     struct CloseFb {

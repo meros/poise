@@ -8,9 +8,8 @@ use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use poise_buffer::{Dmabuf, WeakDmabuf};
 use poise_math::{YuvCoding, YuvMatrix, YuvRange, is_yuv_format};
-use smithay::backend::allocator::Buffer as _;
-use smithay::backend::allocator::dmabuf::{Dmabuf, WeakDmabuf};
 use smithay::backend::egl::display::EGLDisplayHandle;
 use smithay::backend::egl::ffi::egl;
 use smithay::backend::egl::ffi::egl::types::EGLImage;
@@ -89,7 +88,9 @@ fn import_video(
     let image = make_image(display, dmabuf, coding)?;
     let id = bind(renderer, &image, None)?;
     // SAFETY: made on this renderer, which nothing else has the name of.
-    let texture = unsafe { GlesTexture::from_raw(renderer, None, true, id, dmabuf.size()) };
+    let (width, height) = dmabuf.size();
+    let size = (width as i32, height as i32).into();
+    let texture = unsafe { GlesTexture::from_raw(renderer, None, true, id, size) };
     let mut texture = ImportedTexture::from_dmabuf(texture, true, opaque);
     texture.y_inverted = dmabuf.y_inverted();
     kept.insert(key, (image, texture.clone()));
@@ -167,11 +168,12 @@ fn make_image(
         YuvRange::Full => egl::YUV_FULL_RANGE_EXT,
     };
     let format = dmabuf.format();
+    let (width, height) = dmabuf.size();
     let mut attributes: Vec<u32> = vec![
         egl::WIDTH,
-        dmabuf.width(),
+        width,
         egl::HEIGHT,
-        dmabuf.height(),
+        height,
         egl::LINUX_DRM_FOURCC_EXT,
         format.code as u32,
         egl::YUV_COLOR_SPACE_HINT_EXT,
@@ -180,12 +182,12 @@ fn make_image(
         range,
     ];
     let modifier: u64 = format.modifier.into();
-    let planes = dmabuf.handles().zip(dmabuf.offsets().zip(dmabuf.strides()));
-    for ([fd_name, offset_name, stride_name, low, high], (fd, (offset, stride))) in
-        PLANES.into_iter().zip(planes)
+    for ([fd_name, offset_name, stride_name, low, high], plane) in
+        PLANES.into_iter().zip(dmabuf.planes())
     {
-        let fd = fd.as_raw_fd() as u32;
-        attributes.extend([fd_name, fd, offset_name, offset, stride_name, stride]);
+        let fd = plane.fd.as_raw_fd() as u32;
+        attributes.extend([fd_name, fd]);
+        attributes.extend([offset_name, plane.offset, stride_name, plane.stride]);
         if dmabuf.has_modifier() {
             attributes.extend([low, modifier as u32, high, (modifier >> 32) as u32]);
         }
