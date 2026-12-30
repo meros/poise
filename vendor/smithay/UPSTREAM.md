@@ -49,6 +49,20 @@ Every commit on upstream's main branch that touches a file which is still here g
 this page: `taken`, `not needed` or `replaced`, with a few words. `dev/upstream-fixes.py` lists those without
 one, and a workflow writes them into [#314](https://github.com/meros/poise/issues/314) each week.
 
+### Devices, pens and focus
+
+| Upstream | Decision | Why |
+| --- | --- | --- |
+| `76118ad7` | taken | Keyboards, touchpads and the lid are known at the start and after sleep, and not from the first key on. libinput 1.33 does this by itself, older ones do not |
+| `e2358a6d`, `9428a670` | taken | Pressure 0 before the tip is up, for Wine and MyPaint. `poise-host` does the same when Poise is replaced |
+| `b5b5573c` | taken | An app that asks for a pointer while it is over it hears so at once (without upstream's `unwrap`). Poise's own way is gone |
+| `1e49953d` | replaced | Poise decides which app has the pen (`state/pen.rs`), and an app that asks late has it from the next movement on |
+| `82a92e98` | replaced | `wl_touch` is Poise's own (`state/touch.rs`) |
+| `65aa86fa` | not needed | A repair of upstream's new pens. Ours leave a surface in a frame of their own |
+| `956f81ba` | not needed | Poise takes the keyboard away before the surface is gone, tested for windows and panels (`gone_objects.rs`) |
+| `ffdc3749` | not needed | It only takes away an error in upstream's log. GTK 4's popovers were never thrown out (`gone_objects.rs`) |
+| `9d028acd`, `5c9782de`, `4c65b222`, `52f9b358`, `aa707b14`, `7ddcd173`, `cbbd1055`, `0fb2a21d`, `30775e17` | not needed | Pens written anew upstream, and repairs of that |
+
 ## What is not here
 
 - The rest of the repository: examples, benchmarks, anvil, smallvil.
