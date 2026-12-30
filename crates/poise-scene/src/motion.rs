@@ -318,7 +318,8 @@ pub(crate) struct Motions {
     rects: BTreeMap<SceneNodeId, Moving<4>>,
     fades: BTreeMap<SceneNodeId, Moving<1>>,
     views: BTreeMap<SceneNodeId, View>,
-    pub(crate) frames: BTreeMap<SceneNodeId, Frame>,
+    /// Boxed: each is taken out and put back in every frame that moves it.
+    pub(crate) frames: BTreeMap<SceneNodeId, Box<Frame>>,
 }
 
 impl Motions {
