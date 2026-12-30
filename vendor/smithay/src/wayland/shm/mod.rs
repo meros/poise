@@ -116,7 +116,7 @@ mod pool;
 
 use crate::{
     backend::allocator::format::get_bpp,
-    utils::{hook::Hook, HookId, UnmanagedResource},
+    utils::UnmanagedResource,
 };
 
 use self::pool::Pool;
@@ -470,14 +470,11 @@ pub struct ShmPoolUserData {
     inner: Arc<Pool>,
 }
 
-type DestructionHook = dyn Fn(&mut dyn Any, &wl_buffer::WlBuffer) + Send + Sync;
-
 /// User data of shm WlBuffer
 #[derive(Debug)]
 pub struct ShmBufferUserData {
     pub(crate) pool: Arc<Pool>,
     pub(crate) data: BufferData,
-    destruction_hooks: Mutex<Vec<Hook<DestructionHook>>>,
 }
 
 #[allow(missing_docs)] // TODO
