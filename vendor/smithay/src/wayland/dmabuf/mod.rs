@@ -1119,7 +1119,8 @@ impl DmabufParamsData {
         if !self.formats.contains_key(&format) {
             params.post_error(
                 zwp_linux_buffer_params_v1::Error::InvalidFormat,
-                format!("Format {:?}/{:x} is not supported.", format, format as u32),
+                // Not by name: that panics for the flag `BigEndian` alone.
+                format!("Format {:x} is not supported.", format as u32),
             );
             return None;
         }
@@ -1130,6 +1131,7 @@ impl DmabufParamsData {
                 zwp_linux_buffer_params_v1::Error::InvalidDimensions,
                 "invalid width",
             );
+            return None;
         }
 
         if height < 1 {
@@ -1137,6 +1139,7 @@ impl DmabufParamsData {
                 zwp_linux_buffer_params_v1::Error::InvalidDimensions,
                 "invalid height",
             );
+            return None;
         }
 
         // 3. Validate all the planes
