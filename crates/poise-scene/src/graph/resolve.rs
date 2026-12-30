@@ -538,9 +538,17 @@ impl SceneGraph {
         if shapes.is_empty() {
             return None;
         }
+        // A client that says where its blur is has the last word: what it leaves clear there is
+        // meant to show the blur. An opaque buffer has no clear parts, and its alpha may be anything.
+        let says_where =
+            region.is_some() || matches!(src.effect_shape, SurfaceEffectShapeState::Explicit(_));
+        let opaque = src.shown(false).is_some_and(|(buffer, _)| buffer.opaque);
         Some(ResolvedGlass {
             shapes,
-            material: material.clone(),
+            material: LayerEffects {
+                blur_ignore_transparent: material.blur_ignore_transparent && !says_where && !opaque,
+                ..material.clone()
+            },
             effective_alpha,
         })
     }

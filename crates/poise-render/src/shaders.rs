@@ -1183,7 +1183,8 @@ uniform vec4 u_shape_rects[16];     // (x1, y1, x2, y2) in top-left physical pix
 uniform vec4 u_shape_radii[16];     // (tl, tr, br, bl)
 uniform float u_shape_feathers[16]; // how far in from the outline the material fades up
 
-uniform int u_plain_blur;           // 1: `blur` without `liquid_glass`, only the frosted backdrop
+// 1: `blur` without `liquid_glass`, only the frosted backdrop. 2: and none where the client is clear.
+uniform int u_plain_blur;
 uniform int u_has_frost;
 uniform float u_frost_reach;        // how much of a pixel the narrow blur managed
 
@@ -1405,6 +1406,21 @@ float pick_shape(vec2 p, out vec4 rect, out vec4 radii, out float feather) {
     return best;
 }
 
+// The client's own pixel at `p`, premultiplied sRGB. Clear outside its surface.
+vec4 client_at(vec2 p) {
+    vec2 suv = (p - u_surface_rect.xy) / max(u_surface_rect.zw, vec2(1.0));
+    if (suv.x < 0.0 || suv.y < 0.0 || suv.x > 1.0 || suv.y > 1.0) {
+        return vec4(0.0);
+    }
+    suv = u_surface_src_uv.xy + suv * u_surface_src_uv.zw;
+    return texture(u_surface_tex, vec2(suv.x, u_surface_y_inverted != 0 ? 1.0 - suv.y : suv.y));
+}
+
+// The client alpha from which a blur shows in full (`blur_ignore_transparent`). Below it the blur
+// fades with the alpha: a hard limit would give jagged corners, and a blur that jumps in and out
+// while a client fades. It is low, so that a faint tint keeps its whole blur.
+const float BLUR_FULL_ALPHA = 0.05;
+
 const float SLAB_STOP_BLEND = 0.5;
 vec2 slab_exit(vec2 p, vec2 off, vec4 rect, vec4 radii) {
     float reach = 1.0 + SLAB_STOP_BLEND;
@@ -1465,6 +1481,9 @@ void main() {
         float ba = u_effective_alpha * cov;
         if (s_feather > 0.0) {
             ba *= smoothstep(0.0, s_feather, -d);
+        }
+        if (u_plain_blur == 2) {
+            ba *= clamp(client_at(p).a / BLUR_FULL_ALPHA, 0.0, 1.0);
         }
         frag_color = vec4(srgb_to_linear(frosted_at(p)) * ba, ba);
         return;
@@ -1590,14 +1609,9 @@ void main() {
     float ca = 1.0;
     vec3 card_rgb = trans;
     if (u_has_surface_tex != 0) {
-        vec2 suv = (p - u_surface_rect.xy) / max(u_surface_rect.zw, vec2(1.0));
-        ca = 0.0;
-        if (suv.x >= 0.0 && suv.y >= 0.0 && suv.x <= 1.0 && suv.y <= 1.0) {
-            suv = u_surface_src_uv.xy + suv * u_surface_src_uv.zw;
-            vec4 client = texture(u_surface_tex, vec2(suv.x, u_surface_y_inverted != 0 ? 1.0 - suv.y : suv.y));
-            ca = clamp(client.a, 0.0, 1.0);
-            card_rgb = srgb_to_linear(client.rgb / max(ca, 0.001));
-        }
+        vec4 client = client_at(p);
+        ca = clamp(client.a, 0.0, 1.0);
+        card_rgb = srgb_to_linear(client.rgb / max(ca, 0.001));
     } else if (u_fill_alpha < 0.0) {
         ca = 0.0;
     }

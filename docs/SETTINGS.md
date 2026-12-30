@@ -264,7 +264,9 @@ Any other setting gives the warning "unrecognized Sway directive" and changes no
 `layer_effects "<namespace>" { ... }` takes `blur`, `blur_ignore_transparent`, `corner_radius` and
 the `liquid_glass*` settings of the SwayFX fork with liquid glass. `shadows`, `blur_xray` and
 `liquid_glass_debug` are read there and do nothing. One setting that is not known drops the whole
-block, with a warning. A panel that sets this itself finds more in [PANELS.md](PANELS.md).
+block, with a warning. With `blur enable`, only what the surface does not leave clear is blurred;
+`blur_ignore_transparent disable` blurs its whole rectangle. A panel that sets this itself finds more in
+[PANELS.md](PANELS.md#layer_effects).
 
 Not supported: `titlebar_separator`, `scratchpad_minimize`.
 
@@ -498,7 +500,7 @@ when a command failed, as `swaymsg` does.
 | `--input-device` for `bindsym`, `bindcode` and `bindgesture` | The binding is for every device |
 | The criteria `[instance=...]` and `[id=...]` | They match no window |
 | `shadows`, `blur_xray` and `liquid_glass_debug` in `layer_effects` | Nothing |
-| `bar`, `no_focus`, `tiling_drag`, `tiling_drag_threshold`, `show_marks`, `new_window`, `new_float`, `default_orientation`, `titlebar_separator`, `primary_selection`, `popup_during_fullscreen`, `force_display_urgency_hint`, `force_focus_wrapping`, `swaybg_command`, `swaynag_command`, `create_output`, `client.focused_tab_title`, `allow_tearing`, `scratchpad_minimize`, `shadows_on_csd`, `blur_ignore_transparent` | Nothing. Start a bar with `exec` |
+| `bar`, `no_focus`, `tiling_drag`, `tiling_drag_threshold`, `show_marks`, `new_window`, `new_float`, `default_orientation`, `titlebar_separator`, `primary_selection`, `popup_during_fullscreen`, `force_display_urgency_hint`, `force_focus_wrapping`, `swaybg_command`, `swaynag_command`, `create_output`, `client.focused_tab_title`, `allow_tearing`, `scratchpad_minimize`, `shadows_on_csd`, `blur_ignore_transparent` outside `layer_effects` | Nothing. Start a bar with `exec` |
 | `workspace <name>` alone | Poise starts on its first workspace |
 | `tool_mode` and `clickfinger_button_map` in `input` | Nothing |
 | `xkb_numlock` and `xkb_capslock` in `input` for one keyboard | Nothing: all keyboards share their locks |

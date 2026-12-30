@@ -169,6 +169,10 @@ tooltip { background: #1f1f28; border: 1px solid #54546d; border-radius: 12px; }
 tooltip label { color: #dcd7ba; }
 ```
 
+The parts of this bar are opaque, which reads best on a light wallpaper. For parts that show a blur of what is behind
+them, add `layer_effects "waybar" "blur enable"` to the config of Poise and give them a background such as
+`rgba(31, 31, 40, 0.8)`. The gaps between them stay clear.
+
 ## fuzzel and mako
 
 `~/.config/fuzzel/fuzzel.ini`:
@@ -222,7 +226,5 @@ default-timeout=0
 ## What does not work
 
 - **Waybar's `hyprland/*`, `niri/*` and `river/*` modules** ask those compositors. Use the `sway/*` ones.
-- **A blur behind a bar with gaps.** `layer_effects "waybar" "blur enable"` blurs everything behind the surface of the
-  bar, also between its parts. This theme leaves it out. A bar without gaps can use it.
 - **A blur that the config does not ask for.** Poise blurs behind such a program only when `layer_effects` names it. The
   surface of Waybar is called `waybar`, that of fuzzel `launcher` and that of mako `notifications`.
