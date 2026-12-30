@@ -101,10 +101,10 @@ impl Shell for ShellI3 {
         &mut self,
         world: &World,
         window: poise_types::WindowId,
-        fullscreen: Option<Option<poise_types::OutputId>>,
+        asked: poise_shell::AskedEarly,
         _now_ms: u64,
     ) -> Option<poise_shell::OpenPreview> {
-        self.open_preview(world, window, fullscreen)
+        self.open_preview(world, window, asked)
     }
 
     fn place(&self) -> Option<poise_shell::Place> {

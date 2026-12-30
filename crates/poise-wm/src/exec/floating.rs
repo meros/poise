@@ -161,7 +161,7 @@ impl WmState {
     }
 
     /// Whether `top` or anything inside it is fullscreen.
-    fn has_fullscreen(&self, top: NodeId) -> bool {
+    pub(crate) fn has_fullscreen(&self, top: NodeId) -> bool {
         self.subtree(top)
             .into_iter()
             .any(|n| self.fullscreen_mode(n).is_fullscreen())
@@ -597,6 +597,22 @@ impl WmState {
         let ws = c.workspace;
         self.restore_floating_place(id);
         self.mark_dirty(ws);
+    }
+
+    /// `id` opened maximised, so its app drew it as large as that. It has the usual size when it
+    /// is not maximised any more.
+    pub(crate) fn forget_filling_size(&mut self, id: NodeId) {
+        let own = self.floating_place(id);
+        let Some(ws) = self.workspace_of(id) else {
+            return;
+        };
+        let work = self.work_area(ws);
+        if own.w >= work.w * 0.95 && own.h >= work.h * 0.95 {
+            self.set_floating_outer(id, self.default_floating_rect(id));
+            if let Some(c) = self.containers.get_mut(&id) {
+                c.maximised = true;
+            }
+        }
     }
 
     fn output_nearest(&self, rect: Rect) -> Option<OutputId> {

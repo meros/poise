@@ -218,6 +218,40 @@ impl X11Client {
         self.conn.flush().unwrap();
     }
 
+    /// `_NET_WM_STATE` with both directions of maximised: 1 adds them, 0 removes them.
+    fn request_maximised(&self, win: Window, action: u32) {
+        let [vert, horz] =
+            ["VERT", "HORZ"].map(|d| self.atom(&format!("_NET_WM_STATE_MAXIMIZED_{d}")));
+        self.ask_root(win, "_NET_WM_STATE", [action, vert, horz, 1, 0]);
+    }
+
+    /// As `XIconifyWindow`.
+    fn iconify(&self, win: Window) {
+        self.ask_root(win, "WM_CHANGE_STATE", [3, 0, 0, 0, 0]);
+    }
+
+    fn ask_root(&self, win: Window, message: &str, data: [u32; 5]) {
+        let event = ClientMessageEvent::new(32, win, self.atom(message), data);
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        self.conn
+            .send_event(false, self.root(), mask, event)
+            .unwrap();
+        self.conn.flush().unwrap();
+    }
+
+    /// Whether the atoms in `property` of `win` include `name`.
+    fn has_atom(&self, win: Window, property: &str, name: &str) -> bool {
+        let reply = (self.conn)
+            .get_property(false, win, self.atom(property), AtomEnum::ATOM, 0, 32)
+            .unwrap()
+            .reply()
+            .unwrap();
+        let wanted = self.atom(name);
+        reply
+            .value32()
+            .is_some_and(|mut atoms| atoms.any(|a| a == wanted))
+    }
+
     /// Drain events; the position of a button press on `win`, if one arrived.
     fn button_press_on(&self, win: Window) -> Option<(i16, i16)> {
         let mut found = None;
@@ -397,4 +431,84 @@ fn x11_clients_tile_float_match_criteria_and_take_focus() {
             (node.fullscreen_mode == mode && full == (on == 1)).then_some(())
         });
     }
+}
+
+/// The buttons that an X11 app draws itself (Steam). On an ordinary workspace, as a tile first.
+#[test]
+fn x11_window_buttons_work_on_a_floating_window() {
+    if !xwayland_available() {
+        return;
+    }
+    let mut config = PoiseConfig::default();
+    config.appearance.animate_layout = false;
+    config.xwayland = XwaylandMode::Enable;
+    let comp = HeadlessCompositor::start_with_config(1280, 720, config);
+    let status: serde_json::Value =
+        serde_json::from_str(&comp.run_command("poise_xwayland")).unwrap();
+    let x = X11Client::connect(status[0]["display"].as_str().expect("display"));
+    let long = Duration::from_secs(20);
+    let win = x.open("buttons", "PoiseX11Buttons", None, None);
+    let node = || x11_window(&comp, "PoiseX11Buttons").map(|(n, _)| n);
+    let tile = wait_for("the window", long, node);
+
+    let allowed = |action: &str| {
+        x.has_atom(
+            win,
+            "_NET_WM_ALLOWED_ACTIONS",
+            &format!("_NET_WM_ACTION_{action}"),
+        )
+    };
+    let state = |state: &str| x.has_atom(win, "_NET_WM_STATE", &format!("_NET_WM_STATE_{state}"));
+    let width = || x.conn.get_geometry(win).unwrap().reply().unwrap().width;
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        wait_for(what, long, || done().then_some(()));
+    };
+    until("what a tile may do", &|| allowed("FULLSCREEN"));
+    assert!(!allowed("MAXIMIZE_VERT") && !allowed("MINIMIZE"));
+    x.request_maximised(win, 1);
+    x.iconify(win);
+    // Answered after those, which changed nothing.
+    x.request_fullscreen(win, 1);
+    until("fullscreen", &|| state("FULLSCREEN"));
+    x.request_fullscreen(win, 0);
+    until("a tile again", &|| {
+        !state("FULLSCREEN") && node().is_some_and(|n| n.rect == tile.rect)
+    });
+    assert!(!state("MAXIMIZED_VERT") && !state("HIDDEN"));
+
+    let _ = comp.run_command("[class=PoiseX11Buttons] floating enable");
+    until("what a floating window may do", &|| {
+        allowed("MAXIMIZE_VERT") && allowed("MAXIMIZE_HORZ") && allowed("MINIMIZE")
+    });
+    assert!(!state("MAXIMIZED_VERT") && !state("HIDDEN"));
+    let floating = node().expect("shown").rect;
+    assert!(floating.width < tile.rect.width);
+    let own = width();
+
+    x.request_maximised(win, 1);
+    until("maximised", &|| {
+        state("MAXIMIZED_VERT") && state("MAXIMIZED_HORZ") && width() > 1200
+    });
+    x.request_maximised(win, 0);
+    until("its own size", &|| {
+        !state("MAXIMIZED_VERT") && width() == own
+    });
+    assert_eq!(node().expect("shown").rect, floating);
+
+    let focused = || node().is_some_and(|n| n.focused);
+    for _ in 0..2 {
+        x.iconify(win);
+        until("minimised, and told", &|| !focused() && state("HIDDEN"));
+        let _ = comp.run_command("scratchpad show");
+        until("back, and told", &|| focused() && !state("HIDDEN"));
+        assert_eq!(node().expect("shown").rect, floating);
+    }
+
+    // An app that closes to the tray: its window is gone, and opens again.
+    x.conn.unmap_window(win).unwrap();
+    x.conn.flush().unwrap();
+    until("closed", &|| node().is_none());
+    x.conn.map_window(win).unwrap();
+    x.conn.flush().unwrap();
+    until("open again", &|| node().is_some());
 }

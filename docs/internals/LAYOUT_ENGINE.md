@@ -253,7 +253,8 @@ the window's role.
 - In a group, the tabs take the place of the bars. The look `retro` also draws title bars on tiles, but not
   over an app's own.
 - An app may draw no bar at all, so every floating window can be moved, resized and closed without one.
-- Maximising fills the work area and keeps the bar. There is no minimise, and apps are told so.
+- Maximising fills the work area and keeps the bar. An app or a taskbar minimises a
+  floating window into the scratchpad.
 - When a bar appears the content stays where it is and the frame grows upwards, inside the work area.
 
 ## Laws

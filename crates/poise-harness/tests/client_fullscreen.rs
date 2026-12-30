@@ -108,7 +108,7 @@ fn a_client_gets_fullscreen_and_gives_it_back() {
 }
 
 #[test]
-fn maximize_and_minimize_are_answered_and_change_nothing() {
+fn a_tile_that_asks_to_be_maximized_or_minimized_is_answered_and_stays() {
     let comp = start();
     let mut a = open(&comp, "a");
     let before = (node(&comp, "a"), a.state.configure_size);
@@ -116,6 +116,56 @@ fn maximize_and_minimize_are_answered_and_change_nothing() {
     assert_eq!(a.request(|t| t.unset_maximized()), 1);
     assert_eq!(a.request(|t| t.set_minimized()), 1);
     assert_eq!((node(&comp, "a"), a.state.configure_size), before);
+}
+
+fn workspace_of(comp: &HeadlessCompositor, name: &str) -> String {
+    find(comp, name).unwrap_or_else(|| panic!("no {name}")).2
+}
+
+#[test]
+fn an_app_puts_its_floating_window_away_while_it_has_the_focus() {
+    let comp = start();
+    let _a = open(&comp, "a");
+    let mut b = open(&comp, "b");
+    ok(&comp, "[app_id=b] floating enable");
+    let place = node(&comp, "b")["rect"].clone();
+
+    // Some games do this when they lose the focus.
+    ok(&comp, "[app_id=a] focus");
+    assert!(b.request(|t| t.set_minimized()) > 0);
+    assert_ne!(workspace_of(&comp, "b"), "__i3_scratch");
+
+    ok(&comp, "[app_id=b] focus");
+    assert!(b.request(|t| t.set_minimized()) > 0);
+    assert_eq!(workspace_of(&comp, "b"), "__i3_scratch");
+    assert_eq!(node(&comp, "a")["focused"], true);
+
+    ok(&comp, "scratchpad show");
+    assert_eq!(node(&comp, "b")["focused"], true);
+    assert_eq!(node(&comp, "b")["rect"], place);
+}
+
+/// Only where it floats. A tile that asks before it opens has the size of the tile at once.
+#[test]
+fn a_floating_window_can_open_maximized() {
+    for floats in [false, true] {
+        let comp = start();
+        if floats {
+            ok(&comp, "for_window [app_id=b] floating enable");
+        }
+        let _a = open(&comp, "a");
+        let mut b = connect(&comp);
+        b.open_with("b", |t| t.set_maximized());
+        b.roundtrip();
+        let (width, height) = b.state.configure_size.expect("size");
+        let node = node(&comp, "b");
+        let fills = width > FULL.0 - 20 && height > FULL.1 - 60;
+        assert_eq!(fills, floats, "{width}x{height}");
+        assert_eq!(node["type"] == "floating_con", floats);
+        b.request(|t| t.unset_maximized());
+        let own = b.state.configure_size.expect("size");
+        assert_eq!(own == (width, height), !floats, "{own:?}");
+    }
 }
 
 #[test]

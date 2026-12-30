@@ -476,7 +476,7 @@ impl PoiseState {
         let xdg_shell_state = XdgShellState::new_with_capabilities::<Self>(
             &display_handle,
             // As sway: clients need not offer maximize, minimize or a window menu. The plan adds
-            // `maximize` for the windows that can be.
+            // the first two for the windows that can be.
             [xdg_toplevel::WmCapabilities::Fullscreen],
         );
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&display_handle);

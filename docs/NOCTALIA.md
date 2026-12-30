@@ -178,8 +178,7 @@ layer_effects "noctalia-bar-main" "blur disable"
 
 ## What does not
 
-- **Minimise.** Poise has no minimised windows, as sway has none. The
-  scratchpad is the nearest thing.
+- **Minimise for tiles.** Only a floating window can be minimised. It goes to the scratchpad.
 - **The name.** The control centre may say "Sway" with the version of the `sway` program.
 - **Less motion.** Noctalia has its own switch for its animations and does not follow the one of Poise.
 - **A picture of the lock screen** is black, by [design](SCREEN_CAPTURE.md).

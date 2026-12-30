@@ -46,6 +46,8 @@ struct Toplevel {
     app_id: String,
     activated: bool,
     fullscreen: bool,
+    minimised: bool,
+    maximised: bool,
     done: u32,
     closed: bool,
 }
@@ -225,6 +227,10 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for DesktopState {
                     .collect();
                 t.activated =
                     states.contains(&(zwlr_foreign_toplevel_handle_v1::State::Activated as u32));
+                t.minimised =
+                    states.contains(&(zwlr_foreign_toplevel_handle_v1::State::Minimized as u32));
+                t.maximised =
+                    states.contains(&(zwlr_foreign_toplevel_handle_v1::State::Maximized as u32));
                 t.fullscreen =
                     states.contains(&(zwlr_foreign_toplevel_handle_v1::State::Fullscreen as u32));
             }
@@ -421,6 +427,41 @@ fn wlr_foreign_toplevel_taskbar_lists_activates_and_sees_close() {
         "taskbar must see Beta closed"
     );
     alpha.pump(Duration::from_millis(20));
+}
+
+/// A taskbar minimises and maximises what floats, and sees it.
+#[test]
+fn a_taskbar_minimises_and_maximises_a_floating_window() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut bar = DesktopClient::connect(&comp.wayland_socket);
+    let mut alpha = WaylandTestClient::connect(&comp.wayland_socket);
+    alpha.open_toplevel("Alpha", "org.poise.alpha");
+    assert!(bar.pump_until(|s| s.toplevels.values().any(|t| t.done > 0)));
+    let (handle, _) = bar.toplevel_by_title("Alpha").expect("Alpha listed");
+    // The tile stays.
+    handle.set_minimized();
+    handle.set_maximized();
+    bar.pump(Duration::from_millis(50));
+    let (_, info) = bar.toplevel_by_title("Alpha").expect("Alpha listed");
+    assert!(!info.minimised && !info.maximised);
+
+    run(&comp, "floating enable");
+    for (maximised, minimised) in [(false, true), (false, false), (true, false), (false, false)] {
+        match (maximised, minimised) {
+            (true, _) => handle.set_maximized(),
+            (_, true) => handle.set_minimized(),
+            _ => {
+                handle.unset_minimized();
+                handle.unset_maximized();
+            }
+        }
+        let seen = bar.pump_until(|s| {
+            let mut all = s.toplevels.values();
+            all.any(|t| (t.maximised, t.minimised) == (maximised, minimised))
+        });
+        assert!(seen, "{maximised} {minimised}: {:?}", bar.state.toplevels);
+        alpha.pump(Duration::from_millis(20));
+    }
 }
 
 /// As in sway: a click shows a window hidden in the scratchpad, also one inside a container there,

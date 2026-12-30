@@ -40,6 +40,10 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **A tile that you moved once:** It no longer gets a shadow each time a window opens, closes or changes size
   beside it. It has one only while it goes where you sent it.
 - **Less work for each picture of an app:** Builds of 29 December worked out the scene twice for each.
+- **An app's own window buttons:** Maximise and minimise work on every floating window, also for X11 apps such as
+  Steam, whose close button minimises too. A minimised window goes to the scratchpad, and a taskbar or
+  `scratchpad show` brings it back. Tiles stay where they are. For X11 apps this works after your next login, not
+  after a live switch. See [LAYOUTS.md](LAYOUTS.md#floating-windows).
 - **Colours of video:** Apps can say how the colours of their video are coded
   (`wp_color_representation_manager_v1`). A video that says nothing is now read as BT.709 instead of BT.601, as in
   other desktops, so its colours change a little.

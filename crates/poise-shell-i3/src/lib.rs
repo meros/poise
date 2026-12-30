@@ -619,23 +619,19 @@ impl ShellI3 {
     }
 
     /// The first configure of a window that has not mapped (`Shell::preview_open`): `window` is
-    /// opened into a copy of the WM as [`Event::WindowOpened`] would open it, and made fullscreen
-    /// if it asked before its first commit. The size is (0, 0) when the app chooses it. Nothing of
+    /// opened into a copy of the WM as [`Event::WindowOpened`] would open it, with what it asked for
+    /// before its first commit. The size is (0, 0) when the app chooses it. Nothing of
     /// the shell changes: until it maps, the windows already there keep their place, their size and
     /// the focus (as in sway, only a mapped toplevel is in the layout).
     pub(crate) fn open_preview(
         &mut self,
         world: &World,
         window: WindowId,
-        fullscreen: Option<Option<poise_wm::OutputId>>,
+        asked: poise_shell::AskedEarly,
     ) -> Option<poise_shell::OpenPreview> {
         let mut wm = self.wm.clone();
         let _ = wm.event(world, &Event::WindowOpened { window });
-        if let Some(output) = fullscreen {
-            let request = poise_shell::Request::Fullscreen {
-                output,
-                before_open: true,
-            };
+        for request in asked.requests() {
             let _ = wm.event(world, &Event::Request { window, request });
         }
         let chooses = wm.app_chooses_size(world, window);

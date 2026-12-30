@@ -33,9 +33,9 @@ pub use input::{
 pub use input_settings::{DeviceSettings, InputChange, InputDeviceInfo, LayoutStep};
 pub use poise_scene::HitTag;
 pub use shell::{
-    CursorShape, Drawn, ENGINE_DEBUG, Effect, Effects, Engine, FdWatch, FdWatcher, Frame, Handled,
-    LayerSurfaceInfo, NoShell, OpenPreview, PointerWarp, RgbaImage, Shell, ShellArgs, ShellFactory,
-    ShellView, WatchToken, default_ai_socket, ipc_relay_socket,
+    AskedEarly, CursorShape, Drawn, ENGINE_DEBUG, Effect, Effects, Engine, FdWatch, FdWatcher,
+    Frame, Handled, LayerSurfaceInfo, NoShell, OpenPreview, PointerWarp, RgbaImage, Shell,
+    ShellArgs, ShellFactory, ShellView, WatchToken, default_ai_socket, ipc_relay_socket,
 };
 pub use shortcuts::{AskedShortcut, ShortcutId, ShortcutNews, ShortcutSession, ShortcutState};
 pub use world::{
@@ -182,6 +182,9 @@ pub struct WindowStates {
     pub maximised: bool,
     /// Its app may ask for that. The client is told with `xdg_toplevel.wm_capabilities`.
     pub can_maximise: bool,
+    /// Its app may ask to be minimised. The client is told as for [`Self::can_maximise`].
+    pub can_minimise: bool,
+    /// Taskbars are told. `xdg_toplevel` has no such state.
     pub minimised: bool,
     pub resizing: bool,
     /// Several windows may be: a dialog can leave its parent active. The keyboard goes to one

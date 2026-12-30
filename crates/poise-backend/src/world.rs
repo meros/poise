@@ -7,7 +7,7 @@
 use poise_math::Rect;
 use poise_scene::SurfaceId;
 use poise_shell::{
-    Decoration, DecorationWish, DeviceKind, Effects, Event, InputDevice, OutputInfo, Request,
+    Decoration, DecorationWish, DeviceKind, Effects, Event, InputDevice, OutputInfo,
     Shell, WindowCommit, WindowInfo, WindowStates, X11Properties,
 };
 use poise_types::{OutputId, WindowId};
@@ -169,13 +169,12 @@ impl PoiseState {
         sid: SurfaceId,
     ) {
         let info = self.toplevel_info(surface, toplevel, sid, false);
-        let early_fullscreen = self.toplevel_policy.early_fullscreen(&surface.id());
+        let asked = self.toplevel_policy.asked_early(&surface.id());
         self.sync_world_seat();
         let mut world = self.world.clone();
         let window = world.open_window(info);
         let now = self.now_ms();
-        let preview =
-            self.with_shell(|shell, _| shell.preview_open(&world, window, early_fullscreen, now));
+        let preview = self.with_shell(|shell, _| shell.preview_open(&world, window, asked, now));
         // The scale of where it opens, ahead of the size, also for its subsurfaces: its first
         // buffer is right for both.
         let opens_on = preview.as_ref().and_then(|p| p.output);
@@ -211,10 +210,12 @@ impl PoiseState {
             }
             None => self.world.open_window(info),
         };
-        let early_fullscreen = returned
-            .is_none()
-            .then(|| self.toplevel_policy.take_early_fullscreen(&surface.id()))
-            .flatten();
+        let asked = self.toplevel_policy.take_asked_early(&surface.id());
+        let asked = if returned.is_none() {
+            asked
+        } else {
+            poise_shell::AskedEarly::default()
+        };
 
         let identifier = self.world.window_identifier(window_id);
         self.foreign_toplevel_list
@@ -241,11 +242,7 @@ impl PoiseState {
                 let event = me.carry_for_app(window_id, held);
                 let _ = shell.event(me, &event, fx);
             }
-            if let Some(output) = early_fullscreen {
-                let request = Request::Fullscreen {
-                    output,
-                    before_open: true,
-                };
+            for request in asked.requests() {
                 let _ = shell.event(
                     me,
                     &Event::Request {

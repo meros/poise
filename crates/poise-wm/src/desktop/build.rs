@@ -292,7 +292,9 @@ impl Builder<'_> {
                     tiled: if tiled { Edges::ALL } else { Edges::NONE },
                     fullscreen,
                     maximised: container.floating && container.maximised && !fullscreen,
-                    can_maximise: wm.can_maximise(id),
+                    can_maximise: wm.may_fill(id),
+                    can_minimise: wm.may_minimise(id),
+                    minimised: wm.is_scratchpad_hidden(id),
                     activated: wm.focused_node == Some(id),
                     ..WindowStates::default()
                 },

@@ -280,6 +280,27 @@ pub struct RgbaImage {
     pub data: Vec<u8>,
 }
 
+/// What a window asked for before it mapped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AskedEarly {
+    /// Fullscreen, on that output if it named one.
+    pub fullscreen: Option<Option<OutputId>>,
+    pub maximised: bool,
+}
+
+impl AskedEarly {
+    /// The same as requests, which come right after [`Event::WindowOpened`].
+    pub fn requests(self) -> impl Iterator<Item = crate::Request> {
+        let before_open = true;
+        let maximise = (self.maximised).then_some(crate::Request::Maximise { before_open });
+        let fullscreen = self.fullscreen.map(|output| crate::Request::Fullscreen {
+            output,
+            before_open,
+        });
+        maximise.into_iter().chain(fullscreen)
+    }
+}
+
 /// The first configure of a window that has not mapped ([`Shell::preview_open`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OpenPreview {
@@ -407,13 +428,12 @@ pub trait Shell {
         0
     }
     /// The first configure of `window`, which is in `world` but has not mapped: what it would
-    /// get if it opened now. `fullscreen`: it asked to be fullscreen before it mapped, on that
-    /// output if it named one. The shell changes nothing. `None`: the client picks its size.
+    /// get if it opened now. The shell changes nothing. `None`: the client picks its size.
     fn preview_open(
         &mut self,
         _world: &World,
         _window: WindowId,
-        _fullscreen: Option<Option<OutputId>>,
+        _asked: AskedEarly,
         _now_ms: u64,
     ) -> Option<OpenPreview> {
         None

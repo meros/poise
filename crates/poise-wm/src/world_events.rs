@@ -181,8 +181,8 @@ impl WmState {
         events
     }
 
-    /// A floating window on a floating desktop is maximised when its app asks. Else, as in sway,
-    /// windows are never maximised or minimised; the engine answers with the state they have. Moves
+    /// A floating window is maximised when its app or a taskbar asks, and minimised into the
+    /// scratchpad. A tile, as in sway, never is; the engine answers with the state it has. Moves
     /// and resizes with the pointer are still started by the backend (`begin_floating_drag`) until
     /// the shell captures the pointer.
     fn window_request(&mut self, window: WindowId, request: Request) -> Vec<WmEvent> {
@@ -205,18 +205,41 @@ impl WmState {
                 events.push(WmEvent::POINTER_FOLLOWS);
                 events
             }
-            Request::Maximise | Request::Unmaximise => {
+            Request::Maximise { .. } | Request::Unmaximise => {
                 let mut events = Vec::new();
                 if let Some(&id) = self.window_to_node.get(&window)
-                    && self.can_maximise(id)
+                    && self.may_fill(id)
+                    && !self.is_scratchpad_hidden(id)
                 {
-                    self.set_maximised(id, request == Request::Maximise);
+                    self.set_maximised(id, request != Request::Unmaximise);
+                    if request == (Request::Maximise { before_open: true }) {
+                        self.forget_filling_size(id);
+                    }
                     self.finish_changes(&mut events);
                 }
                 events
             }
-            Request::Minimise
-            | Request::Move
+            Request::Minimise => {
+                let mut events = Vec::new();
+                if let Some(&id) = self.window_to_node.get(&window)
+                    && self.may_minimise(id)
+                    && !self.is_scratchpad_hidden(id)
+                {
+                    self.hide_in_scratchpad(self.toplevel(id), &mut events);
+                    self.finish_changes(&mut events);
+                }
+                events
+            }
+            Request::Unminimise => {
+                let hidden = (self.window_to_node.get(&window))
+                    .is_some_and(|id| self.is_scratchpad_hidden(*id));
+                if hidden {
+                    self.bring_forward(window)
+                } else {
+                    Vec::new()
+                }
+            }
+            Request::Move
             | Request::Resize { .. }
             | Request::Carry { .. }
             | Request::CarryEnd { .. }

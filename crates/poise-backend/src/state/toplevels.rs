@@ -70,12 +70,17 @@ pub(super) fn set_layout_states(state: &mut ToplevelState, states: &WindowStates
     for (edge, on) in tiled_states(states.tiled) {
         changed |= set_state(state, edge, on);
     }
-    changed
-        | if states.can_maximise {
-            state.capabilities.set(WmCapabilities::Maximize)
+    for (capability, on) in [
+        (WmCapabilities::Maximize, states.can_maximise),
+        (WmCapabilities::Minimize, states.can_minimise),
+    ] {
+        changed |= if on {
+            state.capabilities.set(capability)
         } else {
-            state.capabilities.unset(WmCapabilities::Maximize)
-        }
+            state.capabilities.unset(capability)
+        };
+    }
+    changed
 }
 
 /// The edges an `xdg_toplevel.resize` moves.
@@ -238,18 +243,17 @@ impl XdgShellHandler for PoiseState {
         });
     }
 
-    // The shell maximizes some windows, and as in sway none is minimized: the answer is what the
-    // window has then.
+    // The shell does it for some windows. The answer is what the window has then.
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        self.toplevel_requested(&surface, poise_shell::Request::Maximise);
+        self.toplevel_maximise_requested(&surface, true);
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
-        self.toplevel_requested(&surface, poise_shell::Request::Unmaximise);
+        self.toplevel_maximise_requested(&surface, false);
     }
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
-        self.toplevel_requested(&surface, poise_shell::Request::Minimise);
+        self.toplevel_minimise_requested(&surface);
     }
 }
 

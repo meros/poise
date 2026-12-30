@@ -240,9 +240,10 @@ focus takes it along; one that opens fullscreen on another output does not take 
   of the screen, unless you set `floating_snap off`.
 - Escape during a drag gives a floating window its old place and size back.
 - A floating window can be maximised with `poise_maximize`, and a workspace can open its windows
-  floating with `poise_engine floating`. Apps can maximise themselves only on such a [floating
-  desktop](LAYOUTS.md#floating-desktop); elsewhere the request is answered and changes nothing.
-  There is no minimise, and `wm_capabilities` says so.
+  floating with `poise_engine floating`. Apps and taskbars can maximise a floating window too, and
+  minimise it into the scratchpad, on every workspace. In sway both requests change nothing, as they
+  do here for a tile. `wm_capabilities` says which of them works.
+- Taskbars see a window that is hidden in the scratchpad as minimised.
 - An app that asks to draw its own title bar may do so everywhere. In sway only a floating one may,
   so its size changes when it starts to float.
 
