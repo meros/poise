@@ -70,17 +70,11 @@
 //! to allocate buffers for use in X11 or Wayland. If you need to do mode setting, you should use
 //! [`DrmDevice`] instead.
 
-#[cfg(all(feature = "wayland_frontend", feature = "backend_gbm"))]
-pub mod compositor;
 pub(crate) mod device;
-#[cfg(feature = "backend_drm")]
-pub mod dumb;
 mod error;
 pub mod exporter;
 #[cfg(feature = "backend_gbm")]
 pub mod gbm;
-#[cfg(all(feature = "wayland_frontend", feature = "backend_gbm"))]
-pub mod output;
 
 mod surface;
 
@@ -96,8 +90,6 @@ use drm_fourcc::{DrmFormat, DrmFourcc, DrmModifier};
 pub use error::AccessError as DrmAccessError;
 pub use error::Error as DrmError;
 use indexmap::IndexSet;
-#[cfg(feature = "backend_gbm")]
-pub use surface::gbm::{Error as GbmBufferedSurfaceError, GbmBufferedSurface};
 pub use surface::{DrmSurface, PlaneConfig, PlaneDamageClips, PlaneState, VrrSupport};
 
 use drm::{
@@ -407,35 +399,6 @@ fn plane_formats(dev: &(impl ControlDevice + DevPath), plane: plane::Handle) -> 
     );
 
     Ok(FormatSet::from_formats(formats))
-}
-
-#[cfg(feature = "backend_gbm")]
-fn plane_has_property(
-    dev: &(impl drm::control::Device + DevPath),
-    plane: plane::Handle,
-    name: &str,
-) -> Result<bool, DrmError> {
-    let props = dev.get_properties(plane).map_err(|source| {
-        DrmError::Access(AccessError {
-            errmsg: "Failed to get properties of plane",
-            dev: dev.dev_path(),
-            source,
-        })
-    })?;
-    let (ids, _) = props.as_props_and_values();
-    for &id in ids {
-        let info = dev.get_property(id).map_err(|source| {
-            DrmError::Access(AccessError {
-                errmsg: "Failed to get property info",
-                dev: dev.dev_path(),
-                source,
-            })
-        })?;
-        if info.name().to_str().map(|x| x == name).unwrap_or(false) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 #[repr(C)]

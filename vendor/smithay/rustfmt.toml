@@ -1,0 +1,2 @@
+# Kept as upstream has it, so that a fix from there still applies.
+disable_all_formatting = true

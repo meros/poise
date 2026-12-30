@@ -9,12 +9,10 @@ use std::{
 #[cfg(feature = "wayland_frontend")]
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
-use crate::backend::{allocator::Buffer, renderer::element::UnderlyingStorage};
+use crate::backend::allocator::Buffer;
 
 use super::{DrmDeviceFd, Framebuffer};
 
-#[cfg(feature = "backend_drm")]
-pub mod dumb;
 #[cfg(feature = "backend_gbm")]
 pub mod gbm;
 
@@ -26,18 +24,6 @@ pub enum ExportBuffer<'a, B: Buffer> {
     Wayland(&'a WlBuffer),
     /// A [`Allocator`][crate::backend::allocator::Allocator] buffer
     Allocator(&'a B),
-}
-
-impl<'a, B: Buffer> ExportBuffer<'a, B> {
-    /// Create the export buffer from an [`UnderlyingStorage`]
-    #[inline]
-    pub fn from_underlying_storage(storage: &'a UnderlyingStorage<'_>) -> Option<Self> {
-        match storage {
-            #[cfg(feature = "wayland_frontend")]
-            UnderlyingStorage::Wayland(buffer) => Some(Self::Wayland(buffer)),
-            UnderlyingStorage::Memory { .. } => None,
-        }
-    }
 }
 
 /// Export a [`ExportBuffer`] as a framebuffer

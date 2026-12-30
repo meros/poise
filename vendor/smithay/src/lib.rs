@@ -64,15 +64,10 @@
 //! for how to forward smithays debug output to other `log` compatible frameworks.
 
 pub mod backend;
-#[cfg(feature = "desktop")]
-pub mod desktop;
 pub mod input;
 pub mod output;
 pub mod utils;
 #[cfg(feature = "wayland_frontend")]
 pub mod wayland;
-
-#[cfg(feature = "xwayland")]
-pub mod xwayland;
 
 pub mod reexports;

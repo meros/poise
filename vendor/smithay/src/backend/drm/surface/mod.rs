@@ -9,8 +9,6 @@ use drm::Device as BasicDevice;
 use libc::dev_t;
 
 pub(super) mod atomic;
-#[cfg(feature = "backend_gbm")]
-pub(super) mod gbm;
 pub(super) mod legacy;
 use super::{
     device::PlaneClaimStorage, error::Error, plane_type, DrmDeviceFd, PlaneClaim, PlaneInfo, PlaneType,
@@ -479,14 +477,6 @@ impl DrmSurface {
         match &*self.internal {
             DrmSurfaceInternal::Atomic(surf) => surf.active.load(Ordering::SeqCst),
             DrmSurfaceInternal::Legacy(surf) => surf.active.load(Ordering::SeqCst),
-        }
-    }
-
-    #[cfg(feature = "backend_gbm")]
-    pub(super) fn span(&self) -> &tracing::Span {
-        match &*self.internal {
-            DrmSurfaceInternal::Atomic(surf) => &surf.span,
-            DrmSurfaceInternal::Legacy(surf) => &surf.span,
         }
     }
 

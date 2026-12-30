@@ -480,25 +480,6 @@ pub struct ShmBufferUserData {
     destruction_hooks: Mutex<Vec<Hook<DestructionHook>>>,
 }
 
-impl ShmBufferUserData {
-    pub(crate) fn add_destruction_hook(
-        &self,
-        hook: impl Fn(&mut dyn Any, &wl_buffer::WlBuffer) + Send + Sync + 'static,
-    ) -> HookId {
-        let hook: Hook<DestructionHook> = Hook::new(Arc::new(hook));
-        let id = hook.id.clone();
-        self.destruction_hooks.lock().unwrap().push(hook);
-        id
-    }
-
-    pub(crate) fn remove_destruction_hook(&self, hook_id: HookId) {
-        let mut guard = self.destruction_hooks.lock().unwrap();
-        if let Some(id) = guard.iter().position(|hook| hook.id != hook_id) {
-            guard.remove(id);
-        }
-    }
-}
-
 #[allow(missing_docs)] // TODO
 #[macro_export]
 macro_rules! delegate_shm {

@@ -19,7 +19,6 @@ use std::{
 };
 use tracing::{debug, error, info, info_span, instrument, span, span::EnteredSpan, trace, warn, Level};
 
-pub mod element;
 mod error;
 pub mod format;
 mod shaders;

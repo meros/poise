@@ -27,12 +27,6 @@ use wayland_server::protocol::{wl_buffer, wl_shm};
 #[cfg(feature = "renderer_gl")]
 pub mod gles;
 
-#[cfg(feature = "renderer_glow")]
-pub mod glow;
-
-#[cfg(feature = "renderer_pixman")]
-pub mod pixman;
-
 mod color;
 pub use color::Color32F;
 
@@ -49,21 +43,9 @@ use crate::backend::egl::{
 
 use super::allocator::format::FormatSet;
 
-#[cfg(feature = "renderer_multi")]
-pub mod multigpu;
-
 pub mod utils;
 
-pub mod element;
-
-pub mod damage;
-
 pub mod sync;
-
-// Note: This doesn't fully work yet due to <https://github.com/rust-lang/rust/issues/67295>.
-// Use `--features renderer_test` when running doc tests manually.
-#[cfg(any(feature = "renderer_test", test, doctest))]
-pub mod test;
 
 /// Identifies a renderer context for a specific texture type.
 ///
