@@ -11,7 +11,7 @@ use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_pre
 use tracing::{debug, error, info, warn};
 
 use super::connectors::mode_info;
-use super::{DARK_FRAME_INTERVAL, DrmRuntime, health, scanout, stall, stall_watch};
+use super::{DARK_FRAME_INTERVAL, DrmRuntime, health, scanout, stall_watch};
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::drm::turns::{Mine, Other};
@@ -20,6 +20,7 @@ use crate::nested::flush_pending_shm_uploads_gles;
 use crate::protocols::screencopy::record_damage;
 use crate::renderer::ScreenRenderer;
 use crate::spring_clock::refresh_before;
+use crate::stall;
 use crate::state::PoiseState;
 
 /// At most one slow frame log per output in this time.

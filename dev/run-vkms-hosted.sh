@@ -475,7 +475,7 @@ sleep "$PROBATION"
 for how in switch crash; do
     old="$POISE"
     t="$(now_ms)"
-    timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch >"$OUT/direct-$how.json" 2>&1 &
+    timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch >"$OUT/direct-$how.json" 2>"$OUT/direct-$how.log" &
     CTL_PID=$!
     POISE="$(wait_ready "$old")"
     echo "direct-$how $t $(now_ms)" >>"$OUT/events.txt"
@@ -504,7 +504,7 @@ printf '#!/bin/sh\ncase "$*" in *--check-config*) exec "%s" "$@" ;; esac\nexit 1
 chmod +x "$RUNTIME/no-start"
 old="$POISE"
 t="$(now_ms)"
-timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch -- "$RUNTIME/no-start" --config "$CONFIG" >"$OUT/direct-no-start.json" 2>&1 || true
+timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch -- "$RUNTIME/no-start" --config "$CONFIG" >"$OUT/direct-no-start.json" 2>"$OUT/direct-no-start.log" || true
 POISE="$(wait_ready "$old")"
 echo "direct-no-start $t $(now_ms)" >>"$OUT/events.txt"
 after_takeover "direct-no-start"

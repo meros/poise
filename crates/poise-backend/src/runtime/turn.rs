@@ -9,7 +9,7 @@ use calloop::{EventIterator, EventSource, LoopHandle, Poll, PostAction, Readines
 use calloop::{Token, TokenFactory};
 use tracing::warn;
 
-use crate::drm::stall::{ThreadUse, memory_pressure};
+use crate::stall::{ThreadUse, memory_pressure};
 
 /// Shorter turns are not told.
 const LONG_TURN: Duration = Duration::from_secs(1);
