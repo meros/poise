@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 
 use ash::{khr, vk};
 use poise_backend::renderer::TEST_UNSHOWN_KEPT_MS;
+use poise_buffer::{Fourcc, Modifier};
 use poise_harness::HeadlessCompositor;
 use poise_harness::common::render_node;
 use poise_render::{VulkanDevicePreference, VulkanRenderBackend};
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Allocator, Buffer as _, Fourcc, Modifier};
+use smithay::backend::allocator::{Allocator, Buffer as _};
 use smithay::backend::drm::DrmDeviceFd;
 use wayland_client::protocol::{wl_buffer, wl_callback, wl_compositor, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};

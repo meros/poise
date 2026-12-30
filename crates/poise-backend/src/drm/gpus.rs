@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use calloop::RegistrationToken;
 use poise_render::{RendererPreference, RendererSelectionReport, VulkanDevicePreference};
 use poise_render::gles::{GlesRenderBackend, WallpaperWaker};
-use smithay::backend::allocator::{Format as DrmFormat, Modifier};
+use poise_buffer::{FormatSet, Layouts, Modifier};
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmNode, NodeType};
 use smithay::backend::egl::{EGLContext, EGLDisplay};
@@ -35,7 +35,7 @@ use super::takeover::{drain_kms_events, release_foreign_framebuffers};
 use super::{DrmRuntime, card_retry};
 use crate::auto_renderer::Guard;
 use crate::drm::card_retry::Tried;
-use crate::drm::scanout::{KmsOutputPresenter, choose_swapchain_format};
+use crate::drm::scanout::KmsOutputPresenter;
 use crate::renderer::{VulkanScene, report_gles, start_vulkan};
 use crate::safety;
 use crate::state::PoiseState;
@@ -60,7 +60,9 @@ pub(super) struct GpuDevice {
     pub(super) vulkan: Option<Box<VulkanScene>>,
     /// Called when a wallpaper is ready to be drawn.
     wallpaper_waker: Option<WallpaperWaker>,
-    pub(super) renderer_formats: Vec<DrmFormat>,
+    /// What GLES can read, and what it can draw into. Some drivers read more than they draw.
+    pub(super) reads: FormatSet,
+    draws: FormatSet,
     pub(super) outputs: HashMap<crtc::Handle, KmsOutputPresenter>,
     pub(super) connector_to_crtc: HashMap<connector::Handle, crtc::Handle>,
     /// Every connected connector (lit or not).
@@ -117,13 +119,13 @@ impl GpuDevice {
 
     /// Draws into one buffer of every kind that a screen of this GPU may get.
     fn prove_vulkan(&self, scene: &mut VulkanScene) -> Result<(), String> {
-        let formats = shared_formats(&self.renderer_formats, &scene.formats().1);
+        let formats = self.draws.intersection(&scene.formats().1);
         let mut kinds = Vec::new();
         for crtc in self.drm.crtcs() {
             for plane in self.drm.planes(crtc).iter().flat_map(|p| &p.primary) {
-                let plane: Vec<DrmFormat> = plane.formats.iter().copied().collect();
-                for hdr in [false, true] {
-                    let kind = choose_swapchain_format(&plane, &formats, hdr);
+                let sdr = Layouts::for_screen(&plane.formats, &formats);
+                let hdr = Layouts::for_hdr(&plane.formats, &formats);
+                for kind in [sdr].into_iter().chain(hdr) {
                     if !kinds.contains(&kind) {
                         kinds.push(kind);
                     }
@@ -132,14 +134,15 @@ impl GpuDevice {
         }
         let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
         let mut allocator = GbmAllocator::new(self.gbm.clone(), flags);
-        for (fourcc, modifiers) in kinds {
+        for layouts in kinds {
+            let (fourcc, modifiers) = (layouts.fourcc(), &layouts.steps()[0]);
             if modifiers.contains(&Modifier::Invalid) {
                 return Err(format!(
                     "no layout of {fourcc} that Vulkan and the screen share"
                 ));
             }
             let buffer = allocator
-                .create_buffer(256, 256, fourcc, &modifiers)
+                .create_buffer(256, 256, fourcc, modifiers)
                 .map_err(|e| format!("no {fourcc} test buffer: {e}"))?;
             let dmabuf = buffer
                 .export()
@@ -150,24 +153,20 @@ impl GpuDevice {
     }
 
     /// What a screen's buffers may be: GLES can draw into all of them, so that it can take over.
-    pub(super) fn screen_formats(&self) -> Vec<DrmFormat> {
+    pub(super) fn screen_formats(&self) -> FormatSet {
         match &self.vulkan {
-            Some(scene) => shared_formats(&self.renderer_formats, &scene.formats().1),
-            None => self.renderer_formats.clone(),
+            Some(scene) => self.draws.intersection(&scene.formats().1),
+            None => self.draws.clone(),
         }
     }
 
     /// What clients may send, by the same rule.
-    fn client_formats(&self) -> Vec<DrmFormat> {
+    fn client_formats(&self) -> FormatSet {
         match &self.vulkan {
-            Some(scene) => shared_formats(&self.renderer_formats, &scene.formats().0),
-            None => self.renderer_formats.clone(),
+            Some(scene) => self.reads.intersection(&scene.formats().0),
+            None => self.reads.clone(),
         }
     }
-}
-
-fn shared_formats(a: &[DrmFormat], b: &[DrmFormat]) -> Vec<DrmFormat> {
-    a.iter().filter(|f| b.contains(f)).copied().collect()
 }
 
 impl DrmRuntime {
@@ -278,7 +277,8 @@ impl DrmRuntime {
             }
         };
 
-        let renderer_formats: Vec<DrmFormat> = renderer.dmabuf_formats().into_iter().collect();
+        let reads = renderer.dmabuf_formats();
+        let draws = renderer.egl_context().dmabuf_render_formats().clone();
         let render_node = node.node_with_type(NodeType::Render).and_then(Result::ok);
 
         let rt_weak = Rc::downgrade(self_rc);
@@ -303,7 +303,7 @@ impl DrmRuntime {
             atomic = drm.is_atomic(),
             cursor_w = drm.cursor_size().w,
             cursor_h = drm.cursor_size().h,
-            formats = renderer_formats.len(),
+            formats = reads.len(),
             "initialized DRM/KMS + GBM + GLES3 GPU device"
         );
 
@@ -334,7 +334,8 @@ impl DrmRuntime {
             vulkan: None,
             last_drawn: None,
             wallpaper_waker,
-            renderer_formats,
+            reads,
+            draws,
             outputs: HashMap::new(),
             connector_to_crtc: HashMap::new(),
             connectors: HashMap::new(),
@@ -485,22 +486,9 @@ impl DrmRuntime {
         match builder.build() {
             Ok(feedback) => {
                 state.init_dmabuf_with_feedback(&feedback);
-                let formats = gpu.renderer.egl_context().dmabuf_render_formats();
-                let shared;
-                let formats = match &gpu.vulkan {
-                    Some(scene) => {
-                        let targets = scene.formats().1;
-                        shared = targets
-                            .into_iter()
-                            .filter(|f| formats.contains(f))
-                            .collect();
-                        &shared
-                    }
-                    None => formats,
-                };
                 state
                     .screencopy
-                    .set_dmabuf_device(main_node.dev_id(), formats);
+                    .set_dmabuf_device(main_node.dev_id(), &gpu.screen_formats());
             }
             Err(err) => {
                 warn!("failed to build dmabuf feedback ({err}); falling back to v3 dmabuf global");

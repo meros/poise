@@ -33,9 +33,9 @@ use std::collections::HashMap;
 use std::ptr;
 use std::time::{Duration, Instant};
 
+use poise_buffer::Fourcc;
 use poise_math::{LinearRgba, Rect};
 use poise_types::Wallpaper;
-use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::ffi::types::GLint;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ffi};
 use smithay::backend::renderer::sync::SyncPoint;

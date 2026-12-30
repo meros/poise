@@ -8,12 +8,13 @@ use std::fs::OpenOptions;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
+use poise_buffer::{Fourcc, Modifier};
 use poise_harness::hosted::{HostedDesk, signal};
 use poise_harness::raw_client::{A, RawClient, Window};
 use poise_harness::wait::Patience;
+use smithay::backend::allocator::Allocator;
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Allocator, Fourcc, Modifier};
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::reexports::drm::control::{Device as _, syncobj};
 use smithay::utils::DeviceFd;

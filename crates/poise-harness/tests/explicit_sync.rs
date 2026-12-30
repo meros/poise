@@ -8,13 +8,14 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use poise_buffer::{Fourcc, Modifier};
 use poise_config::PoiseConfig;
 use poise_harness::HeadlessCompositor;
 use poise_harness::common::run;
 use poise_harness::raw_client::{A, RawClient};
+use smithay::backend::allocator::Allocator;
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Allocator, Fourcc, Modifier};
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::reexports::drm::control::Device as _;
 use smithay::utils::DeviceFd;

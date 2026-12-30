@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use calloop::LoopHandle;
+use poise_buffer::FormatSet;
 use poise_input::Modifiers;
 use poise_math::Point;
 use poise_render::RgbaFrame;
@@ -16,7 +17,6 @@ use poise_render::gles::ImportedTexture;
 use poise_scene::{SceneGraph, SurfaceId};
 use poise_shell::{Focus, Shell};
 use poise_types::{OutputId, Wallpaper, WindowId};
-use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatState};

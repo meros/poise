@@ -20,8 +20,8 @@ use crate::renderer::{GlesScene, Offscreen};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::spring_clock::spring_step;
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba, default_dmabuf_formats};
+use poise_buffer::{Format, Fourcc, Modifier};
 use smithay::backend::allocator::gbm::GbmDevice;
-use smithay::backend::allocator::{Format, Fourcc, Modifier};
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::egl::EGLDisplay;
 use smithay::utils::DeviceFd;
@@ -366,21 +366,21 @@ where
     if let Some(Offscreen::Vulkan(scene)) = offscreen.as_ref().filter(|_| cfg.render_gles) {
         state.init_dmabuf_from_vulkan(scene, None);
     } else if offscreen.is_some() {
-        let mut formats = default_dmabuf_formats();
         // Both renderers read a video.
-        formats.extend([Fourcc::Nv12, Fourcc::P010].map(|code| Format {
+        let video = [Fourcc::Nv12, Fourcc::P010].map(|code| Format {
             code,
             modifier: Modifier::Linear,
-        }));
-        state.init_dmabuf_v3(formats);
+        });
+        state.init_dmabuf_v3(default_dmabuf_formats().into_iter().chain(video).collect());
     }
     state.lock_fade.first_frame_limit = cfg.lock_first_frame_limit;
     state.screen_input.test_commands = cfg.test_screen_input;
     if let Some(device) = &cfg.syncobj_device {
-        state.init_dmabuf_v3(vec![Format {
+        let format = Format {
             code: Fourcc::Argb8888,
             modifier: Modifier::Linear,
-        }]);
+        };
+        state.init_dmabuf_v3([format].into_iter().collect());
         state.init_drm_syncobj(device.clone());
     }
     let mut x = cfg.width as i32;

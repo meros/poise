@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use poise_buffer::Fourcc;
 use poise_math::Point;
 use poise_render::gles::{
     GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer, import_dmabuf, release_uploads,
@@ -15,7 +16,6 @@ use poise_render::{
     CursorPlanePlan, DrawOp, PassKind, RenderGraph, RendererPreference, RgbaFrame,
     VulkanDevicePreference,
 };
-use smithay::backend::allocator::Fourcc;
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, Event as InputBackendEvent,
     InputEvent as SmithayInput, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,

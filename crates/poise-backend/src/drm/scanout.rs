@@ -12,19 +12,18 @@
 //! `linux-drm-syncobj-v1` release goes out early. Damage is kept per screen.
 //!
 //! The steps are in `scanout/`: [`draw`], [`commit`] (planes and page flip), [`cursor`],
-//! [`framebuffer`], [`mode`] (mode, rotation, colours, buffer format) and [`layouts`] (what is tried
-//! when the card refuses a buffer).
+//! [`framebuffer`] and [`mode`] (mode, rotation, colours, buffer format).
 
 mod commit;
 mod cursor;
 mod draw;
 mod framebuffer;
-mod layouts;
 mod mode;
 
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
+use poise_buffer::{FormatSet, Fourcc, Layouts, Modifier};
 use poise_math::{Point, Rect, is_yuv_format};
 use poise_render::gles::ImportedTexture;
 use poise_render::{
@@ -35,9 +34,7 @@ use poise_scene::DamageTracker;
 use poise_types::{AdaptiveSync, OutputId, OutputTransform};
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{
-    Buffer as _, Format as DrmFormat, Fourcc, Modifier, Slot, Swapchain,
-};
+use smithay::backend::allocator::{Buffer as _, Slot, Swapchain};
 use smithay::backend::drm::exporter::ExportBuffer;
 use smithay::backend::drm::exporter::ExportFramebuffer;
 use smithay::backend::drm::{DrmDeviceFd, DrmSurface, PlaneClaim, PlaneDamageClips};
@@ -67,9 +64,8 @@ use crate::xcursor::CursorThemeCache;
 
 use cursor::CursorPlaneBuffer;
 pub use framebuffer::{KmsExporter, KmsFramebuffer, SharedFramebuffer, shared_framebuffer};
-pub(crate) use mode::choose_swapchain_format;
 pub use mode::test_mode;
-use mode::{SwapchainFormat, crtc_is_lit, is_10bit, probe_primary_plane_props};
+use mode::{crtc_is_lit, probe_primary_plane_props};
 
 /// Time spent in the GPU steps of one frame. The rest of a frame is KMS: test and commit.
 #[derive(Debug, Default, Clone, Copy)]
@@ -270,7 +266,7 @@ pub struct KmsOutputPresenter {
     pub last_hardware_cursor: bool,
     pub last_overlay_count: usize,
     pub last_async_flip: bool,
-    /// Swapchain format/modifiers negotiated between the primary plane and GLES.
+    /// The format and the layouts of the buffers now: a step of the layouts below.
     pub swapchain_format: (Fourcc, Vec<Modifier>),
     /// Frame-time / VBlank health counters (`poisectl debug dump`).
     pub stats: OutputStats,
@@ -285,11 +281,10 @@ pub struct KmsOutputPresenter {
     pub transform: OutputTransform,
     /// HDR10 on the connector (`HDR_OUTPUT_METADATA`, `Colorspace`, `max bpc`).
     pub hdr: ConnectorHdrState,
-    /// The swapchain format for SDR, and the 10-bit one for HDR if there is any.
-    formats: (SwapchainFormat, Option<SwapchainFormat>),
-    /// The formats that the renderer can draw in with a layout that the driver chooses.
-    driver_chooses: Vec<Fourcc>,
-    /// How many of [`layouts::steps`] the card refused in this mode.
+    /// What the buffers may be in SDR, and in HDR if there is a format with 10 bits.
+    sdr_layouts: Layouts,
+    hdr_layouts: Option<Layouts>,
+    /// How many of [`Layouts::steps`] the card refused in this mode.
     layout_step: usize,
     /// The gamma-control ramp while the output is HDR: Poise applies it to SDR light then, since
     /// the CRTC's LUT would apply it to PQ codes.
@@ -354,25 +349,19 @@ impl KmsOutputPresenter {
         gbm: GbmDevice<DrmDeviceFd>,
         split: bool,
         import_node: Option<DrmNode>,
-        renderer_formats: &[DrmFormat],
+        drawn_formats: &FormatSet,
         cursor_size: (u32, u32),
     ) -> Self {
         let (phys_w, phys_h) = mode.size();
-        let formats = {
-            let plane_formats: Vec<DrmFormat> =
-                surface.plane_info().formats.iter().copied().collect();
-            let hdr = choose_swapchain_format(&plane_formats, renderer_formats, true);
-            (
-                choose_swapchain_format(&plane_formats, renderer_formats, false),
-                is_10bit(hdr.0).then_some(hdr),
-            )
-        };
-        let (fourcc, modifiers) = formats.0.clone();
+        let shown = &surface.plane_info().formats;
+        let sdr_layouts = Layouts::for_screen(shown, drawn_formats);
+        let hdr_layouts = Layouts::for_hdr(shown, drawn_formats);
+        let (fourcc, modifiers) = (sdr_layouts.fourcc(), sdr_layouts.steps()[0].clone());
         tracing::info!(
             output = %name,
             ?fourcc,
             modifiers = ?modifiers,
-            hdr_fourcc = ?formats.1.as_ref().map(|f| f.0),
+            hdr_fourcc = ?hdr_layouts.as_ref().map(Layouts::fourcc),
             "selected KMS swapchain format"
         );
         let allocator = GbmAllocator::new(
@@ -501,11 +490,8 @@ impl KmsOutputPresenter {
             log_rebuild_frame: false,
             transform: OutputTransform::Normal,
             hdr: ConnectorHdrState::default(),
-            formats,
-            driver_chooses: (renderer_formats.iter())
-                .filter(|f| f.modifier == Modifier::Invalid)
-                .map(|f| f.code)
-                .collect(),
+            sdr_layouts,
+            hdr_layouts,
             layout_step: 0,
             hdr_ramp: None,
             sdr_brightness: None,

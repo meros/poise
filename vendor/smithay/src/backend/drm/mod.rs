@@ -398,7 +398,7 @@ fn plane_formats(dev: &(impl ControlDevice + DevPath), plane: plane::Handle) -> 
         formats
     );
 
-    Ok(FormatSet::from_formats(formats))
+    Ok(formats.into_iter().collect())
 }
 
 #[repr(C)]

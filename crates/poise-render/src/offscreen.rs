@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::ffi::CStr;
 
-use smithay::backend::allocator::Fourcc;
+use poise_buffer::Fourcc;
 use smithay::backend::egl::native::EGLSurfacelessDisplay;
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture, ffi};

@@ -678,7 +678,7 @@ fn drm_debug_snapshot(
                 "primary": primary == Some(*dev_id),
                 "atomic": gpu.drm.is_atomic(),
                 "cursor_size": [gpu.drm.cursor_size().w, gpu.drm.cursor_size().h],
-                "renderer_dmabuf_formats": gpu.renderer_formats.len(),
+                "renderer_dmabuf_formats": gpu.reads.len(),
                 "outputs": outputs,
                 "crtcs": crtcs,
                 "planes": planes,

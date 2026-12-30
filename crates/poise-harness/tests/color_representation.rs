@@ -8,9 +8,9 @@ use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
+use poise_buffer::Fourcc;
 use poise_harness::hosted::HostedDesk;
 use poise_harness::raw_client::{A, RawClient, Window};
-use smithay::backend::allocator::Fourcc;
 
 const MANAGER: &str = "wp_color_representation_manager_v1";
 // Of the protocol.

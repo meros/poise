@@ -986,18 +986,22 @@ fn get_dmabuf_formats(
             code: fourcc,
             modifier: Modifier::Invalid,
         });
-        render_formats.insert(DrmFormat {
-            code: fourcc,
-            modifier: Modifier::Invalid,
-        });
+        // Without a layout that can be drawn into, the one that the driver chooses cannot be either.
+        // A driver that names no layouts says nothing about it.
+        if num == 0 || render_formats.iter().any(|f: &DrmFormat| f.code == fourcc) {
+            render_formats.insert(DrmFormat {
+                code: fourcc,
+                modifier: Modifier::Invalid,
+            });
+        }
     }
 
     trace!("Supported dmabuf import formats: {:?}", texture_formats);
     trace!("Supported dmabuf render formats: {:?}", render_formats);
 
     Ok((
-        FormatSet::from_formats(texture_formats),
-        FormatSet::from_formats(render_formats),
+        texture_formats.into_iter().collect(),
+        render_formats.into_iter().collect(),
     ))
 }
 

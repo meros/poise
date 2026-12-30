@@ -163,6 +163,16 @@ one, and a workflow writes them into [#314](https://github.com/meros/poise/issue
 
 Some comments still name what is gone.
 
+## What is Poise's own now
+
+Steps of [#265](https://github.com/meros/poise/issues/265) take parts out of this copy. What the rest of
+it needs of them comes back under the old names:
+
+- Pixel formats and sets of them: `crates/poise-buffer`, in `backend::allocator::format`.
+
+Changed here, and not upstream: a format that can only be read is not among those to draw into, also not
+with the layout that the driver chooses (`backend/egl/display.rs`).
+
 ## Working on it
 
 - Use less of it, not more. `dev/smithay-uses.txt` lists which modules each of Poise's crates names, and

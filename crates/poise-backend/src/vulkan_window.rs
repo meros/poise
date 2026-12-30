@@ -4,12 +4,13 @@
 
 use std::os::fd::OwnedFd;
 
+use poise_buffer::{Fourcc, Modifier};
 use poise_math::YuvCoding;
 use poise_render::VulkanDevicePreference;
 use poise_render::{RenderGraph, RendererPreference, RendererSelectionReport};
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Fourcc, Modifier, Slot, Swapchain};
+use smithay::backend::allocator::{Slot, Swapchain};
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::renderer::gles::{GlesError, GlesRenderer, GlesTexture};
 use smithay::backend::renderer::sync::SyncPoint;
