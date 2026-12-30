@@ -9,6 +9,7 @@
 pub mod emergency;
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use poise_input::{KeyReading, Modifiers, keycode_key};
 use poise_shell::{Effects, Event, Handled, Inhibitor, KeyId, KeyReadings, KeySource};
@@ -28,6 +29,7 @@ use smithay::wayland::virtual_keyboard::{
 };
 use tracing::{debug, warn};
 
+use crate::desktop_compat::monotonic_now;
 use crate::state::PoiseState;
 
 /// What the backend has to do after a key event from a real keyboard.
@@ -220,7 +222,13 @@ impl PoiseState {
                  (switch VT and kill poise instead)"
             );
         }
+        // The kernel stamps it on the same clock, in milliseconds that wrap around.
+        let now = monotonic_now();
+        let ago = Duration::from_millis((now.as_millis() as u32).wrapping_sub(time_msec).into());
+        let at = (ago < Duration::from_secs(1)).then(|| now.saturating_sub(ago));
+        self.resize_times.borrow_mut().input(at);
         self.forward_key(keycode, state, time_msec);
+        self.resize_times.borrow_mut().input(None);
         self.pending_vt_switch
             .take()
             .map_or(PhysicalKey::Done, PhysicalKey::SwitchVt)

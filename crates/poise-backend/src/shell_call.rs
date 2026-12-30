@@ -5,6 +5,7 @@
 use poise_shell::{Effect, Effects, PointerWarp, Shell};
 use tracing::info;
 
+use crate::desktop_compat::monotonic_now;
 use crate::state::PoiseState;
 
 impl PoiseState {
@@ -51,6 +52,7 @@ impl PoiseState {
 
     /// [`Self::finish_shell_call`] for a call that may have something to tell clients.
     pub(crate) fn finish_shell_call_in_full(&mut self, shell: &mut dyn Shell, fx: &mut Effects) {
+        self.change_began = monotonic_now();
         self.transactions.begin();
         // What the effects read of the plan (focus, frames, outputs) is the shell's new state,
         // though its configures go out after them.
@@ -185,6 +187,7 @@ impl PoiseState {
     /// The engine's own records of a window that is gone.
     pub(crate) fn forget_closed_window(&mut self, window: poise_types::WindowId) {
         self.transactions.forget(window);
+        self.resize_times.borrow_mut().forget(window);
         self.configure_serials.remove(&window);
         self.live_windows.remove(&window);
         self.let_draw_at.remove(&window);

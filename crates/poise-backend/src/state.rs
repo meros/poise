@@ -361,6 +361,10 @@ pub struct PoiseState {
     pub(crate) live_windows: std::collections::BTreeSet<WindowId>,
     /// The windows that nobody sees, and which of them were told.
     pub(crate) suspension: crate::suspend::Suspension,
+    /// When the change that is made now began.
+    pub(crate) change_began: std::time::Duration,
+    /// Where the time goes until a window shows its new size.
+    pub(crate) resize_times: std::cell::RefCell<crate::resize_times::ResizeTimes>,
     /// When each window last had its callbacks answered ahead of a frame (`let_draw_now`), in
     /// `now_ms`.
     pub(crate) let_draw_at: std::collections::BTreeMap<WindowId, u64>,
@@ -658,6 +662,8 @@ impl PoiseState {
             pending_toplevels: HashMap::new(),
             live_windows: std::collections::BTreeSet::new(),
             suspension: crate::suspend::Suspension::default(),
+            change_began: std::time::Duration::ZERO,
+            resize_times: std::cell::RefCell::default(),
             let_draw_at: std::collections::BTreeMap::new(),
             filmed: std::cell::RefCell::default(),
             surface_to_window: HashMap::new(),
@@ -797,6 +803,22 @@ impl PoiseState {
     pub fn now_ms(&self) -> u64 {
         self.manual_clock_ms
             .unwrap_or_else(|| self.start_time.elapsed().as_millis() as u64)
+    }
+
+    /// A frame of `output` that was begun at `began` is on its way, for [`crate::resize_times`].
+    pub(crate) fn note_frame(&self, output: Option<OutputId>, began: std::time::Duration) {
+        let mut times = self.resize_times.borrow_mut();
+        if !times.is_idle() {
+            let now = crate::desktop_compat::monotonic_now();
+            times.submitted(output, (began, now), |w| self.transactions.waits_for(w));
+        }
+    }
+
+    /// The same where a frame is on the screen as soon as it is drawn.
+    pub(crate) fn note_shown_frame(&self, began: std::time::Instant) {
+        let now = crate::desktop_compat::monotonic_now();
+        self.note_frame(None, now.saturating_sub(began.elapsed()));
+        self.resize_times.borrow_mut().shown(None, now);
     }
 
     /// Count a presented frame (the engine's counter) and tell the shell its time.

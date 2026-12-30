@@ -425,6 +425,7 @@ impl BackendLoopHooks for NestedHooks {
             // A failed frame is not shown: the window keeps the last one.
             let shown = drawn.is_ok() && self.backend.submit(Some(&[full])).is_ok();
             let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+            state.note_shown_frame(frame_start);
             state.record_frame(frame_us, false);
             state.confirm_session_lock(shown);
             state.send_frame_callbacks();
@@ -498,6 +499,7 @@ impl BackendLoopHooks for NestedHooks {
             );
             let submitted = self.backend.submit(Some(&[full])).is_ok();
             let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+            state.note_shown_frame(frame_start);
             state.record_frame(frame_us, false);
             state.confirm_session_lock(rendered && submitted);
             state.send_frame_callbacks();
@@ -740,6 +742,7 @@ impl BackendLoopHooks for OffscreenHooks {
                 Ok((stats, img)) => {
                     let frame_us =
                         frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+                    state.note_shown_frame(frame_start);
                     state.record_frame(frame_us, stats.direct_scanout);
                     state.scene.damage.add_rects(stats.copies_wait_at);
                     state.confirm_session_lock(true);

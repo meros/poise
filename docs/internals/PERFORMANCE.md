@@ -122,6 +122,26 @@ user, which NixOS sets with its sway module. The log says whether Poise got it.
 
 For single frames that take very long, see [Diagnosing slow frames](RENDERING.md#diagnosing-slow-frames).
 
+## How long until a window shows its new size
+
+`poisectl debug dump` has under `resizes` the last 16 changes of a window's size, the newest first,
+and the slowest one. Each line follows a visible window from the key or command to the first frame with its
+new picture. The steps marked with a dash are parts of `app_ms`; the others add up to `total_ms`.
+
+| Step | Whose | From, until |
+| --- | --- | --- |
+| `tell_ms` | Poise | The input, until the window was told its new size |
+| `app_ms` | The app | Until it committed the new picture |
+| - `callback_ms` | Poise | Until it was let draw. Missing for a window that did not wait for a frame callback |
+| - `ack_ms` | The app | Until it acknowledged the size |
+| `fence_ms` | The app | Until its GPU was done with the picture |
+| `wait_ms` | Poise | Until a frame with the picture was begun: the refresh in flight, and windows that change together |
+| `frame_ms` | Poise | Its own work on that frame, on the CPU |
+| `flip_ms` | Poise's GPU, the screen | Until the screen showed it. Without a real screen this is 0 |
+
+`outdated` counts the pictures that the app still drew at another size than the asked one. A change that is
+overtaken by a newer one is not counted.
+
 ## Record a baseline
 
 Record one when a change is meant to cost more, or when the scenes change. The computer must be at rest and on

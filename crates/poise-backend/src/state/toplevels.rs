@@ -15,6 +15,7 @@ use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelState,
 use smithay::{delegate_xdg_decoration, delegate_xdg_shell};
 
 use super::PoiseState;
+use crate::desktop_compat::monotonic_now;
 
 impl PoiseState {
     /// The initial configure of a window that mapped before it was sent one: what the plan says.
@@ -151,6 +152,10 @@ impl XdgShellHandler for PoiseState {
             && let Some(&window) = self.surface_to_window.get(&surface.id())
         {
             self.transactions.ack(window, c.serial);
+            let mut times = self.resize_times.borrow_mut();
+            if !times.is_idle() {
+                times.acked(window, c.serial, monotonic_now());
+            }
         }
     }
 

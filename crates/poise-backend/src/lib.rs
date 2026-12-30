@@ -28,6 +28,7 @@ pub mod popups;
 pub mod privacy;
 pub mod protocols;
 pub mod renderer;
+mod resize_times;
 pub mod runtime;
 mod runtime_settings;
 pub mod safety;
