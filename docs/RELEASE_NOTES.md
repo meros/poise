@@ -23,6 +23,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   monitor that was just unplugged, stopped Poise, and without `poise-host` the whole session. Now at most the app that
   sent one is closed. If an app still ends Poise twice in a row, `poise-host` closes that app and keeps the session; this
   part works after your next login. See [when a build is bad](LIVE_SWITCH.md#when-a-build-is-bad).
+- **Fewer screens that stay dark:** Some graphics cards accept a screen's resolution and then refuse the first picture,
+  mostly with several large screens or a dock. Poise now tries simpler kinds of picture first, and then a lower
+  resolution, until the screen lights up. The log says what was refused.
 - **The scratchpad in the overview:** Windows that you put away stand in a row below the workspaces. Click one to
   bring it to you, drag it onto a workspace to make it a tile, or drag a window onto the row to put it away. See
   [OVERVIEW.md](OVERVIEW.md#windows-that-are-put-away).

@@ -374,17 +374,18 @@ impl PoiseState {
             return Some(json!([{ "success": ok }]).to_string());
         } else if let Some(rest) = trimmed.strip_prefix("poise_test_refuse_modes ") {
             // Hardware that takes no mode larger than this:
-            // `poise_test_refuse_modes PORT WxH [late] | PORT off`.
+            // `poise_test_refuse_modes PORT WxH [late|layouts] | PORT off`.
             let parts: Vec<&str> = rest.split_whitespace().collect();
             let ok = if let [port, "off"] = parts.as_slice() {
                 self.output_mgmt.test_refusals.remove(*port).is_some()
-            } else if let [port, size, late @ ..] = parts.as_slice()
+            } else if let [port, size, how @ ..] = parts.as_slice()
                 && let Some(mode) = test_mode(size)
             {
                 let refusal = crate::outputs::TestRefusal {
                     width: mode.width,
                     height: mode.height,
-                    late: late == ["late"],
+                    late: matches!(how, ["late" | "layouts"]),
+                    takes_plain: how == ["layouts"],
                 };
                 let refusals = &mut self.output_mgmt.test_refusals;
                 refusals.insert((*port).to_string(), refusal);

@@ -7,7 +7,7 @@ use poise_render::OverlayPlanePlan;
 use poise_types::OutputTransform;
 use smithay::backend::drm::exporter::ExportBuffer;
 use smithay::backend::drm::exporter::ExportFramebuffer;
-use smithay::backend::drm::{PlaneConfig, PlaneDamageClips, PlaneState};
+use smithay::backend::drm::{DrmError, PlaneConfig, PlaneDamageClips, PlaneState};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::reexports::drm::control::Device as ControlDevice;
 use smithay::reexports::drm::control::atomic::AtomicModeReq;
@@ -226,21 +226,36 @@ impl KmsOutputPresenter {
                 config: None,
             });
         }
-        if self.pretend_late_refusal() {
-            // As the kernel says it.
-            return Err("drm commit failed: poise_test_refuse_modes (os error 28)".to_string());
-        }
         if self.surface.commit_pending() {
             self.modesets.set(self.modesets.get() + 1);
-            self.surface
-                .commit(planes, true)
-                .map_err(|e| format!("drm commit failed: {e}"))?;
+            let result = if self.pretend_late_refusal() {
+                Err(DrmError::TestFailed(self.crtc))
+            } else {
+                self.surface.commit(planes.clone(), true)
+            };
+            result.map_err(|err| format!("drm commit failed: {}", self.with_errno(err, planes)))?;
         } else {
             self.surface
                 .page_flip(planes, true)
                 .map_err(|e| format!("drm page_flip failed: {e}"))?;
         }
         Ok(())
+    }
+
+    /// Smithay tests a frame that sets a mode before it commits it, and leaves the kernel's error
+    /// number out of its answer. Asking again gives the number, which tells a refusal from a card
+    /// that is away (`drm/health.rs`).
+    fn with_errno(&self, err: DrmError, planes: Vec<PlaneState<'_>>) -> String {
+        if !matches!(err, DrmError::TestFailed(_)) {
+            return err.to_string();
+        }
+        if self.pretend_late_refusal() {
+            return format!("{err}: {}", std::io::Error::from_raw_os_error(28));
+        }
+        match self.surface.test_state(planes, true) {
+            Err(why) => format!("{err}: {why}"),
+            Ok(()) => err.to_string(),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

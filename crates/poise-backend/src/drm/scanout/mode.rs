@@ -10,7 +10,7 @@ use smithay::reexports::drm::control::{Device as ControlDevice, Mode, plane, pro
 use smithay::utils::Rectangle;
 use tracing::warn;
 
-use super::KmsOutputPresenter;
+use super::{KmsOutputPresenter, layouts};
 use crate::drm::health::is_away_error;
 use crate::outputs::TestRefusal;
 use crate::state::PoiseState;
@@ -99,26 +99,7 @@ impl KmsOutputPresenter {
         let _ = self.hdr.take_dirty();
         let ten_bit = target.is_some();
         let was_hdr = state.output_color_description_for(self.output_id).is_hdr();
-        let format = self
-            .formats
-            .1
-            .clone()
-            .filter(|_| ten_bit)
-            .unwrap_or_else(|| self.formats.0.clone());
-        if format != self.swapchain_format {
-            let (w, h) = self.framebuffer_size();
-            self.swapchain = Swapchain::new(
-                GbmAllocator::new(
-                    self.gbm.clone(),
-                    GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-                ),
-                w,
-                h,
-                format.0,
-                format.1.clone(),
-            );
-            self.swapchain_format = format;
-        }
+        self.renew_swapchain(ten_bit);
         state.set_output_color_description(
             self.output_id,
             target.unwrap_or_else(poise_math::ColorDescription::srgb),
@@ -130,6 +111,60 @@ impl KmsOutputPresenter {
         self.needs_redraw = true;
         self.cursor_dirty = true;
         Ok(())
+    }
+
+    /// The layouts to try for HDR (`ten_bit`) or SDR, best first.
+    fn layout_steps(&self, ten_bit: bool) -> (Fourcc, Vec<Vec<Modifier>>) {
+        let hdr = self.formats.1.as_ref().filter(|_| ten_bit);
+        let (code, best) = hdr.unwrap_or(&self.formats.0);
+        let driver_chooses = self.driver_chooses.contains(code);
+        (*code, layouts::steps(best, driver_chooses))
+    }
+
+    /// New buffers if the format or the layouts for the next frame are others than now.
+    fn renew_swapchain(&mut self, ten_bit: bool) {
+        let (code, mut steps) = self.layout_steps(ten_bit);
+        let step = self.layout_step.min(steps.len() - 1);
+        let format = (code, steps.swap_remove(step));
+        if format == self.swapchain_format {
+            return;
+        }
+        let (w, h) = self.framebuffer_size();
+        self.swapchain = Swapchain::new(
+            GbmAllocator::new(
+                self.gbm.clone(),
+                GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+            ),
+            w,
+            h,
+            format.0,
+            format.1.clone(),
+        );
+        self.swapchain_format = format;
+    }
+
+    /// The card refused a frame that sets a mode, although it took the mode with a plain buffer.
+    /// Returns whether the same frame is worth another try, with plainer layouts. If not, the next
+    /// mode starts with the best ones again.
+    pub fn try_plainer_layouts(&mut self, reason: &str) -> bool {
+        let ten_bit = is_10bit(self.swapchain_format.0);
+        let more = self.layout_step + 1 < self.layout_steps(ten_bit).1.len();
+        self.layout_step = if more { self.layout_step + 1 } else { 0 };
+        let refused = std::mem::take(&mut self.swapchain_format.1);
+        self.renew_swapchain(ten_bit);
+        if more {
+            warn!(
+                output = %self.name,
+                ?refused,
+                next = ?self.swapchain_format.1,
+                "the card refused the first frame, the same mode with a plainer buffer follows: {reason}"
+            );
+        } else {
+            warn!(output = %self.name, ?refused, "the card refused the plainest buffer too: {reason}");
+        }
+        self.pending_damage.mark_full();
+        self.needs_redraw = true;
+        more
     }
 
     fn switch_connector(
@@ -181,6 +216,7 @@ impl KmsOutputPresenter {
     pub fn refuse_hdr(&mut self, reason: &str) {
         warn!(output = %self.name, "HDR refused, the output stays SDR: {reason}");
         self.hdr.refuse(reason.to_string());
+        self.layout_step = 0;
         self.pending_damage.mark_full();
         self.needs_redraw = true;
     }
@@ -253,6 +289,8 @@ impl KmsOutputPresenter {
     pub fn update_mode(&mut self, mode: Mode, scale: f32) -> Result<(), String> {
         test_mode(&self.surface, mode, self.test_refusal)?;
         self.mode = mode;
+        self.layout_step = 0;
+        self.renew_swapchain(is_10bit(self.swapchain_format.0));
         self.scale = scale.clamp(0.25, 8.0);
         self.power.try_now();
         self.vrr.configure(self.vrr.setting);
@@ -263,11 +301,13 @@ impl KmsOutputPresenter {
         Ok(())
     }
 
-    /// `poise_test_refuse_modes ... late`.
+    /// `poise_test_refuse_modes ... late` and `... layouts`.
     pub(super) fn pretend_late_refusal(&self) -> bool {
-        self.test_refusal
-            .is_some_and(|r| r.late && r.refuses(&crate::drm::connectors::mode_info(&self.mode)))
-            && self.surface.commit_pending()
+        self.test_refusal.is_some_and(|r| {
+            r.late
+                && r.refuses(&crate::drm::connectors::mode_info(&self.mode))
+                && !(r.takes_plain && self.layout_step > 0)
+        }) && self.surface.commit_pending()
     }
 }
 
