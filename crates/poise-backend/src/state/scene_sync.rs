@@ -7,10 +7,11 @@ use poise_shell::{Edges, Focus, Shell, WindowPlan, WindowStates};
 use poise_types::{OutputId, Wallpaper, WindowId};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::Resource;
-use smithay::utils::Size as SmithaySize;
+use smithay::utils::{Serial, Size as SmithaySize};
 
 use super::PoiseState;
 use super::toplevels::{plan_size, set_layout_states, set_state};
+use crate::desktop_compat::monotonic_now;
 
 impl PoiseState {
     /// Returns whether clients may have something to be told: more than places changed.
@@ -283,6 +284,8 @@ impl PoiseState {
         self.store_plan(plan);
         // Windows that are told another size out of sight, or come into sight: they may draw at once.
         let mut may_draw = Vec::new();
+        // Windows in sight that are told another size.
+        let mut resizes = Vec::new();
         let mut told = false;
         for (&window, wp) in &plan.windows {
             let Some(toplevel) = self.window_toplevels.get(&window) else {
@@ -323,6 +326,9 @@ impl PoiseState {
             let resized = toplevel.with_pending_state(|state| state.size != size);
             if let Some(serial) = Self::configure_toplevel(toplevel, plan_size(wp), &wp.states) {
                 if resized {
+                    if wp.live && known.is_some() {
+                        resizes.push((window, serial, plan_size(wp)));
+                    }
                     self.transactions.send_size(window, serial);
                 } else {
                     self.transactions.send(window, serial);
@@ -372,7 +378,11 @@ impl PoiseState {
                 if self.suspension.let_draw(window, toplevel, now) {
                     may_draw.push(window);
                 }
-                sent.push((window, toplevel.send_configure(), resized));
+                let serial = toplevel.send_configure();
+                if resized && let Some(wp) = wp.filter(|p| p.live) {
+                    resizes.push((window, serial, plan_size(wp)));
+                }
+                sent.push((window, serial, resized));
             } else if resizing_changed {
                 toplevel.send_pending_configure();
             }
@@ -397,9 +407,36 @@ impl PoiseState {
         if told {
             let _ = self.display_handle.flush_clients();
         }
+        if !resizes.is_empty() {
+            self.note_resizes(&resizes);
+        }
         if focus != self.applied_focus && !self.is_session_locked() {
             self.refresh_keyboard_focus();
         }
+    }
+
+    /// `resizes` were told their new sizes just now ([`crate::resize_times`]).
+    fn note_resizes(&self, resizes: &[(WindowId, Serial, (i32, i32))]) {
+        let mut times = self.resize_times.borrow_mut();
+        let asked = times.asked(self.change_began);
+        for &(window, serial, new) in resizes {
+            let output = self.window_plan(window).and_then(|p| p.output);
+            times.told(
+                window,
+                output,
+                serial,
+                (self.committed_size(window), new),
+                asked,
+            );
+        }
+        times.flushed(asked, monotonic_now(), |w| {
+            self.window_waits_for_callback(w)
+        });
+    }
+
+    /// The size of `window` as its client last drew it.
+    pub(crate) fn committed_size(&self, window: WindowId) -> (i32, i32) {
+        self.world.window(window).map_or((0, 0), |w| w.size)
     }
 
     /// Whether the clock of what moves runs ([`Self::sync_scene`]): something is on its way, or

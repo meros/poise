@@ -10,6 +10,7 @@ use smithay::wayland::compositor::{
 use smithay::wayland::presentation::PresentationFeedbackCachedState;
 
 use super::PoiseState;
+use crate::desktop_compat::monotonic_now;
 
 /// A window is filmed when its new pictures are at most this far apart.
 const FILMED_WITHIN_MS: u64 = 100;
@@ -89,6 +90,7 @@ impl PoiseState {
         self.callbacks_may_have_changed();
         let surfaces = self.drawing_surfaces_on_output(output_id);
         (self.filmed.borrow_mut().may_draw).retain(|w| self.pace_output(*w) != Some(output_id));
+        let waited = self.resizes_waiting_for_callback();
         for sid in surfaces {
             let Some(wl_surf) = self.surface_id_to_wl.get(&sid) else {
                 continue;
@@ -103,6 +105,39 @@ impl PoiseState {
                 }
             });
         }
+        for window in waited {
+            if !self.window_waits_for_callback(window) {
+                (self.resize_times.borrow_mut()).callback(window, monotonic_now());
+            }
+        }
+    }
+
+    /// The windows with a new size on its way that wait for a frame callback.
+    fn resizes_waiting_for_callback(&self) -> Vec<WindowId> {
+        let mut windows = self.resize_times.borrow().windows();
+        windows.retain(|w| self.window_waits_for_callback(*w));
+        windows
+    }
+
+    /// Whether `window` waits for a frame callback, on any of its surfaces.
+    pub(crate) fn window_waits_for_callback(&self, window: WindowId) -> bool {
+        let Some(root) = self.window_toplevels.get(&window) else {
+            return false;
+        };
+        let waits = std::cell::Cell::new(false);
+        with_surface_tree_downward(
+            root.wl_surface(),
+            (),
+            |_, _, ()| TraversalAction::DoChildren(()),
+            |_, states, ()| {
+                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                if !attrs.current().frame_callbacks.is_empty() {
+                    waits.set(true);
+                }
+            },
+            |_, _, ()| !waits.get(),
+        );
+        waits.get()
     }
 
     /// Answer the frame callbacks of `window` now, without a frame: it is out of sight and has
@@ -144,6 +179,7 @@ impl PoiseState {
         );
         if answered.get() {
             self.let_draw_at.insert(window, now);
+            (self.resize_times.borrow_mut()).callback(window, monotonic_now());
             self.callbacks_may_have_changed();
         }
     }

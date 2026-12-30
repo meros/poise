@@ -94,6 +94,7 @@ impl DrmRuntime {
                     return;
                 };
 
+                (state.resize_times.borrow_mut()).shown(Some(output_id), timestamp);
                 self.try_confirm_lock(state);
 
                 let mut flags = wp_presentation_feedback::Kind::Vsync
@@ -780,6 +781,14 @@ impl DrmRuntime {
             )
         {
             guard.drew();
+        }
+        if matches!(
+            result,
+            Ok(scanout::PresentOutcome::DirectScanout { .. }
+                | scanout::PresentOutcome::Composited { .. })
+        ) {
+            let now = crate::desktop_compat::monotonic_now();
+            state.note_frame(Some(presenter.output_id), now.saturating_sub(elapsed));
         }
         match result {
             Ok(scanout::PresentOutcome::DirectScanout { .. }) => {

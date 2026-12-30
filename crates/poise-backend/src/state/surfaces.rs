@@ -23,6 +23,7 @@ use smithay::{delegate_compositor, delegate_fractional_scale, delegate_viewporte
 use wayland_server::Resource;
 
 use super::{PoiseClientState, PoiseState};
+use crate::desktop_compat::monotonic_now;
 use crate::protocols::alpha_modifier::commit_surface_alpha;
 use crate::protocols::background_effect::committed_blur_region;
 use crate::protocols::color_management::commit_surface_color_description;
@@ -358,6 +359,36 @@ impl PoiseState {
         sid
     }
 
+    /// The picture that `surface` is about to commit, for [`crate::resize_times`].
+    fn note_new_picture(&self, surface: &WlSurface) {
+        let mut times = self.resize_times.borrow_mut();
+        if !times.is_idle()
+            && let Some(&window) = self.surface_to_window.get(&surface.id())
+            && with_states(surface, |states| {
+                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                matches!(attrs.pending().buffer, Some(BufferAssignment::NewBuffer(_)))
+            })
+        {
+            times.came(window, monotonic_now());
+        }
+    }
+
+    /// A commit of `window` took effect, which had the size `before`.
+    fn note_commit(&self, window: WindowId, before: (i32, i32), new_buffer: bool) {
+        let mut times = self.resize_times.borrow_mut();
+        if times.is_idle() {
+            return;
+        }
+        let now = monotonic_now();
+        let size = self.committed_size(window);
+        if new_buffer || size != before {
+            times.ready(window, size, now);
+        }
+        if self.window_waits_for_callback(window) {
+            times.waits_for_callback(window, now);
+        }
+    }
+
     fn sync_surface_attributes(&mut self, surface: &WlSurface, sid: SurfaceId) {
         // Apply double-buffered posture glass surface extensions atomically on commit.
         if let Some(alpha) = commit_surface_alpha(surface) {
@@ -457,6 +488,7 @@ impl CompositorHandler for PoiseState {
             state.skip_outgrown_replay(surface);
             let replayed = surface.client().is_some_and(|c| state.is_returning(&c));
             check_pixel_format(surface, replayed);
+            state.note_new_picture(surface);
             state.wait_for_client_drawing(surface);
         });
     }
@@ -626,9 +658,11 @@ impl CompositorHandler for PoiseState {
                 .surfaces
                 .set_window_geometry(sid, crate::popups::window_geometry(surface));
             world_changed |= self.scene.surfaces.generation() != geometry_gen;
+            let size_before = self.committed_size(window_id);
             if !just_materialized {
                 world_changed |= self.toplevel_committed(window_id, surface, sid);
             }
+            self.note_commit(window_id, size_before, new_buffer);
             // A commit after an ack answers the transaction that waits for it; the
             // last answer lets the settle phase apply the layout after this dispatch.
             let lagged = self.transactions.lags(window_id);

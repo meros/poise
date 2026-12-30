@@ -265,6 +265,7 @@ impl BackendLoopHooks for HeadlessHooks {
                 Err(_) => graph.direct_scanout,
             };
             let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+            state.note_shown_frame(frame_start);
             state.record_frame(frame_us, direct_scanout);
             crate::counters::GRAPH_PATCHES.store(self.graph.patches(), Ordering::Relaxed);
             state.confirm_session_lock(shown);
