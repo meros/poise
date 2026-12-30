@@ -111,6 +111,19 @@ one, and a workflow writes them into [#314](https://github.com/meros/poise/issue
 | `d2079108`, `39044641`, `5c2ba413`, `65fa3102`, `06093b66`, `4d80d1c5`, `a8834bd4`, `1d05641d`, `80ddb66d`, `92ba0e92` | not needed | Input written anew |
 | `19c16d3e`, `3ce1db16`, `91aa20ad`, `be920fb5`, `492497f0`, `7878e6ed`, `2bf8be86`, `a92540d5` | not needed | Features. What Poise has of them is its own |
 | `d1ae169d` | not needed | For XWayland inside the compositor |
+### Copying and dragging
+
+| Upstream | Decision | Why |
+| --- | --- | --- |
+| `6248ffaf`, `c0445026`, `cdba06d5`, `3b7f857c` | taken | Apps with an old version could not take a drop, and heard events that they do not know. A drop is a copy for them (`drag_and_copy.rs`) |
+| `f7607345` | taken | An app that copies the same thing again tells nobody (`drag_and_copy.rs`) |
+| `62454ebe`, `d34af7bf`, `c03c373e` | taken | Everyone hears at once when what was copied is gone. Poise looks for it in each turn, which is less than upstream's way (`drag_and_copy.rs`) |
+| `712d565b` | taken | The clipboard of a closed app stayed in memory. Only read |
+| `b42e9cba`, `593b2d5f`, `cb9acba2` | taken | An app that finishes a drop which was cancelled goes on |
+| `289b5ef3`, `68279120`, `fd057ad1` | not needed | Ours still says when the pointer leaves |
+| `38397204`, `c226fa6c`, `27af99ef` | replaced | Poise ends a drag itself when the session locks (`state/lock.rs`) |
+| `807111e4`, `6ee04e78`, `5891d260`, `0a4586bb`, `fb4fcd18`, `172a0e02`, `719b1231`, `c376ab04`, `eae3eeb0`, `3294e4ef`, `bf4c412a` | not needed | Repairs of dragging written anew |
+| `24823201`, `ac394229`, `614ac232`, `bfc58ecf`, `c1e9c7bd`, `58bb048c`, `80900478`, `9f8c7c04` | not needed | Dragging written anew, for XWayland and `libei` |
 
 ## What is not here
 
