@@ -180,6 +180,9 @@ pub struct WindowMeta {
     /// Asked for attention while it was not focused (sway `view_is_urgent`). Focusing it clears it.
     #[serde(default)]
     pub urgent: bool,
+    /// While it is urgent: larger than that of every window that asked before it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub urgent_order: u64,
     /// How much smaller or larger the window is shown than its layout rect, around the rect's
     /// center (`poise_window_scale`). The client keeps its size, and draws at the scale it is shown
     /// at (`WindowPlan::shown_scale`). It stays live, and Sway IPC reports the layout rect.
@@ -246,6 +249,11 @@ pub const ZOOM_RANGE: (f32, f32) = (0.25, 3.0);
 
 const fn unit_scale() -> f32 {
     1.0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+const fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference

@@ -168,6 +168,8 @@ impl WmState {
         let Some(&node) = self.window_to_node.get(&window) else {
             return false;
         };
+        let leaves = self.containers.values().filter_map(Container::as_leaf);
+        let last = leaves.map(|meta| meta.urgent_order).max().unwrap_or(0);
         let Some(ContainerKind::Leaf(meta)) = self.containers.get_mut(&node).map(|c| &mut c.kind)
         else {
             return false;
@@ -176,6 +178,7 @@ impl WmState {
             return false;
         }
         meta.urgent = urgent;
+        meta.urgent_order = if urgent { last + 1 } else { 0 };
         self.mark_dirty_focus();
         events.push(WmEvent::ContainerChanged {
             node,

@@ -92,6 +92,25 @@ impl PartialEq for CompiledCriteria {
 
 impl Eq for CompiledCriteria {}
 
+/// Which of the windows that ask for attention `[urgent=...]` means, by when they began to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UrgentPick {
+    Oldest,
+    Latest,
+}
+
+impl UrgentPick {
+    /// The values of sway's `criteria.c`.
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "latest" | "newest" | "last" | "recent" => Some(Self::Latest),
+            "oldest" | "first" => Some(Self::Oldest),
+            _ => None,
+        }
+    }
+}
+
 /// What a command list in `[...]` applies to. All given fields must match.
 ///
 /// Text fields are regular expressions that may match anywhere in the value, as in sway.
@@ -114,6 +133,9 @@ pub struct WindowCriteria {
     pub shell: Option<String>,
     pub workspace: Option<String>,
     pub pid: Option<i32>,
+    /// `[urgent=latest]`: one window of all, before the other criteria count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub urgent: Option<UrgentPick>,
     pub floating: bool,
     pub tiling: bool,
     /// `[all]`: every window.
@@ -216,8 +238,16 @@ impl WindowCriteria {
                             value.ok_or_else(|| format!("Token '{name}' requires a value"))?;
                         return self.set_number(name, &value);
                     }
-                    "urgent"
-                    | "window_role"
+                    "urgent" => {
+                        let value =
+                            value.ok_or_else(|| format!("Token '{name}' requires a value"))?;
+                        self.urgent = Some(UrgentPick::parse(&value).ok_or(
+                            "The value for 'urgent' must be 'first', 'last', 'latest', \
+                             'newest', 'oldest' or 'recent'",
+                        )?);
+                        return Ok(());
+                    }
+                    "window_role"
                     | "window_type"
                     | "tag"
                     | "sandbox_engine"
@@ -285,6 +315,16 @@ impl WmState {
     /// The containers that `criteria` selects, in tree order. Scratchpad containers included.
     #[must_use]
     pub fn match_criteria(&self, criteria: &WindowCriteria) -> Vec<NodeId> {
+        self.all_nodes()
+            .into_iter()
+            .filter_map(|id| self.containers.get(&id))
+            .filter(|c| self.container_matches(c, criteria))
+            .map(|c| c.id)
+            .collect()
+    }
+
+    /// Every container in tree order, and then what is hidden in the scratchpad.
+    fn all_nodes(&self) -> Vec<NodeId> {
         let mut nodes: Vec<NodeId> = Vec::new();
         for ws in self.workspaces.keys() {
             nodes.extend(self.workspace_nodes(*ws));
@@ -295,11 +335,22 @@ impl WmState {
             }
         }
         nodes
-            .into_iter()
-            .filter_map(|id| self.containers.get(&id))
-            .filter(|c| self.container_matches(c, criteria))
-            .map(|c| c.id)
-            .collect()
+    }
+
+    /// The window that began first, or last, to ask for attention. One that is hidden in the
+    /// scratchpad counts, as in sway.
+    fn urgent_window(&self, pick: UrgentPick) -> Option<NodeId> {
+        let nodes = self.all_nodes().into_iter();
+        let urgent = nodes.filter_map(|id| {
+            let meta = self.containers.get(&id)?.as_leaf()?;
+            meta.urgent.then_some((meta.urgent_order, id))
+        });
+        // Equal ones come in the order of the tree, as with sway's stable sort.
+        match pick {
+            UrgentPick::Oldest => urgent.min_by_key(|(order, _)| *order),
+            UrgentPick::Latest => urgent.max_by_key(|(order, _)| *order),
+        }
+        .map(|(_, id)| id)
     }
 
     pub(crate) fn container_matches(&self, c: &Container, criteria: &WindowCriteria) -> bool {
@@ -361,6 +412,9 @@ impl WmState {
         ) && criteria.pid.is_none_or(|pid| meta.pid == Some(pid))
             && criteria.id.is_none()
             && criteria.instance.is_none()
+            && criteria
+                .urgent
+                .is_none_or(|pick| meta.urgent && self.urgent_window(pick) == Some(c.id))
             && (!criteria.floating || is_floating)
             && (!criteria.tiling || !is_floating)
     }
@@ -406,11 +460,76 @@ mod tests {
             ("nope=1", "Token 'nope' is not recognized"),
             ("title", "Token 'title' requires a value"),
             ("pid=x", "The value for 'pid' should be numeric"),
-            ("urgent=latest", "Token 'urgent' is not supported by Poise"),
+            ("tag=x", "Token 'tag' is not supported by Poise"),
+            ("urgent", "Token 'urgent' requires a value"),
+            (
+                "urgent=yes",
+                "The value for 'urgent' must be 'first', 'last', 'latest', 'newest', 'oldest' or \
+                 'recent'",
+            ),
             ("title=\"(\"", "Invalid regular expression '(' for 'title'"),
         ] {
             assert_eq!(WindowCriteria::parse(body).expect_err(body), message);
         }
+    }
+
+    #[test]
+    fn urgent_means_the_window_that_began_first_or_last_to_ask() {
+        let mut wm = WmState::new();
+        let area = poise_math::Rect::new(0.0, 0.0, 800.0, 600.0);
+        wm.add_output("O", area, 1.0);
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|name| wm.open_window(name, name).0);
+        let told = |wm: &WmState, body: &str| -> Vec<String> {
+            let criteria = WindowCriteria::parse(body).expect(body);
+            let nodes = wm.match_criteria(&criteria).into_iter();
+            nodes
+                .map(|id| wm.containers[&id].as_leaf().expect("window").title.clone())
+                .collect()
+        };
+        assert_eq!(told(&wm, "urgent=latest"), [""; 0]);
+        // Not in the order of the tree, and one of them on another workspace.
+        for window in [b, c, a] {
+            wm.set_urgent(window, true);
+        }
+        wm.run_commands("[title=b] move container to workspace 2");
+        // Asking again does not make it newer.
+        wm.set_urgent(b, true);
+        for value in ["latest", "newest", "last", "recent"] {
+            assert_eq!(told(&wm, &format!("urgent={value}")), ["a"], "{value}");
+        }
+        for value in ["oldest", "first"] {
+            assert_eq!(told(&wm, &format!("urgent=\"{value}\"")), ["b"], "{value}");
+        }
+        // The other criteria do not choose among the urgent ones: both must fit one window.
+        assert_eq!(told(&wm, "urgent=latest title=a"), ["a"]);
+        assert_eq!(told(&wm, "urgent=latest title=b"), [""; 0]);
+
+        // One in the scratchpad counts too, and the focus takes each in turn.
+        wm.run_commands("[title=a] move scratchpad");
+        assert_eq!(told(&wm, "urgent=latest"), ["a"]);
+        for next in [a, c, b] {
+            assert!(wm.run_commands("[urgent=latest] focus").1[0].is_ok());
+            assert_eq!(wm.focused_window(), Some(next));
+        }
+        assert_eq!(told(&wm, "urgent=latest"), [""; 0]);
+        let _ = d;
+    }
+
+    /// The order is in the state, so it holds over a live switch.
+    #[test]
+    fn the_order_of_urgent_windows_is_kept_in_the_state() {
+        let mut wm = WmState::new();
+        let area = poise_math::Rect::new(0.0, 0.0, 800.0, 600.0);
+        wm.add_output("O", area, 1.0);
+        let [a, b, _c] = ["a", "b", "c"].map(|name| wm.open_window(name, name).0);
+        wm.set_urgent(b, true);
+        wm.set_urgent(a, true);
+        for node in wm.containers.values_mut() {
+            let text = serde_json::to_string(node).expect("written");
+            *node = serde_json::from_str(&text).expect("read");
+        }
+        wm.run_commands("[urgent=oldest] focus");
+        assert_eq!(wm.focused_window(), Some(b));
     }
 
     #[test]

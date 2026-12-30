@@ -218,7 +218,7 @@ Colours are `#rrggbb` or `#rrggbbaa`.
 | `bindswitch` | As sway, with `--locked` |
 | `bindgesture`, `unbindgesture` | As sway, with `--exact`. Not for one device. Poise adds `poise_follow`: see [Touchpad gestures](#touchpad-gestures) |
 | `mode` | As sway. `--pango_markup` is read and does nothing |
-| `for_window`, `assign` | As sway. The criteria `urgent`, `window_role`, `window_type`, `tag` and `sandbox_*` are not supported |
+| `for_window`, `assign` | As sway. The criteria `window_role`, `window_type`, `tag` and `sandbox_*` are not supported |
 | `workspace` | `workspace <name> output <outputs>` and `workspace <name> gaps <kind> <n>`, as sway |
 | `workspace_layout`, `workspace_auto_back_and_forth` | As sway |
 | `gaps` | As sway: `inner`, `outer`, `horizontal`, `vertical`, `top`, `right`, `bottom`, `left`, up to `500`. All but `inner` may be negative, to take back the inner gap at the edges. Default `gaps inner 4` and `gaps outer 0` |

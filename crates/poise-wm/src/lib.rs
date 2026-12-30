@@ -46,7 +46,7 @@ pub use command::{
     parse_assign_rule, parse_command_list, parse_for_window_rule, parse_private_layer,
     parse_sway_commands, parse_workspace_num,
 };
-pub use criteria::{WindowCriteria, pattern_matches};
+pub use criteria::{UrgentPick, WindowCriteria, pattern_matches};
 pub use exec::{FLOATING_MIN, FocusWrapping, Grab};
 pub use gaps::{GapChange, GapKind, Gaps, OwnGaps, SideGaps, parse_gap, set_gap};
 pub use glass::{FillKey, GlassSurfaceKind, LayerEffects, parse_hex_rgb};

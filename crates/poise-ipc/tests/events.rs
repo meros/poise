@@ -206,6 +206,21 @@ fn urgent_comes_when_a_workspace_becomes_urgent_and_when_it_ends() {
     assert!(urgent(&wm, &events).iter().all(|(_, is)| !is));
 }
 
+/// As sway's `view_set_urgent`: what is hidden is on no workspace.
+#[test]
+fn a_window_in_the_scratchpad_marks_no_workspace() {
+    let mut wm = session();
+    open(&mut wm, "a");
+    open(&mut wm, "b");
+    run(&mut wm, "[app_id=a] move scratchpad");
+    let events = run(&mut wm, "[app_id=a] urgent enable");
+    let told = decode(&wm, &events);
+    assert_eq!(windows(&told, WindowChange::Urgent).len(), 1);
+    assert!(workspaces(&told, WorkspaceChange::Urgent).is_empty());
+    let events = run(&mut wm, "[app_id=a] urgent disable");
+    assert!(workspaces(&decode(&wm, &events), WorkspaceChange::Urgent).is_empty());
+}
+
 /// The backend sends the events of a whole loop iteration with the state at its end.
 #[test]
 fn events_about_what_the_same_batch_removed_have_its_node() {
