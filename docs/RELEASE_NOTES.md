@@ -57,6 +57,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **A tile that you moved once:** It no longer gets a shadow each time a window opens, closes or changes size
   beside it. It has one only while it goes where you sent it.
 - **Less work for each picture of an app:** Builds of 29 December worked out the scene twice for each.
+- **Many live windows without Vulkan:** With the GLES renderer, ten videos of apps that draw in shared memory, as in
+  the overview, could play with fewer frames than they have. Each picture now costs about a third of the work.
 - **An app's own window buttons:** Maximise and minimise work on every floating window, also for X11 apps such as
   Steam, whose close button minimises too. A minimised window goes to the scratchpad, and a taskbar or
   `scratchpad show` brings it back. Tiles stay where they are. For X11 apps this works after your next login, not

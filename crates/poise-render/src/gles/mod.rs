@@ -27,6 +27,7 @@ mod programs;
 mod shapes;
 mod state_cache;
 mod surfaces;
+mod uploads;
 
 use std::collections::HashMap;
 use std::ptr;
@@ -51,6 +52,7 @@ use pipeline::GlesPipeline;
 
 pub use self::dmabufs::import_dmabuf;
 pub use self::pool::target_allocations;
+pub use self::uploads::{release_uploads, trim_uploads, update_texture};
 pub use crate::memory::{ClientTextureMemory, GpuMemory};
 pub use crate::offscreen::OffscreenGlesRenderer;
 pub use crate::targets::{FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for};
