@@ -42,8 +42,8 @@ skipped.
 
 `auto-live.sh` runs the tests also behind the lock screen, but not on battery. It installs only while the screen is
 unlocked and no app shares or records it, because [a switch ends that](../../docs/LIVE_SWITCH.md#what-survives). It
-also waits for the first half minute after the unlock, and for up to ten minutes while the computer is short of
-memory, because the screen would freeze for seconds.
+also waits while NixOS switches to a new system, for half a minute after that or after the unlock, and for up to
+ten minutes while the computer is short of memory, because the screen would freeze for seconds.
 
 A commit that is ready stays ready while a newer one is prepared, and an unlock installs the newest ready one. The
 preparation of the newer one stops for that, and starts again afterwards. A commit that fails is left alone until

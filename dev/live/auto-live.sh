@@ -11,7 +11,7 @@
 # - The tests and the package first (`live.sh --stage`), which change nothing and may run while the
 #   screen is locked. Not on battery.
 # - The install and the switch only while the screen is unlocked and not shared, because a switch ends
-#   screen sharing. Not in the first half minute after the unlock, and for up to ten minutes not while
+#   screen sharing, and while NixOS does not switch to a new system. Not in the first half minute after the unlock, and for up to ten minutes not while
 #   the computer is short of memory.
 # - A commit that is ready stays ready until a newer one is. At the unlock the newest ready one is
 #   installed at once, and the preparation of a newer one stops and starts again after it.
@@ -218,7 +218,10 @@ calm() {
     pw-dump 2>/dev/null | jq -e 'any(.[]; .type == "PipeWire:Interface:Node" and .info.state == "running"
         and ((.info.props["media.class"] // "") | contains("Video"))) | not' >/dev/null || return
     # Records without PipeWire.
-    ! pgrep -x -u "$(id -u)" wf-recorder >/dev/null
+    ! pgrep -x -u "$(id -u)" wf-recorder >/dev/null || return
+    # NixOS switches to a new system, by the first 15 letters of the program's name. It restarts parts of
+    # the desktop too, and one such moment was among those that froze the screen for 5 s.
+    ! pgrep -x '\.switch-to-conf|switch-to-confi' >/dev/null
 }
 
 # Whether tasks wait for memory for more than a twentieth of the time. Such a switch froze the screen
@@ -243,9 +246,9 @@ wait_for_calm() {
             until=$((SECONDS + ${POISE_AUTO_LIVE_WAIT:-1200}))
         fi
         if ! calm; then
-            why="${READY:0:12} is ready; waiting until the screen is unlocked and not shared"
+            why="${READY:0:12} is ready; waiting until the screen is unlocked and not shared, and no system update switches"
             since=""
-            [[ -n "$PREPARING" ]] || ((SECONDS < until)) || rest "still locked or shared"
+            [[ -n "$PREPARING" ]] || ((SECONDS < until)) || rest "still locked or shared, or a system update switches"
         else
             since="${since:-$SECONDS}"
             if ((SECONDS - since < settle)); then

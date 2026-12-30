@@ -24,7 +24,8 @@ STUBS = {
     "gh": 'cat "$T/runs"',
     "systemd-ac-power": '[ ! -e "$T/battery" ]',
     "pw-dump": 'cat "$T/video"',
-    "pgrep": "exit 1",
+    # Real, but only for the processes whose names are in the file.
+    "pgrep": 'grep -sqxE -- "${!#}" "$T/processes"',
     "busctl": "",
     "notify-send": 'echo "$*" >>"$T/told"',
     "nix": """
@@ -278,6 +279,23 @@ class AutoLive(unittest.TestCase):
         self.assertEqual(self.told(), "")
         self.write("install", "0")
         self.assertEqual(self.look()[1], self.both(self.new))
+
+    def test_waits_while_the_system_is_switched(self):
+        self.env["POISE_AUTO_LIVE_WAIT"] = "20"
+        for name in (".switch-to-conf", "switch-to-confi"):
+            self.write("processes", name + "\n")
+            self.write("calls", "")
+            run = self.start()
+            self.wait_for(run, "waiting until")
+            time.sleep(0.3)
+            self.assertNotIn(self.new, self.calls())
+            if name.startswith("."):
+                run.terminate()
+                run.communicate(timeout=20)
+                continue
+            self.write("processes", "")
+            output = run.communicate(timeout=20)[0]
+            self.assertIn(self.new, self.calls(), output)
 
     def wait_for(self, run, text):
         """Read what `run` prints until `text` comes."""
