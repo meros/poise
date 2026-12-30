@@ -288,6 +288,7 @@ impl IpcRouter {
                     | WmEvent::FocusChanged { .. }
                     | WmEvent::ContainerChanged { .. }
                     | WmEvent::WorkspaceChanged { .. }
+                    | WmEvent::WorkspaceCreated { .. }
                     | WmEvent::WorkspaceDestroyed { .. }
                     | WmEvent::WorkspaceRenamed { .. }
                     | WmEvent::WorkspaceMoved { .. }
@@ -418,6 +419,9 @@ fn encode_event(
                 .filter(|old_id| old_id != id)
                 .and_then(|old_id| workspace_or_closed(batch, wm, old_id));
             workspace("focus", workspace_or_closed(batch, wm, *id)?, old)
+        }
+        WmEvent::WorkspaceCreated { workspace: id, .. } => {
+            workspace("init", workspace_or_closed(batch, wm, *id)?, None)
         }
         WmEvent::WorkspaceDestroyed { last, .. } => {
             workspace("empty", closed_workspace_node(last), None)

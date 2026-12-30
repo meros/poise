@@ -98,7 +98,6 @@ it was before it went away. Changes come as `window` events (`move`, `floating`,
 
 **Missing:**
 
-- The `workspace` event `init`. The `focus` event that follows it does come.
 - In `get_outputs`: `features`, `hdr`, `allow_tearing`, `max_render_time` and `scale_filter`.
   Outputs in `get_tree` have only `current_workspace` of its fields.
 - On windows: `idle_inhibitors`, `inhibit_idle`, `max_render_time`, `allow_tearing`, `tag` and

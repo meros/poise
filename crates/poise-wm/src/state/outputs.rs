@@ -92,6 +92,7 @@ impl WmState {
             output.power = false;
         }
         self.refresh_tiled_drag();
+        self.tell_new_workspaces(&mut events);
         events.push(WmEvent::OutputAdded(output_id));
         events
     }

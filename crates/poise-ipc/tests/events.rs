@@ -255,6 +255,45 @@ fn a_reload_is_the_workspace_event_that_sway_sends() {
     assert!(event.old.is_none());
 }
 
+/// The `workspace` events as `change name`.
+fn workspace_changes(wm: &WmState, events: &[WmEvent]) -> Vec<String> {
+    let told = decode(wm, events).into_iter().filter_map(|e| match e {
+        Event::Workspace(e) => e.current.map(|ws| {
+            let change = format!("{:?}", e.change).to_lowercase();
+            format!("{change} {}", ws.name.unwrap_or_default())
+        }),
+        _ => None,
+    });
+    told.collect()
+}
+
+#[test]
+fn a_new_workspace_is_told_before_anything_else_about_it() {
+    let mut wm = WmState::new();
+    let screen = Rect::new(0.0, 0.0, 1280.0, 720.0);
+    let (_, events) = wm.add_output("HEADLESS-1", screen, 1.0);
+    assert_eq!(workspace_changes(&wm, &events)[0], "init 1");
+
+    open(&mut wm, "a");
+    open(&mut wm, "b");
+    let events = run(&mut wm, "workspace 2");
+    assert_eq!(workspace_changes(&wm, &events), ["init 2", "focus 2"]);
+    assert!(IpcRouter::events_carry_nodes(&events));
+    // The one that is there already is not new, and an empty one goes away.
+    let events = run(&mut wm, "workspace 1");
+    let told = workspace_changes(&wm, &events);
+    assert!(!told.iter().any(|t| t.starts_with("init")), "{told:?}");
+    // Nor does it have to be shown.
+    let events = run(&mut wm, "move container to workspace 3");
+    assert_eq!(workspace_changes(&wm, &events), ["init 3"]);
+    // Undone it is gone, and done again it is new once more.
+    let line = poise_wm::parse_sway_commands("workspace 4").expect("a command");
+    wm.apply_transaction("away", line);
+    wm.undo().expect("a step to undo");
+    let events = wm.redo().expect("a step to redo").events;
+    assert_eq!(workspace_changes(&wm, &events)[0], "init 4");
+}
+
 #[test]
 fn every_event_of_a_session_decodes() {
     let mut wm = session();
