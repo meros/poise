@@ -57,9 +57,9 @@ pub struct InputMethodHandle {
 impl InputMethodHandle {
     pub(super) fn add_instance(&self, instance: &ZwpInputMethodV2) {
         let mut inner = self.inner.lock().unwrap();
-        if let Some(instance) = inner.instance.as_mut() {
-            instance.serial = 0;
-            instance.object.unavailable();
+        if inner.instance.is_some() {
+            // Only one input method per seat: a newcomer is made unavailable and inert.
+            instance.unavailable();
         } else {
             inner.instance = Some(Instance {
                 object: instance.clone(),
@@ -71,6 +71,12 @@ impl InputMethodHandle {
     /// Whether there's an acitve instance of input-method.
     pub(crate) fn has_instance(&self) -> bool {
         self.inner.lock().unwrap().instance.is_some()
+    }
+
+    /// Whether `object` is the seat's active input method instance.
+    fn is_active_instance(&self, object: &ZwpInputMethodV2) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.instance.as_ref().is_some_and(|i| i.object == *object)
     }
 
     /// Callback function to access the input method object
@@ -204,6 +210,27 @@ where
         _dh: &DisplayHandle,
         data_init: &mut DataInit<'_, D>,
     ) {
+        // An inert newcomer drives nothing, but new-id requests must still init a child.
+        if !data.handle.is_active_instance(seat) {
+            match request {
+                zwp_input_method_v2::Request::GetInputPopupSurface { id, .. } => {
+                    let alive_tracker = AliveTracker::default();
+                    data_init.init(id, InputMethodPopupSurfaceUserData { alive_tracker });
+                }
+                zwp_input_method_v2::Request::GrabKeyboard { keyboard } => {
+                    data_init.init(
+                        keyboard,
+                        InputMethodKeyboardUserData {
+                            handle: InputMethodKeyboardGrab::default(),
+                            keyboard_handle: data.keyboard_handle.clone(),
+                        },
+                    );
+                }
+                _ => {}
+            }
+            return;
+        }
+
         match request {
             zwp_input_method_v2::Request::CommitString { text } => {
                 data.text_input_handle.with_active_text_input(|ti, _surface| {
@@ -301,6 +328,7 @@ where
                 if let Err(err) = res {
                     warn!(err = ?err, "Failed to send keymap to client");
                 } else {
+                    keyboard.keymap_id = Some(keymap_file.id());
                     // Modifiers can be latched when taking the grab, thus we must send them to keep
                     // them in sync.
                     let mods = guard.mods_state.serialized;
@@ -323,9 +351,13 @@ where
     fn destroyed(
         _state: &mut D,
         _client: ClientId,
-        _input_method: &ZwpInputMethodV2,
+        input_method: &ZwpInputMethodV2,
         data: &InputMethodUserData<D>,
     ) {
+        // Only the active instance leaving frees the seat.
+        if !data.handle.is_active_instance(input_method) {
+            return;
+        }
         data.handle.inner.lock().unwrap().instance = None;
         data.text_input_handle.leave();
     }

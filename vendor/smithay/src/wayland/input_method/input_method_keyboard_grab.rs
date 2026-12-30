@@ -3,16 +3,17 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use tracing::warn;
 use wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_keyboard_grab_v2::{
     self, ZwpInputMethodKeyboardGrabV2,
 };
-use wayland_server::backend::ClientId;
+use wayland_server::{backend::ClientId, protocol::wl_keyboard::KeymapFormat};
 use wayland_server::Dispatch;
 
 use crate::input::{
     keyboard::{
         GrabStartData as KeyboardGrabStartData, KeyboardGrab, KeyboardHandle, KeyboardInnerHandle,
-        ModifiersState,
+        KeymapFileId, ModifiersState, SerializedMods,
     },
     SeatHandler,
 };
@@ -28,6 +29,8 @@ use super::InputMethodManagerState;
 pub(crate) struct InputMethodKeyboard {
     pub grab: Option<ZwpInputMethodKeyboardGrabV2>,
     pub text_input_handle: TextInputHandle,
+    /// The keymap that the client was told last.
+    pub keymap_id: Option<KeymapFileId>,
 }
 
 /// Handle to an input method instance
@@ -43,27 +46,59 @@ where
     fn input(
         &mut self,
         _data: &mut D,
-        _handle: &mut KeyboardInnerHandle<'_, D>,
+        handle: &mut KeyboardInnerHandle<'_, D>,
         keycode: Keycode,
         key_state: KeyState,
         modifiers: Option<ModifiersState>,
         serial: Serial,
         time: u32,
     ) {
-        let inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap();
+
+        // The keymap can change during the grab, and the keycodes are read with it.
+        let keymap_changed = handle.with_keymap_file(|keymap_file| {
+            let id = keymap_file.id();
+            if inner.keymap_id == Some(id) {
+                return false;
+            }
+            let keyboard = inner.grab.as_ref().unwrap();
+            let res = keymap_file.with_fd(false, |fd, size| {
+                keyboard.keymap(KeymapFormat::XkbV1, fd, size as u32);
+            });
+            if let Err(err) = res {
+                warn!(err = ?err, "Failed to send keymap to client");
+                return false;
+            }
+            inner.keymap_id = Some(id);
+            true
+        });
+
+        // A client resets its state on a new keymap, so it needs the modifiers before the key.
+        let (mods_before_key, mods_after_key) = if keymap_changed {
+            (Some(handle.modifier_state().serialized), None)
+        } else {
+            (None, modifiers.map(|m| m.serialized))
+        };
+
         let keyboard = inner.grab.as_ref().unwrap();
+        let send_modifiers = |serial, serialized: SerializedMods| {
+            keyboard.modifiers(
+                serial,
+                serialized.depressed,
+                serialized.latched,
+                serialized.locked,
+                serialized.layout_effective,
+            )
+        };
         inner
             .text_input_handle
             .active_text_input_serial_or_default(serial.0, |serial| {
+                if let Some(serialized) = mods_before_key {
+                    send_modifiers(serial, serialized);
+                }
                 keyboard.key(serial, time, keycode.raw() - 8, key_state.into());
-                if let Some(serialized) = modifiers.map(|m| m.serialized) {
-                    keyboard.modifiers(
-                        serial,
-                        serialized.depressed,
-                        serialized.latched,
-                        serialized.locked,
-                        serialized.layout_effective,
-                    )
+                if let Some(serialized) = mods_after_key {
+                    send_modifiers(serial, serialized);
                 }
             });
     }
@@ -106,10 +141,17 @@ impl<D: SeatHandler + 'static> Dispatch<ZwpInputMethodKeyboardGrabV2, InputMetho
     fn destroyed(
         state: &mut D,
         _client: ClientId,
-        _object: &ZwpInputMethodKeyboardGrabV2,
+        object: &ZwpInputMethodKeyboardGrabV2,
         data: &InputMethodKeyboardUserData<D>,
     ) {
-        data.handle.inner.lock().unwrap().grab = None;
+        let mut inner = data.handle.inner.lock().unwrap();
+        // One that was replaced, or never held the keyboard, ends nothing.
+        if inner.grab.as_ref() != Some(object) {
+            return;
+        }
+        inner.grab = None;
+        inner.keymap_id = None;
+        drop(inner);
         data.keyboard_handle.unset_grab(state);
     }
 
