@@ -111,8 +111,8 @@
             POISE_ORIG_LD_LIBRARY_PATH = "";
             POISE_ORIG___EGL_VENDOR_LIBRARY_FILENAMES = "";
 
-            # Share compiled dependencies (including Smithay) across git worktrees via sccache.
-            # Poise's own crates are not shared: the key holds the worktree's path (dev/gate.sh).
+            # Share compiled dependencies across git worktrees via sccache.
+            # Poise's own crates and vendor/smithay are not shared: the key holds the worktree's path (dev/gate.sh).
             # A running server keeps its old size until it is restarted.
             # Set in devShell only (not .cargo/config.toml) so offline Nix sandbox builds stay clean.
             RUSTC_WRAPPER = "sccache";
@@ -148,7 +148,12 @@
         system:
         let
           pkgs = pkgsFor system;
-          inherit (partsFor pkgs) craneLib src version;
+          inherit (partsFor pkgs)
+            craneLib
+            licences
+            src
+            version
+            ;
         in
         {
           build = self.packages.${system}.poise;
@@ -258,6 +263,9 @@
                 python3 ${./dev/check-files.py} tree
                 touch $out
               '';
+
+          # The licence list that the package brings along holds Smithay's notice. Builds no crate.
+          inherit licences;
 
           # A developer tool: which commit dev/live/ installs by itself, and when.
           auto-live =

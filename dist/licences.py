@@ -29,7 +29,8 @@ def metadata():
 
 
 def linked(meta):
-    """The packages of others that the programs are linked with."""
+    """The packages of others that the programs are linked with, vendor/ among them."""
+    own = set(meta["workspace_members"])
     packages = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     todo = [i for i, p in packages.items() if p["name"] in PROGRAMS]
@@ -42,7 +43,7 @@ def linked(meta):
             if normal and not macro and dep["pkg"] not in seen:
                 seen.add(dep["pkg"])
                 todo.append(dep["pkg"])
-    found = [packages[i] for i in seen if packages[i]["source"]]
+    found = [packages[i] for i in seen - own]
     return sorted(found, key=lambda p: (p["name"], p["version"]))
 
 

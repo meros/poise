@@ -4,7 +4,8 @@ This is the way into Poise's code: what the parts are, how a key press becomes a
 file to open for a given change. It is written for somebody who wants to read or change Poise.
 
 Poise is built on [Smithay](https://github.com/Smithay/smithay), which provides the Wayland
-protocols, KMS, libinput and libseat. The window tree, the scene graph, the renderers' frame and the
+protocols, KMS, libinput and libseat. The part of it that Poise uses is a copy in
+[`vendor/smithay`](../../vendor/smithay/UPSTREAM.md). The window tree, the scene graph, the renderers' frame and the
 look are Poise's own code.
 
 | Page | Covers |
@@ -74,12 +75,18 @@ crates/
 ├── poise-testkit       the glue between window manager and look, for tests
 ├── poise-harness       a whole Poise without a screen, and test clients
 └── poise-bench         the benchmark
+
+vendor/
+└── smithay             the part of Smithay that Poise uses, with fixes; not Poise's own code
 ```
 
 Engine crates never depend on shell crates, and a window manager never depends on a look. The
 [rules](ENGINE_AND_SHELL.md#crates) are checked by a script.
 
-Smithay and the graphics libraries stay in `poise-backend` and `poise-render`. The logic crates
+Smithay and the graphics libraries stay in `poise-backend` and `poise-render`, and in the harness and
+the benchmark; the same script checks who uses Smithay. The copy is no member of the workspace, so
+clippy and `cargo fmt` leave it as upstream has it. Its [UPSTREAM.md](../../vendor/smithay/UPSTREAM.md)
+says which version it is, what was left out, and how to work on it. The logic crates
 (`poise-math`, `poise-types`, `poise-scene`, `poise-wm`, `poise-input`, `poise-ipc`, `poise-config`,
 `poise-ai`) use none of them, so they build in moments and their tests need no screen.
 

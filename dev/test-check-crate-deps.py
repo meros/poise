@@ -55,6 +55,13 @@ class CheckCrateDeps(unittest.TestCase):
         self.assertEqual(errors({name: [] for name in planned}), [])
         self.assertIn("which side", errors({"poise-new": []})[0])
 
+    def test_only_some_crates_use_the_copy_of_smithay(self):
+        for crate in ("poise-render", "poise-backend", "poise-harness", "poise-bench"):
+            self.assertEqual(errors({crate: ["poise-smithay"]}), [])
+        for crate in ("poise-wm", "poise-scene", "poise-look-edge", "poise-compositor", "poisectl"):
+            self.assertIn(f"{crate} -> poise-smithay", errors({crate: ["poise-smithay"]})[0])
+        self.assertEqual(errors({"poise-look-retro": ["dev:poise-smithay"]}), [])
+
     def test_a_layout_knows_its_windows_and_nothing_around_them(self):
         fine = """
             use std::fmt;

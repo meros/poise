@@ -30,8 +30,9 @@ a list means nothing. Work in progress is in the
 - A binary cache, so that Nix need not compile Poise.
 
 **Under the hood**
-- Poise is built on a fork of Smithay. The plan to own what it uses, screens first, is in
-  [#265](https://github.com/meros/poise/issues/265), with an issue for each step.
+- Poise is built on a copy of the part of Smithay that it uses, in `vendor/smithay`. The plan to replace
+  it with code of its own, screens first, is in [#265](https://github.com/meros/poise/issues/265), with
+  an issue for each step.
 
 ## Out of scope
 

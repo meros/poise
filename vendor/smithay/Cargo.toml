@@ -12,6 +12,10 @@ categories = ["gui"]
 rust-version = "1.80.1"
 publish = false
 
+# Stops cargo's search for a workspace here. In a worktree inside another checkout it would find that
+# checkout's Cargo.toml, and `cargo fmt --all` fails.
+[workspace]
+
 [lib]
 name = "smithay"
 

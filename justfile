@@ -31,6 +31,7 @@ check: check-deps
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p poise-render --features gles,vulkan --all-targets -- -D warnings
+    ./dev/check-gbm-features.sh "${CARGO_TARGET_DIR:-target}/debug"
 
 # Before a pull request: `check`, and the tests of the crates that differ from BASE
 pr BASE="origin/main": check
@@ -39,8 +40,12 @@ pr BASE="origin/main": check
     from="$(git merge-base "{{BASE}}" HEAD)"
     # A changed test file stands for its own tests, anything else in a crate for all of the crate's.
     # Where the test files are one program (tests/main.rs), a file is a module of it.
+    # The copy of Smithay has no tests here: those of the crates that use it stand for it.
     tests="$({ git diff --name-only "$from"; git ls-files --others --exclude-standard; } | sort -u \
         | while IFS=/ read -r top crate dir file rest; do
+            if [[ "$top" == vendor ]]; then
+                printf 'package(=poise-%s)\n' render backend harness
+            fi
             [[ "$top" == crates && -n "$dir" ]] || continue
             name="${file%.rs}"
             if [[ "$dir" != tests || "$file" != *.rs || "$name" == main || ! -e "crates/$crate/tests/$file" ]]; then

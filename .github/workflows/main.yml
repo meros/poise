@@ -1,7 +1,7 @@
 # The slow checks, on what has landed: the package, whole sessions in virtual machines, and the real
 # screen code on virtual screens. All beside each other, so the slowest one is the wait.
-# Run it by hand on a branch that changes nix/, dist/, drm/ or the
-# flake.
+# Run it by hand on a branch that changes nix/, dist/, vendor/, drm/ or
+# the flake.
 name: Main
 
 on:
@@ -135,7 +135,6 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            ~/.cargo/git/db
             target
           key: tests-${{ steps.names.outputs.shell }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: |

@@ -3,6 +3,7 @@
 
 1. An engine crate does not depend on a crate below the line.
 2. A WM crate and a look crate do not reach each other, also not through other crates.
+3. Only the crates in USES_SMITHAY use the copy of Smithay in vendor/.
 
 And one line inside a crate: the layouts in poise-wm/src/layout/ see their windows, an area and a gap,
 and nothing of the WM around them (docs/LAYOUTS.md). Their tests may.
@@ -54,6 +55,11 @@ OTHER = {
 }
 KNOWN = ENGINE | WM | LOOK | OTHER
 
+# The copy of Smithay (vendor/smithay/UPSTREAM.md) is no workspace crate. Who may use it: the engine's
+# two heavy crates, and what tests and measures a whole Poise.
+SMITHAY = "poise-smithay"
+USES_SMITHAY = {"poise-render", "poise-backend", "poise-harness", "poise-bench"}
+
 # What a layout may name, but for the other parts of its folder.
 LAYOUT_USES = {
     "crate::command::Direction",
@@ -67,10 +73,10 @@ HERE = Path(__file__).resolve().parent
 
 
 def workspace_edges(metadata):
-    """crate -> the workspace crates it depends on, without dev-dependencies."""
+    """crate -> the workspace crates and the Smithay it depends on, without dev-dependencies."""
     members = set(metadata["workspace_members"])
     packages = [p for p in metadata["packages"] if p["id"] in members]
-    names = {p["name"] for p in packages}
+    names = {p["name"] for p in packages} | {SMITHAY}
     return {
         p["name"]: {d["name"] for d in p["dependencies"] if d["kind"] != "dev" and d["name"] in names}
         for p in packages
@@ -95,13 +101,16 @@ def violations(edges):
     """(from, to) -> why it is not allowed."""
     found = {}
     for crate in sorted(ENGINE & edges.keys()):
-        for dep in sorted(edges[crate] - ENGINE):
+        for dep in sorted(edges[crate] - ENGINE - {SMITHAY}):
             found[crate, dep] = "an engine crate depends on a crate below the line"
     for starts, goals in ((WM, LOOK), (LOOK, WM)):
         for start in sorted(starts & edges.keys()):
             for goal in sorted(goals & edges.keys()):
                 if path := path_between(edges, start, goal):
                     found[start, goal] = f"WM and look must not know each other ({' -> '.join(path)})"
+    for crate in sorted(edges.keys() - USES_SMITHAY):
+        if SMITHAY in edges[crate]:
+            found[crate, SMITHAY] = "only some crates may use Smithay (USES_SMITHAY)"
     return found
 
 
