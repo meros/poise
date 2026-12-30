@@ -6,7 +6,7 @@ use wayland_server::{
         wl_data_device::{self, WlDataDevice},
         wl_seat::WlSeat,
     },
-    Client, DataInit, Dispatch, DisplayHandle, Resource,
+    backend::ClientId, Client, DataInit, Dispatch, DisplayHandle, Resource,
 };
 
 use crate::{
@@ -142,17 +142,20 @@ where
                     .borrow_mut()
                     .set_clipboard_selection::<D>(dh, source.map(OfferReplySource::Client));
             }
-            wl_data_device::Request::Release => seat
-                .user_data()
-                .get::<RefCell<SeatData<D::SelectionUserData>>>()
-                .unwrap()
-                .borrow_mut()
-                .retain_devices(|ndd| match ndd {
-                    SelectionDevice::DataDevice(ndd) => ndd != resource,
-                    _ => true,
-                }),
-
+            wl_data_device::Request::Release => {}
             _ => unreachable!(),
+        }
+    }
+
+    fn destroyed(_handler: &mut D, _client: ClientId, resource: &WlDataDevice, data: &DataDeviceUserData) {
+        let Some(seat) = Seat::<D>::from_resource(&data.wl_seat) else {
+            return;
+        };
+        if let Some(seat_data) = seat.user_data().get::<RefCell<SeatData<D::SelectionUserData>>>() {
+            seat_data.borrow_mut().retain_devices(|ndd| match ndd {
+                SelectionDevice::DataDevice(ndd) => ndd != resource,
+                _ => true,
+            });
         }
     }
 }

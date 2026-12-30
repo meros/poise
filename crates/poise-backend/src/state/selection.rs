@@ -84,8 +84,9 @@ impl PoiseState {
         });
     }
 
-    /// Withdraw what closed apps had copied.
-    pub(crate) fn prune_restored_selections(&mut self) {
+    /// Withdraw what closed apps had copied, and tell the others.
+    pub(crate) fn clear_dead_selections(&mut self) {
+        smithay::wayland::selection::clear_dead_selections(&self.display_handle, &self.seat);
         let dead = |(ty, s): &(SelectionTarget, RestoredSource)| (!s.is_alive()).then_some(*ty);
         let dead: Vec<SelectionTarget> = self.restored_selections.iter().filter_map(dead).collect();
         for ty in dead {
@@ -275,6 +276,17 @@ impl Dispatch<ZwpPrimarySelectionDeviceV1, PrimaryDeviceUserData> for PoiseState
             PrimaryDeviceUserData,
             Self,
         >>::request(state, client, device, request, data, display, data_init);
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        client: ClientId,
+        device: &ZwpPrimarySelectionDeviceV1,
+        data: &PrimaryDeviceUserData,
+    ) {
+        <PrimarySelectionState as Dispatch<_, PrimaryDeviceUserData, Self>>::destroyed(
+            state, client, device, data,
+        );
     }
 }
 

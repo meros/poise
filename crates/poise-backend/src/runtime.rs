@@ -419,7 +419,7 @@ impl SharedRuntime {
             // lazy.
             state.poll_shell();
             hooks.answer_engine_commands(state);
-            state.prune_restored_selections();
+            state.clear_dead_selections();
             turn.done("answers to commands");
             state.report_to_host();
             let _ = self.display.flush_clients();
