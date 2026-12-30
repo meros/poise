@@ -1,0 +1,4 @@
+# The copy of Smithay is not Poise's own code: GitHub leaves it out of the language statistics and folds
+# it in a pull request.
+/vendor/smithay/** linguist-vendored
+/vendor/smithay/UPSTREAM.md -linguist-vendored

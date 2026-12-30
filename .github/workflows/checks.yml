@@ -59,7 +59,7 @@ jobs:
         run: |
           c=.#checks.x86_64-linux
           nix build --no-link --print-build-logs --keep-going \
-            $c.fmt $c.crate-deps $c.bench-features $c.vkms-module $c.module $c.system-gl
+            $c.fmt $c.crate-deps $c.bench-features $c.licences $c.vkms-module $c.module $c.system-gl
 
   clippy:
     name: Clippy
@@ -108,7 +108,6 @@ jobs:
           path: &paths |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            ~/.cargo/git/db
             target
           key: &key ${{ github.job }}-${{ steps.names.outputs.shell }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
@@ -122,6 +121,8 @@ jobs:
       - run: >-
           nix develop .#ci -c cargo clippy --locked -p poise-render --features gles,vulkan
           --all-targets -- -D warnings
+      # The package has the same check in nix/package.nix.
+      - run: dev/check-gbm-features.sh target/debug
       - name: Note what it was built from
         if: github.ref == 'refs/heads/main'
         run: scripts/ci-sources.sh save

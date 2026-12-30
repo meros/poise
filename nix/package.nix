@@ -89,6 +89,9 @@ let
       confFilter = path: _type: builtins.match ".*/src/.*\\.conf$" path != null;
       # crates/poise-config/tests/settings_doc.rs compares it with the parser.
       docsFilter = path: _type: builtins.match ".*/docs(/SETTINGS\\.md)?" path != null;
+      # All of it: shaders, its licence, and the C files that build.rs tries. Without those it builds,
+      # but has less of GBM.
+      smithayFilter = path: _type: pkgs.lib.hasPrefix "${toString ../vendor/smithay}/" (toString path);
     in
     pkgs.lib.cleanSourceWith {
       src = ../.;
@@ -100,6 +103,7 @@ let
         || (otfFilter path type)
         || (confFilter path type)
         || (docsFilter path type)
+        || (smithayFilter path type)
         || (craneLib.filterCargoSources path type);
     };
 
@@ -127,6 +131,7 @@ let
       cargoArtifacts = releaseCargoArtifacts;
       doCheck = false;
       cargoExtraArgs = "--bin poise --bin poisectl --bin poise-host --bin poise-portal";
+      postBuild = "sh ${../dev/check-gbm-features.sh} target/release";
     }
   );
   # Reads the vendored crates and builds nothing.
@@ -138,7 +143,11 @@ let
       pnameSuffix = "-licences";
       nativeBuildInputs = [ pkgs.python3 ];
       buildInputs = [ ];
-      buildPhaseCargoCommand = "python3 ${../dist/licences.py} > licences.txt";
+      # Smithay's is the one that is easily lost: cargo sees it as a crate of our own.
+      buildPhaseCargoCommand = ''
+        python3 ${../dist/licences.py} > licences.txt
+        grep -F "$(grep ^Copyright vendor/smithay/LICENSE.txt)" licences.txt
+      '';
       installPhaseCommand = "cp licences.txt $out";
     }
   );
@@ -199,6 +208,7 @@ in
     craneLib
     src
     satellite
+    licences
     releaseCargoArtifacts
     runtimeDeps
     nativeBuildDeps

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check that the baseline bench measures the Poise that is installed (docs/internals/PERFORMANCE.md).
 
-Every workspace crate, and smithay, must have the same features in the bench (`poise-bench`) as in
+Every workspace crate, and the copy of Smithay, must have the same features in the bench (`poise-bench`) as in
 the package (`cargoExtraArgs` in flake.nix: a build in the whole workspace, so cargo joins the
 features that its crates ask for). Other dependencies are not compared.
 
@@ -21,7 +21,7 @@ def features(tree):
     for line in tree.splitlines():
         package, _, listed = line.partition("|")
         name = package.split(" ", 1)[0]
-        if name == "smithay" or name.startswith("poise"):
+        if name.startswith("poise"):
             wanted = {f for f in listed.removesuffix(" (*)").split(",") if f}
             found.setdefault(name, set()).update(wanted - {"default"})
     return found
@@ -46,7 +46,7 @@ def cargo_tree(args):
 
 def self_test():
     """A planted difference is found, in both directions, and a match is not."""
-    same = "poise-backend v1 (/x)|\nsmithay v1|a,b\npoise-shell-i3 v1|ai,default (*)\nlog v1|std\n"
+    same = "poise-backend v1 (/x)|\npoise-smithay v1 (/x)|a,b\npoise-shell-i3 v1|ai,default (*)\nlog v1|std\n"
     poor = same.replace("ai,default", "").replace("|std", "|")
     assert differences(features(same), features(same.replace(",default", ""))) == []
     assert len(differences(features(same), features(poor))) == 1

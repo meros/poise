@@ -170,7 +170,7 @@ in_shell() {
 rules() {
     local c=.#checks.x86_64-linux
     nix build --no-link --print-build-logs --keep-going \
-        "$c.fmt" "$c.crate-deps" "$c.bench-features" "$c.vkms-module"
+        "$c.fmt" "$c.crate-deps" "$c.bench-features" "$c.licences" "$c.vkms-module"
 }
 
 tests() {

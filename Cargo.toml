@@ -26,6 +26,8 @@ members = [
     "crates/poise-bench",
     "crates/poise-testkit",
 ]
+# Not a member: its lints, its tests and what they need stay out of ours (vendor/smithay/UPSTREAM.md).
+exclude = ["vendor/smithay"]
 
 [workspace.package]
 version = "0.10.0"
@@ -82,7 +84,7 @@ regex = { version = "1", default-features = false, features = ["std", "unicode",
 # Heavy compositor/Wayland dependencies — quarantined in poise-render (optional gles),
 # poise-backend, poise-compositor, and poise-harness.
 xkbcommon = { version = "0.8", default-features = false }
-smithay = { version = "0.7", default-features = false, features = [
+smithay = { package = "poise-smithay", path = "vendor/smithay", default-features = false, features = [
     "wayland_frontend",
     "backend_winit",
     "backend_drm",
@@ -128,8 +130,9 @@ drm = "0.14"
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
 
-# Optimize external dependencies (including Smithay) so nested sessions and tests run smoothly
-# while most workspace crates stay at opt-level 0, which builds them quickly.
+# Optimize dependencies from outside, and the copy of Smithay, so nested sessions and tests run
+# smoothly while most workspace crates stay at opt-level 0, which builds them quickly. Smithay's build
+# script needs it too: without it the C compiler warns, and features of GBM are off without a word.
 # Omitting debuginfo on external crates and proc-macros/build-scripts shrinks target/,
 # speeds up sccache & Nix artifact caching, and cuts cold link times without losing
 # line-level backtraces in Poise's own crates.
@@ -155,17 +158,7 @@ strip = "debuginfo"
 incremental = true
 lto = "thin"
 
-# smithay 0.7.1 plus fixes from upstream master (the fork's branch poise/v0.7.1-unknown-values). Drop
-# this patch when a smithay release carries them all:
-# - PointerConstraintRef::deactivate: leaving a surface whose lock or confinement is already inactive
-#   sent a second unlocked/unconfined.
-# - 0d49747f, 52a47d10: explicit sync left a kernel object behind for every frame shown directly, and
-#   for every timeline that an app destroyed.
-# - e68923f2: the mode is made again after sleep.
-# - ca932e04: all of an app's text inputs hear about the focus, not only the first.
-# - ff5fa7df: an unknown text-input value from an app ended the session.
-# - 574018b7: so did a sandbox socket that does not listen.
-# - 496c98b1, cd5f1da7, d09642cc, 54cf9c10, bc21b828: sizes below zero from an app.
-# - Not upstream: a size below zero that wlroots takes is ignored, and logged once.
-[patch.crates-io]
-smithay = { git = "https://github.com/meros/smithay", rev = "74e380f6f6b766ab5fa2f80f09339160dfb3768c" }
+# As a crate from outside is compiled. Because its source is here, cargo would build it incrementally,
+# and split it into 256 parts instead of 16.
+[profile.release.package.poise-smithay]
+incremental = false
