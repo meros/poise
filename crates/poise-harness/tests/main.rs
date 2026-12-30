@@ -31,6 +31,7 @@ mod drag_follows_pointer;
 mod drag_icon;
 mod dwindle;
 mod edge_shot;
+mod edge_values;
 mod explicit_sync;
 mod first_run;
 mod floating_snap;
