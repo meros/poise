@@ -47,6 +47,49 @@ After a change of scale, mode or transform, the replayed picture of the lock scr
 size. By the protocol, that is an error that disconnects the program. Poise accepts such pictures
 from a lock screen until it has answered the new Poise itself.
 
+## The host never stands still
+
+The host relays every app and holds the devices, so while it waits, everything waits. Nothing in its
+loop may wait for another program:
+
+- **logind** can need seconds for one answer on a loaded computer, and libseat waits for it. A thread
+  of its own, `host-seat`, makes those calls (`seat/worker.rs`). The loop gets the news when they are
+  there, also between two calls.
+- **The log** goes through a queue to a thread that writes it (`logger.rs`). If nobody reads, lines
+  are dropped and counted.
+- **Sockets** to Poise and the apps never block. What does not fit waits in the host.
+- **Swap and other programs:** The host locks its memory, as far as the limit for that allows, and
+  asks for the lowest real-time priority (`steady.rs`). If it computes for half a second without a
+  pause, it gives the priority back, so a loop cannot take the computer.
+
+A turn of the loop that takes over a second is logged with what held it.
+
+**A console switch** does not need Poise. The host asks it to let the devices go, waits a second, and
+then lets the session go anyway; the kernel takes the devices away. Poise hears of both the way out
+and the way back when it gets to it. Its late answer does not count for the next switch.
+
+**When Poise is silent**, any word from it counts as a sign of life, not only the answer to the last
+question. Time in which the host itself stood still, or the computer slept, does not count. Then the
+host looks where Poise's main thread is. In a call that the kernel has not finished it gets three times the
+limit: waits of 14 seconds for graphics memory have been seen, killing Poise would not end them, and
+the next one would wait as well. Before the host restarts Poise it logs where both stand.
+
+What can still hold the host: starting the next Poise, until the program is loaded (there is
+no Poise to relay to then), and closing a file that an app sent from a broken network or FUSE mount.
+
+### A new host without a login
+
+`poise-host` is replaced only at login. This is not built, but it could work like this: The host
+writes its ledgers and queues to a memory file and starts its new build in the same process with
+`exec`, which keeps the process id, its children and the open files: the apps' connections, the socket to
+Poise, and the graphics cards. The new build reads the state and goes on; if it cannot, it starts the
+old build again with the same state. Poise and the apps would notice a pause of some milliseconds.
+
+Two parts are hard. libseat keeps its connection to logind inside, and logind takes the devices back
+when it closes. Either the host talks to logind itself, or a small process that never changes holds the
+seat. And the state needs a version of its own, like Poise's snapshots, with a test that goes from
+the last build to the new one and back.
+
 ## Why at the protocol
 
 What an app loses in a crash is the state of its protocol objects. In Poise that state sits in

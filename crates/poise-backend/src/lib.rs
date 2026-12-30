@@ -39,6 +39,7 @@ pub mod shell_box;
 mod shell_call;
 pub mod software_render;
 pub mod spring_clock;
+pub(crate) mod stall;
 pub mod state;
 pub(crate) mod suspend;
 pub mod toplevel_policy;

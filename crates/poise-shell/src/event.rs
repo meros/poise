@@ -177,6 +177,10 @@ pub enum Event {
     /// After a live switch, the apps of the last session are back or have gone: what the
     /// restored session ([`crate::Shell::restore`]) holds that did not come back is gone.
     Restored,
+    /// After a crash or a hang the outputs stay out of HDR, although it is asked for, because it may
+    /// be why. `false`: it is asked for again (a reload, a command), or it was never held.
+    /// Comes after [`Event::Restored`]. The shell tells the user.
+    HdrHeldOff(bool),
     /// The engine's reply to the oldest [`crate::Effect::EngineCommand`] not yet answered:
     /// `None` when the command is not the engine's.
     EngineReply(Option<String>),

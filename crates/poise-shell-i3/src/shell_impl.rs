@@ -295,6 +295,11 @@ impl ShellI3 {
                 self.restored(eng, fx);
                 Handled::No
             }
+            Event::HdrHeldOff(held) => {
+                self.hdr_was_held_off(*held);
+                fx.push(poise_shell::Effect::Redraw);
+                Handled::No
+            }
             Event::EngineReply(reply) => {
                 self.engine_reply(eng, reply.clone(), fx);
                 Handled::No

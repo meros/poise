@@ -84,7 +84,8 @@ poisectl output eDP-1 hdr on     # within that time: keep it
 ```
 
 `hdr on` as a command lasts until you log out or reload the config. To keep it for good, put
-`output eDP-1 hdr on` in the config. After a crash, HDR always starts off.
+`output eDP-1 hdr on` in the config. After a crash, HDR always starts off, and a
+box on the screen says so. See [what survives](LIVE_SWITCH.md#settings).
 
 In HDR, Poise dims the picture itself, since the panel can ignore its backlight setting. How bright
 ordinary white is follows [`sdr_brightness`](SETTINGS.md#input-output-and-seat).

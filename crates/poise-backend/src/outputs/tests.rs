@@ -143,7 +143,9 @@ fn after_a_crash_hdr_is_off_until_it_is_asked_for() {
         assert_eq!(hdr(&cfg, &ov), (Some(true), 1.5));
         assert!(hold_hdr_off(&cfg, &mut ov));
         assert_eq!(hdr(&cfg, &ov), (Some(false), 1.5), "only HDR is dropped");
+        assert!(holds_hdr_off(&ov));
         ov.extend(by_command.clone());
+        assert!(!holds_hdr_off(&ov));
         assert_eq!(hdr(&cfg, &ov), (Some(true), 1.5), "asked for again");
     }
     let mut nothing = BTreeMap::new();

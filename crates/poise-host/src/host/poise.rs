@@ -1,9 +1,9 @@
 //! The Poise that runs: starting it, what it says, whether it still answers, and what comes after
 //! it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -15,12 +15,14 @@ use serde_json::{Value, json};
 
 use super::{Build, GRACE, Host, STOP_LIMIT, Switch, send};
 use crate::app::{App, Effect, End};
-use crate::control::{FromHost, FromPoise, Hello, Lock, MAX_FRAME, PROTOCOL, SeatInfo, Welcome};
+use crate::control::{
+    Ended, FromHost, FromPoise, Hello, Lock, MAX_FRAME, PROTOCOL, SeatInfo, Welcome,
+};
+use crate::diagnose;
 use crate::seat::{Seat, Tell};
 use crate::sys::{self, log};
 use crate::table::Table;
 use crate::wire::{Conn, FdCount, HeldFd, Link};
-use crate::x11::{QUICK_EXIT, restart_backoff};
 
 const NEVER_WORKED: i32 = 3;
 
@@ -31,6 +33,17 @@ const CRASHED: i32 = 1;
 const MAX_FAILURES: u32 = 4;
 
 const PING_EVERY: Duration = Duration::from_secs(5);
+
+/// A Poise that waits in the kernel cannot be stopped, and the next one could not have the screen
+/// either: after a sleep, on a loaded computer, a call to the graphics driver has taken 14 s. It
+/// gets this many times the limit.
+const HELD_BY_KERNEL: u32 = 3;
+
+/// How often to look at such a Poise again.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+/// How long a crash or a hang counts ([`Welcome::bad_ends`]).
+pub(super) const BAD_ENDS: Duration = Duration::from_secs(600);
 
 const MOVE_LIMIT: Duration = Duration::from_secs(15);
 
@@ -52,9 +65,18 @@ pub(super) struct Poise {
     /// Apps that are being moved to it.
     pub(super) moving: BTreeSet<u64>,
     pub(super) settled: bool,
+    /// Id of the last ping.
     ping: u64,
-    pub(super) ping_sent: Option<Instant>,
-    pub(super) pong: Instant,
+    /// Pings that are not answered: id and when it was sent.
+    asked: VecDeque<(u64, Instant)>,
+    /// The last answer.
+    pong: Instant,
+    /// The last word of any kind. A Poise that says something works, whatever became of a ping.
+    heard: Instant,
+    /// How long the host itself stood still since then.
+    excused: Duration,
+    /// It is over the limit but held by the kernel; look again then.
+    look_again: Option<Instant>,
     /// When the last ping that it answered was sent: it was not ending then.
     pub(super) alive: Option<Instant>,
     /// Format of the snapshots it reads and writes.
@@ -64,6 +86,26 @@ pub(super) struct Poise {
     pub(super) ipc: Option<PathBuf>,
     /// Asked to stop; killed at this time.
     pub(super) stopping: Option<Instant>,
+}
+
+impl Poise {
+    /// A ping is not answered.
+    pub(super) fn owes_answer(&self) -> bool {
+        !self.asked.is_empty()
+    }
+
+    fn says(&mut self, now: Instant) {
+        self.heard = now;
+        self.excused = Duration::ZERO;
+        self.look_again = None;
+    }
+
+    /// Since when it should have answered. `None` when it owes nothing or still starts.
+    fn silent_since(&self) -> Option<Instant> {
+        // One that was sent while it started is answered when it gets to it.
+        let (_, sent) = self.asked.front()?;
+        Some((*sent).max(self.ready?).max(self.heard) + self.excused)
+    }
 }
 
 impl Host {
@@ -105,9 +147,12 @@ impl Host {
             moving: BTreeSet::new(),
             settled: false,
             ping: 0,
-            ping_sent: None,
+            asked: VecDeque::new(),
             alive: None,
             pong: now,
+            heard: now,
+            excused: Duration::ZERO,
+            look_again: None,
             snapshot_format: 0,
             quit: false,
             ipc: None,
@@ -144,6 +189,7 @@ impl Host {
 
     fn on_message(&mut self, message: FromPoise) {
         let Some(p) = &mut self.poise else { return };
+        p.says(Instant::now());
         let seat_message = matches!(
             message,
             FromPoise::OpenDevice { .. }
@@ -176,10 +222,10 @@ impl Host {
             }
             FromPoise::Locked { locked } => self.locked = locked,
             FromPoise::Pong { id } => {
-                if id == p.ping {
+                if let Some((_, sent)) = p.asked.iter().find(|(asked, _)| *asked == id) {
                     p.pong = Instant::now();
-                    p.alive = p.ping_sent;
-                    p.ping_sent = None;
+                    p.alive = Some(*sent);
+                    p.asked.retain(|(asked, _)| *asked > id);
                 }
             }
             FromPoise::Quit => p.quit = true,
@@ -190,7 +236,7 @@ impl Host {
                 }
             }
             FromPoise::SwitchVt { vt } => {
-                if let Some(Err(e)) = self.seat.as_mut().map(|s| s.switch_vt(vt)) {
+                if let Some(Err(e)) = self.seat.as_mut().map(|s| s.switch_vt(None, vt)) {
                     log(&format!("cannot switch to VT {vt}: {e}"));
                 }
             }
@@ -213,46 +259,62 @@ impl Host {
 
     fn open_device(&mut self, id: u64, path: String) {
         let opened = match &mut self.seat {
-            Some(seat) => seat.open(&path),
-            None => Err("the host does not own the seat (start it with --seat)".into()),
+            Some(seat) => seat.open(id, &path),
+            None => Some(Err(
+                "the host does not own the seat (start it with --seat)".into()
+            )),
         };
+        if let Some(opened) = opened {
+            self.device_opened(id, path, opened);
+        }
+    }
+
+    fn device_opened(&mut self, id: u64, path: String, opened: Result<OwnedFd, String>) {
         let Some(p) = &mut self.poise else { return };
-        match opened {
-            Ok(fd) => {
-                let held = HeldFd::new(fd, &FdCount::default());
-                let reply = FromHost::DeviceOpened {
-                    id,
-                    path,
-                    error: None,
-                };
-                send(&mut p.conn, &reply, vec![held]);
-            }
+        let (fds, error) = match opened {
+            Ok(fd) => (vec![HeldFd::new(fd, &FdCount::default())], None),
             Err(error) => {
                 log(&format!("refused to open {path} for Poise: {error}"));
-                let reply = FromHost::DeviceOpened {
-                    id,
-                    path,
-                    error: Some(error),
-                };
-                send(&mut p.conn, &reply, vec![]);
+                (vec![], Some(error))
             }
-        }
+        };
+        send(
+            &mut p.conn,
+            &FromHost::DeviceOpened { id, path, error },
+            fds,
+        );
     }
 
     pub(super) fn seat_events(&mut self) {
         let welcomed = self.poise.as_ref().is_some_and(|p| p.welcomed);
         let Some(seat) = &mut self.seat else { return };
-        let tells = seat.dispatch(welcomed, Instant::now());
-        for tell in tells {
-            log(match tell {
-                Tell::Pause => "the session goes away; Poise lets go of the devices",
-                Tell::Activate => "the session is back",
-            });
+        for tell in seat.dispatch(welcomed, Instant::now()) {
+            let message = match tell {
+                Tell::Pause => {
+                    log("the session goes away; Poise lets go of the devices");
+                    FromHost::Pause
+                }
+                Tell::Activate => {
+                    log("the session is back");
+                    FromHost::Activate
+                }
+                Tell::Opened { id, path, result } => {
+                    self.device_opened(id, path.to_string_lossy().into_owned(), result);
+                    continue;
+                }
+                Tell::SwitchedVt { admin, result } => {
+                    if let Err(e) = &result {
+                        log(&format!("cannot switch the VT: {e}"));
+                    }
+                    let reply = match result {
+                        Ok(()) => json!({"ok": true}),
+                        Err(e) => json!({"ok": false, "error": e}),
+                    };
+                    self.answer(admin, &reply);
+                    continue;
+                }
+            };
             if let Some(p) = self.poise.as_mut().filter(|p| p.welcomed) {
-                let message = match tell {
-                    Tell::Pause => FromHost::Pause,
-                    Tell::Activate => FromHost::Activate,
-                };
                 send(&mut p.conn, &message, vec![]);
             }
         }
@@ -260,42 +322,24 @@ impl Host {
 
     /// Poise ended while a lock was asked for and not yet shown: the frame on the screen may show
     /// the desktop until the next Poise draws, which can take seconds. Take the planes off.
-    /// `pid` was just killed: a flip it had already in the kernel must not land after ours.
-    fn blank_for_lock(&self, pid: libc::pid_t) {
+    fn blank_for_lock(&mut self, pid: libc::pid_t) {
         if self.lock_state() != Lock::Pending {
             return;
         }
         // While pausing the host still holds the devices; only once paused they are gone.
-        let Some(seat) = self.seat.as_ref().filter(|s| s.holds_devices()) else {
-            return;
-        };
-        sys::wait_dead(pid, Duration::from_millis(500));
-        for (path, fd) in seat.cards() {
-            // SAFETY: the seat keeps `fd` open while it is borrowed here.
-            let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
-            match crate::kms::planes_off(fd) {
-                Ok(dark) if dark.crtcs_off > 0 => log(&format!(
-                    "lock pending at the end of Poise: {} planes and {} screens of {} off (the driver refused the planes alone)",
-                    dark.planes,
-                    dark.crtcs_off,
-                    path.display()
-                )),
-                Ok(dark) => log(&format!(
-                    "lock pending at the end of Poise: {} planes of {} off",
-                    dark.planes,
-                    path.display()
-                )),
-                Err(e) => log(&format!(
-                    "lock pending at the end of Poise: cannot take the planes of {} off: {e}",
-                    path.display()
-                )),
-            }
+        if let Some(seat) = self.seat.as_mut().filter(|s| s.holds_devices()) {
+            seat.blank(pid);
         }
     }
 
     /// Poise may run: without a seat always, with one while the session has the devices.
     pub(super) fn seat_active(&self) -> bool {
         self.seat.as_ref().is_none_or(Seat::active)
+    }
+
+    /// The next Poise may start now.
+    pub(super) fn may_start(&self) -> bool {
+        self.seat.as_ref().is_none_or(Seat::may_start)
     }
 
     pub(super) fn lock_state(&self) -> Lock {
@@ -345,6 +389,12 @@ impl Host {
             generation: self.generation,
             first: !self.was_ready,
             after_switch: self.after_switch,
+            ended: if self.after_switch {
+                Ended::Asked
+            } else {
+                self.ended
+            },
+            bad_ends: u32::try_from(self.recent_bad_ends()).unwrap_or(u32::MAX),
             wayland_display: self.display_name.clone(),
             serial: self.serial.wrapping_add(SERIAL_MARGIN),
             uptime_ms: self.now_ms(),
@@ -385,6 +435,16 @@ impl Host {
 
     /// Poise has ended, or its end of the control socket has.
     pub(super) fn poise_gone(&mut self) {
+        self.poise_ended(false);
+    }
+
+    fn recent_bad_ends(&mut self) -> usize {
+        self.bad_ends.retain(|t| t.elapsed() < BAD_ENDS);
+        self.bad_ends.len()
+    }
+
+    /// `hung`: the host stopped it because it did not answer.
+    fn poise_ended(&mut self, hung: bool) {
         // Its last words are still in the sockets, among them the last snapshot.
         while let Some(p) = &mut self.poise {
             let link = p.conn.read();
@@ -455,6 +515,10 @@ impl Host {
             self.exit = Some(0);
             return;
         }
+        if p.stopping.is_none() {
+            self.ended = if hung { Ended::Hung } else { Ended::Crashed };
+            self.bad_ends.push(Instant::now());
+        }
         if p.stopping.is_some() || !self.seat_active() {
             // Asked for, or the session went away under it: not a failure. While the session is
             // away the next one starts when it comes back.
@@ -512,14 +576,7 @@ impl Host {
                 }
                 self.poise_gone();
             }
-            let Some(x) = self.x11.as_mut().filter(|x| x.pid == Some(pid)) else {
-                continue;
-            };
-            x.pid = None;
-            let quick = x.started.elapsed() < QUICK_EXIT;
-            x.failures = if quick { x.failures + 1 } else { 0 };
-            x.start_after = quick.then(|| Instant::now() + restart_backoff(x.failures));
-            log(&format!("xwayland-satellite: {}", sys::describe(status)));
+            self.satellite_ended(pid, status);
         }
     }
 
@@ -562,7 +619,6 @@ impl Host {
 
     pub(super) fn check_poise(&mut self, now: Instant) {
         let Some(p) = &self.poise else { return };
-        let hang_limit = self.options.hang_limit;
         if p.stopping.is_some_and(|t| now >= t) {
             self.kill_poise();
             self.poise_gone();
@@ -586,7 +642,6 @@ impl Host {
             }
             return;
         }
-        let ready = p.ready;
         if self.probation_end(p).is_some_and(|t| now >= t) {
             self.failures = 0;
             if let Some(switch) = self.switch.take() {
@@ -600,31 +655,103 @@ impl Host {
                 .ipc
                 .as_ref()
                 .is_some_and(|r| r.lost_until().any(|t| now >= t));
-        if overdue {
+        if overdue && self.poise.as_ref().is_some_and(|p| !p.owes_answer()) {
             self.ping(now);
         }
-        let Some(ready) = ready.filter(|_| !hang_limit.is_zero()) else {
+        self.check_answers(now);
+    }
+
+    /// When to ask Poise again, or to see whether it still does not answer.
+    pub(super) fn next_look(&self, p: &Poise) -> Option<Instant> {
+        if self.options.hang_limit.is_zero() || p.ready.is_none() {
+            return None;
+        }
+        let interval = self.ping_interval();
+        let ask = p.asked.back().map_or(p.pong, |(_, sent)| *sent) + interval;
+        let limit = p
+            .silent_since()
+            .map(|t| p.look_again.unwrap_or(t + self.options.hang_limit));
+        Some(limit.map_or(ask, |t| t.min(ask)))
+    }
+
+    fn check_answers(&mut self, now: Instant) {
+        let limit = self.options.hang_limit;
+        let interval = self.ping_interval();
+        let still = self.pace.take_still();
+        let Some(p) = self.poise.as_mut().filter(|p| p.ready.is_some()) else {
             return;
         };
-        let interval = self.ping_interval();
-        let Some(p) = &self.poise else { return };
-        match p.ping_sent {
-            // One that was sent while it started is answered when it gets to it.
-            Some(sent) if now >= sent.max(ready) + hang_limit => {
-                log("Poise does not answer; restarting it");
-                self.kill_poise();
-                self.poise_gone();
+        if limit.is_zero() {
+            return;
+        }
+        // The time that the host itself stood still is not Poise's.
+        p.excused += still;
+        let over = |p: &Poise| p.silent_since().is_some_and(|t| now >= t + limit);
+        if over(p) && p.look_again.is_none_or(|t| now >= t) {
+            // Its answer may be here, not read yet.
+            self.read_poise();
+            if let Some(p) = self.poise.as_ref().filter(|p| over(p)) {
+                let silent = now.saturating_duration_since(p.silent_since().unwrap_or(now));
+                let held = diagnose::held_by_kernel(p.pid) && silent < limit * HELD_BY_KERNEL;
+                self.does_not_answer(silent, held);
+                return;
             }
-            None if now >= p.pong + interval => self.ping(now),
-            _ => {}
+        }
+        // A question can get lost on the way, so it is asked again while there is no answer.
+        let ask = |p: &Poise| now >= p.asked.back().map_or(p.pong, |(_, sent)| *sent) + interval;
+        if self.poise.as_ref().is_some_and(ask) {
+            self.ping(now);
         }
     }
 
-    /// Ask Poise for a sign of life, unless it owes one.
+    /// Log where both sides stand, for whoever wants to know later, and stop Poise unless the
+    /// kernel holds it.
+    fn does_not_answer(&mut self, silent: Duration, held: bool) {
+        let Some(p) = &mut self.poise else { return };
+        if p.look_again.is_none() {
+            log(&format!(
+                "Poise (pid {}) has said nothing for {:.1} s, {} questions wait, {} bytes of buffers hold what it has not read, {} bytes are not sent",
+                p.pid,
+                silent.as_secs_f32(),
+                p.asked.len(),
+                diagnose::unread(p.conn.raw_fd()).map_or("?".into(), |n| n.to_string()),
+                p.conn.queued(),
+            ));
+            log(&format!(
+                "Poise: {}; {}",
+                diagnose::threads(p.pid),
+                diagnose::memory(p.pid)
+            ));
+            let own = i32::try_from(std::process::id()).unwrap_or(0);
+            let seat = self.seat.as_ref().and_then(Seat::doing).map_or_else(
+                || "the seat waits for nothing".to_owned(),
+                |(what, d)| format!("the seat is {what} for {} ms", d.as_millis()),
+            );
+            log(&format!(
+                "the host: {}; longest turn {}; {seat}; {}",
+                diagnose::memory(own),
+                self.pace.take_longest(),
+                diagnose::load()
+            ));
+        }
+        let Some(p) = &mut self.poise else { return };
+        if held {
+            if p.look_again.is_none() {
+                log("the kernel holds Poise; waiting for it");
+            }
+            p.look_again = Some(Instant::now() + LOOK_AGAIN);
+            return;
+        }
+        log("Poise does not answer; restarting it");
+        self.kill_poise();
+        self.poise_ended(true);
+    }
+
+    /// Ask Poise for a sign of life.
     fn ping(&mut self, now: Instant) {
-        if let Some(p) = self.poise.as_mut().filter(|p| p.ping_sent.is_none()) {
+        if let Some(p) = &mut self.poise {
             p.ping += 1;
-            p.ping_sent = Some(now);
+            p.asked.push_back((p.ping, now));
             send(&mut p.conn, &FromHost::Ping { id: p.ping }, vec![]);
         }
     }

@@ -7,6 +7,8 @@
 //! The same box, in the middle of the screen, names the most important keys to somebody who has no
 //! config ([`PoiseConfig::first_run`]). It goes with the first window, or with a click, and makes
 //! room for a launcher or another panel in its place.
+//!
+//! It also says that HDR stays off after a crash or a hang, until HDR is asked for again or a click.
 
 use std::sync::Arc;
 
@@ -46,15 +48,25 @@ pub(crate) struct ConfigNotice {
     open: bool,
     /// The keys are to be shown, once no error is.
     welcome: bool,
+    /// HDR stays off after a crash.
+    hdr_off: bool,
     laid: Option<(Key, Laid)>,
     /// A panel is where the keys are: a launcher that one of them opened. They wait.
     covered: bool,
     measure: Option<Arc<RendererTextMeasure>>,
 }
 
+/// What the box says. The first one that is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    Errors,
+    HdrOff,
+    Welcome,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Key {
-    welcome: bool,
+    what: What,
     output: OutputId,
     area: Rect,
     style: PartStyle,
@@ -117,13 +129,30 @@ impl ShellI3 {
     /// Whether the keys for a newcomer are on the screen (behind a lock they wait).
     #[must_use]
     pub fn welcome_open(&self) -> bool {
-        self.config_notice.welcome && !self.config_notice_open()
+        self.notice_open() == Some(What::Welcome)
+    }
+
+    fn notice_open(&self) -> Option<What> {
+        if self.config_notice_open() {
+            Some(What::Errors)
+        } else if self.config_notice.hdr_off {
+            Some(What::HdrOff)
+        } else {
+            self.config_notice.welcome.then_some(What::Welcome)
+        }
+    }
+
+    /// Outputs stay out of HDR after a crash or a hang, or no longer.
+    pub(crate) fn hdr_was_held_off(&mut self, held: bool) {
+        self.config_notice.hdr_off = held;
     }
 
     /// The user has seen it.
     pub(crate) fn close_config_notice(&mut self) {
-        if self.welcome_open() {
-            self.config_notice.welcome = false;
+        match self.notice_open() {
+            Some(What::Welcome) => self.config_notice.welcome = false,
+            Some(What::HdrOff) => self.config_notice.hdr_off = false,
+            Some(What::Errors) | None => {}
         }
         self.config_notice.open = false;
         self.config_notice.laid = None;
@@ -135,12 +164,11 @@ impl ShellI3 {
         {
             self.config_notice.welcome = false;
         }
-        let welcome = self.welcome_open();
         let output = (self.wm.focused_output)
             .or_else(|| self.wm.outputs.keys().next().copied())
             .and_then(|id| self.wm.outputs.get(&id));
-        let Some(output) = output.filter(|_| !locked && (welcome || self.config_notice_open()))
-        else {
+        let what = self.notice_open().filter(|_| !locked);
+        let (Some(output), Some(what)) = (output, what) else {
             self.config_notice.laid = None;
             return;
         };
@@ -150,13 +178,12 @@ impl ShellI3 {
             area = Rect::new(area.x, area.y + top, area.w, area.h - top);
         }
         let key = Key {
-            welcome,
+            what,
             output: output.id,
             area,
-            style: self.look.style(if welcome {
-                StyledPart::Welcome
-            } else {
-                StyledPart::Notice
+            style: self.look.style(match what {
+                What::Welcome => StyledPart::Welcome,
+                What::Errors | What::HdrOff => StyledPart::Notice,
             }),
         };
         if (self.config_notice.laid.as_ref()).is_some_and(|(k, _)| *k == key) {
@@ -166,10 +193,10 @@ impl ShellI3 {
             .config_notice
             .measure
             .get_or_insert_with(|| Arc::new(RendererTextMeasure::new()));
-        let laid = if welcome {
-            lay_out_welcome(&keys_to_show(&self.keymap), &key, measure.as_ref())
-        } else {
-            lay_out(&self.config_report, &key, measure.as_ref())
+        let laid = match what {
+            What::Welcome => lay_out_welcome(&keys_to_show(&self.keymap), &key, measure.as_ref()),
+            What::Errors => lay_out(&errors(&self.config_report), &key, measure.as_ref()),
+            What::HdrOff => lay_out(&hdr_off(), &key, measure.as_ref()),
         };
         self.config_notice.laid = Some((key, laid));
     }
@@ -179,7 +206,7 @@ impl ShellI3 {
     pub(crate) fn make_room_for_panels(&mut self, scene: &SceneGraph) {
         let laid = self.config_notice.laid.as_ref();
         self.config_notice.covered =
-            laid.is_some_and(|(key, laid)| key.welcome && panel_at(scene, laid.rect));
+            laid.is_some_and(|(key, laid)| key.what == What::Welcome && panel_at(scene, laid.rect));
     }
 
     /// Whether `at` is on the notice, which takes the pointer from what is below it.
@@ -204,10 +231,9 @@ impl ShellI3 {
             return Vec::new();
         };
         let style = &key.style;
-        let strong = if key.welcome {
-            style.text
-        } else {
-            style.danger
+        let strong = match key.what {
+            What::Errors => style.danger,
+            What::Welcome | What::HdrOff => style.text,
         };
         let rect = laid.rect;
         let glass = style.glass(&self.wm.layer_effects, rect.w.min(rect.h));
@@ -276,7 +302,45 @@ fn font_of(style: &PartStyle, role: Role) -> TextFont {
     }
 }
 
-fn lay_out(report: &ConfigReport, key: &Key, measure: &dyn TextMeasure) -> Laid {
+/// The text of a box: rows of a role, each with the most lines it may have and the space above it.
+type Rows = Vec<(Role, String, usize, f32)>;
+
+fn errors(report: &ConfigReport) -> Rows {
+    let count = report.errors.len();
+    let title = match count {
+        1 => "The config has an error".to_string(),
+        n => format!("The config has {n} errors"),
+    };
+    let mut rows = vec![
+        (Role::Title, title, 1, 0.0),
+        (Role::Soft, in_force(report.in_force).to_string(), 2, 0.0),
+    ];
+    let shown = if count > ERRORS { ERRORS - 1 } else { count };
+    for error in &report.errors[..shown] {
+        rows.push((Role::Soft, place(error), 1, GAP));
+        rows.push((Role::Body, says(error), LINES, 0.0));
+    }
+    if count > shown {
+        let more = format!(
+            "{} more: poise --check-config names them all",
+            count - shown
+        );
+        rows.push((Role::Soft, more, 1, GAP));
+    }
+    rows
+}
+
+fn hdr_off() -> Rows {
+    let why = "Poise crashed or stopped answering and started again. HDR may be why.";
+    let what = "A reload of the config turns it on again.";
+    vec![
+        (Role::Title, "HDR is off".to_string(), 1, 0.0),
+        (Role::Soft, why.to_string(), LINES, 0.0),
+        (Role::Body, what.to_string(), LINES, 0.0),
+    ]
+}
+
+fn lay_out(rows: &Rows, key: &Key, measure: &dyn TextMeasure) -> Laid {
     let Key { area, style, .. } = key;
     let pad = style.padding;
     let width = WIDTH.min(area.w - 2.0 * MARGIN).max(1.0);
@@ -285,54 +349,30 @@ fn lay_out(report: &ConfigReport, key: &Key, measure: &dyn TextMeasure) -> Laid 
     let x = (area.x + (area.w - width) / 2.0).round();
     let top = (area.y + MARGIN).round();
     let mut y = top + pad;
-    let mut texts = Vec::new();
-    let mut put = |y: &mut f32, role: Role, text: String, x: f32, room: f32| {
-        texts.push(Text {
-            text,
-            role,
-            rect: Rect::new(x, *y, room, row),
-        });
-        *y += row;
-    };
-
-    let fits = |text: &str, role: Role, room: f32| {
-        measure.text_width(text, &font_of(style, role), style.font_size) + 1.0 <= room
-    };
-    let cross = "×";
-    let mut above = y;
-    put(
-        &mut above,
-        Role::Soft,
-        cross.to_string(),
-        x + width - pad - 10.0,
-        10.0,
-    );
-    let count = report.errors.len();
-    let title = match count {
-        1 => "The config has an error".to_string(),
-        n => format!("The config has {n} errors"),
-    };
-    put(&mut y, Role::Title, title, x + pad, room - 20.0);
-    for line in wrap(in_force(report.in_force), 2, |t| fits(t, Role::Soft, room)) {
-        put(&mut y, Role::Soft, line, x + pad, room);
-    }
-    let shown = if count > ERRORS { ERRORS - 1 } else { count };
-    for error in &report.errors[..shown] {
-        y += GAP;
-        for line in wrap(&place(error), 1, |t| fits(t, Role::Soft, room)) {
-            put(&mut y, Role::Soft, line, x + pad, room);
+    let mut texts = vec![Text {
+        text: "×".to_string(),
+        role: Role::Soft,
+        rect: Rect::new(x + width - pad - 10.0, y, 10.0, row),
+    }];
+    for (role, text, lines, above) in rows {
+        y += above;
+        // The title leaves room for the cross.
+        let room = if *role == Role::Title {
+            room - 20.0
+        } else {
+            room
+        };
+        let fits = |text: &str| {
+            measure.text_width(text, &font_of(style, *role), style.font_size) + 1.0 <= room
+        };
+        for text in wrap(text, *lines, fits) {
+            texts.push(Text {
+                text,
+                role: *role,
+                rect: Rect::new(x + pad, y, room, row),
+            });
+            y += row;
         }
-        for line in wrap(&says(error), LINES, |t| fits(t, Role::Body, room)) {
-            put(&mut y, Role::Body, line, x + pad, room);
-        }
-    }
-    if count > shown {
-        y += GAP;
-        let more = format!(
-            "{} more: poise --check-config names them all",
-            count - shown
-        );
-        put(&mut y, Role::Soft, more, x + pad, room);
     }
     Laid {
         rect: Rect::new(x, top, width, y + pad - top),
@@ -531,6 +571,44 @@ mod tests {
         assert!(!shown(&mut shell, false));
     }
 
+    fn says(shell: &ShellI3) -> String {
+        let texts = |o: &SceneOverride| match o {
+            SceneOverride::InjectNode {
+                kind: SceneNodeKind::TextLabel { text, .. },
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        };
+        let nodes = shell.config_notice_nodes();
+        let texts: Vec<_> = nodes.iter().filter_map(texts).collect();
+        texts.join("\n")
+    }
+
+    /// Also for who has turned the box for errors off, and never on a locked screen.
+    #[test]
+    fn it_says_that_hdr_stays_off() {
+        let config = PoiseConfig::from_sway_config("poise_config_error off\nbogus 1\n");
+        let mut shell = ShellI3::new(config, None, false);
+        let screen = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        shell.wm.add_output("A", screen, 1.0);
+        let now = |shell: &mut ShellI3, locked| {
+            shell.update_config_notice(locked);
+            says(shell)
+        };
+        assert_eq!(now(&mut shell, false), "");
+        shell.hdr_was_held_off(true);
+        assert_eq!(now(&mut shell, true), "");
+        let text = now(&mut shell, false);
+        assert!(text.contains("HDR is off\n"), "{text}");
+        assert!(text.contains("A reload of the config"), "{text}");
+        shell.hdr_was_held_off(false);
+        assert_eq!(now(&mut shell, false), "", "it is asked for again");
+        shell.hdr_was_held_off(true);
+        assert_ne!(now(&mut shell, false), "");
+        assert!(shell.press_config_notice(Point::new(500.0, 20.0)));
+        assert_eq!(now(&mut shell, false), "");
+    }
+
     /// It shows below what an agent asks, not while the screen is locked, and not after a close.
     #[test]
     fn it_waits_behind_a_lock_and_goes_when_closed() {
@@ -541,21 +619,6 @@ mod tests {
         shell.update_config_notice(false);
         assert!(shell.on_config_notice(Point::new(500.0, 20.0)));
         assert!(!shell.on_config_notice(Point::new(20.0, 20.0)));
-        let says = |shell: &ShellI3| {
-            let texts = |o: &SceneOverride| match o {
-                SceneOverride::InjectNode {
-                    kind: SceneNodeKind::TextLabel { text, .. },
-                    ..
-                } => Some(text.clone()),
-                _ => None,
-            };
-            let nodes = shell.config_notice_nodes();
-            nodes
-                .iter()
-                .filter_map(texts)
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
         let text = says(&shell);
         assert!(text.contains("The config has 2 errors"), "{text}");
         assert!(text.contains("the rest of the file counts"), "{text}");

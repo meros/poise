@@ -266,6 +266,23 @@ timeout 5 "$HOST" --admin-socket "$ADMIN" ctl session back >/dev/null
 sleep 2
 check "session back: Poise active and presenting" \
     "dump | jq -e '.backend.state.session_active == true and ([.backend.gpus[].outputs[].stats.frames_presented] | add > 0)' >/dev/null"
+# The same while Poise stands still: the session goes without it, is back before it says a word, and
+# the same Poise goes on.
+kill -STOP "$POISE"
+timeout 5 "$HOST" --admin-socket "$ADMIN" ctl session away >/dev/null
+sleep 2
+check "session away with a stopped Poise: the host let the session go" \
+    "grep -q 'did not stop using the devices in time' $OUT/host.log && status | jq -e '.seat.active == false' >/dev/null"
+timeout 5 "$HOST" --admin-socket "$ADMIN" ctl session back >/dev/null
+sleep 1
+kill -CONT "$POISE"
+sleep 2
+presented() { dump | jq '[.backend.gpus[].outputs[].stats.frames_presented] | add'; }
+frames="$(presented)"
+ipc output '*' bg '#402060' solid_color
+sleep 1
+check "session back with a stopped Poise: the same Poise is active and presents" \
+    "[[ '$(status | jq -r .poise_pid)' == '$POISE' ]] && (($(presented) > frames)) && dump | jq -e '.backend.state.session_active == true' >/dev/null"
 echo "$away_from $(now_ms)" >>"$OUT/expected-dark.txt"
 
 # 7b. What commands set outlives a kill and a switch, on the screen too: another mode and scale
@@ -458,7 +475,7 @@ sleep "$PROBATION"
 for how in switch crash; do
     old="$POISE"
     t="$(now_ms)"
-    timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch >"$OUT/direct-$how.json" 2>&1 &
+    timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch >"$OUT/direct-$how.json" 2>"$OUT/direct-$how.log" &
     CTL_PID=$!
     POISE="$(wait_ready "$old")"
     echo "direct-$how $t $(now_ms)" >>"$OUT/events.txt"
@@ -487,7 +504,7 @@ printf '#!/bin/sh\ncase "$*" in *--check-config*) exec "%s" "$@" ;; esac\nexit 1
 chmod +x "$RUNTIME/no-start"
 old="$POISE"
 t="$(now_ms)"
-timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch -- "$RUNTIME/no-start" --config "$CONFIG" >"$OUT/direct-no-start.json" 2>&1 || true
+timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch -- "$RUNTIME/no-start" --config "$CONFIG" >"$OUT/direct-no-start.json" 2>"$OUT/direct-no-start.log" || true
 POISE="$(wait_ready "$old")"
 echo "direct-no-start $t $(now_ms)" >>"$OUT/events.txt"
 after_takeover "direct-no-start"

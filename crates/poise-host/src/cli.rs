@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::host::{Host, Options};
-use crate::{read_ahead, sys};
+use crate::{logger, read_ahead, steady, sys};
 
 /// In place of std's, which panics when nobody reads any more (`poise-host ctl status | grep -q x`). The
 /// program goes on without the output, to the exit code it would have had.
@@ -254,13 +254,25 @@ pub fn main() {
             }
         }
     }
-    let host =
-        parse(args.into_iter()).and_then(|options| Host::new(options).map_err(|e| e.to_string()));
-    match host {
-        Ok(mut host) => std::process::exit(host.run()),
+    logger::start();
+    // The usual handler writes to stderr itself, and that may wait.
+    std::panic::set_hook(Box::new(|info| sys::log(&info.to_string())));
+    let host = parse(args.into_iter()).and_then(|options| {
+        steady::begin();
+        Host::new(options).map_err(|e| e.to_string())
+    });
+    let code = match host {
+        Ok(mut host) => {
+            steady::hold_memory();
+            let code = host.run();
+            drop(host);
+            code
+        }
         Err(e) => {
             sys::log(&e);
-            std::process::exit(2);
+            2
         }
-    }
+    };
+    logger::finish(Duration::from_secs(1));
+    std::process::exit(code);
 }

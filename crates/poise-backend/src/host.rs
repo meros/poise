@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction};
-use poise_host::control::{ClientInfo, FromHost, FromPoise, Lock, Welcome};
+use poise_host::control::{ClientInfo, Ended, FromHost, FromPoise, Lock, Welcome};
 use poise_host::wire::Link;
 use poise_math::Point;
 use poise_types::WindowId;
@@ -57,6 +57,7 @@ const ENGINE_KEYS: &[&str] = &[
     "suspended",
     "settings",
     "keep_ready",
+    "hdr_proven",
 ];
 
 /// What the next Poise gets. The host keeps it without looking inside.
@@ -99,6 +100,28 @@ struct Snapshot {
     /// The programs that are started and whose window waits for their command.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     keep_ready: Vec<(String, i32)>,
+    /// This Poise has shown HDR for [`HDR_PROVEN`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hdr_proven: bool,
+}
+
+/// How long HDR must have been on before a hang is not taken for its fault.
+const HDR_PROVEN: Duration = Duration::from_secs(10);
+
+/// Whether HDR must stay off in this Poise because it may be why the last one ended.
+///
+/// A crash always counts against it. A hang does not when HDR had worked and it is the first one:
+/// a loaded computer or a slow resume looks the same. If HDR is why after all, the next hang comes
+/// soon and turns it off.
+fn hdr_is_suspect(welcome: &Welcome) -> bool {
+    // The first Poise of a session has nobody before it.
+    if welcome.generation <= 1 || welcome.after_switch {
+        return false;
+    }
+    let proven = (welcome.snapshot.as_ref())
+        .and_then(|s| s.get("hdr_proven"))
+        .is_some_and(|v| v == true);
+    !(welcome.ended == Ended::Hung && welcome.bad_ends <= 1 && proven)
 }
 
 /// Outputs powered off in the last Poise, from the snapshot in the welcome. Read before the
@@ -180,6 +203,9 @@ pub struct HostLink {
     moved: Instant,
     look_again: bool,
     gone: bool,
+    /// Since when some output is in HDR.
+    hdr_since: Option<Instant>,
+    hdr_proven: bool,
 }
 
 impl PoiseState {
@@ -203,11 +229,10 @@ impl PoiseState {
 
     /// Take the mode, scale, position and power of the outputs from the last Poise. Call this
     /// before the outputs light up: they must not first show what the config says. HDR stays off
-    /// unless the last Poise ended for a switch. Whether there was a last Poise.
+    /// when it may be why the last Poise ended ([`hdr_is_suspect`]). Whether there was a last Poise.
     pub(crate) fn restore_outputs(&mut self, welcome: &Welcome) -> bool {
-        // The first Poise of a session has nobody before it.
-        let failed = welcome.generation > 1 && !welcome.after_switch;
-        if welcome.snapshot.is_none() && !failed {
+        let suspect = hdr_is_suspect(welcome);
+        if welcome.snapshot.is_none() && !suspect {
             return false;
         }
         let settings = welcome
@@ -222,7 +247,9 @@ impl PoiseState {
             all.map(|(name, o)| (name.clone(), crate::outputs::arranged(o)))
                 .collect()
         });
-        if failed && crate::outputs::hold_hdr_off(&self.engine_config, &mut overrides) {
+        self.output_mgmt.hdr_held =
+            suspect && crate::outputs::hold_hdr_off(&self.engine_config, &mut overrides);
+        if self.output_mgmt.hdr_held {
             warn!(
                 "HDR starts off: the last Poise crashed or hung, or the host does not say how it \
                  ended, and HDR may be why; `output <name> hdr on` or a reload turns it on \
@@ -284,6 +311,8 @@ impl PoiseState {
             moved: now,
             look_again: false,
             gone: false,
+            hdr_since: None,
+            hdr_proven: false,
             channel,
         };
         let snapshot = welcome.snapshot.and_then(|data| {
@@ -550,6 +579,9 @@ impl PoiseState {
         // Windows of the session that never came back (they were never in `World`) go; the
         // shell animates again, and the pointer entering what is under it moves no focus.
         self.deliver(&poise_shell::Event::Restored);
+        if self.output_mgmt.hdr_held {
+            self.deliver(&poise_shell::Event::HdrHeldOff(true));
+        }
         let now = self.now_ms() as u32;
         self.forward_pointer_motion_unconstrained(self.pointer_pos, now);
         self.refresh_pointer_constraint();
@@ -644,10 +676,27 @@ impl PoiseState {
         }
     }
 
+    /// Whether HDR has worked in this Poise ([`Snapshot::hdr_proven`]).
+    fn prove_hdr(&mut self) -> bool {
+        let on =
+            (self.world.outputs()).any(|(id, _)| self.output_color_description_for(id).is_hdr());
+        let Some(host) = &mut self.host else {
+            return false;
+        };
+        if on {
+            let since = *host.hdr_since.get_or_insert_with(Instant::now);
+            host.hdr_proven |= since.elapsed() >= HDR_PROVEN;
+        } else {
+            host.hdr_since = None;
+        }
+        host.hdr_proven
+    }
+
     fn send_snapshot(&mut self, last: bool) {
         if !self.host.as_ref().is_some_and(|h| h.settled) {
             return;
         }
+        let hdr_proven = self.prove_hdr();
         let shell = self.shell.get().snapshot();
         let mut shell = match serde_json::from_slice::<serde_json::Value>(&shell) {
             Ok(serde_json::Value::Object(shell)) => shell,
@@ -686,6 +735,7 @@ impl PoiseState {
                 .collect(),
             settings: self.engine_settings(),
             keep_ready: self.keep_ready.told(),
+            hdr_proven,
         };
         snapshot.windows.sort_unstable_by_key(|(w, ..)| *w);
         let dh = self.display_handle.backend_handle();

@@ -631,3 +631,47 @@ fn a_locker_with_a_wrong_size_is_still_refused_later() {
     assert_eq!(desk.status()["locked"], true);
     assert!(!shows_secret(&desk));
 }
+
+/// Poise hangs behind the lock and the locker unlocks meanwhile. The word arrives: neither does the
+/// screen open before it, nor is the user left before a lock that nobody ends.
+#[test]
+fn an_unlock_on_its_way_to_a_poise_that_hangs_counts() {
+    let args = ["--probation", "0", "--hang-limit", "1"];
+    let desk = HostedDesk::start_with(&args, &["--gles"]);
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let w = app.window("secret");
+    app.draw(w.surface, 1280, 720, SECRET);
+    app.roundtrip();
+    let mut locker = Locker::locked(&desk);
+    signal(desk.poise_pid(), libc::SIGSTOP);
+    locker.unlock();
+    locker.app.flush();
+    desk.wait_for(2);
+    locker.app.roundtrip();
+    app.roundtrip();
+    assert!(locker.app.error.is_none());
+    assert_eq!(desk.status()["lock"], "unlocked");
+    assert!(appears(&desk, &mut app));
+}
+
+/// The same hang without that word: it stays locked, and the locker can still end it.
+#[test]
+fn a_hang_behind_the_lock_does_not_open_it() {
+    let args = ["--probation", "0", "--hang-limit", "1"];
+    let desk = HostedDesk::start_with(&args, &["--gles"]);
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let w = app.window("secret");
+    app.draw(w.surface, 1280, 720, SECRET);
+    app.roundtrip();
+    let mut locker = Locker::locked(&desk);
+    signal(desk.poise_pid(), libc::SIGSTOP);
+    watch_from(&desk, 2);
+    app.roundtrip();
+    locker.app.roundtrip();
+    locker.holds(&desk);
+    locker.unlock();
+    locker.app.roundtrip();
+    app.roundtrip();
+    assert_eq!(desk.status()["lock"], "unlocked");
+    assert!(appears(&desk, &mut app));
+}
