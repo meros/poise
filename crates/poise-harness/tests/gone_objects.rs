@@ -79,3 +79,93 @@ fn the_keyboard_leaves_a_window_that_is_destroyed() {
     leaves(&mut app, "a panel", surface, &[layer, surface]);
     other.roundtrip();
 }
+
+/// A lock client with a picture on the only screen.
+struct Locker {
+    app: RawClient,
+    lock: u32,
+    output: u32,
+}
+
+impl Locker {
+    fn new(comp: &HeadlessCompositor) -> Self {
+        let mut app = RawClient::connect(&comp.wayland_socket);
+        let manager = app.global("ext_session_lock_manager_v1");
+        let output = app.global("wl_output");
+        let lock = app.call(manager, "lock", vec![]);
+        Self { app, lock, output }
+    }
+
+    /// A lock surface on `surface`, with its first picture.
+    fn show(&mut self, surface: u32) -> u32 {
+        let args = vec![A::O(surface), A::O(self.output)];
+        let role = self.app.call(self.lock, "get_lock_surface", args);
+        let configure = self.app.expect(role, "configure");
+        let (w, h) = (configure.word(1), configure.word(2));
+        self.app.draw(surface, w as i32, h as i32, 0xff10_1014);
+        self.app.roundtrip();
+        role
+    }
+
+    fn unlock(mut self) {
+        self.app.call(self.lock, "unlock_and_destroy", vec![]);
+        self.app.roundtrip();
+    }
+}
+
+/// Without its lock client nothing but a new one gets the user out of a locked session.
+#[test]
+fn a_lock_surface_may_be_emptied_after_its_role_is_gone() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut locker = Locker::new(&comp);
+    let surface = locker.app.surface();
+    let role = locker.show(surface);
+    locker.app.expect(locker.lock, "locked");
+    let app = &mut locker.app;
+    app.call(role, "destroy", vec![]);
+    app.call(surface, "attach", vec![A::O(0), A::I(0), A::I(0)]);
+    app.call(surface, "commit", vec![]);
+    assert!(app.try_roundtrip(), "{:?}", app.error);
+    locker.unlock();
+}
+
+/// A lock client makes its surface anew, as it does for a screen that was off.
+#[test]
+fn a_screen_can_get_another_lock_surface() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut locker = Locker::new(&comp);
+    let surface = locker.app.surface();
+    let role = locker.show(surface);
+    locker.app.expect(locker.lock, "locked");
+    locker.app.call(role, "destroy", vec![]);
+    locker.app.call(surface, "destroy", vec![]);
+    let surface = locker.app.surface();
+    let role = locker.show(surface);
+
+    // The same surface, once it is empty again. Its first commit waits for a configure of its own.
+    let app = &mut locker.app;
+    app.call(role, "destroy", vec![]);
+    app.call(surface, "attach", vec![A::O(0), A::I(0), A::I(0)]);
+    app.call(surface, "commit", vec![]);
+    locker.show(surface);
+    locker.unlock();
+}
+
+/// A client that Poise turned down has no say over the lock of another one.
+#[test]
+fn only_the_client_that_holds_the_lock_unlocks() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut locker = Locker::new(&comp);
+    let surface = locker.app.surface();
+    locker.show(surface);
+    locker.app.expect(locker.lock, "locked");
+    let mut other = Locker::new(&comp);
+    other.app.expect(other.lock, "finished");
+    other.app.call(other.lock, "unlock_and_destroy", vec![]);
+    assert!(!other.app.try_roundtrip(), "the wrong client may unlock");
+    let mut third = Locker::new(&comp);
+    third.app.expect(third.lock, "finished");
+    locker.unlock();
+    let mut next = Locker::new(&comp);
+    next.app.expect(next.lock, "locked");
+}

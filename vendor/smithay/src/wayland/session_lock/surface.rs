@@ -6,8 +6,8 @@ use crate::utils::{IsAlive, Logical, Serial, Size, SERIAL_COUNTER};
 use crate::wayland::compositor;
 use _session_lock::ext_session_lock_surface_v1::{Error, ExtSessionLockSurfaceV1, Request};
 use wayland_protocols::ext::session_lock::v1::server::{self as _session_lock, ext_session_lock_surface_v1};
-use wayland_server::protocol::wl_surface::WlSurface;
-use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource, Weak};
+use wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface};
+use wayland_server::{backend::ClientId, Client, DataInit, Dispatch, DisplayHandle, Resource, Weak};
 
 use crate::wayland::session_lock::{SessionLockHandler, SessionLockManagerState};
 
@@ -18,6 +18,7 @@ pub struct ExtLockSurfaceUserData {
     // `ExtSessionLockSurfaceV1`. So this reference needs to be weak to avoid a
     // cycle.
     pub(crate) surface: Weak<WlSurface>,
+    pub(super) output: WlOutput,
 }
 
 impl<D> Dispatch<ExtSessionLockSurfaceV1, ExtLockSurfaceUserData, D> for SessionLockManagerState
@@ -58,6 +59,26 @@ where
             }
             Request::Destroy => (),
             _ => unreachable!(),
+        }
+    }
+
+    fn destroyed(
+        state: &mut D,
+        _client: ClientId,
+        lock_surface: &ExtSessionLockSurfaceV1,
+        data: &ExtLockSurfaceUserData,
+    ) {
+        state.lock_state().locked_outputs.retain(|o| *o != data.output);
+
+        if let Ok(surface) = data.surface.upgrade() {
+            compositor::with_states(&surface, |states| {
+                let attributes = states.data_map.get::<Mutex<LockSurfaceAttributes>>();
+                let mut attributes = attributes.unwrap().lock().unwrap();
+                // The surface can have a new lock surface already.
+                if attributes.surface == *lock_surface {
+                    attributes.reset();
+                }
+            });
         }
     }
 }
@@ -112,6 +133,14 @@ impl LockSurfaceAttributes {
         self.configure_serial = Some(serial);
 
         Some(configure)
+    }
+
+    fn reset(&mut self) {
+        self.configure_serial = None;
+        self.server_pending = None;
+        self.pending_configures = Vec::new();
+        self.last_acked = None;
+        self.current = Default::default();
     }
 }
 
