@@ -118,6 +118,10 @@ jobs:
         if: github.event_name == 'pull_request'
         run: scripts/ci-sources.sh load
       - run: nix develop .#ci -c cargo clippy --locked --workspace --all-targets -- -D warnings
+      # As `just test-render` builds it: without the features that the rest of the workspace asks for.
+      - run: >-
+          nix develop .#ci -c cargo clippy --locked -p poise-render --features gles,vulkan
+          --all-targets -- -D warnings
       - name: Note what it was built from
         if: github.ref == 'refs/heads/main'
         run: scripts/ci-sources.sh save

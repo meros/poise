@@ -27,6 +27,7 @@ use crate::ShellI3;
 use crate::hold::Why;
 use crate::mode::{InputEvent, ModeOutcome};
 use crate::pointer::ShellAction;
+use crate::said::visible;
 
 pub use poise_shell::{KeyId, KeyReadings, KeySource};
 
@@ -280,6 +281,13 @@ fn state_mask(m: Modifiers) -> Vec<String> {
 }
 
 impl ShellI3 {
+    /// The first key bound to `action`, as one writes it: `Super+Shift+y`.
+    pub(crate) fn key_of(&self, action: &InputAction) -> Option<String> {
+        let binding = self.keymap.bindings.iter().find(|b| b.action == *action)?;
+        let held = crate::app_shortcuts::held(binding.modifiers);
+        Some(visible(&format!("{held}{}", binding.key)))
+    }
+
     /// Decide what a key press or release means. `id` is the key, `readings` how it reads.
     pub fn route_key(
         &mut self,
