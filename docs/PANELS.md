@@ -127,6 +127,18 @@ poise_style reset; poise_style card "fill #32302f; radius 24; padding 12; materi
 poise_style label "radius 16; font Ubuntu Sans; font_size 13; font_weight 400 600"
 ```
 
+### `title_styles`
+
+The titles of tabs and title bars take the whole of `poise_style`, as the other parts do: `radius`, `line`,
+`padding`, `font`, `font_size` and `font_weight` too, and `title.current` and `title.focused` a `radius`, a `line`
+and a font. `material none` draws the strip of tabs with its `fill` alone, which saves graphics work. A Poise with
+`part_styles` and without this name takes only the colours of titles, and always draws glass below them.
+
+```
+poise_style title "radius 19; padding 12; line none; material my-panel; font_size 13";
+poise_style title.focused "fill #689d6a; text #1d2021"
+```
+
 ### `reduced_motion`
 
 `poise_reduced_motion on` stops [all that Poise moves by itself](SETTINGS.md#reduced-motion), for a

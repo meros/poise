@@ -101,7 +101,11 @@ pub(crate) fn row_height(config: &ReconcilerConfig) -> f32 {
 /// Height of a tab strip, and of the title bar of a floating window.
 pub(crate) fn bar_height(config: &ReconcilerConfig) -> f32 {
     let font = config.text_measure.as_ref().map_or(0.0, |m| {
-        m.line_height(&TextFont::default(), text_px(config))
+        if config.parts.is_empty() {
+            return m.line_height(&TextFont::default(), text_px(config));
+        }
+        let title = Styles::of(None, StyledPart::Title, config);
+        m.line_height(&title.strong_font(), title.font_size)
     });
     let strip = match &config.titles {
         Some(titles) if config.edge.title_padding => titles.bar_height(font),
@@ -462,7 +466,6 @@ impl SceneReconciler {
             tone: self.palette().tone,
             title: self.style(StyledPart::Title),
             measure: self.config.text_measure.as_deref(),
-            text_px: text_px(&self.config),
         }
     }
 

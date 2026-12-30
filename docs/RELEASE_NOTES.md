@@ -35,6 +35,10 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **Blur for apps and panels that ask for it:** Poise speaks `ext_background_effect_v1`. Shells such as Noctalia, and
   apps that use it, get a blur behind their translucent parts without a line in your config. `layer_effects` with
   `blur disable` turns it off for one panel ([PANELS.md](PANELS.md#wayland-protocols)).
+- **Tabs and title bars take a whole style:** `poise_style title` sets their corners, edge, room, font and size too,
+  not only colours, and `material none` draws the strip of tabs without glass, which saves graphics work. If you
+  set a font or a size for all parts with `poise_style *`, titles now have it as well. Panels ask for
+  `title_styles` ([PANELS.md](PANELS.md#title_styles)).
 - **Tabs in your colours:** `poise_style title.current` and `title.focused` give the tab that shows a fill and a
   text colour. The title bar of a floating window now takes the `fill` of `poise_style title`. See
   [LOOK_EDGE.md](LOOK_EDGE.md).

@@ -179,8 +179,8 @@ poise_style key.current "fill #689d6a; text #ffffff"
 | `card` | `card.pin` ([pins](PINS.md)), `card.notice` (errors of the config), `card.welcome` (the first keys), `card.request` (what an agent or an app asks) |
 | `label` | `label.overview` and `label.switcher` (below a workspace), `label.search` (the search field) |
 | `tag` | `tag.resize` (the size of a window), `tag.share` (the shares beside an edge), `tag.agent` |
-| `title` | The titles of tabs and title bars. Only `text`, `text_soft`, `danger`, `material` and `fill` count |
-| `title.current` | The tab that shows, in each group. Only `text` and `fill` count |
+| `title` | The titles of tabs and title bars. The strip of tabs has its `radius`, `line` and `material`; `padding` is the room beside a title |
+| `title.current` | The tab that shows, in each group: `text`, `fill`, `line`, `radius` and the font |
 | `title.focused` | The same, in the group that has the focus |
 | `key`, `key.current` | The key in a label, and that of the workspace you came from |
 | `button`, `button.hover` | A button on a pin, and the one below the pointer |

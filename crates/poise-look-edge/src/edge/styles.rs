@@ -10,7 +10,8 @@ use poise_types::{Material, PartStyle, PartStyles, StyledPart, TextFont};
 
 use super::fade::{STANDARD, curve};
 use super::palette::Tone;
-use super::{PALETTE_MS, text_px};
+use super::strips::PILL_PAD;
+use super::{PALETTE_MS, PILL_RADIUS, STRIP_INSET, text_px};
 use crate::reconciler::ReconcilerConfig;
 
 /// What a label stands on lets a little of the picture through.
@@ -22,6 +23,8 @@ struct From {
     tone: Tone,
     parts: PartStyles,
     text_px: f32,
+    /// Beside a title.
+    title_pad: f32,
     configured: Option<FontFamily>,
 }
 
@@ -32,6 +35,12 @@ impl From {
             tone: Tone::of(config),
             parts: config.parts.clone(),
             text_px: text_px(config),
+            title_pad: match &config.titles {
+                Some(titles) if config.edge.title_padding => {
+                    (titles.padding_h - STRIP_INSET).max(4.0)
+                }
+                _ => PILL_PAD,
+            },
             configured: families.and_then(<[_]>::first).map(|name| family(name)),
         }
     }
@@ -96,16 +105,22 @@ impl From {
                 padding: 10.0,
                 ..label
             },
-            StyledPart::ResizeTag
-            | StyledPart::ShareTag
-            | StyledPart::AgentTag
-            | StyledPart::Title => PartStyle {
+            StyledPart::ResizeTag | StyledPart::ShareTag | StyledPart::AgentTag => PartStyle {
                 line: with(tone.glass_rim),
                 radius: 999.0,
                 padding: 13.0,
                 material: Material::Titles,
                 weight: Some(500),
                 strong: 500,
+                ..card
+            },
+            StyledPart::Title => PartStyle {
+                line: with(tone.glass_rim),
+                radius: PILL_RADIUS + STRIP_INSET,
+                padding: self.title_pad,
+                material: Material::Titles,
+                weight: Some(400),
+                strong: 600,
                 ..card
             },
             StyledPart::Pin
@@ -134,6 +149,7 @@ fn on_other(part: StyledPart, below: &PartStyle, tone: &Tone) -> PartStyle {
     match part {
         StyledPart::CurrentTitle { .. } => PartStyle {
             fill: ink(tone.active),
+            radius: below.inner_radius(STRIP_INSET),
             ..on
         },
         StyledPart::PinButton { hover } => PartStyle {

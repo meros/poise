@@ -8,14 +8,13 @@
 
 use poise_desktop::{FrameKind, Part, PartKind, PartSet, Placement, ResizeEdge, frame_tag};
 use poise_math::{LinearRgba, Point, Rect};
-use poise_scene::{Corner, HitTag, Hold, SceneGraph, SceneNodeId, SceneNodeKind, TextFont};
+use poise_scene::{Corner, HitTag, Hold, SceneGraph, SceneNodeId, SceneNodeKind};
 use poise_shell::Edges;
 use poise_types::{TabStyle, TitleAlign, TitleClass};
 
 use super::brush::{Brush, Draw, How, Place, wider};
 use super::fade::Fade;
 use super::palette::{Palette, fill};
-use super::strips::PILL_PAD;
 use super::{PILL_RADIUS, STATE_MS, STRIP_INSET, bar_height};
 use crate::SceneReconciler;
 use crate::reconciler::remove_aux_node;
@@ -352,10 +351,15 @@ impl SceneReconciler {
         let parts = Parts::of(on_it.parts, (w, high));
 
         // The title stands in the middle of the window, unless the buttons are in its way.
-        let weight = if p.in_focus || p.urgent { 600 } else { 400 };
-        let font = TextFont::default().with_weight(weight);
+        let font = if p.in_focus || p.urgent {
+            brush.title.strong_font()
+        } else {
+            brush.title.plain_font()
+        };
+        let size = brush.title.font_size;
+        let room_of = |title| room_of(title, brush.title.padding);
         let room = room_of(parts.title);
-        let width = (brush.text_width(&p.frame.label, &font, brush.text_px) + 1.0).min(room.w);
+        let width = (brush.text_width(&p.frame.label, &font, size) + 1.0).min(room.w);
         let align = self.config.edge.title_align.unwrap_or(TitleAlign::Center);
         let (x, hold, at) = match align {
             TitleAlign::Left => (room.x, Hold::TitleLeft, 0.0),
@@ -375,15 +379,10 @@ impl SceneReconciler {
         };
         bar.drawn = Some(on_it);
         let label = Rect::new(x, 0.0, (room.right() - x).max(0.0), high);
-        let words = Brush {
-            text_px: brush.text_px * px,
-            title: brush.title.clone(),
-            ..*brush
-        };
-        let text = (words.label(
+        let text = (Brush::label(
             &p.frame.label,
             inks.text.to_linear(),
-            weight,
+            (&font, size * px),
             from(at, label),
             2,
         ))
@@ -449,8 +448,8 @@ impl SceneReconciler {
 }
 
 /// The room for the text of a title.
-fn room_of(title: Rect) -> Rect {
-    let pad = (PILL_PAD + STRIP_INSET).min(title.w * 0.2);
+fn room_of(title: Rect, pad: f32) -> Rect {
+    let pad = (pad + STRIP_INSET).min(title.w * 0.2);
     let w = (title.w - 2.0 * pad).max(0.0);
     Rect::new(title.x + pad, title.y, w, title.h)
 }
