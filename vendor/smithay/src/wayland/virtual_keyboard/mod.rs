@@ -65,7 +65,7 @@ const MANAGER_VERSION: u32 = 1;
 
 mod virtual_keyboard_handle;
 
-pub use virtual_keyboard_handle::VirtualKeyboardUserData;
+pub use virtual_keyboard_handle::{read_keymap, VirtualKeyboardUserData};
 
 /// State of wp misc virtual keyboard protocol
 #[derive(Debug)]

@@ -1,6 +1,8 @@
-use std::os::unix::io::OwnedFd;
+use std::os::unix::{fs::FileExt, io::OwnedFd};
 use std::{
     fmt,
+    fs::File,
+    io,
     sync::{Arc, Mutex},
 };
 
@@ -173,6 +175,33 @@ where
     }
 }
 
+/// Real keymaps have less than 100 KB.
+const MAX_KEYMAP_SIZE: usize = 16 * 1024 * 1024;
+
+/// The keymap that a client sent.
+///
+/// The file is read, not mapped: a client that says too large a size, or cuts the file later, would
+/// end the compositor with SIGBUS.
+pub fn read_keymap(fd: OwnedFd, size: usize) -> io::Result<xkb::Keymap> {
+    let file = File::from(fd);
+    if size > MAX_KEYMAP_SIZE || size as u64 > file.metadata()?.len() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad size"));
+    }
+    let mut text = vec![0; size];
+    file.read_exact_at(&mut text, 0)?;
+    let end = text.iter().position(|b| *b == 0).unwrap_or(size);
+    text.truncate(end);
+    let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
+    let text = String::from_utf8(text).map_err(|_| invalid("not UTF-8"))?;
+    xkb::Keymap::new_from_string(
+        &xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
+        text,
+        xkb::KEYMAP_FORMAT_TEXT_V1,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+    .ok_or_else(|| invalid("does not compile"))
+}
+
 /// Handle the zwp_virtual_keyboard_v1::keymap request.
 ///
 /// The `true` returns when keymap was properly loaded.
@@ -186,24 +215,10 @@ where
         return;
     }
 
-    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-    // SAFETY: we can map the keymap into the memory.
-    let new_keymap = match unsafe {
-        xkb::Keymap::new_from_fd(
-            &context,
-            fd,
-            size,
-            xkb::KEYMAP_FORMAT_TEXT_V1,
-            xkb::KEYMAP_COMPILE_NO_FLAGS,
-        )
-    } {
-        Ok(Some(new_keymap)) => new_keymap,
-        Ok(None) => {
-            debug!("Invalid libxkbcommon keymap");
-            return;
-        }
+    let new_keymap = match read_keymap(fd, size) {
+        Ok(new_keymap) => new_keymap,
         Err(err) => {
-            debug!("Could not map the keymap: {err:?}");
+            debug!("Could not read the keymap: {err}");
             return;
         }
     };
