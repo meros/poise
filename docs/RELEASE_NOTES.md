@@ -19,6 +19,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **Fewer long freezes when memory is short:** On Intel graphics, a program that nobody sees can stop the whole
+  screen while its memory comes back from the disk, probably for seconds. Poise now lets go of the pictures of windows that
+  it has not shown for a while. A window that is on the screen can still cause such a freeze.
 - **The bar when you switch to something fullscreen:** The workspace that comes now covers the bar, and one that
   goes uncovers it, as when a window becomes fullscreen. Before, the bar stayed on top and was gone from one
   frame to the next. It follows your fingers in a swipe, and stays away between two fullscreen workspaces.

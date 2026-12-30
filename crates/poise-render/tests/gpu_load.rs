@@ -266,3 +266,111 @@ fn frames_beside_a_busy_gpu() {
         _ => probe(until),
     }
 }
+
+fn on_the_first_processor() {
+    // SAFETY: a valid set, for this thread.
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_SET(0, &mut set);
+        let size = std::mem::size_of_val(&set);
+        assert_eq!(libc::sched_setaffinity(0, size, &raw const set), 0);
+    }
+}
+
+/// What the buffers of windows that no frame shows cost: how long a frame's submission takes with
+/// them and without, alone and beside their program, which locks them for its own submissions. And
+/// what it takes to import them again when the windows come back.
+#[test]
+#[ignore = "a measurement, for a machine with a GPU"]
+fn frames_with_buffers_nobody_sees() {
+    const SIZE: (u32, u32) = (2880, 1800);
+    const HIDDEN: u64 = 45;
+    /// Buffers of the other program that only it uses, so that its submissions hold locks longer.
+    const ITS_OWN: u64 = 300;
+    const FRAMES: usize = 1200;
+    let mut vk = VulkanRenderBackend::new(VulkanDevicePreference::Auto).expect("Vulkan");
+    let mut maker = Maker::new(&vk);
+    let hidden: Vec<_> = (0..HIDDEN).map(|_| maker.make(1600, 1000)).collect();
+    let own: Vec<_> = (0..ITS_OWN).map(|_| maker.make(16, 16)).collect();
+    let front = maker.make(1600, 1000);
+    vk.import_dmabuf(1, &front.desc(), true).unwrap();
+    let graph = graph(SIZE, handle(1, 1600, 1000), None);
+    let frames = |vk: &mut VulkanRenderBackend, name| {
+        let mut step = Step {
+            name,
+            ..Step::default()
+        };
+        for _ in 0..FRAMES {
+            step.time(|| vk.render_unread(&graph).unwrap());
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        step.print();
+        // Asleep in the driver: what other programs cost, without the wait for a processor.
+        step.took.sort_by(|a, b| a[3].total_cmp(&b[3]));
+        let at = |q: f64| step.took[((FRAMES - 1) as f64 * q) as usize][3];
+        eprintln!(
+            "         slept p50={:.2} p95={:.2} p99={:.2} worst={:.2}",
+            at(0.5),
+            at(0.95),
+            at(0.99),
+            at(1.0)
+        );
+    };
+    let import = |vk: &mut VulkanRenderBackend| {
+        let mut step = Step {
+            name: "import",
+            ..Step::default()
+        };
+        for (id, buffer) in (100..).zip(&hidden) {
+            step.time(|| vk.import_dmabuf(id, &buffer.desc(), true).unwrap());
+        }
+        step.print();
+    };
+    let forget = |vk: &mut VulkanRenderBackend| {
+        assert_eq!(
+            vk.forget_unshown_dmabufs(Duration::ZERO, &[1]).len(),
+            hidden.len()
+        );
+        vk.trim(Duration::ZERO).unwrap();
+        vk.import_dmabuf(1, &front.desc(), true).unwrap();
+    };
+    frames(&mut vk, "none");
+    import(&mut vk);
+    frames(&mut vk, "hidden");
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        // Of the lowest priority, on a processor that something else keeps busy: it is pushed off
+        // while it holds the locks, as under a build.
+        scope.spawn(|| {
+            on_the_first_processor();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::hint::spin_loop();
+            }
+        });
+        scope.spawn(|| {
+            on_the_first_processor();
+            // SAFETY: a valid parameter, for this thread.
+            unsafe {
+                let param: libc::sched_param = std::mem::zeroed();
+                assert_eq!(
+                    libc::sched_setscheduler(0, libc::SCHED_IDLE, &raw const param),
+                    0
+                );
+            }
+            let mut its = VulkanRenderBackend::new(VulkanDevicePreference::Auto).unwrap();
+            for (id, buffer) in (100..).zip(hidden.iter().chain(&own)) {
+                its.import_dmabuf(id, &buffer.desc(), true).unwrap();
+            }
+            let small = self::graph((256, 256), handle(100, 1600, 1000), None);
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                its.render_unread(&small).unwrap();
+            }
+        });
+        std::thread::sleep(Duration::from_secs(8));
+        frames(&mut vk, "beside");
+        forget(&mut vk);
+        frames(&mut vk, "let go");
+        import(&mut vk);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+}

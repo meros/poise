@@ -15,6 +15,7 @@ use super::{DARK_FRAME_INTERVAL, DrmRuntime, health, scanout, stall, stall_watch
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::drm::turns::{Mine, Other};
+use crate::memory_pressure::memory_pressure;
 use crate::nested::flush_pending_shm_uploads_gles;
 use crate::protocols::screencopy::record_damage;
 use crate::renderer::ScreenRenderer;
@@ -701,7 +702,7 @@ impl DrmRuntime {
                 total_ms = elapsed.as_millis() as u64,
                 cpu_ms = used.cpu.as_millis() as u64,
                 major_faults = used.major_faults,
-                memory_pressure_10s = stall::memory_pressure(),
+                memory_pressure_10s = memory_pressure(),
                 not_logged_before = std::mem::take(unlogged),
                 import_ms = steps.import.as_millis() as u64,
                 draw_ms = steps.draw.as_millis() as u64,
