@@ -51,7 +51,8 @@ exec noctalia
 gaps inner 14
 gaps outer 4
 corner_radius 16
-blur enable        # behind windows that let some of the wallpaper through
+# A blur behind windows that let some of the wallpaper through
+blur enable
 blur_passes 4
 blur_radius 8
 font Ubuntu Sans 10

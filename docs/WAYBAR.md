@@ -42,7 +42,8 @@ exec mako
 
 gaps inner 14
 corner_radius 14
-blur enable        # behind windows that let some of the wallpaper through
+# A blur behind windows that let some of the wallpaper through
+blur enable
 blur_passes 4
 blur_radius 8
 font Lexend 10
