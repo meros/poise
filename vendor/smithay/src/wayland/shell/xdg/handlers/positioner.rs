@@ -12,6 +12,12 @@ use super::{PositionerState, XdgShellHandler, XdgShellState};
  * xdg_positioner
  */
 
+/// Limit a number of a positioner, so that no sum of a few of them overflows. No screen is that large.
+fn limit(number: i32) -> i32 {
+    const MAX: i32 = 1 << 20;
+    number.clamp(-MAX, MAX)
+}
+
 /// User data for Xdg Positioner
 #[derive(Default, Debug)]
 pub struct XdgPositionerUserData {
@@ -42,7 +48,7 @@ where
                         "Invalid size for positioner.",
                     );
                 } else {
-                    state.rect_size = (width, height).into();
+                    state.rect_size = (limit(width), limit(height)).into();
                 }
             }
             xdg_positioner::Request::SetAnchorRect { x, y, width, height } => {
@@ -52,7 +58,10 @@ where
                         "Invalid size for positioner's anchor rectangle.",
                     );
                 } else {
-                    state.anchor_rect = Rectangle::new((x, y).into(), (width, height).into());
+                    state.anchor_rect = Rectangle::new(
+                        (limit(x), limit(y)).into(),
+                        (limit(width), limit(height)).into(),
+                    );
                 }
             }
             xdg_positioner::Request::SetAnchor { anchor } => {
@@ -73,7 +82,7 @@ where
                 }
             }
             xdg_positioner::Request::SetOffset { x, y } => {
-                state.offset = (x, y).into();
+                state.offset = (limit(x), limit(y)).into();
             }
             xdg_positioner::Request::SetReactive => {
                 state.reactive = true;
