@@ -12,12 +12,14 @@
 //! `linux-drm-syncobj-v1` release goes out early. Damage is kept per screen.
 //!
 //! The steps are in `scanout/`: [`draw`], [`commit`] (planes and page flip), [`cursor`],
-//! [`framebuffer`] and [`mode`] (mode, rotation, colours, buffer format).
+//! [`framebuffer`], [`mode`] (mode, rotation, colours, buffer format) and [`layouts`] (what is tried
+//! when the card refuses a buffer).
 
 mod commit;
 mod cursor;
 mod draw;
 mod framebuffer;
+mod layouts;
 mod mode;
 
 use std::os::fd::AsFd;
@@ -282,6 +284,10 @@ pub struct KmsOutputPresenter {
     pub hdr: ConnectorHdrState,
     /// The swapchain format for SDR, and the 10-bit one for HDR if there is any.
     formats: (SwapchainFormat, Option<SwapchainFormat>),
+    /// The formats that the renderer can draw in with a layout that the driver chooses.
+    driver_chooses: Vec<Fourcc>,
+    /// How many of [`layouts::steps`] the card refused in this mode.
+    layout_step: usize,
     /// The gamma-control ramp while the output is HDR: Poise applies it to SDR light then, since
     /// the CRTC's LUT would apply it to PQ codes.
     pub hdr_ramp: Option<std::sync::Arc<[u16]>>,
@@ -490,6 +496,11 @@ impl KmsOutputPresenter {
             transform: OutputTransform::Normal,
             hdr: ConnectorHdrState::default(),
             formats,
+            driver_chooses: (renderer_formats.iter())
+                .filter(|f| f.modifier == Modifier::Invalid)
+                .map(|f| f.code)
+                .collect(),
+            layout_step: 0,
             hdr_ramp: None,
             sdr_brightness: None,
             vrr: Vrr::new(AdaptiveSync::Off),

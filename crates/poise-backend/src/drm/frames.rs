@@ -672,6 +672,31 @@ impl DrmRuntime {
             presenter.refuse_hdr(err);
             result = presenter.render_and_present(state, &mut screen);
         }
+        // The mode was taken with a plain buffer, and the frame with a better one was not. Each turn
+        // leaves something out, so this ends; after the plainest buffer a lower mode is tried below.
+        let mut refusal: Option<String> = None;
+        while let Err(err) = &result
+            && !screen.failed()
+            && presenter.surface.commit_pending()
+            && (health::is_refused_modeset(err)
+                // A plainer buffer that cannot be made or drawn counts as refused too.
+                || (refusal.is_some() && !health::is_busy_error(err) && !health::is_away_error(err)))
+        {
+            let first = refusal.get_or_insert_with(|| err.clone());
+            if presenter
+                .vrr
+                .commit_failed(&presenter.surface, &presenter.name)
+            {
+                state.set_vrr_active(presenter.output_id, false);
+            } else if !presenter.try_plainer_layouts(err) {
+                if !presenter.hdr.frame_failed() {
+                    result = Err(std::mem::take(first));
+                    break;
+                }
+                presenter.refuse_hdr(err);
+            }
+            result = presenter.render_and_present(state, &mut screen);
+        }
         if screen.failed() {
             drop(watched);
             self.replace_vulkan(state, dev_id);

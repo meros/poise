@@ -351,6 +351,12 @@ mod tests {
             ))
         };
         assert!(refused(22) && refused(28));
+        // Refused by Smithay's test, which `scanout/commit.rs` asks the number of.
+        assert!(is_refused_modeset(
+            "drm commit failed: Atomic Test failed for new properties on crtc (crtc::Handle(62)): \
+             DRM access error: Error testing state on device `Some(\"/dev/dri/card0\")` \
+             (Invalid argument (os error 22))"
+        ));
         // Busy, and a device that belongs to another session now.
         assert!(!refused(16) && !refused(13));
         assert!(!is_refused_modeset(

@@ -148,6 +148,8 @@ pub struct TestRefusal {
     pub height: u32,
     /// Let the test pass and refuse the frame, as when screens share too little bandwidth.
     pub late: bool,
+    /// With `late`: take the frame once its buffer has plainer layouts than the first try.
+    pub takes_plain: bool,
 }
 
 impl TestRefusal {
