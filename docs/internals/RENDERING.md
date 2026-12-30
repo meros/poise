@@ -214,6 +214,16 @@ With Intel's `xe` driver the calls are `ioctl d:0x41` (make memory), `0x45` (map
     make or drop a queue. Poise cannot avoid that one.
   - `crates/poise-render/tests/gpu_load.rs` reproduces both. This is also why tests that are not about the GPU
     [draw in software](TESTING.md#draw-in-software).
+- **Graphics memory in swap.** The likely cause of the longest waits, up to 14 s. When the whole computer runs short of memory,
+  `xe` writes graphics buffers to swap, those of Poise and those of apps. Before each submission it locks every
+  buffer that Poise has imported, shown or not, and brings back what is in swap. While an app holds the lock of
+  one of them, for instance because its own memory comes back from the disk, Poise waits
+  (`drm_exec_lock_contended`; `folio_wait_bit_common` when Poise itself reads).
+  - Poise therefore lets go of the buffers of windows that no frame shows: after 10 s when memory is short, else
+    after 5 minutes (`unshown_kept` in `crates/poise-backend/src/renderer.rs`, only with Vulkan). A window that
+    comes back costs one import of about 0.1 ms.
+  - Windows that are shown can still hold Poise up. Less memory use by other programs helps. A limit on the group
+    they run in should help too, because `xe` does this only when the computer as a whole is short of memory.
 - **A busy computer.** A step can also wait in the kernel for a client's buffer to be imported
   (`synchronize_rcu`), or for memory.
 - **The disk.** When a page of Poise's own memory has to be read back while the disk is busy, Poise waits for

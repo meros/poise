@@ -45,6 +45,7 @@ impl LookRig {
         let around = Surroundings {
             held: &self.held,
             layer_effects: &wm.layer_effects,
+            put_away: &wm.put_away_marks,
         };
         self.look.reconcile(desktop, &world, &around, scene, now_ms);
     }
@@ -65,6 +66,7 @@ impl LookRig {
         let around = Surroundings {
             held: &self.held,
             layer_effects: &wm.layer_effects,
+            put_away: &wm.put_away_marks,
         };
         self.look
             .reconcile_if_changed(builds, desktop, &world, &around, scene, now_ms);
@@ -87,6 +89,7 @@ impl LookRig {
         let around = Surroundings {
             held: &self.held,
             layer_effects: &wm.layer_effects,
+            put_away: &wm.put_away_marks,
         };
         self.look.move_held_window(
             moved.window,
@@ -660,6 +663,7 @@ fn a_space_clipped_at_rest_is_drawn_only_on_its_output_and_counts_as_at_rest() {
     let around = Surroundings {
         held: &held,
         layer_effects: &wm.layer_effects,
+        put_away: &wm.put_away_marks,
     };
     fx.look.reconcile(&desktop, &world, &around, &mut scene, 0);
     let group = fx
@@ -2923,5 +2927,166 @@ fn a_bar_on_its_way_stops_when_its_window_is_out_of_sight() {
         assert!(run(&wm, 4), "{there}: on its way");
         wm.run_commands(away);
         assert!(!run(&wm, 600), "{there}, then {away}");
+    }
+}
+
+/// Where the middle of `w` is drawn, how large and how much of it: the window, or the picture of it
+/// that hides.
+fn drawn_at(scene: &SceneGraph, reconciler: &LookRig, w: WindowId) -> Option<(Point, f32, f32)> {
+    let group = reconciler.window_nodes[&w].group_node;
+    let ghost = (reconciler.closing_windows.iter()).find(|c| c.source_window == Some(w));
+    let visible = scene.get(group).unwrap().visible;
+    assert!(!visible || ghost.is_none(), "it is drawn once");
+    let id = if visible { group } else { ghost?.group_node };
+    let n = scene.get(id).unwrap();
+    let c = n.local_rect.center();
+    let m = n.transform.cols;
+    let at = Point::new(m[0][0] * c.x + m[3][0], m[1][1] * c.y + m[3][1]);
+    Some((at, m[0][0], n.opacity))
+}
+
+/// [`watch`] for [`drawn_at`].
+fn fly(
+    (wm, scene, reconciler): (&mut WmState, &mut SceneGraph, &mut LookRig),
+    w: WindowId,
+    command: &str,
+    t: &mut u64,
+    frames: usize,
+) -> Vec<Option<(Point, f32, f32)>> {
+    run(wm, command);
+    (0..frames)
+        .map(|_| {
+            reconciler.reconcile(wm, scene, *t);
+            let seen = drawn_at(scene, reconciler, w);
+            scene.tick(0.01);
+            *t += 10;
+            seen
+        })
+        .collect()
+}
+
+/// With a panel that has a mark for it, a window goes there when it is put away, and comes out of it
+/// the same way backwards.
+#[test]
+fn a_window_goes_to_its_mark_and_comes_out_of_it() {
+    let (mut wm, mut scene, mut reconciler, w1, mut t) = hiding_rig();
+    let id = wm.window_to_node[&w1].raw();
+    let mut at = |command: &str, frames| {
+        let rig = (&mut wm, &mut scene, &mut reconciler);
+        fly(rig, w1, command, &mut t, frames)
+    };
+    at("[title=one] floating enable", 90);
+    let home = at("nop", 1)[0].unwrap().0;
+    // A panel that says where the next one goes, and none of its own for this one yet.
+    at("poise_put_away_marks DP-1 100 690 24 24", 1);
+    let goes = at("[title=one] move scratchpad", 60);
+    let near = |a: Point, b: Point, px: f32| (a.x - b.x).abs() < px && (a.y - b.y).abs() < px;
+    let (first, scale, alpha) = goes[0].unwrap();
+    assert!(near(first, home, 0.5) && scale == 1.0 && alpha == 1.0);
+    assert_eq!(goes.iter().flatten().count(), 30, "300 ms of 60 frames");
+    let (last, scale, alpha) = goes[29].unwrap();
+    assert!(near(last, Point::new(112.0, 702.0), 4.0), "{last:?}");
+    assert!(scale < 0.06 && alpha < 0.05, "{scale} {alpha}");
+    // Whole while the eye follows it, and always on the way.
+    assert!(goes[15].unwrap().2 == 1.0);
+    let ways = goes.iter().flatten().map(|(p, ..)| p.x);
+    assert!(ways.clone().zip(ways.skip(1)).all(|(a, b)| b <= a));
+
+    // Its own mark, where another one is next.
+    at(
+        &format!("poise_put_away_marks DP-1 400 690 24 24 {id} 100 690 24 24"),
+        1,
+    );
+    let comes = at("[title=one] scratchpad show", 60);
+    for i in 1..30 {
+        let (a, b) = (goes[30 - i].unwrap(), comes[i].unwrap());
+        assert!(near(a.0, b.0, 0.5), "{i}: {a:?} {b:?}");
+        assert!((a.1 - b.1).abs() < 2e-3 && (a.2 - b.2).abs() < 2e-3);
+    }
+    assert_eq!(comes[31].unwrap(), (home, 1.0, 1.0));
+
+    // Called back on its way, it turns round where it is.
+    let goes = at("[title=one] move scratchpad", 15)[14].unwrap();
+    let back = at("[title=one] scratchpad show", 60);
+    let turned = back[0].unwrap();
+    assert!(near(goes.0, turned.0, 40.0), "{goes:?} {turned:?}");
+    assert_eq!(back[20].unwrap(), (home, 1.0, 1.0));
+
+    // Without marks it fades in its place.
+    at("poise_put_away_marks DP-1", 1);
+    let fades = at("[title=one] move scratchpad", 10)[9].unwrap();
+    assert!(near(fades.0, home, 0.5) && fades.1 > 0.9);
+}
+
+/// The title bar goes along, with all that is on it: the picture that hides has every part that the
+/// window had, in the same place.
+#[test]
+fn the_title_bar_goes_with_a_window_that_hides() {
+    let (mut wm, mut scene, mut reconciler, _, t) = hiding_rig();
+    let metrics = reconciler.output_metrics(wm.outputs.keys().copied());
+    wm.take_look_metrics(metrics.values().next().expect("one output"));
+    let w = wm.fresh_window_id();
+    let options = poise_wm::OpenWindowOptions {
+        decoration: poise_shell::DecorationWish::Server,
+        ..Default::default()
+    };
+    wm.open_window_with_options(w, "Title", "app", options);
+    run(&mut wm, "floating enable");
+    reconciler.reconcile(&wm, &mut scene, t);
+    commit(&mut scene, &reconciler, w, 9, 640);
+    let t = run_frames(&mut scene, &mut reconciler, &wm, (w, w), t + 16, 60);
+    let parts = |scene: &SceneGraph, group| {
+        let mut parts: Vec<String> = (scene.collect_paint_order().iter())
+            .filter(|n| {
+                let up = |id| scene.get(id).and_then(|n| n.parent);
+                std::iter::successors(Some(n.id), |id| up(*id)).any(|id| id == group)
+            })
+            .filter(|n| {
+                use SceneNodeKind::{HaloOutline, SolidRect, TextLabel};
+                matches!(n.kind, SolidRect { color } if color.a > 0.0)
+                    || matches!(n.kind, HaloOutline { .. } | TextLabel { .. })
+            })
+            .map(|n| format!("{:?} {:?} {}", n.kind, n.local_rect, n.opacity))
+            .collect();
+        parts.sort();
+        parts
+    };
+    let window = parts(&scene, reconciler.window_nodes[&w].group_node);
+    let titles = |parts: &[String]| parts.iter().filter(|p| p.contains("\"Title\"")).count();
+    assert_eq!(titles(&window), 1, "{window:#?}");
+
+    run(&mut wm, "move scratchpad");
+    reconciler.reconcile(&wm, &mut scene, t);
+    let ghost = parts(&scene, reconciler.closing_windows[0].group_node);
+    let missing: Vec<_> = window.iter().filter(|p| !ghost.contains(p)).collect();
+    assert!(
+        missing.is_empty(),
+        "{missing:#?}
+{ghost:#?}"
+    );
+}
+
+/// A window that closes on its way out of its mark closes there, not at its place.
+#[test]
+fn a_window_that_closes_on_its_way_stays_where_it_is() {
+    let (mut wm, mut scene, mut reconciler, w1, mut t) = hiding_rig();
+    for (command, frames) in [
+        ("[title=one] floating enable", 90),
+        ("poise_put_away_marks DP-1 100 690 24 24", 1),
+        ("[title=one] move scratchpad", 60),
+        ("[title=one] scratchpad show", 10),
+    ] {
+        let rig = (&mut wm, &mut scene, &mut reconciler);
+        fly(rig, w1, command, &mut t, frames);
+    }
+    let group = reconciler.window_nodes[&w1].group_node;
+    let before = scene.get(group).unwrap().transform;
+    wm.close_window(w1);
+    t -= 10;
+    reconciler.reconcile(&wm, &mut scene, t);
+    let after = scene.get(group).unwrap().transform;
+    for i in 0..2 {
+        let step = (after.cols[3][i] - before.cols[3][i]).abs();
+        assert!(step < 40.0, "{before:?} {after:?}");
     }
 }

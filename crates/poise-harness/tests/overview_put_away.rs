@@ -485,3 +485,56 @@ fn it_is_live_and_told_so() {
     pass(&mut app, 3_100.0);
     assert_eq!(told(&app), [true, false, true]);
 }
+
+/// A panel shows a mark for each, and a window goes to its mark when it is put away. One that was
+/// away all the time does not go there because the overview closes, also not for a few frames.
+#[test]
+fn closing_sends_none_to_the_mark_in_the_bar() {
+    let comp = HeadlessCompositor::start_with_gles(W as u32, H as u32, bound(""), true);
+    let run = |line: &str| {
+        let reply = comp.run_command(line);
+        assert!(reply.contains("\"success\": true"), "{line}: {reply}");
+    };
+    let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+    app.open_toplevel("app", "app");
+    let mut draw = |ms: f32| {
+        app.pump(Duration::from_millis(20));
+        app.commit_solid_shm_buffer(0xFFE0_1818);
+        app.pump(Duration::from_millis(20));
+        comp.tick_ms(ms);
+    };
+    draw(400.0);
+    run("poise_put_away_marks HEADLESS-1 60 690 24 24");
+    run("floating enable, resize set 500 400, move scratchpad");
+    draw(1000.0);
+    // Red to the left, where the mark is, and anywhere.
+    let red = || {
+        let frame = comp.capture();
+        let is_red = |x: u32, y: u32| {
+            let p = frame.pixel(x, y);
+            i32::from(p[0]) > i32::from(p[1].max(p[2])) + 24
+        };
+        let at = |from: u32, to: u32| {
+            let all = (from..to).flat_map(|x| (0..H as u32).map(move |y| (x, y)));
+            all.filter(|&(x, y)| is_red(x, y)).count()
+        };
+        (at(0, 300), at(300, W as u32))
+    };
+    assert_eq!(red(), (0, 0));
+    run("poise_overview open");
+    comp.tick_ms(1000.0);
+    let row = red();
+    assert!(row.0 == 0 && row.1 > 1000, "{row:?}");
+    run("poise_overview close");
+    let mut last = row.1;
+    for frame in 0..60 {
+        comp.tick_ms(16.0);
+        let now = red();
+        assert_eq!(now.0, 0, "frame {frame}: on its way to the mark");
+        if frame > 40 {
+            assert!(now.1 <= last, "frame {frame}: it comes again");
+        }
+        last = now.1;
+    }
+    assert_eq!(last, 0);
+}

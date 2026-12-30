@@ -674,6 +674,7 @@ fn golden_overview_live_windows() {
     let around = poise_look_edge::Surroundings {
         held: &held,
         layer_effects: &wm.layer_effects,
+        put_away: &wm.put_away_marks,
     };
     reconciler
         .look

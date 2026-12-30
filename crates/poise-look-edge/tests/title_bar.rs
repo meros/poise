@@ -90,6 +90,7 @@ impl Fixture {
         let around = Surroundings {
             held: &BTreeSet::new(),
             layer_effects: &BTreeMap::new(),
+            put_away: &BTreeMap::new(),
         };
         let world = world_of(&self.wm);
         self.look
@@ -102,6 +103,7 @@ impl Fixture {
         let around = Surroundings {
             held: &BTreeSet::new(),
             layer_effects: &BTreeMap::new(),
+            put_away: &BTreeMap::new(),
         };
         let world = world_of(&self.wm);
         let builds = self.cache.builds();

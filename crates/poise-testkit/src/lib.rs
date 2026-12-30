@@ -46,6 +46,7 @@ impl LookRig {
         let around = Surroundings {
             held: &held,
             layer_effects: &wm.layer_effects,
+            put_away: &wm.put_away_marks,
         };
         self.look.reconcile(desktop, &world, &around, scene, now_ms);
     }

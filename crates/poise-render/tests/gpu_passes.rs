@@ -257,6 +257,7 @@ fn overview(
         let around = poise_look_edge::Surroundings {
             held: &held,
             layer_effects: &wm.layer_effects,
+            put_away: &wm.put_away_marks,
         };
         (look.look).reconcile(&desktop, &world, &around, &mut scene, 0);
     }

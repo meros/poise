@@ -9,6 +9,7 @@
 //! dump say why ([`start_vulkan`]).
 
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use poise_math::{LinearRgba, Rect, YuvCoding};
@@ -35,6 +36,7 @@ use smithay::utils::{Rectangle, Size, Transform};
 use smithay::wayland::shm::with_buffer_contents;
 use tracing::{info, warn};
 
+use crate::memory_pressure::memory_pressure;
 use crate::nested::{
     collect_graph_buffer_ids, collect_graph_buffers, ensure_graph_dmabufs_imported,
     flush_pending_shm_uploads_gles,
@@ -235,6 +237,27 @@ pub struct VulkanScene {
     pub(crate) failed: Option<String>,
     /// Frames until the device is lost, in a test.
     until_lost: Option<u32>,
+    /// When it last looked for buffers that no frame shows.
+    looked_for_unshown: Instant,
+}
+
+/// In milliseconds; not 0 in a test that cannot wait as long as [`unshown_kept`] says.
+#[doc(hidden)]
+pub static TEST_UNSHOWN_KEPT_MS: AtomicU64 = AtomicU64::new(0);
+
+/// How often [`VulkanScene::forget_unshown`] looks.
+const LOOK_FOR_UNSHOWN: Duration = Duration::from_secs(2);
+
+/// How long the buffers of a window that no frame shows stay imported. While they do, its program
+/// can hold up every frame (`VulkanRenderBackend::forget_unshown_dmabufs`), which happens when
+/// memory is short. Otherwise a window that comes back soon costs nothing.
+fn unshown_kept(memory_pressure: Option<f32>) -> Duration {
+    const SHORT_OF_MEMORY: f32 = 1.0;
+    if memory_pressure.is_some_and(|p| p >= SHORT_OF_MEMORY) {
+        Duration::from_secs(10)
+    } else {
+        Duration::from_secs(5 * 60)
+    }
 }
 
 /// Where a frame of a screen goes and what is behind it.
@@ -268,6 +291,7 @@ impl VulkanScene {
             cursor: None,
             failed: None,
             until_lost: (fail == "lost").then_some(LOST_IN_FRAME),
+            looked_for_unshown: Instant::now(),
         })
     }
 
@@ -421,7 +445,25 @@ impl VulkanScene {
                 Err(err) => warn!(id, "a client's dmabuf could not be imported: {err}"),
             }
         }
+        self.forget_unshown(state, graph);
         slowest
+    }
+
+    /// Lets go of buffers that no frame has shown for a while, but those of `graph`.
+    fn forget_unshown(&mut self, state: &mut PoiseState, graph: &RenderGraph) {
+        if self.looked_for_unshown.elapsed() < LOOK_FOR_UNSHOWN {
+            return;
+        }
+        self.looked_for_unshown = Instant::now();
+        let mut keep = Vec::new();
+        collect_graph_buffer_ids(graph, &mut keep);
+        let after = match TEST_UNSHOWN_KEPT_MS.load(Ordering::Relaxed) {
+            0 => unshown_kept(memory_pressure()),
+            ms => Duration::from_millis(ms),
+        };
+        for id in self.vk.forget_unshown_dmabufs(after, &keep) {
+            state.vulkan_textures.remove(&id);
+        }
     }
 
     /// Gives back the memory of uploads while nothing is drawn.
@@ -792,5 +834,17 @@ impl Offscreen {
                 drawn
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffers_nobody_sees_go_sooner_when_memory_is_short() {
+        assert_eq!(unshown_kept(Some(4.5)), Duration::from_secs(10));
+        assert_eq!(unshown_kept(Some(0.2)), Duration::from_secs(300));
+        assert_eq!(unshown_kept(None), Duration::from_secs(300));
     }
 }

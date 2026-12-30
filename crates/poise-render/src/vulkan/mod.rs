@@ -617,7 +617,7 @@ impl VulkanRenderBackend {
         };
         self.build_pyramids(graph, key.output.format, now, &mut stats)?;
 
-        let shown = self.shown_dmabufs(graph);
+        let shown = self.shown_dmabufs(graph, now);
         self.make_rgb_copies(graph)?;
         for id in &shown {
             if let Some(fence) = self.res_mut().textures[id].wait() {
@@ -655,12 +655,16 @@ impl VulkanRenderBackend {
         }
     }
 
-    /// The buffers of `graph` that are dmabufs, each once.
-    fn shown_dmabufs(&mut self, graph: &RenderGraph) -> Vec<u64> {
+    /// The buffers of `graph` that are dmabufs, each once. Notes that they are shown `now`.
+    fn shown_dmabufs(&mut self, graph: &RenderGraph, now: Instant) -> Vec<u64> {
         let textures = &self.res_mut().textures;
         let mut out = Vec::new();
         frame::for_each_buffer(graph, |id, _| {
-            if textures.get(&id).is_some_and(|t| t.image.dmabuf.is_some()) && !out.contains(&id) {
+            if let Some(texture) = textures.get(&id)
+                && texture.image.dmabuf.is_some()
+                && !out.contains(&id)
+            {
+                texture.shown.set(Some(now));
                 out.push(id);
             }
         });

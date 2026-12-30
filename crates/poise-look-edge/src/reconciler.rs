@@ -62,11 +62,64 @@ struct OpenAnim {
     /// bar without scaling (SwayFX PR #48).
     fade_only: bool,
     scale_start: f32,
+    /// It comes out of its mark in a panel.
+    flight: Option<Flight>,
+}
+
+/// The way of a window to the mark that a panel has for it while it is put away.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Flight {
+    /// How large it is there, and how far that is from its place.
+    scale: f32,
+    by: Point,
+}
+
+impl Flight {
+    fn new(place: Rect, mark: Rect) -> Self {
+        let scale = (mark.w / place.w.max(1.0)).min(mark.h / place.h.max(1.0));
+        let (from, to) = (place.center(), mark.center());
+        Self {
+            scale: scale.clamp(0.01, 1.0),
+            by: Point::new(to.x - from.x, to.y - from.y),
+        }
+    }
+
+    /// How it is drawn after `t` of its time on the way there. The way back is the same.
+    fn at(self, t: f32) -> Pop {
+        let gone = t * t * (3.0 - 2.0 * t);
+        Pop {
+            scale: 1.0 + (self.scale - 1.0) * gone,
+            by: Point::new(self.by.x * gone, self.by.y * gone),
+            // Whole for most of the way, so that the eye can follow it.
+            alpha: ((1.0 - gone) / 0.4).min(1.0),
+        }
+    }
+}
+
+/// How a window is drawn while it comes or goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Pop {
+    scale: f32,
+    /// How far from its place.
+    by: Point,
+    alpha: f32,
+}
+
+impl Pop {
+    const REST: Self = Self {
+        scale: 1.0,
+        by: Point::ZERO,
+        alpha: 1.0,
+    };
 }
 
 impl OpenAnim {
-    fn eval(self, now_ms: u64) -> (f32, f32, bool) {
+    /// How it is drawn at `now_ms`, and whether it is there.
+    fn eval(self, now_ms: u64) -> (Pop, bool) {
         let t = part_of(now_ms, self.started_ms, self.duration_ms);
+        if let Some(flight) = self.flight {
+            return (flight.at(1.0 - t), t >= 1.0);
+        }
         let eased = match self.how {
             Coming::Opens => edge::arriving(t),
             Coming::Shows => 1.0 - edge::leaving(1.0 - t),
@@ -76,14 +129,19 @@ impl OpenAnim {
         } else {
             self.scale_start + (1.0 - self.scale_start) * eased
         };
-        (scale, eased, t >= 1.0)
+        let pop = Pop {
+            scale,
+            by: Point::ZERO,
+            alpha: eased,
+        };
+        (pop, t >= 1.0)
     }
 
     /// How much of the time to hide it has already passed, for a window that hides now: it goes
     /// on from what shows of it.
     fn hidden_part(self, now_ms: u64) -> f32 {
         match self.how {
-            Coming::Opens => edge::left_after(1.0 - self.eval(now_ms).1),
+            Coming::Opens => edge::left_after(1.0 - self.eval(now_ms).0.alpha),
             Coming::Shows => 1.0 - part_of(now_ms, self.started_ms, self.duration_ms),
         }
     }
@@ -187,6 +245,8 @@ pub struct SceneReconciler {
     pub(crate) settle: Settle,
     /// The order windows are drawn in this frame, those that open last. Kept to reuse the memory.
     window_order: Vec<usize>,
+    /// Where the outputs are. Kept to reuse the memory.
+    output_rects: Vec<(OutputId, Rect)>,
 }
 
 /// What [`SceneReconciler::reconcile`] reads, as it was the last time it ran: when all of it is
@@ -242,6 +302,7 @@ impl SceneReconciler {
             last_inputs: None,
             settle: Settle::default(),
             window_order: Vec::new(),
+            output_rects: Vec::new(),
         }
     }
 
@@ -747,6 +808,9 @@ impl SceneReconciler {
     ) {
         scene.set_layer_effects(around.layer_effects.clone());
         let output_rect = self.draw_background(world, scene);
+        self.output_rects.clear();
+        self.output_rects
+            .extend(world.outputs().map(|(id, o)| (id, o.rect)));
 
         if scene.is_between_frames() && !only_time_moved {
             self.catch_up(scene, now_ms);

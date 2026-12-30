@@ -245,6 +245,11 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
                      | remove|go|follow <key> | tuck [on|off|toggle]",
                 )
             }),
+        "poise_put_away_marks" => crate::put_away::parse(&rest).ok_or_else(|| {
+            expected(
+                "poise_put_away_marks <output> [<x> <y> <w> <h> [<con_id> <x> <y> <w> <h>]...]",
+            )
+        }),
         name @ ("poise_command_palette"
         | "command_palette"
         | "poise_agent_hud"

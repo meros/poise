@@ -22,6 +22,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **The scratchpad in the overview:** Windows that you put away stand in a row below the workspaces. Click one to
   bring it to you, drag it onto a workspace to make it a tile, or drag a window onto the row to put it away. See
   [OVERVIEW.md](OVERVIEW.md#windows-that-are-put-away).
+- **Fewer long freezes when memory is short:** On Intel graphics, a program that nobody sees can stop the whole
+  screen while its memory comes back from the disk, probably for seconds. Poise now lets go of the pictures of windows that
+  it has not shown for a while. A window that is on the screen can still cause such a freeze.
 - **The bar when you switch to something fullscreen:** The workspace that comes now covers the bar, and one that
   goes uncovers it, as when a window becomes fullscreen. Before, the bar stayed on top and was gone from one
   frame to the next. It follows your fingers in a swipe, and stays away between two fullscreen workspaces.
@@ -50,6 +53,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **Colours of video:** Apps can say how the colours of their video are coded
   (`wp_color_representation_manager_v1`). A video that says nothing is now read as BT.709 instead of BT.601, as in
   other desktops, so its colours change a little.
+- **Windows that go to the scratchpad:** With a panel that shows them, such as Posture, a window goes to its mark
+  there when you put it away, and comes out of it. Its title bar now goes with it. A panel of your own can say
+  where its marks are ([PANELS.md](PANELS.md#put_away_marks)).
 - **News for panels:** Poise tells a panel in a few words what a command did, such as another layout for the
   workspace, so that it can show them for a moment. See [PANELS.md](PANELS.md#news_event).
 - **Keys that show nothing do nothing:** In dwindle, master-stack and scrolling, `split` and `layout tabbed`

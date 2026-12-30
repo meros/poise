@@ -22,7 +22,7 @@ pub use frame::{
 pub use hit::{
     Part, PartKind, PartSet, ResizeEdge, frame_tag, slot_of_tag, slot_tag, window_of_frame,
 };
-pub use look::{Look, Panels, PartAt, Surroundings};
+pub use look::{Look, Panels, PartAt, PutAwayMarks, Surroundings};
 pub use over_panels::OverPanels;
 
 define_id!(SpaceId, "space");
