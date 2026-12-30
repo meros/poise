@@ -179,7 +179,11 @@ impl PoiseState {
         let locked_session = self.is_session_locked();
 
         if let Some(prev) = self.input_protocols.constrained_surface.clone() {
-            let keep = !locked_session
+            // An app may let go of its lock and take another without the pointer leaving.
+            let active =
+                with_pointer_constraint(&prev, &pointer, |c| c.is_some_and(|c| c.is_active()));
+            let keep = active
+                && !locked_session
                 && prev.is_alive()
                 && pointer_focus.as_ref() == Some(&prev)
                 && kb_root.as_ref() == Some(&root_surface(&prev));
