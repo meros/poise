@@ -163,8 +163,10 @@ impl Host {
     /// An app has arrived at the new Poise, or will not.
     fn moved(&mut self, id: u64) {
         let Some(p) = &mut self.poise else { return };
+        p.waiting.retain(|w| *w != id);
         if p.moving.remove(&id) {
             send(&mut p.conn, &FromHost::Replayed { client: id }, vec![]);
+            self.next_suspect();
             self.check_settled();
         }
     }
@@ -175,6 +177,7 @@ impl Host {
             return;
         }
         p.settled = true;
+        self.suspects.clear();
         send(&mut p.conn, &FromHost::Settled, vec![]);
         if let Some(gone) = self.gone_at.take() {
             let took = gone.elapsed();

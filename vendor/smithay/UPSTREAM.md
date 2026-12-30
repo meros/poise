@@ -10,7 +10,7 @@ and stays. The package of Poise brings it along (`dist/licences.py`).
 
 ## The version
 
-Smithay 0.7.1, upstream commit `0d24b4a3989d3ffc7c558e702732f0534cd86f25`, with twelve fixes from
+Smithay 0.7.1, upstream commit `0d24b4a3989d3ffc7c558e702732f0534cd86f25`, with fourteen fixes from
 upstream's main branch:
 
 | Upstream | What it does |
@@ -26,12 +26,21 @@ upstream's main branch:
 | `d09642cc` | A size of zero or below from an app is checked before it is used |
 | `54cf9c10` | A text cursor without a width is kept |
 | `574018b7` | A sandbox socket that does not listen is refused |
+| `f0bc1a0b` | A shared memory pool resized to nothing ends only its app |
+| `66ded2f1` | So does a subsurface that is placed beside itself |
 | `bc21b828` | A smallest or largest window size below zero is a protocol error (by hand) |
 
-One change is Poise's own: a size below zero that wlroots takes is ignored and logged once, instead of
-ending the app (`log_ignored_once!` in `src/wayland/mod.rs`, and where it is used).
+These changes are Poise's own; upstream had none of them on 30 December 2026:
 
-The exact source is commit `74e380f6f6b766ab5fa2f80f09339160dfb3768c` of
+- A size below zero that wlroots takes is ignored and logged once, instead of ending the app
+  (`log_ignored_once!` in `src/wayland/mod.rs`, and where it is used).
+- An app may ask for the `xdg_output` of a screen that was just unplugged (`src/wayland/output`).
+- A picture format that has no name, and a dmabuf without a width or height, end only their app
+  (`src/wayland/dmabuf/mod.rs`).
+- The keymap of a virtual keyboard is read and not mapped, so one that is shorter than the app says ends
+  nothing (`read_keymap` in `src/wayland/virtual_keyboard`).
+
+The exact source of the first copy is commit `74e380f6f6b766ab5fa2f80f09339160dfb3768c` of
 <https://github.com/meros/smithay>.
 
 ## What is not here

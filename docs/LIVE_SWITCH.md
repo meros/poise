@@ -109,6 +109,7 @@ help.
 | Four starts in a row fail | The build before starts, if there is one. Otherwise the session ends at the login screen |
 | Poise says nothing for 20 seconds | It is stopped and started again. If it waits for the graphics driver, a disk or memory, it gets up to a minute, because a loaded computer can need that after a sleep. Time asleep does not count |
 | The config has mistakes when Poise starts again | Poise leaves out the wrong lines, and uses its defaults only if it cannot read the file at all. `reload` reads it again |
+| One app does something that ends Poise, and ends the next one too when it comes back | That app is disconnected, and the log names it. The others stay |
 | One app cannot be moved within 15 seconds | That app is disconnected. The others stay |
 | `poise-host` does not start at login, crashes in the first minute, or no Poise runs under it | `poise-session` starts Poise without it |
 | `poise-host` crashes later | The session ends at the login screen |

@@ -6,7 +6,7 @@ mod listen;
 mod pace;
 mod poise;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
@@ -150,6 +150,12 @@ pub struct Host {
     bad_ends: Vec<Instant>,
     /// A Poise of this session got as far as running the startup commands.
     was_ready: bool,
+    /// Apps that were not back when Poise ended: one of them may be why. The next Poise gets them
+    /// one at a time, to find out which.
+    suspects: BTreeSet<u64>,
+    /// The process id of a Poise that ended while it took back only this app. How it ended is not
+    /// known yet: somebody may have killed it.
+    on_trial: Option<(i32, u64)>,
     /// A Poise of this session has run for as long as the probation.
     was_good: bool,
     restart_at: Option<Instant>,
@@ -258,6 +264,8 @@ impl Host {
             ended: Ended::Unknown,
             bad_ends: Vec::new(),
             was_ready: false,
+            suspects: BTreeSet::new(),
+            on_trial: None,
             was_good: false,
             restart_at: Some(Instant::now()),
             current,

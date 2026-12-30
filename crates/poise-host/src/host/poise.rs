@@ -64,6 +64,10 @@ pub(super) struct Poise {
     pub(super) ready: Option<Instant>,
     /// Apps that are being moved to it.
     pub(super) moving: BTreeSet<u64>,
+    /// Those of `moving` whose turn has not come ([`Host::suspects`]).
+    pub(super) waiting: VecDeque<u64>,
+    /// The turn of the last of `suspects` began.
+    turn: Option<Instant>,
     pub(super) settled: bool,
     /// Id of the last ping.
     ping: u64,
@@ -98,6 +102,13 @@ impl Poise {
         self.heard = now;
         self.excused = Duration::ZERO;
         self.look_again = None;
+    }
+
+    /// The one of the suspects that is moved now, while no other app is.
+    fn on_trial(&self) -> Option<u64> {
+        let mut moved = self.moving.iter().filter(|id| !self.waiting.contains(id));
+        let id = moved.next().filter(|_| self.turn.is_some())?;
+        moved.next().is_none().then_some(*id)
     }
 
     /// Since when it should have answered. `None` when it owes nothing or still starts.
@@ -145,6 +156,8 @@ impl Host {
             welcomed: false,
             ready: None,
             moving: BTreeSet::new(),
+            waiting: VecDeque::new(),
+            turn: None,
             settled: false,
             ping: 0,
             asked: VecDeque::new(),
@@ -419,11 +432,30 @@ impl Host {
             if let Some(app) = self.apps.get_mut(&id) {
                 app.use_snapshot(format);
             }
-            self.connect_app(id);
+            if self.suspects.contains(&id) {
+                if let Some(p) = &mut self.poise {
+                    p.moving.insert(id);
+                    p.waiting.push_back(id);
+                }
+            } else {
+                self.connect_app(id);
+            }
         }
+        self.next_suspect();
         self.check_settled();
         if hello.xwayland.force {
             self.start_satellite();
+        }
+    }
+
+    /// Once all others are there, move the suspects, one at a time.
+    pub(super) fn next_suspect(&mut self) {
+        while let Some(p) = &mut self.poise
+            && p.moving.len() == p.waiting.len()
+            && let Some(id) = p.waiting.pop_front()
+        {
+            p.turn = Some(Instant::now());
+            self.connect_app(id);
         }
     }
 
@@ -518,6 +550,13 @@ impl Host {
         if p.stopping.is_none() {
             self.ended = if hung { Ended::Hung } else { Ended::Crashed };
             self.bad_ends.push(Instant::now());
+            // A request that is sent again may be what ended it.
+            if let Some(id) = p.on_trial().filter(|_| !hung) {
+                self.on_trial = Some((p.pid, id));
+            }
+            if !p.moving.is_empty() {
+                self.suspects.clone_from(&p.moving);
+            }
         }
         if p.stopping.is_some() || !self.seat_active() {
             // Asked for, or the session went away under it: not a failure. While the session is
@@ -576,8 +615,26 @@ impl Host {
                 }
                 self.poise_gone();
             }
+            if let Some((_, id)) = self.on_trial.take_if(|(p, _)| *p == pid)
+                && sys::failed(status)
+            {
+                self.drop_culprit(id);
+            }
             self.satellite_ended(pid, status);
         }
+    }
+
+    /// Poise ended while it took this app back, and so did the one before: the next one would too,
+    /// until the session is over.
+    fn drop_culprit(&mut self, id: u64) {
+        let Some(app) = self.apps.get_mut(&id) else {
+            return;
+        };
+        let end = app.drop_as_culprit();
+        self.remove_app(id, &end);
+        // The next one has a new chance.
+        self.failures = 0;
+        self.restart_at = self.restart_at.map(|_| Instant::now());
     }
 
     const fn on_probation(&self) -> bool {
@@ -609,7 +666,10 @@ impl Host {
                 };
                 Some(p.started + limit)
             }
-            Some(ready) => (!p.settled).then_some(ready + MOVE_LIMIT),
+            Some(ready) => {
+                let since = p.turn.map_or(ready, |t| t.max(ready));
+                (!p.settled).then_some(since + MOVE_LIMIT)
+            }
         }
     }
 
@@ -627,7 +687,8 @@ impl Host {
         if self.start_deadline(p).is_some_and(|t| now >= t) {
             if p.ready.is_some() {
                 // Poise runs. Give up on the apps that did not arrive, not on all of them.
-                for id in p.moving.clone() {
+                let late = p.moving.iter().filter(|id| !p.waiting.contains(id));
+                for id in late.copied().collect::<Vec<_>>() {
                     self.remove_app(id, &End::Upstream("replay took too long".into()));
                 }
                 self.check_settled();

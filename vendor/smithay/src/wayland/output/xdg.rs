@@ -52,6 +52,21 @@ impl XdgOutput {
         }
     }
 
+    /// For an output that no longer exists: it sends nothing.
+    pub(super) fn gone() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Inner {
+                name: String::new(),
+                description: String::new(),
+                logical_position: Point::default(),
+                physical_size: None,
+                scale: Scale::Integer(1),
+                transform: Transform::Normal,
+                instances: Vec::new(),
+            })),
+        }
+    }
+
     pub(super) fn add_instance(&self, xdg_output: &ZxdgOutputV1, wl_output: &WlOutput) {
         let mut inner = self.inner.lock().unwrap();
         let client_scale = wl_output

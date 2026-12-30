@@ -115,6 +115,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--check-config" => return Ok(()),
             // A build that does not work.
             "--crash" => std::process::abort(),
+            // A fault that an app sets off with a window of this title.
+            "--crash-on-title" => {
+                let _ = poise_backend::host::CRASH_ON_TITLE.set(value()?);
+            }
             "--hang" => std::thread::sleep(Duration::from_secs(3600)),
             other => return Err(format!("unknown argument {other}").into()),
         }

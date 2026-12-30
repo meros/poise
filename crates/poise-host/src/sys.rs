@@ -257,6 +257,16 @@ pub fn reap() -> Vec<(i32, i32)> {
     }
 }
 
+/// It ended by a fault of its own: not in order, and nobody killed it.
+#[must_use]
+pub const fn failed(status: i32) -> bool {
+    if libc::WIFSIGNALED(status) {
+        libc::WTERMSIG(status) != libc::SIGKILL
+    } else {
+        libc::WEXITSTATUS(status) != 0
+    }
+}
+
 /// `status` in words.
 #[must_use]
 pub fn describe(status: i32) -> String {

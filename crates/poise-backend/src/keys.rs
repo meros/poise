@@ -23,7 +23,9 @@ use smithay::reexports::wayland_server::backend::{ClientId, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_keyboard::KeymapFormat;
 use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource};
 use smithay::utils::SERIAL_COUNTER;
-use smithay::wayland::virtual_keyboard::{VirtualKeyboardManagerState, VirtualKeyboardUserData};
+use smithay::wayland::virtual_keyboard::{
+    VirtualKeyboardManagerState, VirtualKeyboardUserData, read_keymap,
+};
 use tracing::{debug, warn};
 
 use crate::state::PoiseState;
@@ -495,18 +497,8 @@ impl PoiseState {
         if *format != KeymapFormat::XkbV1 as u32 {
             return;
         }
-        // SAFETY: libxkbcommon maps the client's fd privately and copies what it needs.
-        let keymap = unsafe {
-            xkb::Keymap::new_from_fd(
-                &xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
-                fd,
-                *size as usize,
-                xkb::KEYMAP_FORMAT_TEXT_V1,
-                xkb::KEYMAP_COMPILE_NO_FLAGS,
-            )
-        };
-        match keymap {
-            Ok(Some(keymap)) => {
+        match read_keymap(fd, *size as usize) {
+            Ok(keymap) => {
                 let source = match self.keys.virtual_keyboards.get(&id) {
                     Some(old) => old.source,
                     None => {
@@ -521,7 +513,7 @@ impl PoiseState {
                 };
                 self.keys.virtual_keyboards.insert(id, keyboard);
             }
-            _ => debug!("virtual keyboard sent a keymap that does not compile"),
+            Err(err) => debug!("the keymap of a virtual keyboard: {err}"),
         }
     }
 }

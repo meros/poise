@@ -24,6 +24,12 @@ A few things need extra care:
   their release. Those too small for the newest crop, as after a resize, are given back without
   being shown.
 
+**An app that ends every Poise.** What an app asked for is sent again, also a request that Poise cannot
+survive. When Poise ends while apps come back, the host moves those that were not back yet one at a
+time, after all others. If Poise ends again with only one of them on its way, that app is disconnected. A
+Poise that somebody killed or that hung does not count. This does not find an app whose request ends
+Poise only after the move, such as in a later frame.
+
 ## The window state
 
 The ledger makes the windows exist again, but does not say where they were. Poise sends the host a
