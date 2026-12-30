@@ -6,7 +6,7 @@ This page describes version 5, tested with 5.8.
 
 Noctalia finds Poise through `SWAYSOCK` and treats it as sway. There is nothing to switch on.
 
-![A light desktop in rose and violet: an article, a tab group and a terminal under a bar, with a notification in the corner](assets/noctalia-rose-pine.webp)
+![A light desktop in rose and violet hills: a book, a tab group with a painting, and the bars of the music that plays, under a bar in the same style](assets/noctalia-rose-pine.webp)
 
 ## Install
 
@@ -48,7 +48,13 @@ set $shell noctalia msg
 include ~/.config/poise/noctalia
 exec noctalia
 
-gaps inner 12
+gaps inner 14
+gaps outer 4
+corner_radius 16
+blur enable        # behind windows that let some of the wallpaper through
+blur_passes 4
+blur_radius 8
+font Ubuntu Sans 10
 
 bindsym $mod+Return exec foot
 bindsym $mod+q kill
@@ -97,7 +103,7 @@ poise --nested --run-startup
 Noctalia fills in templates with the colours of its theme. With this one, a new theme also recolours the borders,
 the tabs and the overview of Poise.
 
-![The theme changes from Rosé Pine to Gruvbox, to Nord and back: the bar, the tabs, the borders and the apps change colour, then the wallpaper](assets/noctalia-themes.webp)
+![The theme changes from Rosé Pine to Gruvbox, to Nord and back: the bar, the tabs, the borders, the editor and the terminals change colour, then the wallpaper](assets/noctalia-themes.webp)
 
 Save as `~/.config/noctalia/poise.template`:
 
@@ -107,18 +113,23 @@ client.focused_inactive {{colors.outline.default.hex}} {{colors.surface.default.
 client.unfocused        {{colors.outline.default.hex}} {{colors.surface.default.hex}} {{colors.on_surface_variant.default.hex}} {{colors.outline.default.hex}} {{colors.outline.default.hex}}
 client.urgent           {{colors.error.default.hex}} {{colors.surface.default.hex}} {{colors.on_surface.default.hex}} {{colors.error.default.hex}} {{colors.error.default.hex}}
 poise_edge tone {{mode}}
+
+# Tabs and title bars: a bar like Noctalia's, with a pill like that of the workspace
 layer_effects "tab-strip" {
     liquid_glass enable
-    liquid_glass_fill_color {{colors.surface_container.default.hex}}
-    liquid_glass_fill_alpha 0.72
+    liquid_glass_fill_color {{colors.surface.default.hex}}
+    liquid_glass_fill_alpha 0.8
 }
-poise_style title.current "fill {{colors.surface_variant.default.hex}}; text {{colors.on_surface.default.hex}}"
-poise_style title.focused "fill {{colors.primary.default.hex}}; text {{colors.on_primary.default.hex}}"
-poise_style * "text {{colors.on_surface.default.hex}}; text_soft {{colors.on_surface_variant.default.hex}}; fill {{colors.surface_container.default.hex}}; danger {{colors.error.default.hex}}"
+poise_style title "font Ubuntu Sans; font_size 13; font_weight 500 600; radius 17; padding 14; line none; text {{colors.on_surface.default.hex}}"
+poise_style title.current "fill {{colors.surface_variant.default.hex}}; text {{colors.on_surface.default.hex}}; radius 99"
+poise_style title.focused "fill {{colors.primary.default.hex}}; text {{colors.on_primary.default.hex}}; radius 99"
+
+# Labels of the overview, pins and notices
+poise_style * "text {{colors.on_surface.default.hex}}; text_soft {{colors.on_surface_variant.default.hex}}; fill {{colors.surface.default.hex}}; danger {{colors.error.default.hex}}; font Ubuntu Sans"
 ```
 
-The tab with the focus gets the colour of the active workspace in the bar. For the bar's font on tabs too, add a
-line such as `font Ubuntu Sans 10` to your Poise config.
+The tab with the focus is then a pill in the colour of the active workspace in the bar, on glass with the fill and the
+round ends of the bar. For another font, change `Ubuntu Sans` in the template and in the two configs.
 
 Then name it in `~/.config/noctalia/config.toml`:
 
@@ -133,8 +144,20 @@ input_path = "$XDG_CONFIG_HOME/noctalia/poise.template"
 output_path = "$XDG_CONFIG_HOME/poise/noctalia"
 post_hook = "swaymsg reload"
 
+[shell]
+font_family = "Ubuntu Sans"
+
 [shell.panel]
 transparency_mode = "glass"
+
+[bar.main]
+position = "top"
+thickness = 36
+radius = 18
+margin_ends = 18
+margin_edge = 14
+background_opacity = 0.8
+capsule = false
 ```
 
 The `include` line in the Poise config reads the result. Change the theme in Noctalia's settings, or with a
@@ -145,11 +168,18 @@ noctalia msg color-scheme-set builtin Gruvbox
 noctalia msg theme-mode-set light
 ```
 
-Two more of its themes, Gruvbox with master-stack and Nord with the scrolling layout:
+Two more of its themes, Gruvbox with [master-stack](LAYOUTS.md) and Nord with the scrolling layout:
 
-![A warm dark desktop: a large editor with two windows beside it, and a bar down the left edge](assets/noctalia-gruvbox.webp)
+![A warm dark desktop: a large editor with a book and a painting beside it, and a bar down the left edge](assets/noctalia-gruvbox.webp)
 
-![A cool dark desktop: columns that go past the edges of the screen, and a launcher over them that blurs what is behind it](assets/noctalia-nord.webp)
+![A cool dark desktop under northern lights: columns that go past the edge of the screen, and a launcher over them that blurs what is behind it](assets/noctalia-nord.webp)
+
+Noctalia can recolour the apps too, under *Templates* in its settings. Helix, kitty and cava change while they run,
+as in the film above. Foot and Foliate have the new colours when you open them again. On NixOS that holds for Helix
+too, or type `:config-reload`: its program has another name there, and Noctalia does not find it. For see-through
+terminals, set `alpha=0.8` in `foot.ini`, or `background_opacity 0.8` in `kitty.conf`.
+
+For the bar on the left, set `position = "left"` and `thickness = 44`.
 
 Noctalia's own template named "sway" writes for sway, not for Poise. Leave it off.
 

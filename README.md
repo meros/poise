@@ -69,15 +69,45 @@ of them you can drag tiles, resize them with the mouse, and
 ## Start with your sway config
 
 Poise reads `~/.config/sway/config` if it has no config of its own, and answers on `SWAYSOCK`, so
-`swaymsg`, Waybar and most scripts work unchanged. Here it runs a plain sway config with Waybar:
-
-![Poise with a plain sway config: square windows, a tab group, and Waybar at the top](docs/assets/sway-config.webp)
+`swaymsg` and most scripts work unchanged.
 
 Not every line counts. Poise ignores some settings, such as `no_focus`, and has a few
 defaults of its own. `poise --check-config` names your mistakes and what has no
 effect. A command that Poise cannot carry out fails and says why, and one that it carries out only in
 part answers with a warning.
 [Sway compatibility](docs/SWAY_PARITY.md) lists the differences.
+
+## Use it with the shell you like
+
+Poise is only the compositor. The bar, the launcher, the notifications and the lock screen come from
+a shell, or from single programs, and those made for sway work here too.
+
+**[Posture](https://github.com/meros/posture)** is the shell made to go with Poise. It is what you see in
+most of the other pictures on this page.
+
+[![Posture over a page, an editor and a chat: "light" is typed in the launcher, which lists the settings for it](docs/assets/posture.webp)](https://github.com/meros/posture)
+
+### Other shells
+
+These are projects by others. With the config in each guide, the tabs and borders of Poise take the colours,
+the font and the shapes of the shell. The guides also say what does not work.
+
+**[Noctalia](https://github.com/noctalia-dev/noctalia)** has many themes, and a new one recolours the windows
+along with the bar: [Noctalia on Poise](docs/NOCTALIA.md).
+
+![A light desktop in rose and violet hills: a book, a tab group with a painting, and the bars of the music that plays, under a bar in the same style](docs/assets/noctalia-rose-pine.webp)
+
+**[Dux Shell](https://github.com/duxlabs-dev/dux-shell)**, formerly DankMaterialShell, takes its colours from the
+wallpaper, and gives them to Poise: [Dux Shell on Poise](docs/DUX_SHELL.md).
+
+![A light desktop in the greens of Van Gogh's Wheat Field with Cypresses: a letter and an editor, and over them the music panel of the shell](docs/assets/dux-wheat.webp)
+
+**[Waybar](https://github.com/Alexays/Waybar)** works with the config you have, or with
+[a complete theme](docs/WAYBAR.md) for it, fuzzel and mako.
+
+![A desktop on Hokusai's Great Wave: a book in a tab group and the bars of the music float over the print, under a bar in three parts](docs/assets/waybar-kanagawa.webp)
+
+What asks for another compositor by name does not work, such as the `hyprland` and `niri` modules of Waybar.
 
 ## More features
 
@@ -137,23 +167,6 @@ the graphics card supports it and OpenGL ES elsewhere, from one set of shaders. 
 The main technical difference is where an app's connection ends. In most compositors that is the compositor
 itself, so it cannot stop without its apps. In Poise it is a separate process that knows only the
 protocol, so the window manager and the renderer can be replaced or restarted behind it.
-
-Poise is only the compositor. You bring the bar, launcher and lock screen, and the ones you use
-with sway will do. [Posture](https://github.com/meros/posture) is a shell made to go with Poise, and is
-what you see in most of these pictures.
-
-[Noctalia](https://github.com/noctalia-dev/noctalia), a shell by others, works too. Its themes can colour the
-windows along with the bar: [Noctalia on Poise](docs/NOCTALIA.md) shows how.
-
-<table>
-<tr>
-<td colspan="2"><img src="docs/assets/noctalia-rose-pine.webp" alt="A light desktop in rose and violet: an article, a tab group and a terminal under a bar, with a notification in the corner"></td>
-</tr>
-<tr>
-<td width="50%"><img src="docs/assets/noctalia-gruvbox.webp" alt="A warm dark desktop: a large editor with two windows beside it, and a bar down the left edge"></td>
-<td width="50%"><img src="docs/assets/noctalia-nord.webp" alt="A cool dark desktop: columns that go past the edges of the screen, and a launcher over them that blurs what is behind it"></td>
-</tr>
-</table>
 
 ## Install
 
