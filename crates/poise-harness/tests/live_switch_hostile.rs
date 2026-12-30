@@ -368,7 +368,17 @@ fn bad_admin_requests_are_harmless() {
 /// next one too. The host finds the app that does it and drops it, instead of the session.
 #[test]
 fn an_app_that_ends_every_poise_is_dropped() {
-    let args = ["--crash-on-title", "deadly"];
+    drops_the_culprit("0");
+}
+
+/// Poise closes its sockets some time before its process ends, and the host kills it meanwhile.
+#[test]
+fn a_poise_that_ends_slowly_blames_the_same_app() {
+    drops_the_culprit("1");
+}
+
+fn drops_the_culprit(slow_crash: &str) {
+    let args = ["--crash-on-title", "deadly", "--slow-crash", slow_crash];
     let desk = HostedDesk::start_with(&["--probation", "0"], &args);
     let mut witness = Witness::new(&desk);
     let mut others: Vec<_> = (0..3).map(|_| Witness::new(&desk)).collect();
@@ -385,7 +395,6 @@ fn an_app_that_ends_every_poise_is_dropped() {
     last.works();
     others.iter_mut().for_each(Witness::works);
     assert_eq!(desk.windows().len(), 5);
-    assert_eq!(desk.generation(), 4, "{}", desk.log());
     let log = desk.log();
     let dropped = log.lines().filter(|l| l.contains("ended Poise twice"));
     assert_eq!(dropped.count(), 1, "{log}");

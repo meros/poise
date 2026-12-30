@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Build, GRACE, Host, STOP_LIMIT, Switch, send};
+use super::{Build, GRACE, Host, STOP_LIMIT, Switch, Trial, send};
 use crate::app::{App, Effect, End};
 use crate::control::{
     Ended, FromHost, FromPoise, Hello, Lock, MAX_FRAME, PROTOCOL, SeatInfo, Welcome,
@@ -485,6 +485,10 @@ impl Host {
                 break;
             }
         }
+        // One that lives and has closed its socket gave up by itself: after a panic it still writes
+        // its log. The signal that ends it now is ours and says nothing about it.
+        let gave_up = |p: &Poise| !p.reaped && p.conn.hung_up() && !diagnose::is_ending(p.pid);
+        let gave_up = self.poise.as_ref().is_some_and(gave_up);
         self.kill_poise();
         let Some(p) = self.poise.take() else { return };
         self.after_switch = p.stopping.is_some();
@@ -552,7 +556,11 @@ impl Host {
             self.bad_ends.push(Instant::now());
             // A request that is sent again may be what ended it.
             if let Some(id) = p.on_trial().filter(|_| !hung) {
-                self.on_trial = Some((p.pid, id));
+                self.on_trial = Some(Trial {
+                    pid: p.pid,
+                    app: id,
+                    gave_up,
+                });
             }
             if !p.moving.is_empty() {
                 self.suspects.clone_from(&p.moving);
@@ -615,10 +623,10 @@ impl Host {
                 }
                 self.poise_gone();
             }
-            if let Some((_, id)) = self.on_trial.take_if(|(p, _)| *p == pid)
-                && sys::failed(status)
+            if let Some(trial) = self.on_trial.take_if(|t| t.pid == pid)
+                && (trial.gave_up || sys::failed(status))
             {
-                self.drop_culprit(id);
+                self.drop_culprit(trial.app);
             }
             self.satellite_ended(pid, status);
         }

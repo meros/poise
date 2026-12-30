@@ -102,6 +102,15 @@ struct Switch {
     admin: Option<u64>,
 }
 
+/// A Poise that ended while it took back only one app. How it ended is not known yet: somebody may
+/// have killed it.
+struct Trial {
+    pid: i32,
+    app: u64,
+    /// It closed its socket while it lived, so nobody killed it.
+    gave_up: bool,
+}
+
 struct X11 {
     display: XDisplay,
     wake: Vec<UnixListener>,
@@ -153,9 +162,7 @@ pub struct Host {
     /// Apps that were not back when Poise ended: one of them may be why. The next Poise gets them
     /// one at a time, to find out which.
     suspects: BTreeSet<u64>,
-    /// The process id of a Poise that ended while it took back only this app. How it ended is not
-    /// known yet: somebody may have killed it.
-    on_trial: Option<(i32, u64)>,
+    on_trial: Option<Trial>,
     /// A Poise of this session has run for as long as the probation.
     was_good: bool,
     restart_at: Option<Instant>,

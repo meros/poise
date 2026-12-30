@@ -18,6 +18,23 @@ pub fn state(pid: i32) -> Option<char> {
     state_in(&read(&format!("/proc/{pid}/stat")))
 }
 
+/// Whether the first thread of `pid` runs no more: it has ended, or the kernel is ending it. How it
+/// ends is settled then, and another signal does not change it.
+#[must_use]
+pub fn is_ending(pid: i32) -> bool {
+    is_ending_in(&read(&format!("/proc/{pid}/stat")))
+}
+
+fn is_ending_in(stat: &str) -> bool {
+    /// `PF_EXITING` in the kernel.
+    const EXITING: u32 = 4;
+    let rest = stat.rsplit_once(')').map_or("", |(_, rest)| rest);
+    let flags = rest.split_whitespace().nth(6);
+    flags
+        .and_then(|f| f.parse::<u32>().ok())
+        .is_none_or(|f| f & EXITING != 0)
+}
+
 /// Where the kernel sleeps when it brings memory back or waits for the graphics card or a disk.
 const SLOW_WAITS: [&str; 10] = [
     "xe_",
@@ -147,6 +164,14 @@ mod tests {
         assert_eq!(state_in("42 (a"), None);
         assert!(state(std::process::id() as i32).is_some());
         assert_eq!(state(-5), None);
+    }
+
+    #[test]
+    fn a_process_that_ends_is_seen() {
+        assert!(!is_ending(std::process::id() as i32));
+        assert!(is_ending(-5));
+        assert!(is_ending_in("42 (a) R 1) S 1 2 3 0 -1 4194308 9"));
+        assert!(!is_ending_in("42 (a) R 1) S 1 2 3 0 -1 4194304 9"));
     }
 
     #[test]
