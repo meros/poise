@@ -29,6 +29,10 @@ a list means nothing. Work in progress is in the
 **Installation**
 - A binary cache, so that Nix need not compile Poise.
 
+**Under the hood**
+- Poise is built on a fork of Smithay. The plan to own what it uses, screens first, is in
+  [#265](https://github.com/meros/poise/issues/265), with an issue for each step.
+
 ## Out of scope
 
 - **A full desktop.** Panels, launchers, lock screens and settings programs are separate.
