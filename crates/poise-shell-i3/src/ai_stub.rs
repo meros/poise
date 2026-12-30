@@ -2,7 +2,7 @@
 //! stay where they are and cost nothing, and `poise-ai` is not compiled.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
 use poise_scene::SceneOverride;

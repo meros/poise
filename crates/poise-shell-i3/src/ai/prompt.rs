@@ -161,13 +161,6 @@ impl ShellI3 {
         })
     }
 
-    /// The first key bound to `action`, as one writes it: `Super+Shift+y`.
-    pub(crate) fn key_of(&self, action: &InputAction) -> Option<String> {
-        let binding = self.keymap.bindings.iter().find(|b| b.action == *action)?;
-        let held = crate::app_shortcuts::held(binding.modifiers);
-        Some(visible(&format!("{held}{}", binding.key)))
-    }
-
     /// Where the prompt on `output` ends, for what is drawn below it.
     pub(crate) fn approval_prompt_bottom(&self, output: OutputId) -> Option<f32> {
         let prompt = self.ai.prompts.shown.as_ref();
