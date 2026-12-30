@@ -89,8 +89,7 @@ impl App {
             let Some(pair) = iface.pairs.get(i) else {
                 continue;
             };
-            let then = pair.then.as_ref().map(|(op, args)| (*op, args));
-            for (op, args) in std::iter::once((pair.off, &pair.args)).chain(then) {
+            for (op, args) in pair.ending() {
                 let since = iface.events.get(usize::from(op)).map_or(1, |m| m.since);
                 let vals: Option<Vec<Val>> = args
                     .iter()

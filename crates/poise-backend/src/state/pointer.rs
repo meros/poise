@@ -27,8 +27,6 @@ pub(super) struct PointerRebase {
     pos: Point,
     /// The surface the pointer was last sent over, and where on it.
     target: Option<(SurfaceId, Point)>,
-    /// A client made a `wl_pointer` while it had pointer focus, which was dropped for it.
-    reenter: bool,
 }
 
 impl PoiseState {
@@ -454,48 +452,6 @@ impl PoiseState {
             },
         );
         pointer.frame(self);
-    }
-
-    /// `client` asks for a `wl_pointer` (`create` makes it). Smithay sends enter only when the
-    /// focus changes, so a pointer made while its client already has pointer focus would never
-    /// hear that it is over the surface, and the client would ignore it until the cursor left and
-    /// came back. As in wlroots, the new pointer gets an enter: the focus is dropped first (its
-    /// other pointers, if any, get a leave) and given back by [`Self::finish_new_pointers`] once
-    /// the request is done (until then the new object has no user data, and smithay cannot send
-    /// to it).
-    pub(crate) fn create_pointer_for(
-        &mut self,
-        client: &smithay::reexports::wayland_server::Client,
-        create: impl FnOnce(&mut Self),
-    ) {
-        let focused_here = self.seat.get_pointer().is_some_and(|p| {
-            p.current_focus()
-                .and_then(|s| s.client())
-                .is_some_and(|c| c.id() == client.id())
-        });
-        if !focused_here || !self.scene_owns_pointer() {
-            create(self);
-            return;
-        }
-        if let Some(pointer) = self.seat.get_pointer() {
-            self.send_pointer_focus(&pointer, None);
-        }
-        self.pointer_rebase.target = None;
-        self.pointer_rebase.reenter = true;
-        create(self);
-    }
-
-    /// Give the pointer focus back after [`Self::create_pointer_for`] dropped it. The runtime
-    /// calls this after each round of client requests.
-    pub fn finish_new_pointers(&mut self) {
-        if !std::mem::take(&mut self.pointer_rebase.reenter) {
-            return;
-        }
-        // Looked at again on the next frame, also if the scene does not own the pointer now.
-        self.pointer_rebase.paint = None;
-        if self.scene_owns_pointer() {
-            self.point_pointer_at_scene();
-        }
     }
 
     /// `at`, or the nearest place to it that is on a screen: for a pointer that is put somewhere.

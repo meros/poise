@@ -388,7 +388,6 @@ impl SharedRuntime {
             let _ = self.display.dispatch_clients(state);
             turn.done("requests of the apps");
             state.flush_scene_sync();
-            state.finish_new_pointers();
             state.color_management_state.flush_pending_infos();
             state.tick_key_repeat();
             state.tick_pointer_hide();

@@ -166,6 +166,7 @@ struct PairRule {
     on: &'static str,
     off: &'static str,
     args: &'static [MadeUp],
+    first: Option<(&'static str, &'static [MadeUp])>,
     then: Option<(&'static str, &'static [MadeUp])>,
 }
 
@@ -180,6 +181,7 @@ const fn pair(
         on,
         off,
         args,
+        first: None,
         then: None,
     }
 }
@@ -233,8 +235,12 @@ const PAIRS: &[PairRule] = {
             "end",
             &[Serial, Same(1), Word(1)],
         ),
-        // Before the proximity, whose frame ends both.
-        pair("zwp_tablet_tool_v2", "down", "up", &[]),
+        // Before the proximity, whose frame ends both. Wine and MyPaint draw on after `up` while there
+        // is pressure.
+        PairRule {
+            first: Some(("pressure", &[Word(0)])),
+            ..pair("zwp_tablet_tool_v2", "down", "up", &[])
+        },
         PairRule {
             then: Some(("frame", &[Word(0)])),
             ..pair("zwp_tablet_tool_v2", "proximity_in", "proximity_out", &[])
@@ -268,7 +274,12 @@ pub fn named_messages() -> Vec<(&'static str, &'static str)> {
     all.extend(SHELLS.iter().map(|(i, _)| (*i, "ack_configure")));
     for p in PAIRS {
         all.extend([(p.iface, p.on), (p.iface, p.off)]);
-        all.extend(p.then.map(|(event, _)| (p.iface, event)));
+        all.extend(
+            p.first
+                .iter()
+                .chain(&p.then)
+                .map(|(event, _)| (p.iface, *event)),
+        );
     }
     all
 }
@@ -322,6 +333,9 @@ pub fn annotate(i: &mut Interface) {
                 on: i.event(p.on)?,
                 off: i.event(p.off)?,
                 args: p.args.to_vec(),
+                first: p
+                    .first
+                    .and_then(|(event, args)| Some((i.event(event)?, args.to_vec()))),
                 then: p
                     .then
                     .and_then(|(event, args)| Some((i.event(event)?, args.to_vec()))),

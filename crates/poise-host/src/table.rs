@@ -82,9 +82,23 @@ pub struct Pair {
     pub off: u16,
     #[serde(default)]
     pub args: Vec<MadeUp>,
+    /// An event that must come before `off`, with its arguments.
+    #[serde(default)]
+    pub first: Option<(u16, Vec<MadeUp>)>,
     /// An event that must follow (`wl_pointer.frame`), with its arguments.
     #[serde(default)]
     pub then: Option<(u16, Vec<MadeUp>)>,
+}
+
+impl Pair {
+    /// The events that end it, in their order.
+    pub(crate) fn ending(&self) -> impl Iterator<Item = (u16, &Vec<MadeUp>)> {
+        let first = self.first.iter().map(|(op, args)| (*op, args));
+        let then = self.then.iter().map(|(op, args)| (*op, args));
+        first
+            .chain(std::iter::once((self.off, &self.args)))
+            .chain(then)
+    }
 }
 
 /// A surface role that is configured with a serial.
@@ -226,8 +240,7 @@ fn check(i: &Interface) -> Result<(), String> {
     }
     for p in &i.pairs {
         let on = event(p.on)?;
-        let made = std::iter::once((p.off, &p.args)).chain(p.then.as_ref().map(|(op, a)| (*op, a)));
-        for (op, args) in made {
+        for (op, args) in p.ending() {
             let m = event(op)?;
             let fits = m.args.len() == args.len()
                 && m.args.iter().zip(args).all(|(ty, a)| match a {

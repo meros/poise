@@ -88,7 +88,7 @@ code for screens, graphics, devices or a protocol.
 
 | What goes wrong | Where it was seen | What holds it |
 | --- | --- | --- |
-| Devices that are there at the start or after sleep are not known until the first key or movement | [Smithay](https://github.com/Smithay/smithay/commit/76118ad7796e3edc46875f44c437485996a8e39d) | Issue [#268](https://github.com/meros/poise/issues/268) |
+| Devices that are there at the start or after sleep are not known until the first key or movement | [Smithay](https://github.com/Smithay/smithay/commit/76118ad7796e3edc46875f44c437485996a8e39d) | libinput 1.33 wakes Poise itself. For older ones its queue is looked at before each wait. Tried by hand, no test |
 | Fixes that users write as libinput plugins do nothing | [aquamarine](https://github.com/hyprwm/aquamarine/commit/726a228aa66ee39373d92093b1e2a07af6aeeb1c) loads them | [#280](https://github.com/meros/poise/issues/280) |
 | A certain mouse or touchpad behaves oddly | [libinput's list](https://gitlab.freedesktop.org/libinput/libinput/-/tree/main/quirks) | Rule: it is fixed there, and not in Poise |
 
@@ -100,10 +100,11 @@ These hurt most of those that apps bring. The protocols' own issues, from [#281]
 | --- | --- | --- |
 | One request ends the session: a pool resized to 0, a subsurface placed above itself | [Smithay](https://github.com/Smithay/smithay/commit/f0bc1a0bec096bdd94a7e098f261e188fb42ec32), [Smithay](https://github.com/Smithay/smithay/commit/66ded2f19c47c6ac9f1f9ce131a66d641ef17b68) | Issue [#268](https://github.com/meros/poise/issues/268) |
 | An app is thrown out for a window geometry that is empty or outside its surface | [Chromium, gtk-layer-shell](https://gitlab.freedesktop.org/wlroots/wlroots/-/commit/ed2406621a5e815e0eb5123a35af722e3cfbf72b) | Rule: correct it, send no error |
-| An app is thrown out when it closes a popover | [GTK 4](https://github.com/Smithay/smithay/commit/ffdc374943c718644d915d22828615eb45843488) | Issue [#268](https://github.com/meros/poise/issues/268) |
+| An app is thrown out when it closes a popover | [GTK 4](https://github.com/Smithay/smithay/commit/ffdc374943c718644d915d22828615eb45843488) | Test: `gone_objects.rs` |
 | Popups that are each other's parent make an endless loop | [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots/-/commit/c2d20149313cd23451143f39454de3bc8851e346) | Rule: every walk to a parent has a limit |
-| Pen taps on menus are lost | [GTK](https://github.com/Smithay/smithay/commit/65aa86fa5236e41775c313408102a5d5c2d1e2ca) | Issue [#268](https://github.com/meros/poise/issues/268) |
-| An app that asks late for a pointer is not told that it is over it | [Smithay](https://github.com/Smithay/smithay/commit/b5b5573c1daed4548ae7e1e5039d3e1547717212) | `late_pointer.rs` tells it. Pen: issue [#268](https://github.com/meros/poise/issues/268) |
+| An app draws on after the pen is lifted, as the pressure stays | [Wine, MyPaint](https://github.com/Smithay/smithay/commit/e2358a6d2c82d88dc440b8db6b6ebf1187e6f51e) | Pressure 0 comes before `up`. Test: `touch_and_pen.rs` |
+| Pen taps on menus are lost | [GTK](https://github.com/Smithay/smithay/commit/65aa86fa5236e41775c313408102a5d5c2d1e2ca) | Leaving is a frame of its own. Test: `touch_and_pen.rs` |
+| An app that asks late for a pointer is not told that it is over it | [Smithay](https://github.com/Smithay/smithay/commit/b5b5573c1daed4548ae7e1e5039d3e1547717212) | It is told at once, and of a pen with its next movement. Tests: `pointer_rebase.rs`, `touch_and_pen.rs` |
 | Keyboard focus and an input method chase each other for ever | [fcitx5](https://github.com/swaywm/sway/commit/0386b2afcb88f0ceba144c1f2bbb4b6fc6f13518) | Test with [#289](https://github.com/meros/poise/issues/289) |
 | An unfocused window turns the input method on | [sway](https://github.com/swaywm/sway/commit/1ab573bf54eec653123f3c6f26ae14c3fcac605a) | Test with [#289](https://github.com/meros/poise/issues/289) |
 | A menu closes when the pointer crosses the gap to its submenu | [sway](https://github.com/swaywm/sway/commit/390329ede8267c991234ee515e1d6df3b1903b1e) | Test with [#290](https://github.com/meros/poise/issues/290) |

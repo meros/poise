@@ -528,7 +528,7 @@ fn while_locked_only_the_lock_gets_input() {
     app.moused();
     let mut locker = Locker::lock(&desk);
     assert_eq!(app.touched(), ["cancel"], "the finger is gone for the app");
-    assert_eq!(app.penned(), ["up", "out"]);
+    assert_eq!(app.penned(), ["pressure 0", "up", "out"]);
     // The old finger is still on the glass; it is nobody's.
     desk.touch("motion 0 0.6 0.5");
     desk.touch("up 0");
@@ -756,6 +756,8 @@ fn a_pen_draws_with_pressure_and_tilt() {
             "pressure 65535",
             "tilt 10,-20",
             "motion 700,200",
+            // Wine and MyPaint draw on after `up` without this.
+            "pressure 0",
             "up"
         ]
     );
@@ -839,11 +841,58 @@ fn an_unplugged_pen_lets_go_and_works_again() {
     desk.pen("down 0.5 0.5 0.5 0 0");
     app.penned();
     desk.ok(&format!("poise_test_screen_device remove pen {PEN}"));
-    assert_eq!(app.penned(), ["up", "out"]);
+    assert_eq!(app.penned(), ["pressure 0", "up", "out"]);
     desk.ok(&format!("poise_test_screen_device add pen {PEN}"));
     desk.pen("in 0.5 0.5");
     assert_eq!(app.penned(), ["in", "motion 500,500"]);
     assert_eq!(app.c.count(app.tablets, "tablet_added"), 1);
+}
+
+#[test]
+fn a_pen_that_leaves_mid_stroke_presses_no_more() {
+    let desk = Desk::start();
+    let mut app = desk.app("app");
+    desk.pen("in 0.5 0.5");
+    desk.pen("down 0.5 0.5 0.5 0 0");
+    app.penned();
+    desk.pen("out 0.5 0.5");
+    assert_eq!(app.penned(), ["pressure 0", "up", "out"]);
+}
+
+/// GTK takes `proximity_in` at once and `proximity_out` with its frame. With both in one frame the
+/// menu under the pen would lose it again, and the tap with it.
+#[test]
+fn a_pen_leaves_a_window_before_it_enters_its_menu() {
+    let desk = Desk::start();
+    let mut app = desk.app("app");
+    let menu = app.c.popup(app.w.xdg);
+    desk.pen("in 0.5 0.5");
+    app.penned();
+    desk.pen("move 0.02 0.02");
+    app.sync();
+    let events = app.c.events.iter();
+    let pen: Vec<_> = events
+        .filter(|e| e.interface == "zwp_tablet_tool_v2" && e.name != "motion")
+        .collect();
+    let names: Vec<_> = pen.iter().map(|e| &*e.name).collect();
+    // Before these: what the tool is, and the frame of the window.
+    let names = &names[names.len() - 4..];
+    assert_eq!(names, ["proximity_out", "frame", "proximity_in", "frame"]);
+    assert_eq!(pen[pen.len() - 2].word(2), menu.surface);
+}
+
+#[test]
+fn an_app_that_asks_late_for_pens_gets_the_one_that_is_over_it() {
+    let desk = Desk::start();
+    let mut app = desk.mouse_app("app");
+    desk.pen("in 0.5 0.5");
+    assert!(app.moused() > 0, "a mouse until then");
+    let seat = app.c.global("wl_seat");
+    let manager = app.c.global("zwp_tablet_manager_v2");
+    app.c.call(manager, "get_tablet_seat", vec![A::O(seat)]);
+    app.sync();
+    desk.pen("move 0.5 0.4");
+    assert_eq!(app.penned(), ["in", "motion 500,400"]);
 }
 
 #[test]
@@ -921,7 +970,7 @@ fn a_live_switch_ends_strokes_and_the_next_ones_work() {
         desk.kill_and_wait();
         app.sync();
         assert_eq!(app.touched(), ["cancel"], "round {round}");
-        assert_eq!(app.penned(), ["up", "out"], "round {round}");
+        assert_eq!(app.penned(), ["pressure 0", "up", "out"], "round {round}");
         // It ends again before the devices are back, and has saved its state meanwhile.
         desk.kill_and_wait();
         std::thread::sleep(std::time::Duration::from_millis(50));

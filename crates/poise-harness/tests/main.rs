@@ -39,6 +39,7 @@ mod fullscreen_motion;
 mod fullscreen_switch;
 mod get_config;
 mod global_shortcuts;
+mod gone_objects;
 mod host_relay;
 mod idle_inhibit;
 mod input_owners;
