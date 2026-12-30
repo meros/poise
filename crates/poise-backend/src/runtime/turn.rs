@@ -9,7 +9,8 @@ use calloop::{EventIterator, EventSource, LoopHandle, Poll, PostAction, Readines
 use calloop::{Token, TokenFactory};
 use tracing::warn;
 
-use crate::stall::{ThreadUse, memory_pressure};
+use crate::memory_pressure;
+use crate::stall::ThreadUse;
 
 /// Shorter turns are not told.
 const LONG_TURN: Duration = Duration::from_secs(1);
@@ -99,7 +100,7 @@ impl LongTurn {
         warn!(
             cpu_ms = self.used.cpu.as_millis() as u64,
             major_faults = self.used.major_faults,
-            memory_pressure = memory_pressure(),
+            memory_pressure = memory_pressure::memory_pressure(),
             "Poise stood still for {} ms: {}",
             self.took.as_millis(),
             parts.join(", ")
