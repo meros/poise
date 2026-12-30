@@ -124,6 +124,9 @@ Two dependency rules keep the contracts real. `dev/check-crate-deps.py` checks t
 
 The same script holds [layouts](LAYOUT_ENGINE.md) to the few types they may use.
 
+`dev/check-smithay-uses.py` runs beside it. It compares the modules of `vendor/smithay` that each crate names
+with `dev/smithay-uses.txt`, and that list only gets shorter.
+
 ## The loop
 
 - **Events are handled where they happen.** A protocol handler changes `World` and calls `Shell::event`

@@ -1,0 +1,38 @@
+# What Smithay has done since our copy in vendor/smithay and nobody here has looked at, written into one
+# issue of this repository, #314. It never posts anywhere else. Under a minute a week; ends with the copy.
+name: Upstream fixes
+
+on:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  list:
+    name: Update the issue
+    # A fork has no such issue. Only main says what we have looked at.
+    if: github.repository == 'meros/poise' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 dev/upstream-fixes.py >"$RUNNER_TEMP/list.md"
+      - name: Write it, and keep the issue open while something is on it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: "314"
+        run: |
+          gh issue edit "$ISSUE" --body-file "$RUNNER_TEMP/list.md"
+          if grep -q '^- ' "$RUNNER_TEMP/list.md"; then
+            gh issue reopen "$ISSUE"
+          else
+            gh issue close "$ISSUE"
+          fi

@@ -62,10 +62,13 @@ pr BASE="origin/main": check
     # libraries, and builds them again.
     {{nextest}} --workspace --no-tests pass -E "$tests"
 
-# Dependency direction between the workspace crates (docs/internals/ENGINE_AND_SHELL.md), the files the docs name, the bench's features, and the developer's own updates (dev/live/)
+# Dependency direction between the workspace crates (docs/internals/ENGINE_AND_SHELL.md), what is used of Smithay, the files the docs name, the bench's features, and the developer's own updates (dev/live/)
 check-deps:
     python3 dev/test-check-crate-deps.py
     python3 dev/check-crate-deps.py
+    python3 dev/test-check-smithay-uses.py
+    python3 dev/check-smithay-uses.py
+    python3 dev/test-upstream-fixes.py
     python3 dev/check-files.py
     python3 dev/check-bench-features.py
     python3 dev/live/test-auto-live.py

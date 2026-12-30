@@ -239,12 +239,13 @@
             inherit version;
           };
 
-          # Reads only the workspace's own manifests, so it needs neither vendored crates nor network.
+          # Reads only manifests and sources, so it needs neither vendored crates nor network.
           crate-deps =
             pkgs.runCommand "poise-crate-deps"
               {
                 nativeBuildInputs = [
                   pkgs.cargo
+                  pkgs.git
                   pkgs.python3
                 ];
               }
@@ -257,10 +258,19 @@
                 python3 test-check-crate-deps.py
                 python3 check-crate-deps.py --metadata metadata.json \
                   --allowlist ${./dev/crate-deps-allowlist.txt} --wm ${./crates/poise-wm/src}
-                mkdir tree
+                mkdir -p tree/dev tree/vendor
                 ln -s ${./docs} tree/docs
                 ln -s ${./crates} tree/crates
+                ln -s ${./vendor/smithay} tree/vendor/smithay
                 python3 ${./dev/check-files.py} tree
+                cp ${./dev/check-smithay-uses.py} tree/dev/check-smithay-uses.py
+                cp ${./dev/test-check-smithay-uses.py} tree/dev/test-check-smithay-uses.py
+                cp ${./dev/smithay-uses.txt} tree/dev/smithay-uses.txt
+                cp ${./dev/upstream-fixes.py} tree/dev/upstream-fixes.py
+                cp ${./dev/test-upstream-fixes.py} tree/dev/test-upstream-fixes.py
+                python3 tree/dev/test-check-smithay-uses.py
+                python3 tree/dev/check-smithay-uses.py
+                python3 tree/dev/test-upstream-fixes.py
                 touch $out
               '';
 
