@@ -14,6 +14,7 @@ use super::programs::{KawaseProgram, parse_hex_linear_rgb};
 use super::state_cache::CachedGl;
 use crate::OutputPoolKey;
 use crate::damage::band_strips;
+use crate::geometry::plain_blur;
 use crate::graph::{DrawOp, PassKind, RenderGraph};
 use crate::spectrum::spectral_taps;
 use crate::targets::{MAX_KAWASE_LEVELS, fit_region, kawase_full};
@@ -608,7 +609,10 @@ impl GlesPipeline {
                 gl.BindTexture(ffi::TEXTURE_2D, tex);
                 gl.Uniform1i(loc, unit as GLint);
             }
-            gl.Uniform1i(p.u_plain_blur, i32::from(!material.liquid_glass));
+            gl.Uniform1i(
+                p.u_plain_blur,
+                plain_blur(material, effective_surface_tex.is_some()),
+            );
             gl.Uniform1i(p.u_has_frost, i32::from(has_frost));
             gl.Uniform1f(p.u_frost_reach, want.min(1.0));
 

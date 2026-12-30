@@ -248,6 +248,14 @@ focus takes it along; one that opens fullscreen on another output does not take 
 - An app that asks to draw its own title bar may do so everywhere. In sway only a floating one may,
   so its size changes when it starts to float.
 
+### Blur of panels
+
+- `blur_ignore_transparent` in `layer_effects` is on without a word. In SwayFX it is off until you
+  write it, so that `blur enable` alone blurs the gaps of a bar too.
+- The blur fades in from a clear pixel to one with an alpha of 0.05. In SwayFX every pixel that is not
+  wholly clear has all of it, which gives round corners a hard edge and lets the blur jump in when a
+  panel fades in.
+
 ### Pointer
 
 - The pointer crosses from screen to screen only where they touch, and slides along every other

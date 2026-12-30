@@ -6,7 +6,7 @@ use poise_types::{GlassSurfaceKind, LayerEffects, WindowBlur};
 
 use super::{Canvas, FrameContext, Limits, missing_target, quad_params};
 use crate::backend::RenderError;
-use crate::geometry::Scissor;
+use crate::geometry::{Scissor, plain_blur};
 use crate::spectrum::spectral_taps;
 use crate::targets::MAX_KAWASE_LEVELS;
 use crate::vulkan::Texture;
@@ -264,7 +264,7 @@ impl FrameContext<'_> {
             u_shape_rects: rects,
             u_shape_radii: radii,
             u_shape_feathers: feathers,
-            u_plain_blur: i32::from(!material.liquid_glass),
+            u_plain_blur: plain_blur(material, surface.is_some()),
             u_has_frost: i32::from(has_frost),
             u_frost_reach: want.min(1.0),
             u_surface_kind: match material.surface {

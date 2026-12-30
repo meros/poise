@@ -4,11 +4,25 @@
 
 use poise_math::{Mat4, Rect, Squircle};
 use poise_scene::{HeavySides, RoundedRect};
+use poise_types::LayerEffects;
 
 use crate::graph::{DrawOp, PassKind, RenderGraph};
 
 /// `(x, y, w, h)` in a target's own rows.
 pub type Scissor = (i32, i32, i32, i32);
+
+/// `u_plain_blur` of the glass shader: 0 draws glass, 1 a blur in the whole shape, 2 a blur that
+/// leaves out where the client's picture, which `has_picture` says is there to read, is clear.
+pub fn plain_blur(material: &LayerEffects, has_picture: bool) -> i32 {
+    match (
+        material.liquid_glass,
+        material.blur_ignore_transparent && has_picture,
+    ) {
+        (true, _) => 0,
+        (false, false) => 1,
+        (false, true) => 2,
+    }
+}
 
 /// [`quad_transform`] for a quad that samples a texture (a surface, a crossfade, an offscreen
 /// group): a pure translation is snapped to whole physical pixels, as on wlroots, so a buffer

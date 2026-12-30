@@ -569,3 +569,56 @@ fn an_animated_frame_pass_by_pass() {
         }
     }
 }
+
+/// What it costs to leave the blur out where a panel is clear (`blur_ignore_transparent`): a bar and
+/// a surface as large as the screen, with it and without. Without it, the frame is drawn as if there
+/// were no such setting.
+#[test]
+#[ignore = "a measurement, for a machine with a GPU"]
+fn a_blur_that_leaves_out_what_is_clear() {
+    let secs = std::env::var("POISE_PASSES_SECS").map_or(6, |s| s.parse().unwrap());
+    for (what, at) in [("a bar", BAR), ("the whole screen", OUTPUT)] {
+        let mut parts = ["disable", "enable"].map(|value| {
+            let mut vk = VulkanRenderBackend::new(VulkanDevicePreference::Auto).expect("Vulkan");
+            let mut scene = scene(&mut vk, false, Glass::Bar);
+            let mut fx = LayerEffects::default();
+            fx.apply_directives(&format!("blur enable; blur_ignore_transparent {value}"))
+                .unwrap();
+            scene.set_layer_effects([("blurred".to_string(), fx)].into());
+            let shown = buffer(&mut vk, 900, at.w, at.h, false);
+            let surface = scene.surfaces.create_surface();
+            (scene.surfaces).commit_buffer(surface, Some(shown), vec![]);
+            let namespace = "blurred".to_string();
+            let kind = SceneNodeKind::LayerSurface { surface, namespace };
+            let node = scene.add_node(scene.root, kind, at);
+            scene.get_mut(node).unwrap().z_index = 900;
+            vk.time_passes().unwrap();
+            let part = Part {
+                vk,
+                passes: Vec::new(),
+                totals: Vec::new(),
+                clocks: Vec::new(),
+            };
+            (part, scene)
+        });
+        let color = ColorDescription::srgb();
+        for i in 0..=secs {
+            for (part, scene) in &mut parts {
+                part.run(scene, &color, Duration::from_secs(1));
+                if i == 0 {
+                    // Pipelines and images are made in the first frames.
+                    part.totals.clear();
+                    part.clocks.clear();
+                }
+            }
+        }
+        for ((part, _), value) in parts.iter_mut().zip(["disable", "enable"]) {
+            println!(
+                "{what}, {value}: {} passes, GPU {:.3} ms, {} MHz",
+                part.passes.len(),
+                middle(&mut part.totals) / 1e3,
+                middle(&mut part.clocks),
+            );
+        }
+    }
+}

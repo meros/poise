@@ -67,6 +67,20 @@ that namespace look.
 
 `corner_radius <px>` rounds the corners of the effect.
 
+What `blur_ignore_transparent` does:
+
+- **Where your surface is clear, there is no blur.** A bar with gaps between its parts blurs only behind
+  the parts, and round corners stay smooth. With `disable`, the whole rectangle of the surface is blurred.
+- **A faint tint keeps its blur.** From an alpha of 0.05 on, the blur is whole. Below that it fades with
+  the alpha, so nothing flickers when you fade in or out. The soft end of a shadow that you paint has
+  a blur too.
+- **It reads the picture of the layer surface itself.** `wp_alpha_modifier_v1` does not count, as it fades
+  blur and picture together. Subsurfaces do not count either: use `disable` if all that you show is in them.
+- **It does not count where you say where the blur is,** with one of the
+  [two protocols](#wayland-protocols), and not for `liquid_glass`, which has a mask of its own.
+- The surfaces of a lock screen follow it, under the name `session-lock`. Popups have no blur from
+  `layer_effects`, with or without it.
+
 ### `liquid_glass`
 
 These effects of `layer_effects` draw glass, with the meaning they have in SwayFX with liquid glass.

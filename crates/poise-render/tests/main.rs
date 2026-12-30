@@ -30,6 +30,8 @@ mod hdr_output;
 #[cfg(feature = "vulkan")]
 mod hidden_wallpaper;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
+mod layer_blur_clear;
+#[cfg(all(feature = "gles", feature = "vulkan"))]
 mod lock_glass;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod region_targets;
