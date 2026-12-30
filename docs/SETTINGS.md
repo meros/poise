@@ -216,6 +216,7 @@ Colours are `#rrggbb` or `#rrggbbaa`.
 | `bindsym`, `bindcode` for mouse buttons | As sway: `button1` to `button9`, names such as `BTN_FORWARD`, or a button's code. `button4` to `button7` are the wheel up, down, left and right. The command is about the window below the pointer. Without a flag it works on title bars, with `--border` on borders too, and with `--whole-window` everywhere on a window and on an empty workspace. `--exclude-titlebar` takes the title bars away: `bindsym --whole-window $mod+button4 workspace prev`. See also [what differs](SWAY_PARITY.md#mouse-buttons) |
 | `bindsym --tap`, `bindcode --tap` | Only in Poise. Runs when the key comes up within 400 ms and no other key, click, scroll or swipe came in between: `bindsym --tap Super_L poise_overview` |
 | `bindswitch` | As sway, with `--locked` |
+| `unbindsym`, `unbindcode`, `unbindswitch` | As sway: take a binding away that a line before it made, for example in an `include`. The flags must be the same: `unbindsym --release Mod4+x`. In a `mode`, only bindings of that mode |
 | `bindgesture`, `unbindgesture` | As sway, with `--exact`. Not for one device. Poise adds `poise_follow`: see [Touchpad gestures](#touchpad-gestures) |
 | `mode` | As sway. `--pango_markup` is read and does nothing |
 | `for_window`, `assign` | As sway. The criteria `window_role`, `window_type`, `tag` and `sandbox_*` are not supported |
@@ -497,7 +498,6 @@ when a command failed, as `swaymsg` does.
 | The criteria `[instance=...]` and `[id=...]` | They match no window |
 | `shadows`, `blur_xray` and `liquid_glass_debug` in `layer_effects` | Nothing |
 | `bar`, `no_focus`, `tiling_drag`, `tiling_drag_threshold`, `show_marks`, `new_window`, `new_float`, `default_orientation`, `titlebar_separator`, `primary_selection`, `popup_during_fullscreen`, `force_display_urgency_hint`, `force_focus_wrapping`, `swaybg_command`, `swaynag_command`, `create_output`, `client.focused_tab_title`, `allow_tearing`, `scratchpad_minimize`, `shadows_on_csd`, `blur_ignore_transparent` | Nothing. Start a bar with `exec` |
-| `unbindsym`, `unbindcode`, `unbindswitch` | The binding stays |
 | `workspace <name>` alone | Poise starts on its first workspace |
 | `tool_mode` and `clickfinger_button_map` in `input` | Nothing |
 | `xkb_numlock` and `xkb_capslock` in `input` for one keyboard | Nothing: all keyboards share their locks |
@@ -522,8 +522,9 @@ file is silent, as in sway. Of `client.focused` and the others, only the colours
 
 These work in the config file only. As a command they fail and say so; change the file and `reload`
 instead: `seat` (but for `cursor move`, `cursor set` and `hide_cursor`), `workspace <name> output`,
-`set`, `bindsym`, `bindcode`, `bindswitch`, `bindgesture`, `unbindgesture`, `assign`, `include`,
-`floating_modifier`, `floating_minimum_size`, `floating_maximum_size`, `focus_follows_mouse`,
+`set`, `bindsym`, `bindcode`, `bindswitch`, `bindgesture`, `unbindsym`, `unbindcode`,
+`unbindswitch`, `unbindgesture`, `assign`, `include`, `floating_modifier`,
+`floating_minimum_size`, `floating_maximum_size`, `focus_follows_mouse`,
 `focus_wrapping`, `focus_on_window_activation`, `hide_edge_borders`, `mouse_warping`, `smart_gaps`,
 `smart_borders`, `titlebar_border_thickness`, `workspace_layout`, `workspace_auto_back_and_forth`,
 `xwayland`, `settle_hold_ms`, `poise_keep_ready`, `poise_ai_socket`, `poise_overview_gesture`,

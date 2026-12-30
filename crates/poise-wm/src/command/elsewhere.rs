@@ -2,7 +2,7 @@
 //! some Poise does not have.
 
 /// Words of sway and SwayFX that work as commands there and that Poise reads in the config only.
-pub(super) const CONFIG_ONLY: [&str; 28] = [
+pub(super) const CONFIG_ONLY: [&str; 31] = [
     "assign",
     "bindcode",
     "bindgesture",
@@ -30,11 +30,14 @@ pub(super) const CONFIG_ONLY: [&str; 28] = [
     "workspace_auto_back_and_forth",
     "workspace_layout",
     "xwayland",
+    "unbindcode",
     "unbindgesture",
+    "unbindswitch",
+    "unbindsym",
 ];
 
 /// Words of sway and SwayFX, in a config or as a command, that Poise does not have.
-const NOT_HERE: [&str; 26] = [
+const NOT_HERE: [&str; 23] = [
     "allow_tearing",
     "bar",
     "blur_ignore_transparent",
@@ -58,9 +61,6 @@ const NOT_HERE: [&str; 26] = [
     "tiling_drag",
     "tiling_drag_threshold",
     "titlebar_separator",
-    "unbindcode",
-    "unbindswitch",
-    "unbindsym",
 ];
 
 /// Whether sway or SwayFX has the word and Poise does not.
