@@ -147,7 +147,7 @@ impl Rows {
 
 /// The largest number from `low` to `high` that is `good`, when all below a good one are. `low`
 /// when none is.
-fn largest_that(low: f32, high: f32, good: impl Fn(f32) -> bool) -> f32 {
+pub(super) fn largest_that(low: f32, high: f32, good: impl Fn(f32) -> bool) -> f32 {
     if good(high) {
         return high;
     }

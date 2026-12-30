@@ -338,9 +338,9 @@ impl ShellI3 {
         let wm_builds = builds;
         let (from, last) = self.stage.last_drawn();
         let plain = self.stage.at_rest();
-        let (desktop, builds) = self
-            .stage
-            .show(desktop, builds, &self.wm, world, &self.keymap);
+        let (desktop, builds) =
+            self.stage
+                .show(desktop, builds, &self.wm, world, &self.keymap, &*self.look);
         // Only the WM's own desktop, before and now: the stage places windows itself.
         if let (Some(moved), Some(last)) = (moved, last)
             && plain

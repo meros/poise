@@ -41,10 +41,29 @@ the workspace you came from has a filled key.
 - **Panels** stay in place and keep working. The wallpaper does not move.
 - **A screen with something fullscreen** is left alone unless it has the focus, so a film plays on.
 
-Windows behind another tab, windows under a fullscreen one, and the scratchpad are not shown. Typing
-finds a window behind a tab and marks its title.
+Windows behind another tab and windows under a fullscreen one are not shown. Typing finds a window
+behind a tab and marks its title.
 
 Everything plays at full speed, and apps are not told that they are shown small.
+
+### Windows that are put away
+
+The windows in the [scratchpad](LAYOUTS.md#floating-windows) stand in a row of their own below the
+pictures, live too, the first one put away first. Beside them is your own key for `scratchpad show`.
+The row takes no room when nothing is put away. With several screens it is on the one that has the
+focus.
+
+- **Click** one, or press Enter on it, and it comes to the workspace you were on, floating. It is
+  still a scratchpad window: `scratchpad show` puts it away again.
+- **Drag** it onto a workspace, and it becomes a tile there and leaves the scratchpad. Drag a window
+  onto the row to put it away.
+- **The marked one** has a plate with its title and the words Tile and Close. Tile puts it on the
+  workspace you were on, and you stay in the overview.
+- **One that asks for attention** has a line around it and a dot.
+
+A window that `scratchpad show` has brought out is in the picture of its workspace, and not in the
+row. Windows that you put away together, as tabs or a split, have one place. You can click, tile and
+close it; a drag takes only single windows.
 
 ## Go to a window
 
@@ -82,6 +101,8 @@ stays in your hand.
   shown on that side, and past the last one to the next screen. It never goes to the empty last
   place, unless the next screen has nothing else.
 - `move container to workspace <name>` sends it there.
+- `move scratchpad` puts it away. On a window that is put away, `scratchpad show` brings it to you and
+  `floating toggle` makes it a tile. `move <direction>` does nothing there.
 - `move workspace to output <direction>` takes the workspace of the marked window along.
 
 You stay in the overview after a move, and the mark stays on the window, so Enter takes you to it.

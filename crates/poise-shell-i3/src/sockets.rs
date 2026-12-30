@@ -162,6 +162,23 @@ impl ShellI3 {
                 });
                 places.collect::<Vec<_>>()
             }),
+            "put_away": overview.map(|o| {
+                let places = o.arranged.put_away.iter().map(|p| {
+                    let r = p.rect;
+                    json!({ "id": p.window.raw(), "rect": [r.x, r.y, r.w, r.h] })
+                });
+                let four = |r: &poise_math::Rect| [r.x, r.y, r.w, r.h];
+                let words = o.arranged.plate.iter().flat_map(|p| &p.words);
+                let (key, note) = &o.put_away;
+                json!({
+                    "key": key,
+                    "note": note,
+                    "places": places.collect::<Vec<_>>(),
+                    "band": o.arranged.band.as_ref().map(four),
+                    "asking": o.arranged.asking.iter().map(four).collect::<Vec<_>>(),
+                    "words": words.map(|(a, r)| json!([a.word(), four(r)])).collect::<Vec<_>>(),
+                })
+            }),
             "previews": self.stage.previews(),
             "pins": self.pins.inspect(),
             "labels": overview.map(|o| {

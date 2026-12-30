@@ -144,6 +144,13 @@ impl Desk {
         all.iter().map(name).collect()
     }
 
+    /// Which clients were asked to close.
+    pub fn closes(&mut self) -> Vec<bool> {
+        self.draw();
+        let asked = self.clients.iter().map(|c| c.state.close_requested);
+        asked.collect()
+    }
+
     /// How often each client was told a size.
     pub fn told(&mut self) -> Vec<u32> {
         for c in &mut self.clients {
@@ -163,7 +170,7 @@ pub fn center(r: Box4) -> (f64, f64) {
     part(r, 0.5, 0.5)
 }
 
-fn part(r: Box4, x: f64, y: f64) -> (f64, f64) {
+pub fn part(r: Box4, x: f64, y: f64) -> (f64, f64) {
     (r[0] + r[2] * x, r[1] + r[3] * y)
 }
 

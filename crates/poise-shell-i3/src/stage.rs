@@ -22,16 +22,20 @@
 use std::collections::BTreeMap;
 
 use poise_config::{Follow, InputAction, Keymap};
-use poise_desktop::{Desktop, Item, Motion, Shown, Space, SpaceId, View};
+use poise_desktop::{Desktop, Item, Look, Motion, Shown, Space, SpaceId, View};
 use poise_math::{Point, Rect};
+use poise_render::font::RendererTextMeasure;
 use poise_scene::SceneGraph;
 use poise_shell::World;
-use poise_types::{OutputId, WindowId};
+use poise_types::{OutputId, StyledPart, WindowId};
 use poise_wm::tiled_drag::CARRY_SCALE;
 use poise_wm::{Over, TiledDrag, WmCommand, WmEvent, WmState, WorkspaceId};
 
 use crate::mode::{InputEvent, ModeOutcome, on_panel};
-use crate::overview::{Answer, OverviewKey, OverviewMode, Released, Target};
+pub use crate::overview::Act;
+use crate::overview::{
+    Answer, OverviewKey, OverviewMode, Released, Target, Texts, is_put_away_space,
+};
 use crate::swipe::{SwipeKey, WorkspaceSwipe};
 use crate::switcher::{Click, Held, Switcher, SwitcherKey};
 
@@ -61,6 +65,8 @@ pub enum Pressed {
     Panel,
     /// On this window: it is clicked when the button comes up, or carried.
     Window(WindowId),
+    /// On a word of its plate, which acts when the button comes up on it too.
+    Plate(WindowId, Act),
     /// The stage's. The user goes where these take them.
     Taken(Vec<WmCommand>),
 }
@@ -132,6 +138,8 @@ pub struct Stage {
     drawn: Option<(u64, Option<StageKey>)>,
     /// Changes whenever what the look is given changes.
     look_builds: u64,
+    /// Made when words first have to be measured.
+    measure: Option<RendererTextMeasure>,
     desktop: Desktop,
 }
 
@@ -409,6 +417,12 @@ impl Stage {
         if button != BTN_LEFT {
             return Pressed::Taken(Vec::new());
         }
+        match (self.overview.as_ref()).and_then(|o| o.arranged.plate_at(at)) {
+            Some((window, Some(act))) => return Pressed::Plate(window, act),
+            // Beside the words.
+            Some((_, None)) => return Pressed::Taken(Vec::new()),
+            None => {}
+        }
         match self.overview.as_ref().and_then(|o| o.at(scene, at)) {
             Some(Target::Window(window)) => Pressed::Window(window),
             target => Pressed::Taken(self.leave_for(target, wm)),
@@ -418,6 +432,30 @@ impl Stage {
     /// The button came up where it went down, on `window`: what goes there.
     pub fn click(&mut self, window: WindowId, wm: &WmState) -> Vec<WmCommand> {
         self.leave_for(Some(Target::Window(window)), wm)
+    }
+
+    /// The button that went down on the word `act` of the plate of `window` came up at `at`: what that
+    /// does, when it is on the word still. The user stays here.
+    #[must_use]
+    pub fn click_plate(
+        &self,
+        (window, act): (WindowId, Act),
+        at: Point,
+        wm: &WmState,
+    ) -> Vec<WmCommand> {
+        let now = self.overview.as_ref().and_then(|o| o.arranged.plate_at(at));
+        let node = wm.window_to_node.get(&window);
+        match node.filter(|_| now == Some((window, Some(act)))) {
+            Some(node) => act.commands(wm.toplevel(*node)),
+            None => Vec::new(),
+        }
+    }
+
+    /// The part of `window`, by its width and height, that is at `at` where it shows as put away.
+    #[must_use]
+    pub fn grip_of_put_away(&self, window: WindowId, at: Point) -> Option<(f32, f32)> {
+        let put = self.overview.as_ref()?.arranged.put_away_at(at)?;
+        (put.window == window).then(|| crate::overview::grip(put.rect, at))
     }
 
     /// What is below the point `at` of the screen for something that the pointer carries, when the
@@ -553,6 +591,9 @@ impl Stage {
         }
         if self.leaving.as_ref().is_some_and(|(_, drawn)| *drawn)
             && desktop.spaces.iter().all(|s| settled(s.id))
+            // Those are only here, and fade.
+            && (self.desktop.spaces.iter())
+                .all(|s| !is_put_away_space(s.id) || settled(s.id))
         {
             self.leaving = None;
             self.start = None;
@@ -597,6 +638,7 @@ impl Stage {
         wm: &WmState,
         world: &World,
         keymap: &Keymap,
+        look: &dyn Look,
     ) -> (&'a Desktop, u64) {
         self.give_up_what_wm_left(wm);
         if let Some(overview) = &mut self.overview {
@@ -616,7 +658,7 @@ impl Stage {
         if fresh {
             self.desktop.clone_from(desktop);
             self.desktop.arrangement = self.begun;
-            self.arrange(wm, world);
+            self.arrange(wm, world, look);
             // What was marked may be gone.
             self.drawn = Some((builds, self.key(wm)));
         }
@@ -624,7 +666,7 @@ impl Stage {
     }
 
     /// Put the spaces of the copy where this moment shows them.
-    fn arrange(&mut self, wm: &WmState, world: &World) {
+    fn arrange(&mut self, wm: &WmState, world: &World, look: &dyn Look) {
         if self.overview.is_some() || self.leaving.is_some() {
             self.keep_start(wm);
         }
@@ -650,7 +692,11 @@ impl Stage {
             (None, None) => None,
         };
         if let Some(overview) = overview {
-            overview.arranged = overview.arrange(&mut self.desktop, wm, world);
+            let texts = Texts {
+                measure: self.measure.get_or_insert_with(RendererTextMeasure::new),
+                label: &look.style(StyledPart::OverviewLabel),
+            };
+            overview.arranged = overview.arrange(&mut self.desktop, wm, world, texts);
             overview.marked = overview.arranged.marked;
         }
         self.lift(wm);

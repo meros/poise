@@ -6,7 +6,7 @@ use poise_harness::HeadlessCompositor;
 use crate::overview_drag::{Box4, Desk, H, W, center, config, rect, same};
 
 /// How far apart two boxes are: the most that one of their edges is.
-fn apart(a: Box4, b: Box4) -> f64 {
+pub fn apart(a: Box4, b: Box4) -> f64 {
     let edges = |r: Box4| [r[0], r[1], r[0] + r[2], r[1] + r[3]];
     let (a, b) = (edges(a), edges(b));
     (0..4).map(|i| (a[i] - b[i]).abs()).fold(0.0, f64::max)
@@ -22,7 +22,7 @@ fn text(desk: &Desk, text: &str) -> Box4 {
 
 /// Do `change`, let the clients draw what they were told, and return where each of `what` was
 /// before and in each frame after. Each has to go all the way in small steps.
-fn film(desk: &mut Desk, change: &str, what: &[&dyn Fn(&Desk) -> Box4]) -> Vec<Vec<Box4>> {
+pub fn film(desk: &mut Desk, change: &str, what: &[&dyn Fn(&Desk) -> Box4]) -> Vec<Vec<Box4>> {
     let all = |desk: &Desk| what.iter().map(|at| at(desk)).collect::<Vec<_>>();
     let mut frames = vec![all(desk)];
     desk.run(change);

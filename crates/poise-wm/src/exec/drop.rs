@@ -23,6 +23,9 @@ impl WmState {
         let Some(&id) = self.window_to_node.get(&window) else {
             return Err(CommandError::failed("No such window"));
         };
+        if self.is_scratchpad_hidden(id) && self.is_floating_toplevel(id) {
+            self.take_out(id, to, events).ok_or_else(gone)?;
+        }
         if self.is_in_hand(id) {
             // It has no place that another window could take: first it is a tile there.
             let there = match to {
@@ -109,6 +112,25 @@ impl WmState {
         }
         self.announce(id, ContainerChange::Move, events);
         Ok(())
+    }
+
+    /// Take `id` out of the scratchpad for good, to the workspace that `to` is on: it is a tile there,
+    /// or floats where everything does.
+    fn take_out(&mut self, id: NodeId, to: Drop, events: &mut Vec<WmEvent>) -> Option<()> {
+        let ws = match to {
+            Drop::Tile { ws, .. } | Drop::Float { ws, .. } => ws,
+            Drop::Tree { container, .. } => self.workspace_of(container)?,
+            Drop::NewWorkspace(output) => self.outputs.get(&output)?.active_workspace,
+        };
+        let floats = self.workspaces.get(&ws)?.floats;
+        self.scratchpad.retain(|n| *n != id);
+        self.rehome_hidden(id, ws);
+        if floats {
+            self.float_on(ws, id, None);
+        } else {
+            self.set_floating(id, false, events);
+        }
+        Some(())
     }
 
     /// `id` went from a workspace and a parent there to `to`, and the user stays where they are:

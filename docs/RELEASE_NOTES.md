@@ -19,6 +19,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **The scratchpad in the overview:** Windows that you put away stand in a row below the workspaces. Click one to
+  bring it to you, drag it onto a workspace to make it a tile, or drag a window onto the row to put it away. See
+  [OVERVIEW.md](OVERVIEW.md#windows-that-are-put-away).
 - **Fewer long freezes when memory is short:** On Intel graphics, a program that nobody sees can stop the whole
   screen while its memory comes back from the disk, probably for seconds. Poise now lets go of the pictures of windows that
   it has not shown for a while. A window that is on the screen can still cause such a freeze.

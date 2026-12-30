@@ -287,6 +287,47 @@ fn it_stays_private_while_it_opens_slides_and_in_the_overview() {
     assert!(film("fullscreen", &mut secret) > 2);
 }
 
+/// Put away, and shown in the row of the overview: covered there, and its plate too.
+#[test]
+fn it_stays_private_put_away_in_the_overview() {
+    let mut config = config();
+    config.appearance.animate_layout = true;
+    let comp = HeadlessCompositor::start_with_gles(W, H, config, true);
+    let (mut secret, mut other) = two(&comp);
+    let mut portal = Taker::portal(&comp.wayland_socket);
+    run(&comp, "[title=secret] move scratchpad");
+    settle(&comp, &mut [(&mut secret, RED), (&mut other, GREEN)]);
+    run(&comp, "poise_overview open");
+    let mut seen = 0;
+    for frame in 0..30 {
+        secret.turn();
+        comp.tick_ms(16.0);
+        seen += usize::from(red(&comp.capture()) > 50);
+        assert_eq!(red(&portal.take("screen")), 0, "frame {frame}");
+    }
+    assert!(seen > 2, "it is in the row");
+
+    // The mark goes to it, and its plate names it.
+    run(&comp, "poise_key 108 1");
+    run(&comp, "poise_key 108 0");
+    comp.tick_ms(1000.0);
+    let state: serde_json::Value = serde_json::from_str(&comp.inspect("overview")).expect("json");
+    let texts = state["texts"].as_array().expect("texts");
+    let title = texts.iter().find(|t| t[0] == "secret").expect("its title");
+    let at = [0, 1, 2, 3].map(|i| title[1][i].as_f64().expect("a number") as u32);
+    // How far the lightness goes in there: text on its plate goes far.
+    let contrast = |frame: &RgbaFrame| {
+        let of = |x, y| i32::from(frame.pixel(x, y)[1]);
+        let all = (at[0]..at[0] + at[2]).flat_map(|x| (at[1]..at[1] + at[3]).map(move |y| (x, y)));
+        let all: Vec<_> = all.map(|(x, y)| of(x, y)).collect();
+        all.iter().max().expect("some") - all.iter().min().expect("some")
+    };
+    let own = comp.capture();
+    let shared = only_on_the_screen(&comp, &mut portal, "put-away");
+    assert!(contrast(&own) > 60, "no title on the screen");
+    assert!(contrast(&shared) < 20, "the title: {}", contrast(&shared));
+}
+
 #[test]
 fn glass_above_it_shows_the_plain_area() {
     let mut config = config();

@@ -262,6 +262,7 @@ impl ShellI3 {
         match self.stage.press(eng.scene(), at, button, &self.wm) {
             Pressed::Panel => return self.press_on_client(eng, button, at, fx),
             Pressed::Window(window) => self.press_is_on(On::Window(window), fx),
+            Pressed::Plate(window, act) => self.press_is_on(On::Plate(window, act), fx),
             Pressed::Taken(commands) => self.go(eng, commands, fx),
         }
         true

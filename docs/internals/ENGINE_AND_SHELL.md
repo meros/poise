@@ -449,9 +449,14 @@ the window manager's state and the outputs, and changes nothing. The pointer and
 result, which is what is on the screen.
 
 A strip that scrolls is whole there, in a wider picture. Left out are windows behind another tab, windows
-under a fullscreen one, the scratchpad, and an output that shows something fullscreen without having the
-focus. A press, a scroll and a hover go to the shell unless they are on a panel. Open menus close when the
+under a fullscreen one, and an output that shows something fullscreen without having the focus. A press, a scroll and a hover go to the shell unless they are on a panel. Open menus close when the
 overview opens and when a swipe between workspaces begins.
+
+Windows in the scratchpad are in no workspace, and the window manager's desktop has them in no space, so
+nothing draws them. `arrange` gives each container of them a space of its own, with its place in the row
+(`poise-shell-i3/src/overview/shelf.rs`) as the view. To the look it is a small workspace, so the window is live,
+flies to and from the pictures, and is covered in a share, without a rule for any of it. The state of the
+window manager does not change until the user brings the window back.
 
 The names and the search field are drawn by Poise's look. They have to move with the fingers, and a panel
 is another program that runs a frame or more behind. The cost is that typing there takes plain characters,
@@ -462,8 +467,8 @@ without an input method.
 A floating window on the desktop really moves. A tile, and any window in the overview, is carried as a
 small live copy (`poise-shell-i3/src/carry.rs`). The stage says which workspace and which point is under the
 pointer, and the window manager says what [a drop there](LAYOUT_ENGINE.md#dragging-a-tile) does. The
-overview therefore has no drop rules of its own, only two more places to drop: a new workspace, and any
-point for a floating window.
+overview therefore has no drop rules of its own, only three more places to drop: a new workspace, the row
+of what is put away, and any point for a floating window.
 
 ### Fingers
 

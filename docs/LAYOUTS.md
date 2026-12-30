@@ -174,8 +174,8 @@ A maximised window fills the space that the panels leave, without gaps. Drag it 
 old size again, under the pointer. Dialogs cannot be maximised.
 
 The buttons that an app draws itself work too, also those of X11 apps such as Steam. A minimised
-window goes to the scratchpad. It comes back with `scratchpad show`, or with a click on it in a
-taskbar. For a tile and a fullscreen window these buttons do nothing, and apps are told so. Steam's
+window goes to the scratchpad. It comes back with `scratchpad show`, with a click on it in a
+taskbar, or from the [overview](OVERVIEW.md#windows-that-are-put-away). For a tile and a fullscreen window these buttons do nothing, and apps are told so. Steam's
 close button minimises too: Steam keeps running, and its own menu ends it.
 
 A size that you set is that of the window's content. The border and title bar go around it.

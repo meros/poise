@@ -1,6 +1,6 @@
 //! What stands around the pictures of an overview: names, lines, the mark, the search field.
 
-use poise_desktop::{Overview, PictureLabel, SearchField};
+use poise_desktop::{Align, Overview, PictureLabel, SearchField, WindowPlate};
 use poise_math::Point;
 
 use crate::OutputInfo;
@@ -40,6 +40,18 @@ pub(crate) fn draw(out: &mut Vec<Want>, tools: Tools<'_>, output: &OutputInfo, o
     if let Some(search) = &o.search {
         field(&mut c, search);
     }
+    for asks in &o.asking {
+        // A line in the colour of what is wrong, and a square at its corner.
+        let r = c.on(*asks);
+        c.ring(r.inset(-3 * line), 2 * line, [c.t.urgent; 4]);
+        let side = 10 * line;
+        let at = px(r.x + r.w - side / 2, r.y - side / 2, side, side);
+        let inside = c.outline(at);
+        c.fill(inside, c.t.urgent);
+    }
+    if let Some(plate) = &o.plate {
+        draw_plate(&mut c, plate);
+    }
     if let Some(mark) = o.mark {
         let r = c.on(mark).inset(-5 * line);
         c.ring(r, line, [c.t.line; 4]);
@@ -70,7 +82,7 @@ fn draw_label(c: &mut Canvas<'_>, label: &PictureLabel) {
     let pad = 4 * line;
     let row = c.on(label.rect);
     let mut rest = row.middle(row.w, high);
-    if label.centered {
+    if label.align != Align::Start {
         let key = (label.key.as_ref()).map(|k| (c.text_width(k, high) + 2 * pad).max(high) + pad);
         let words = [&label.name, &label.note].map(|text| match c.text_width(text, high) {
             0 => 0,
@@ -79,6 +91,9 @@ fn draw_label(c: &mut Canvas<'_>, label: &PictureLabel) {
         let sign = if label.pinned { high } else { 0 };
         let whole = key.unwrap_or(0) + words.iter().sum::<i32>() + sign;
         rest = row.middle(whole.min(row.w), high);
+        if label.align == Align::End {
+            rest.x = row.x + row.w - rest.w;
+        }
     }
     if let Some(key) = &label.key {
         let (fill, ink) = if label.current {
@@ -112,6 +127,32 @@ fn draw_label(c: &mut Canvas<'_>, label: &PictureLabel) {
         let at = px(rest.x, sign.y, sign.w, sign.h);
         c.fill(at, c.t.face);
         c.stamp(at, PIN, c.t.ink);
+    }
+}
+
+/// The title of a window on a plate, and the words as buttons.
+fn draw_plate(c: &mut Canvas<'_>, plate: &WindowPlate) {
+    let high = c.size.row;
+    let at = c.on(plate.rect);
+    c.fill(at, c.t.face);
+    let title = c.on(plate.title_at);
+    let ink = c.t.ink;
+    c.text(
+        title.middle(title.w, high),
+        &plate.title,
+        Some(plate.window),
+        ink,
+    );
+    for word in &plate.words {
+        let inside = c.outline(c.on(word.rect));
+        let (fill, ink) = if word.hover {
+            (c.t.active, c.t.active_text)
+        } else {
+            (c.t.paper, c.t.ink)
+        };
+        c.fill(inside, fill);
+        let width = c.text_width(word.text, high).min(inside.w);
+        c.text(inside.middle(width, high), word.text, None, ink);
     }
 }
 

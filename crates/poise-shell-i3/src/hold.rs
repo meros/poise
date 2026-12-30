@@ -30,7 +30,7 @@ use crate::ShellI3;
 use crate::carry::{Carry, How};
 use crate::pins::PinPart;
 use crate::pointer::ShellAction;
-use crate::stage::Arrangement;
+use crate::stage::{Act, Arrangement};
 
 /// How far the pointer goes with the button down before it picks a tile up: a hand is not quite
 /// still when it clicks.
@@ -73,6 +73,8 @@ pub(crate) enum On {
     Button(WindowId, Part),
     /// A window that the pointer picks up when it goes further, and else clicks.
     Window(WindowId),
+    /// A word on the plate of a window that is put away. It acts when the button comes up on it too.
+    Plate(WindowId, Act),
     /// A pin, which is picked up and clicked alike.
     Pin(u64, PinPart),
 }
@@ -191,7 +193,7 @@ impl ShellI3 {
             Owner::Free
             | Owner::ClientGrab
             | Owner::Press {
-                on: On::Nothing | On::Entry(_) | On::Button(..),
+                on: On::Nothing | On::Entry(_) | On::Button(..) | On::Plate(..),
                 ..
             } => false,
             Owner::Press {
@@ -269,9 +271,12 @@ impl ShellI3 {
                     // It did already what it does. Only its release is awaited.
                     On::Nothing if why != Why::Lock => End::Keep,
                     On::Entry(_) if why == Why::Escape => End::Keep,
-                    On::Nothing | On::Entry(_) | On::Button(..) | On::Window(_) | On::Pin(..) => {
-                        End::GiveBack
-                    }
+                    On::Nothing
+                    | On::Entry(_)
+                    | On::Button(..)
+                    | On::Window(_)
+                    | On::Plate(..)
+                    | On::Pin(..) => End::GiveBack,
                 },
             },
             Owner::Carry(carry) => match why {
@@ -329,6 +334,10 @@ impl ShellI3 {
                 self.run_actions(eng, actions, fx);
             }
             On::Pin(key, part) => self.click_pin(eng, key, part, at, fx),
+            On::Plate(window, act) => {
+                let commands = self.stage.click_plate((window, act), at, &self.wm);
+                self.go(eng, commands, fx);
+            }
             On::Window(window) if self.stage.on_desktop() => {
                 let events = self.focus_tile(window);
                 self.handle_wm_events(eng, events, fx);
@@ -396,7 +405,9 @@ impl ShellI3 {
                 On::Entry(_) => self.system_menu.is_none(),
                 On::Pin(key, _) => !self.has_pin_card(key),
                 On::Window(w) if self.stage.on_desktop() => !self.wm.is_draggable_tile(w),
-                On::Button(w, _) | On::Window(w) => !self.wm.window_to_node.contains_key(&w),
+                On::Button(w, _) | On::Window(w) | On::Plate(w, _) => {
+                    !self.wm.window_to_node.contains_key(&w)
+                }
             },
             Owner::Carry(carry) => match carry.how {
                 How::Floating { .. } => !self.wm.is_floating_drag_of(carry.window),
