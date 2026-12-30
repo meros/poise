@@ -27,6 +27,7 @@ mod desktop_compat;
 mod disconnect_log;
 mod dmabuf_release;
 mod dmabuf_steady_imports;
+mod drag_and_copy;
 mod drag_follows_pointer;
 mod drag_icon;
 mod dwindle;

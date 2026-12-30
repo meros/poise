@@ -160,12 +160,20 @@ where
             if self.current_focus.is_none() {
                 // We entered a new surface, send the data offer if appropriate
                 if let Some(ref source) = self.data_source {
+                    // Before version 3 a client cannot choose, and a drop is a copy.
+                    let chooses = seat_data
+                        .known_data_devices()
+                        .any(|d| d.id().same_client_as(&surface.id()) && d.version() >= 3);
                     let offer_data = Arc::new(Mutex::new(OfferData {
                         active: true,
                         dropped: false,
-                        accepted: true,
+                        accepted: chooses,
                         finished: false,
-                        chosen_action: DndAction::empty(),
+                        chosen_action: if chooses {
+                            DndAction::empty()
+                        } else {
+                            DndAction::Copy
+                        },
                     }));
                     for device in seat_data
                         .known_data_devices()
@@ -193,7 +201,9 @@ where
                             for mime_type in meta.mime_types.iter().cloned() {
                                 offer.offer(mime_type);
                             }
-                            offer.source_actions(meta.dnd_action);
+                            if offer.version() >= wl_data_offer::EVT_SOURCE_ACTIONS_SINCE {
+                                offer.source_actions(meta.dnd_action);
+                            }
                         })
                         .unwrap();
                         device.enter(serial.into(), &surface, x, y, Some(&offer));
@@ -573,29 +583,24 @@ where
         }
         Request::Destroy => {
             if source.version() >= 3 && data.dropped && !data.finished {
-                source.cancelled();
+                // A client with an older version has no other way to say that it is done.
+                if offer.version() < wl_data_offer::REQ_FINISH_SINCE {
+                    source.dnd_finished();
+                } else {
+                    source.cancelled();
+                }
             }
         }
         Request::Finish => {
-            if !data.active {
+            if data.finished {
                 offer.post_error(
                     wl_data_offer::Error::InvalidFinish,
-                    "Cannot finish a data offer that is no longer active.",
+                    "Cannot finish a data offer twice.",
                 );
                 return;
             }
-            if !data.accepted {
-                offer.post_error(
-                    wl_data_offer::Error::InvalidFinish,
-                    "Cannot finish a data offer that has not been accepted.",
-                );
-                return;
-            }
-            if !data.dropped {
-                offer.post_error(
-                    wl_data_offer::Error::InvalidFinish,
-                    "Cannot finish a data offer that has not been dropped.",
-                );
+            // The drop was cancelled, or is still to come: nothing to finish.
+            if !data.active || !data.accepted || !data.dropped {
                 return;
             }
             if data.chosen_action.is_empty() {
@@ -605,7 +610,9 @@ where
                 );
                 return;
             }
-            source.dnd_finished();
+            if source.version() >= wl_data_source::EVT_DND_FINISHED_SINCE {
+                source.dnd_finished();
+            }
             data.active = false;
             data.finished = true;
         }
@@ -636,7 +643,9 @@ where
             if chosen_action != data.chosen_action {
                 data.chosen_action = chosen_action;
                 offer.action(chosen_action);
-                source.action(chosen_action);
+                if source.version() >= wl_data_source::EVT_ACTION_SINCE {
+                    source.action(chosen_action);
+                }
             }
         }
         _ => unreachable!(),
