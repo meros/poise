@@ -78,9 +78,11 @@ impl KeymapFile {
 
             let mut file = tempfile::tempfile_in(dir)?;
             file.write_all(self.keymap.as_bytes())?;
+            // Clients read a C string.
+            file.write_all(&[0])?;
             file.flush()?;
 
-            cb(file.as_fd(), self.keymap.len());
+            cb(file.as_fd(), self.keymap.len() + 1);
         }
         Ok(())
     }
