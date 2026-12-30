@@ -1,14 +1,18 @@
 //! Tier 3: a client that commits a dmabuf its GPU work still writes, without explicit sync. The
 //! picture must wait for that work: taken at once, the whole screen's next frame would wait for it,
-//! and with it every other window.
+//! and with it every other window. And a client that nobody sees: its buffers are let go of, as it
+//! could hold up the screen through them too.
 //!
 //! Needs a GPU with Vulkan and a DRM render node; skipped without one (CI, sandboxes).
 
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ash::{khr, vk};
+use poise_backend::renderer::TEST_UNSHOWN_KEPT_MS;
 use poise_harness::HeadlessCompositor;
 use poise_harness::common::render_node;
 use poise_render::{VulkanDevicePreference, VulkanRenderBackend};
@@ -16,7 +20,7 @@ use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, 
 use smithay::backend::allocator::{Allocator, Buffer as _, Fourcc, Modifier};
 use smithay::backend::drm::DrmDeviceFd;
 use wayland_client::protocol::{wl_buffer, wl_callback, wl_compositor, wl_registry, wl_surface};
-use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
     zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
@@ -24,7 +28,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 /// How long the slow client's GPU work lasts, when nothing else ends it.
-const DRAWS_FOR: Duration = Duration::from_secs(1);
+const DRAWS_FOR: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 struct Client {
@@ -271,14 +275,14 @@ impl Drop for SlowWork {
     }
 }
 
-#[test]
-fn a_slow_client_holds_back_only_its_own_window() {
+/// Two buffers that windows can show; `None`, and says so, where the test cannot run.
+fn two_buffers() -> Option<[Shared; 2]> {
     let (Some(device), Ok(renderer)) = (
         render_node(),
         VulkanRenderBackend::new(VulkanDevicePreference::HardwareOnly),
     ) else {
         eprintln!("skipping: no render node or no GPU with Vulkan");
-        return;
+        return None;
     };
     let modifiers: Vec<_> = renderer
         .dmabuf_formats()
@@ -288,75 +292,146 @@ fn a_slow_client_holds_back_only_its_own_window() {
         .collect();
     let gbm = GbmDevice::new(device).expect("gbm");
     let mut gbm = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING);
-    let slow = Shared::new(&mut gbm, &modifiers, (64, 64));
-    let other = Shared::new(&mut gbm, &modifiers, (64, 64));
+    Some([(); 2].map(|()| Shared::new(&mut gbm, &modifiers, (64, 64))))
+}
 
-    let comp = HeadlessCompositor::start_drawing_on_the_gpu_with_vulkan(1280, 800);
-    let conn = Connection::from_socket(UnixStream::connect(&comp.wayland_socket).unwrap()).unwrap();
-    let mut queue = conn.new_event_queue::<Client>();
-    let qh = queue.handle();
-    let _registry = conn.display().get_registry(&qh, ());
-    let mut client = Client::default();
-    queue.roundtrip(&mut client).unwrap();
+/// The windows of a client, each with its one buffer.
+struct Windows {
+    conn: Connection,
+    queue: EventQueue<Client>,
+    client: Client,
+    windows: Vec<(wl_surface::WlSurface, wl_buffer::WlBuffer)>,
+}
 
-    let windows = [&slow, &other].map(|shared| {
-        let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
-        let wm_base = client.wm_base.as_ref().unwrap();
-        let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
-        let toplevel = xdg.get_toplevel(&qh, ());
-        surface.commit();
-        (surface, xdg, toplevel, shared.wl_buffer(&client, &qh))
-    });
-    queue.roundtrip(&mut client).unwrap();
-    // Its frame callback comes once the commit is taken and a frame has been drawn.
-    let commit = |window: usize| {
-        let (surface, _, _, buffer) = &windows[window];
-        surface.attach(Some(buffer), 0, 0);
-        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
-        surface.frame(&qh, window);
-        surface.commit();
-        conn.flush().unwrap();
-    };
-    for window in 0..2 {
-        commit(window);
-        while client.frames[window] == 0 {
-            queue.blocking_dispatch(&mut client).unwrap();
+impl Windows {
+    fn new(comp: &HeadlessCompositor) -> Self {
+        let socket = UnixStream::connect(&comp.wayland_socket).unwrap();
+        let conn = Connection::from_socket(socket).unwrap();
+        let mut queue = conn.new_event_queue::<Client>();
+        let _registry = conn.display().get_registry(&queue.handle(), ());
+        let mut client = Client::default();
+        queue.roundtrip(&mut client).unwrap();
+        Self {
+            conn,
+            queue,
+            client,
+            windows: Vec::new(),
         }
     }
 
-    client.frames = [0, 0];
+    /// Opens a window that shows `shared`, and waits until it is drawn.
+    fn open(&mut self, shared: &Shared) {
+        let qh = self.queue.handle();
+        let compositor = self.client.compositor.as_ref().unwrap();
+        let surface = compositor.create_surface(&qh, ());
+        let wm_base = self.client.wm_base.as_ref().unwrap();
+        let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
+        let _toplevel = xdg.get_toplevel(&qh, ());
+        surface.commit();
+        let buffer = shared.wl_buffer(&self.client, &qh);
+        self.windows.push((surface, buffer));
+        self.queue.roundtrip(&mut self.client).unwrap();
+        self.show_again(self.windows.len() - 1);
+    }
+
+    /// Its frame callback comes once the commit is taken and a frame has been drawn.
+    fn commit(&self, window: usize) {
+        let (surface, buffer) = &self.windows[window];
+        surface.attach(Some(buffer), 0, 0);
+        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        surface.frame(&self.queue.handle(), window);
+        surface.commit();
+        self.conn.flush().unwrap();
+    }
+
+    fn show_again(&mut self, window: usize) {
+        let had = self.client.frames[window];
+        self.commit(window);
+        while self.client.frames[window] == had {
+            self.queue.blocking_dispatch(&mut self.client).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_window_nobody_sees_gives_its_buffers_back_and_shows_again() {
+    let Some([hidden, other]) = two_buffers() else {
+        return;
+    };
+    TEST_UNSHOWN_KEPT_MS.store(500, Ordering::Relaxed);
+    let comp = HeadlessCompositor::start_drawing_on_the_gpu_with_vulkan(1280, 800);
+    let imported = || {
+        let dump: serde_json::Value = serde_json::from_str(&comp.inspect("dump")).unwrap();
+        let textures = &dump["backend"]["gpu_memory"]["client_textures"];
+        textures["imported_count"].as_u64().expect("a count")
+    };
+    let mut windows = Windows::new(&comp);
+    windows.open(&hidden);
+    let before = comp.capture();
+    comp.run_command("workspace 2");
+    let empty = comp.capture();
+    assert_ne!(empty.data, before.data);
+    windows.open(&other);
+
+    // The driver's part goes 10 s after it came, with a frame.
+    let started = Instant::now();
+    while imported() > 1 {
+        assert!(started.elapsed() < Duration::from_secs(30), "still there");
+        windows.show_again(1);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    windows.show_again(1);
+    assert_eq!(imported(), 1, "a buffer that is shown stays");
+
+    comp.run_command("workspace 3");
+    assert_eq!(comp.capture().data, empty.data);
+    comp.run_command("workspace 1");
+    // Without a new picture from its program.
+    assert_eq!(comp.capture().data, before.data);
+}
+
+#[test]
+fn a_slow_client_holds_back_only_its_own_window() {
+    let Some([slow, other]) = two_buffers() else {
+        return;
+    };
+    let comp = HeadlessCompositor::start_drawing_on_the_gpu_with_vulkan(1280, 800);
+    let mut windows = Windows::new(&comp);
+    windows.open(&slow);
+    windows.open(&other);
+
+    windows.client.frames = [0, 0];
     let (work, fence) = SlowWork::start();
     slow.written_until(&fence);
     assert!(!slow.is_drawn(), "the fence does not hold the buffer");
-    commit(0);
+    windows.commit(0);
     // The work ends by itself, so a compositor that waits for it is slow here, not stuck.
-    let started = Instant::now();
+    let (enough, wait) = mpsc::channel::<()>();
+    let work = &work;
     let meanwhile = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(DRAWS_FOR);
+        scope.spawn(move || {
+            let _ = wait.recv_timeout(DRAWS_FOR);
             work.finish();
         });
         let mut meanwhile = 0;
-        while started.elapsed() < DRAWS_FOR * 3 / 4 {
-            let had = client.frames[1];
-            commit(1);
-            while client.frames[1] == had {
-                queue.blocking_dispatch(&mut client).unwrap();
+        while meanwhile < 10 {
+            windows.show_again(1);
+            if slow.is_drawn() {
+                break;
             }
-            if !slow.is_drawn() {
-                meanwhile += 1;
-                assert_eq!(client.frames[0], 0, "taken while the client still draws it");
-            }
+            meanwhile += 1;
+            assert_eq!(
+                windows.client.frames[0], 0,
+                "taken while the client still draws it"
+            );
         }
+        drop(enough);
         meanwhile
     });
-    eprintln!("{meanwhile} frames of the other window while the slow client drew");
-    assert!(
-        meanwhile >= 10,
-        "the other window waited for the slow client: {meanwhile} frames"
-    );
-    while client.frames[0] == 0 {
-        queue.blocking_dispatch(&mut client).unwrap();
+    assert_eq!(meanwhile, 10, "the other window waited for the slow client");
+    while windows.client.frames[0] == 0 {
+        let Windows { queue, client, .. } = &mut windows;
+        queue.blocking_dispatch(client).unwrap();
     }
     assert!(slow.is_drawn());
 }

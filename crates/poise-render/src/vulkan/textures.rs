@@ -30,6 +30,8 @@ pub(super) struct Texture {
     pub(super) unsynced: Cell<bool>,
     /// An RGB copy of a YUV buffer, for the shaders that cannot sample it.
     pub(super) rgb: Option<Image>,
+    /// When a frame last showed it, or it came. Only of a dmabuf.
+    pub(super) shown: Cell<Option<Instant>>,
 }
 
 impl Texture {
@@ -40,6 +42,7 @@ impl Texture {
             y_inverted: false,
             unsynced: Cell::new(false),
             rgb: None,
+            shown: Cell::new(None),
         }
     }
 
@@ -140,6 +143,7 @@ impl VulkanRenderBackend {
             y_inverted: desc.y_inverted,
             unsynced: Cell::new(true),
             rgb: None,
+            shown: Cell::new(Some(now)),
         };
         self.set_texture(buffer_id, texture);
         Ok(())
@@ -324,6 +328,32 @@ impl VulkanRenderBackend {
         for id in ids {
             self.remove_texture(id);
         }
+    }
+
+    /// Lets go of the clients' dmabufs that no frame has shown for `after`, but those in `keep`, and
+    /// returns their ids. The next frame that shows one needs it imported again.
+    ///
+    /// Before each submission the `xe` driver locks every buffer that is imported, shown or not. A
+    /// program that holds the lock of a buffer nobody sees, for instance while the kernel reads its
+    /// memory back from the disk, would hold up the whole screen.
+    pub fn forget_unshown_dmabufs(&mut self, after: Duration, keep: &[u64]) -> Vec<u64> {
+        let now = self.now();
+        let ids: Vec<u64> = self
+            .res_mut()
+            .textures
+            .iter()
+            .filter(|(id, t)| {
+                t.shown
+                    .get()
+                    .is_some_and(|at| now.saturating_duration_since(at) >= after)
+                    && !keep.contains(id)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &ids {
+            self.remove_texture(*id);
+        }
+        ids
     }
 
     /// Client textures there are now.

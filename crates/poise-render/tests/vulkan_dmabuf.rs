@@ -8,6 +8,7 @@ use crate::support::mirror;
 
 use std::fs::File;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::time::{Duration, Instant};
 
 use mirror::Mirror;
 use poise_math::{
@@ -827,6 +828,50 @@ fn frames_overlap_and_draw_only_their_damage() {
         }
     }
     assert_eq!(gpu.client_dmabuf_count(), 3);
+    assert_eq!(gpu.validation_messages(), Some(0));
+}
+
+/// The buffer of a window that no frame shows is let go of after a while, also in the driver, and
+/// shows the same picture once it is imported again. One that is shown stays, however old it is.
+#[test]
+fn a_buffer_that_no_frame_shows_is_let_go_of() {
+    let mut gpu = vulkan();
+    let size = (64, 48);
+    let Some(mut buffers) = (0..2)
+        .map(|_| Buffer::new(size, Fourcc::Xrgb8888))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    for buffer in &mut buffers {
+        buffer.write_rgb(&pixels(size, false));
+    }
+    let start = Instant::now();
+    let at = |secs| Some(start + Duration::from_secs(secs));
+    let after = Duration::from_secs(10);
+    let show = |gpu: &mut VulkanRenderBackend, id| {
+        let rect = Rect::new(20.0, 20.0, 64.0, 48.0);
+        let g = graph(vec![surface(handle(id, size, true), rect)], vec![OUTPUT]);
+        gpu.render_rgba(&g).unwrap().1.data
+    };
+    gpu.set_fixed_time(at(0));
+    for (id, buffer) in [(1, &buffers[0]), (2, &buffers[1])] {
+        gpu.import_dmabuf(id, &buffer.desc(), true).unwrap();
+    }
+    let before = show(&mut gpu, 2);
+    show(&mut gpu, 1);
+    gpu.set_fixed_time(at(9));
+    show(&mut gpu, 1);
+    assert_eq!(gpu.forget_unshown_dmabufs(after, &[]), [0u64; 0]);
+    gpu.set_fixed_time(at(11));
+    assert_eq!(gpu.forget_unshown_dmabufs(after, &[2]), [0u64; 0], "kept");
+    assert_eq!(gpu.forget_unshown_dmabufs(after, &[]), [2]);
+    // The next frame lets the driver's part go too.
+    show(&mut gpu, 1);
+    assert_eq!(gpu.client_dmabuf_count(), 1);
+
+    gpu.import_dmabuf(2, &buffers[1].desc(), true).unwrap();
+    assert_eq!(show(&mut gpu, 2), before);
     assert_eq!(gpu.validation_messages(), Some(0));
 }
 
