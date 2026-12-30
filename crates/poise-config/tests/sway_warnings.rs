@@ -222,7 +222,7 @@ mode "m" {
     bindsym x border pixel 9
     bindsym y opacity 0.1
 }
-for_window [class="A"] title_format "[X] %title", border normal
+for_window [class="A"] title_format "<b>[X]</b> %title", border normal
 for_window [instance="b"] floating enable
 assign [instance="c"] 4
 output DP-1 bg /a.png fit #000000
@@ -245,7 +245,7 @@ gaps inner 7
             (3, "border csd"),
             (4, "hide_edge_borders vertical|horizontal|both"),
             (10, "--input-device"),
-            (17, "title_format with %title and the like"),
+            (17, "markup in title_format"),
             (18, "[instance] and [id]"),
             (20, "fallback colour of output bg"),
             (23, "titlebar_border_thickness"),
@@ -262,7 +262,8 @@ gaps inner 7
     assert_eq!(cfg.layout.inner_gap, 7.0);
     assert_eq!(cfg.window_rules.len(), 2);
     assert_eq!(cfg.window_rules[0].border_none, Some(false));
-    assert_eq!(cfg.window_rules[0].title_format, None);
+    let format = cfg.window_rules[0].title_format.as_deref();
+    assert_eq!(format, Some("[X] %title"));
     assert_eq!(cfg.window_assigns.len(), 1);
     assert_eq!(cfg.custom_keybindings.len(), 6);
     assert_eq!(cfg.mouse_bindings.len(), 2);
@@ -283,6 +284,7 @@ fn a_setting_that_asks_for_what_poise_does_is_silent() {
     assert_silent("bindsym Mod4+b border normal");
     assert_silent("bindsym Mod4+b border none");
     assert_silent("for_window [app_id=\"x\"] title_format \"🎵 Spotify\"");
+    assert_silent("for_window [title=\".\"] title_format \"%app_id: %title\"");
     assert_silent("output * bg /a.png fill");
 }
 

@@ -73,6 +73,7 @@ whole containers; on what has the focus or what `[criteria]` select.
 | `border none\|normal [<n>]\|pixel [<n>]\|toggle` | As sway, `0` to `20`: `normal` has a title bar and `pixel` none. In the look `edge` a tile has none either way. An app that wants its own title bar keeps it and gets none from Poise; `csd` is read as `normal`. |
 | `gaps <kind> all\|current set\|plus\|minus\|toggle <n>`, `workspace <name> gaps <kind> <n>` | As sway, with `inner`, `outer`, `horizontal`, `vertical`, `top`, `right`, `bottom` and `left`. `workspace <name> gaps` works at once too; in sway only for a workspace that is made later. More than `500` is refused. |
 | `opacity [set\|plus\|minus] <n>` | As sway, with window, border and shadow together. A result below `0` or above `1` is refused. |
+| `title_format` | As sway, but for markup and `%sandbox_*`: `<b>` and the like are left out of the format, whatever the `font`, and the sandbox names are empty. What an app puts in its title is never markup. |
 | `kill` | As sway: asks every window of the container to close. |
 | `workspace_layout`, `focus_wrapping` (config) | As sway. |
 | Lists with `;` and `,` | `;` ends the scope of criteria, `,` keeps the same matches. An invalid command ends the list, one that fails does not. |

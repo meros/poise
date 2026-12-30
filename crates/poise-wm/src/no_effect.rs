@@ -6,6 +6,7 @@
 
 use crate::command::{parse_criteria_prefix, split_shell_tokens, split_unquoted};
 use crate::glass::{LayerEffects, LayerEffectsError};
+use crate::title_format::{SANDBOX, has_markup};
 use poise_types::PartStyles;
 
 use crate::output::{is_unsupported_output_setting, split_output_directives};
@@ -104,21 +105,17 @@ pub fn layer_effects_without_effect(effects: &str) -> Vec<NoEffect> {
     effects.split(';').filter_map(dropped).collect()
 }
 
-/// The placeholders that sway fills in in a `title_format`.
-const PLACEHOLDERS: [&str; 6] = [
-    "%title",
-    "%app_id",
-    "%class",
-    "%instance",
-    "%shell",
-    "%sandbox",
-];
+/// `title_format "<b>%title</b>"`.
+const TITLE_MARKUP: NoEffect = NoEffect {
+    what: "markup in title_format",
+    instead: "the text is used without it; `poise_style title` sets how titles look",
+};
 
-/// Whether a `title_format` asks for more than a fixed text. `%title` alone is the window's own
-/// title, which it has without one.
-pub(crate) fn has_title_placeholder(format: &str) -> bool {
-    format != "%title" && PLACEHOLDERS.iter().any(|p| format.contains(p))
-}
+/// `title_format "%sandbox_engine"` and the two like it.
+const TITLE_SANDBOX: NoEffect = NoEffect {
+    what: "title_format with %sandbox_engine and the like",
+    instead: "Poise does not know the sandbox of an app, so nothing stands there",
+};
 
 /// What in `commands` (a command list, also with `for_window` or `assign` before it) has no
 /// effect.
@@ -160,10 +157,6 @@ pub(crate) fn nothing_of(segment: &str) -> Option<NoEffect> {
     let (head, args) = words.split_first()?;
     let of = |what, instead| Some(NoEffect { what, instead });
     match (head.to_ascii_lowercase().as_str(), args) {
-        ("title_format", format) if has_title_placeholder(&format.join(" ")) => of(
-            "title_format with %title and the like",
-            "only a fixed text is used, so the window keeps its own title",
-        ),
         ("urgent", ["deny"]) => of("urgent deny", "every window may ask for attention"),
         ("workspace", ["--no-auto-back-and-forth", _, "output", _, ..] | [_, "output", _, ..])
             if args[0] != "number" =>
@@ -220,6 +213,15 @@ pub(crate) fn part_of(segment: &str) -> Option<NoEffect> {
     let (head, args) = words.split_first()?;
     match (head.to_ascii_lowercase().as_str(), args) {
         ("border", ["csd", ..]) => Some(BORDER_CSD),
+        ("title_format", format) => {
+            let format = format.join(" ");
+            if has_markup(&format) {
+                Some(TITLE_MARKUP)
+            } else {
+                let sandbox = SANDBOX.iter().any(|name| format.contains(name));
+                sandbox.then_some(TITLE_SANDBOX)
+            }
+        }
         ("output", [_, "bg" | "background", _, _, _, ..]) => Some(BACKGROUND_FALLBACK),
         ("output", [_, "bg" | "background" | "power" | "dpms", ..]) => None,
         ("output", [_, "transform", _, "clockwise" | "anticlockwise", ..]) => {
@@ -274,8 +276,12 @@ mod tests {
             ("[app_id=x instance=y] kill", "[instance] and [id]"),
             ("for_window [instance=y] border none", "[instance] and [id]"),
             (
-                "for_window [shell=xwayland] title_format \"[X] %title\"",
-                "title_format with %title and the like",
+                "for_window [shell=xwayland] title_format \"<b>%title</b>\"",
+                "markup in title_format",
+            ),
+            (
+                "title_format \"%sandbox_app_id %title\"",
+                "title_format with %sandbox_engine and the like",
             ),
         ] {
             assert!(parse_sway_commands(line).is_ok(), "{line}");
@@ -294,6 +300,7 @@ mod tests {
             "poise_edge lines off",
             "urgent allow",
             "title_format \"🎵 Spotify\"",
+            "for_window [shell=xwayland] title_format \"[X] %title\"",
             "for_window [title=\"Picture in picture\"] floating enable, sticky enable, border none",
             "seat - cursor move 10 0",
             "input type:touchpad tap enabled",
@@ -312,24 +319,6 @@ mod tests {
         }
     }
 
-    /// A fixed text stands in for the title; `%title` would be shown as it is written.
-    #[test]
-    fn a_title_format_with_a_placeholder_leaves_the_title() {
-        let mut wm = crate::WmState::new();
-        wm.add_output("O", poise_math::Rect::new(0.0, 0.0, 800.0, 600.0), 1.0);
-        let format = |wm: &crate::WmState| {
-            let leaf = |c: &crate::Container| c.as_leaf().and_then(|w| w.title_format.clone());
-            wm.containers.values().find_map(leaf)
-        };
-        wm.run_commands("for_window [app_id=\"a\"] title_format \"[X] %title\"");
-        wm.open_window("a", "Own title");
-        assert_eq!(format(&wm), None);
-        wm.run_commands("title_format \"🎵 Spotify\"");
-        assert_eq!(format(&wm).as_deref(), Some("🎵 Spotify"));
-        wm.run_commands("title_format \"%title\"");
-        assert_eq!(format(&wm), None);
-    }
-
     /// What does nothing fails and says why, and the commands after it run.
     #[test]
     fn what_does_nothing_is_a_failure() {
@@ -339,7 +328,6 @@ mod tests {
             "allow_tearing yes",
             "shortcuts_inhibitor disable",
             "urgent deny",
-            "title_format \"[X] %title\"",
             "seat * idle_inhibit keyboard",
             "seat * xcursor_theme Adwaita",
             "workspace 2 output DP-1",

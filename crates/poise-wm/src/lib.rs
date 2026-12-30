@@ -30,6 +30,7 @@ pub mod state;
 pub mod tabs;
 pub mod tiled_drag;
 pub mod tiled_drop;
+mod title_format;
 pub mod tree;
 mod tree_layout;
 mod tree_ops;

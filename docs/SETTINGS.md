@@ -467,7 +467,7 @@ show what is in a chat, unless you have `poise_private_layer <namespace> on` for
 | `nop`, `kill`, `reload`, `exit`, `exec`, `exec_always`, `mode` | As sway |
 | `focus`, `move`, `resize`, `swap`, `split`, `splith`, `splitv`, `splitt`, `layout` | As sway |
 | `floating`, `sticky`, `fullscreen`, `scratchpad`, `mark`, `unmark`, `urgent` | As sway, but every app may ask for attention |
-| `title_format` | A fixed text for the title. Not with `%title` and the like |
+| `title_format` | As sway: the text of the window's title bar or tab, with `%title`, `%app_id`, `%class`, `%instance` and `%shell` filled in: `for_window [title="."] title_format "%app_id: %title"`. Markup such as `<b>` is left out: `poise_style title` sets how titles look |
 | `workspace`, `rename` | As sway. `workspace_auto_back_and_forth` counts for `workspace`, not for `move ... to workspace` |
 | `gaps` | As sway: `gaps <kind> all\|current set\|plus\|minus\|toggle <n>`, with the kinds of the setting. `current` is the focused workspace alone |
 | `workspace <name> gaps <kind> <n>` | As the setting |
@@ -513,7 +513,7 @@ file is silent, as in sway. Of `client.focused` and the others, only the colours
 | --- | --- |
 | `border csd` | Read as `border normal`, with a warning |
 | `output` with a part of sway's that Poise does not have, `bg` with a colour after the picture, `transform` with `clockwise` | The other parts count, with a warning |
-| `title_format` with `%title` and the like | Fails: the window keeps its title. `title_format %title` alone takes a fixed text away |
+| `title_format` with markup, or with `%sandbox_engine`, `%sandbox_app_id` or `%sandbox_instance_id` | The rest of the text counts, with a warning |
 | `urgent deny` | Fails: the app may go on asking for attention |
 | `inhibit_idle`, `max_render_time`, `allow_tearing`, `shortcuts_inhibitor` | Fail |
 | `output` with something that nobody has | Fails, and none of it counts |

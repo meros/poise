@@ -35,6 +35,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   slow Poise or a slow logind, and Poise is restarted only when it hangs. When something stands still
   for a second, the log says what. **Most of this is in `poise-host`, which changes only at your next login.** See
   [when a build is bad](LIVE_SWITCH.md#when-a-build-is-bad).
+- **Titles that say more:** `title_format "%app_id: %title"` works, as in sway, and follows the app. Markup in it, such
+  as `<b>`, is left out. With a `title_format`, `get_tree` now has the app's own title in `name`, as in sway.
 - **HDR after a restart of Poise:** One hang no longer turns HDR off if it had worked before. When it does stay
   off, after a crash, a box on the screen says so and how to get it back.
 - **The bar when you switch to something fullscreen:** The workspace that comes now covers the bar, and one that
