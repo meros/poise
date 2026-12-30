@@ -80,6 +80,7 @@ where
 
                 let data = ExtLockSurfaceUserData {
                     surface: surface.downgrade(),
+                    output: output.clone(),
                 };
                 let lock_surface = data_init.init(id, data);
 
@@ -105,6 +106,10 @@ where
                     compositor::with_states(surface, |states| {
                         let attributes = states.data_map.get::<Mutex<LockSurfaceAttributes>>();
                         let attributes = attributes.unwrap().lock().unwrap();
+
+                        if !attributes.surface.is_alive() {
+                            return;
+                        }
 
                         let Some(state) = attributes.last_acked else {
                             attributes.surface.post_error(
@@ -182,6 +187,7 @@ where
                 // Ensure session is locked.
                 if !data.lock_status.load(Ordering::Relaxed) {
                     lock.post_error(Error::InvalidUnlock, "Session is not locked.");
+                    return;
                 }
 
                 state.lock_state().locked_outputs.clear();

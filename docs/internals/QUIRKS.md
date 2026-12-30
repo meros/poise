@@ -98,7 +98,7 @@ These hurt most of those that apps bring. The protocols' own issues, from [#281]
 
 | What goes wrong | Where it was seen | What holds it |
 | --- | --- | --- |
-| One request ends the session: a pool resized to 0, a subsurface placed above itself | [Smithay](https://github.com/Smithay/smithay/commit/f0bc1a0bec096bdd94a7e098f261e188fb42ec32), [Smithay](https://github.com/Smithay/smithay/commit/66ded2f19c47c6ac9f1f9ce131a66d641ef17b68) | Issue [#268](https://github.com/meros/poise/issues/268) |
+| One request ends the session: a pool resized to 0, a subsurface placed above itself | [Smithay](https://github.com/Smithay/smithay/commit/f0bc1a0bec096bdd94a7e098f261e188fb42ec32), [Smithay](https://github.com/Smithay/smithay/commit/66ded2f19c47c6ac9f1f9ce131a66d641ef17b68) | Test: `edge_values.rs` |
 | An app is thrown out for a window geometry that is empty or outside its surface | [Chromium, gtk-layer-shell](https://gitlab.freedesktop.org/wlroots/wlroots/-/commit/ed2406621a5e815e0eb5123a35af722e3cfbf72b) | Rule: correct it, send no error |
 | An app is thrown out when it closes a popover | [GTK 4](https://github.com/Smithay/smithay/commit/ffdc374943c718644d915d22828615eb45843488) | Test: `gone_objects.rs` |
 | Popups that are each other's parent make an endless loop | [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots/-/commit/c2d20149313cd23451143f39454de3bc8851e346) | Rule: every walk to a parent has a limit |

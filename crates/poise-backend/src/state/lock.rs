@@ -382,10 +382,8 @@ impl SessionLockHandler for PoiseState {
     }
 }
 
-/// Stands in for this part of Smithay's `delegate_session_lock!`, for two reasons. A replayed lock
-/// surface needs [`ReplayedLockSurface`]. And Smithay 0.7.1 reports an `unlock_and_destroy` on a lock
-/// that was never confirmed as an error, but still calls [`SessionLockHandler::unlock`], so any
-/// client could unlock the session.
+/// Stands in for this part of Smithay's `delegate_session_lock!`: a replayed lock surface needs
+/// [`ReplayedLockSurface`].
 impl Dispatch<ExtSessionLockV1, SessionLockState> for PoiseState {
     fn request(
         state: &mut Self,
@@ -396,16 +394,6 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for PoiseState {
         display: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        if matches!(request, ext_session_lock_v1::Request::UnlockAndDestroy)
-            && !matches!(&state.session_lock, SessionLockStatus::Locked { owner: Some(owner), .. } if owner == lock)
-        {
-            warn!("rejecting ext-session-lock-v1 unlock from a client without the lock");
-            lock.post_error(
-                ext_session_lock_v1::Error::InvalidUnlock,
-                "This lock does not hold the session.",
-            );
-            return;
-        }
         let replayed = match &request {
             ext_session_lock_v1::Request::GetLockSurface { surface, .. }
                 if state.is_returning(client) =>

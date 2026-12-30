@@ -63,6 +63,34 @@ one, and a workflow writes them into [#314](https://github.com/meros/poise/issue
 | `ffdc3749` | not needed | It only takes away an error in upstream's log. GTK 4's popovers were never thrown out (`gone_objects.rs`) |
 | `9d028acd`, `5c9782de`, `4c65b222`, `52f9b358`, `aa707b14`, `7ddcd173`, `cbbd1055`, `0fb2a21d`, `30775e17` | not needed | Pens written anew upstream, and repairs of that |
 
+### Screens, buffers and the lock screen
+
+| Upstream | Decision | Why |
+| --- | --- | --- |
+| `2d50cfcf` | taken | An app with the oldest `wl_output` was ended by a `done` that it does not know (`old_versions.rs`) |
+| `4e83feb9` | taken | One object less per screen and app |
+| `4f34d456`, `d5e3b4e2` | taken | The planes of a picture in the order that the app gave, and none missing (`edge_values.rs`) |
+| `ed563d93`, `b794921f`, `7051f407` | taken | A lock screen may let go of its surface and make another, as after a screen came back (`gone_objects.rs`) |
+| `8d33fec9` | taken | Only the client that holds the lock unlocks. Poise tested that itself, which is gone (`gone_objects.rs`) |
+| `03168042` | taken | A client that cannot be accepted ended the whole loop. Only read |
+| `15e3fcde` | taken | A variable refresh rate is tested with the new value, not the old one. Only read: it takes such a screen |
+| `30eb0c86`, `aaa75593` | taken | No warning about a card that has no master |
+| `70f04625`, `fea33c8f`, `2367cc34`, `68a37735`, `74010009` | not needed | Poise keeps whether it is locked itself (`state/lock.rs`), and stays locked when the lock screen dies |
+| `39ee351a` | not needed | Nothing used the hooks of shared memory, and they are gone |
+| `652cc917` | not needed | The listening socket is Poise's own, and that file is gone |
+| `7286dbd1` | not needed | Poise tells every surface the same formats |
+| `0decc2ba` | not needed | Poise reads past a value that it does not know, and throws no app out for it |
+| `61f5a0dd`, `d0c12bc2` | not needed | More errors for apps, and a version without a use here |
+| `91c1d363` | not needed | Poise only notes the grab of a popup, so it may come early |
+| `118e34ff` | not needed | Poise tests this itself (`drm/vrr.rs`) |
+| `298ebc9a` | not needed | Poise gives no damage on a turned screen |
+| `85f83ab6` | not needed | Poise goes on trying after a refusal, and upstream's way would give the card up |
+| `e9f00726`, `6329f5b2` | not needed | A repair of what upstream broke after ours |
+| `2923f224`, `049a272a` | not needed | The same: ours takes the rectangles in order |
+| `0753341c`, `18f2d67a`, `963c0a60`, `50848a3c`, `774f2ab0` | not needed | Functions for waits on the graphics card that Poise does not call |
+| `06c9930f`, `2716ba05` | not needed | Which card shows a picture directly is Poise's choice |
+| `13f07dd1`, `6441deb2` | not needed | Taken back upstream |
+
 ## What is not here
 
 - The rest of the repository: examples, benchmarks, anvil, smallvil.

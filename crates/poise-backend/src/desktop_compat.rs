@@ -109,10 +109,7 @@ pub fn is_unsandboxed(client: &Client) -> bool {
 impl DesktopCompatState {
     #[must_use]
     pub fn new(dh: &DisplayHandle, primary_selection: &PrimarySelectionState) -> Self {
-        // `xdg_toplevel_icon_v1` is deliberately not advertised: Smithay 0.7.1's
-        // `remove_destruction_hook` never removes the hook (it compares with `!=`), so a client
-        // that destroys its icon and then the icon's buffer, as it should, is disconnected with a
-        // `no_buffer` error. Chrome does that at startup and could not run. Poise shows no icons.
+        // No `xdg_toplevel_icon_v1`: Poise shows no icons.
         Self {
             presentation: PresentationState::new::<PoiseState>(dh, PRESENTATION_CLOCK),
             content_type: ContentTypeState::new::<PoiseState>(dh),
