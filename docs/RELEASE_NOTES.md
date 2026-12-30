@@ -25,6 +25,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **Fewer long freezes when memory is short:** On Intel graphics, a program that nobody sees can stop the whole
   screen while its memory comes back from the disk, probably for seconds. Poise now lets go of the pictures of windows that
   it has not shown for a while. A window that is on the screen can still cause such a freeze.
+- **Take a key away from a shared config:** `unbindsym`, `unbindcode` and `unbindswitch` work, as in sway. After an
+  `include`, `unbindsym Mod4+x` removes that binding; its flags must be the same. One that finds nothing is an
+  error, as in sway.
 - **When the computer is overloaded:** After a sleep with little free memory, Ctrl+Alt+F3
   could do nothing, and Poise was stopped although it worked. The console switch no longer waits for a
   slow Poise or a slow logind, and Poise is restarted only when it hangs. When something stands still

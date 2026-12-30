@@ -15,8 +15,11 @@ mod words;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::bindings::{Keybinding, SwitchBinding};
-use binding::{Bound, binding_without_effect, is_binding, parse_bindswitch, parse_bindsym};
+use crate::bindings::{Keybinding, MouseBinding, SwitchBinding};
+use binding::{
+    Bindings, Bound, KeyId, SwitchId, bind_switch, binding_without_effect, is_binding,
+    parse_key_line, parse_switch_line,
+};
 use directive::Directive;
 use gesture::{GestureLines, command_of};
 use include::{expand_glob, has_glob_meta, resolve_include_pattern};
@@ -96,11 +99,19 @@ enum BlockKind {
     Ignored(u32),
 }
 
+/// A binding that may have been refused, and why.
+fn kept<B>(bound: Result<B, Refused>) -> (Option<B>, Result<(), Refused>) {
+    match bound {
+        Ok(bound) => (Some(bound), Ok(())),
+        Err(why) => (None, Err(why)),
+    }
+}
+
 struct ParseCtx {
     cfg: PoiseConfig,
     vars: BTreeMap<String, String>,
-    custom_bindings: Vec<Keybinding>,
-    switch_bindings: Vec<SwitchBinding>,
+    bindings: Bindings<KeyId, Bound>,
+    switch_bindings: Bindings<SwitchId, SwitchBinding>,
     gestures: GestureLines,
     warnings: Vec<ConfigWarning>,
     /// What [`Self::no_effect`] warned about: once each, not per line.
@@ -120,8 +131,8 @@ impl ParseCtx {
         Self {
             cfg,
             vars: BTreeMap::new(),
-            custom_bindings: Vec::new(),
-            switch_bindings: Vec::new(),
+            bindings: Bindings::default(),
+            switch_bindings: Bindings::default(),
             gestures: GestureLines::default(),
             warnings: Vec::new(),
             without_effect: BTreeSet::new(),
@@ -194,10 +205,13 @@ impl ParseCtx {
             };
             self.no_effect(at, HIDE_EDGE_BORDERS_I3);
         }
-        if !self.custom_bindings.is_empty() {
-            self.cfg.custom_keybindings = self.custom_bindings;
+        for bound in self.bindings.into_bound() {
+            match bound {
+                Bound::Key(b) => self.cfg.custom_keybindings.push(b),
+                Bound::Mouse(b) => self.cfg.mouse_bindings.push(b),
+            }
         }
-        self.cfg.switch_bindings = self.switch_bindings;
+        self.cfg.switch_bindings = self.switch_bindings.into_bound().collect();
         (self.cfg.gesture_bindings, self.cfg.swipe_follows) = self.gestures.finish();
         self.cfg.parse_warnings = self.warnings.clone();
         SwayParseResult {
@@ -348,34 +362,54 @@ impl ParseCtx {
         }
     }
 
-    /// `bindsym`, `bindcode`, `bindswitch`, `bindgesture` or `unbindgesture`. In a mode there are
-    /// only keys and mouse buttons.
+    /// `bindsym` or `bindcode`. The binding counts for `unbindsym` also when it is refused.
+    fn bind_key(&mut self, line: &str, mode: &str, at: At<'_>) -> Result<(), Refused> {
+        let parsed = parse_key_line(line, mode)?;
+        let id = parsed.id.clone();
+        let bound = parsed.bind();
+        if let Ok(
+            Bound::Key(Keybinding { raw_command, .. })
+            | Bound::Mouse(MouseBinding { raw_command, .. }),
+        ) = &bound
+        {
+            self.check_binding(at, line, raw_command);
+        }
+        let (bound, result) = kept(bound);
+        self.bindings.add(id, bound);
+        result
+    }
+
+    fn bind_switch(&mut self, line: &str, at: At<'_>) -> Result<(), Refused> {
+        let (id, commands) = parse_switch_line(line)?;
+        let (bound, result) = kept(bind_switch(id.clone(), commands));
+        if bound.is_some() {
+            self.check_commands(at, commands);
+        }
+        self.switch_bindings.add(id, bound);
+        result
+    }
+
+    /// `bindsym`, `bindcode`, `bindswitch`, `bindgesture`, or one of them with `un` before it. In a
+    /// mode there are only keys and mouse buttons.
     fn apply_binding(&mut self, line: &str, mode: &str, at: At<'_>) {
         let head = line.split_whitespace().next().unwrap_or(line);
         let result = match head {
-            "bindsym" | "bindcode" => parse_bindsym(line, mode).map(|bound| match bound {
-                Bound::Key(b) => {
-                    self.check_binding(at, line, &b.raw_command);
-                    self.custom_bindings.push(b);
-                }
-                Bound::Mouse(b) => {
-                    self.check_binding(at, line, &b.raw_command);
-                    self.cfg.mouse_bindings.push(b);
-                }
-            }),
-            "bindswitch" if mode == "default" => parse_bindswitch(line).map(|(b, commands)| {
-                self.check_commands(at, commands);
-                self.switch_bindings.push(b);
-            }),
+            "bindsym" | "bindcode" => self.bind_key(line, mode, at),
+            "unbindsym" | "unbindcode" => {
+                parse_key_line(line, mode).and_then(|parsed| self.bindings.take_away(&parsed.id))
+            }
+            "bindswitch" if mode == "default" => self.bind_switch(line, at),
+            "unbindswitch" if mode == "default" => {
+                parse_switch_line(line).and_then(|(id, _)| self.switch_bindings.take_away(&id))
+            }
             "bindgesture" if mode == "default" => {
                 self.check_binding(at, line, command_of(line));
                 self.gestures.bind(line, at.file, at.line)
             }
             "unbindgesture" if mode == "default" => self.gestures.unbind(line, at.file, at.line),
-            "bindswitch" | "bindgesture" | "unbindsym" | "unbindcode" | "unbindswitch"
-            | "unbindgesture" => Err(Refused::Without(format!(
-                "not supported by Poise in a mode, ignored: {line}"
-            ))),
+            "bindswitch" | "bindgesture" | "unbindswitch" | "unbindgesture" => Err(
+                Refused::Without(format!("not supported by Poise in a mode, ignored: {line}")),
+            ),
             _ => Err(Refused::Wrong(format!("unrecognized directive: {line}"))),
         };
         if let Err(why) = result {
