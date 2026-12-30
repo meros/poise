@@ -128,16 +128,12 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for PoiseState {
                 height,
             } => {
                 // Normalize negative extents as wlroots does.
-                let (x, w) = if width < 0 {
-                    (x + width, -width)
-                } else {
-                    (x, width)
+                let extent = |at: i32, size: i32| {
+                    let start = at.saturating_add(size.min(0));
+                    (start, size.unsigned_abs())
                 };
-                let (y, h) = if height < 0 {
-                    (y + height, -height)
-                } else {
-                    (y, height)
-                };
+                let (x, w) = extent(x, width);
+                let (y, h) = extent(y, height);
                 (
                     frame,
                     overlay_cursor,

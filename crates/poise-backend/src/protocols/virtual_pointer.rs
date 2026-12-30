@@ -216,7 +216,8 @@ where
             } => {
                 if let Some(axis) = map_axis(axis) {
                     with_frame(time, &mut |f| {
-                        f.value(axis, value).v120(axis, discrete * 120)
+                        f.value(axis, value)
+                            .v120(axis, discrete.saturating_mul(120))
                     });
                 }
             }
