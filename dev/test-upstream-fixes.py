@@ -60,6 +60,10 @@ class UpstreamFixes(unittest.TestCase):
             ],
         )
 
+    def test_lists_what_touches_files_split_off_from_ours(self):
+        ours = fixes.touching(self.commits, set(), ("src/shm/",))
+        self.assertEqual([title for _, _, title, _ in ours], ["fix shm | `again` (#12) @you"])
+
     def test_a_commit_with_an_answer_leaves_the_list(self):
         fix, move = self.sha["fix shm"][:8], self.sha["move shm"][:10]
         decided, errors = fixes.looked_at(f"| Upstream |\n| --- |\n| `{fix}`, `{move}` | not needed | we have no shm |")

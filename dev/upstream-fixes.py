@@ -2,8 +2,8 @@
 """List what Smithay has done since our copy that nobody here has looked at (#265).
 
 It prints, in Markdown, the commits on upstream's main branch since BASE that touch a file which
-vendor/smithay still holds, also after upstream moved it. A commit that was looked at has a row in
-vendor/smithay/UPSTREAM.md: | `sha`, `sha` | taken, not needed or replaced | a few words |.
+vendor/smithay still holds, also after upstream moved it (but see SPLIT_OFF). A commit that was looked at
+has a row in vendor/smithay/UPSTREAM.md: | `sha`, `sha` | taken, not needed or replaced | a few words |.
 .github/workflows/upstream-fixes.yml writes the list into issue #314 each week. It ends with the copy.
 
 Usage: upstream-fixes.py [--repo DIR]
@@ -20,6 +20,14 @@ from pathlib import Path
 UPSTREAM = "https://github.com/Smithay/smithay"
 # 0.7.0: here the release branch that our copy started from leaves the main branch.
 BASE = "a166cf4c94b5aedc332a65aa1dd753e8148829c3"
+# New files into which upstream moved code that we still hold, which git does not call a move. Whoever answers
+# a commit that does so adds them here.
+SPLIT_OFF = (
+    "src/input/dnd/",  # from wayland/selection/data_device
+    "src/input/tablet/",  # from wayland/tablet_manager
+    "src/input/keyboard/repeat.rs",
+    "src/wayland/virtual_keyboard/input.rs",
+)
 DECISIONS = {"taken", "not needed", "replaced"}
 COPY = Path(__file__).resolve().parent.parent / "vendor/smithay"
 # An issue holds 65,536 characters.
@@ -46,11 +54,11 @@ def history(repo, base, head="HEAD"):
         yield sha, date, title, changes
 
 
-def touching(commits, held):
+def touching(commits, held, split_off=()):
     """Those that touch a held file, as (sha, date, title, files). Follows a file that is moved."""
     held = set(held)
     for sha, date, title, changes in commits:
-        files = [path for _, path, _ in changes if path in held]
+        files = [path for _, path, _ in changes if path in held or path.startswith(split_off)]
         held |= {new for change, path, new in changes if change == "R" and path in held}
         if files:
             yield sha, date, title, files
@@ -122,7 +130,7 @@ def main():
     errors += split(commits, decided)[1]
     if errors:
         sys.exit("\n".join(f"error: {error}" for error in errors))
-    print(page(split(list(touching(commits, held_files(COPY))), decided)[0]), end="")
+    print(page(split(list(touching(commits, held_files(COPY), SPLIT_OFF)), decided)[0]), end="")
 
 
 if __name__ == "__main__":
