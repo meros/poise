@@ -8,7 +8,10 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use poise_config::PoiseConfig;
 use poise_harness::HeadlessCompositor;
+use poise_harness::common::run;
+use poise_harness::raw_client::{A, RawClient};
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Allocator, Fourcc, Modifier};
@@ -200,4 +203,89 @@ fn destroyed_timelines_leave_nothing_behind() {
     }
     queue.roundtrip(&mut client).unwrap();
     assert_eq!(next_handle(), before, "objects left in the compositor");
+}
+
+/// An app may take the next size while the GPU still draws its last picture. That picture is of the
+/// old size, and the layout must not take it for the answer.
+#[test]
+fn a_picture_from_before_the_ack_does_not_answer_the_resize() {
+    let Some(device) = render_node() else {
+        eprintln!("skipping: no render node with syncobj eventfd support");
+        return;
+    };
+    let config = PoiseConfig {
+        xwayland: poise_config::XwaylandMode::Disable,
+        ..PoiseConfig::default()
+    };
+    let comp = HeadlessCompositor::start_with_syncobj_and_manual_clock(device.clone(), config);
+    let mut app = RawClient::connect(&comp.wayland_socket);
+    let window = app.window("app");
+    let mut other = RawClient::connect(&comp.wayland_socket);
+    let beside = other.window("beside");
+    run(
+        &comp,
+        "poise_engine master-stack; poise_layout master_ratio 50",
+    );
+    // Both answer what they were asked for so far.
+    app.roundtrip();
+    app.draw(window.surface, 200, 100, 0xff33_66aa);
+    app.roundtrip();
+    other.roundtrip();
+    other.draw(beside.surface, 200, 100, 0xff33_66aa);
+    other.roundtrip();
+    comp.tick_ms(300.0);
+    let held = || {
+        let state: serde_json::Value =
+            serde_json::from_str(&comp.inspect("overview")).expect("overview json");
+        state["settle_held"].as_array().expect("settle_held").len()
+    };
+    assert_eq!(held(), 0);
+
+    // A picture that the GPU is not done with.
+    let gbm = GbmDevice::new(device.clone()).expect("gbm");
+    let dmabuf = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::LINEAR)
+        .create_buffer(64, 64, Fourcc::Argb8888, &[Modifier::Linear])
+        .expect("gbm buffer")
+        .export()
+        .expect("dmabuf");
+    let manager = app.global("zwp_linux_dmabuf_v1");
+    let params = app.call(manager, "create_params", vec![]);
+    let planes = dmabuf.handles().zip(dmabuf.offsets()).zip(dmabuf.strides());
+    for (plane, ((fd, offset), stride)) in planes.enumerate() {
+        let fd = fd.try_clone_to_owned().expect("fd");
+        let layout = [plane as u32, offset, stride, 0, 0].map(A::U);
+        let args = std::iter::once(A::Fd(fd)).chain(layout).collect();
+        app.call(params, "add", args);
+    }
+    let format = A::U(Fourcc::Argb8888 as u32);
+    let args = vec![A::I(64), A::I(64), format, A::U(0)];
+    let buffer = app.call(params, "create_immed", args);
+    let syncobj = device.create_syncobj(false).unwrap();
+    let fd = device.syncobj_to_fd(syncobj, false).unwrap();
+    let manager = app.global("wp_linux_drm_syncobj_manager_v1");
+    let timeline = app.call(manager, "import_timeline", vec![A::Fd(fd)]);
+    let sync = app.call(manager, "get_surface", vec![A::O(window.surface)]);
+    let point = |n| vec![A::O(timeline), A::U(0), A::U(n)];
+    app.call(sync, "set_acquire_point", point(1));
+    app.call(sync, "set_release_point", point(2));
+    let args = vec![A::O(buffer), A::I(0), A::I(0)];
+    app.call(window.surface, "attach", args);
+    app.call(window.surface, "commit", vec![]);
+    app.roundtrip();
+
+    run(&comp, "poise_layout master_ratio +10");
+    // It acks at once, and draws later.
+    app.roundtrip();
+    app.roundtrip();
+    other.roundtrip();
+    other.draw(beside.surface, 200, 100, 0xff33_66aa);
+    other.roundtrip();
+    comp.tick_ms(1.0);
+    assert_ne!(held(), 0, "the layout waits for the app");
+    device
+        .syncobj_timeline_signal(&[syncobj], &[1])
+        .expect("signal");
+    std::thread::sleep(Duration::from_millis(100));
+    comp.tick_ms(1.0);
+    assert_ne!(held(), 0, "the old picture was taken for the answer");
 }

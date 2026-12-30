@@ -88,14 +88,6 @@ struct Owed {
     behind: bool,
 }
 
-/// What a client answered: the newest serial it acked, and the newest acked serial a commit
-/// followed.
-#[derive(Debug, Clone, Copy, Default)]
-struct Answer {
-    acked: Option<Serial>,
-    committed: Option<Serial>,
-}
-
 /// The engine's configure tracker and transactions.
 #[derive(Debug, Clone)]
 pub struct Transactions {
@@ -108,7 +100,8 @@ pub struct Transactions {
     build: Members,
     /// In flight, with no window in common (`members` and `next` together).
     flight: Vec<Transaction>,
-    answers: BTreeMap<WindowId, Answer>,
+    /// The newest configure that a picture of each client answered.
+    answers: BTreeMap<WindowId, Option<Serial>>,
     /// Clients that owe an answer, and whether they are behind.
     owed: BTreeMap<WindowId, Owed>,
     /// Those of them that were asked for another size.
@@ -287,28 +280,19 @@ impl Transactions {
         self.refresh_held();
     }
 
-    /// `xdg_surface.ack_configure` of `window`'s toplevel.
-    pub fn ack(&mut self, window: WindowId, serial: Serial) {
-        if let Some(a) = self.answers.get_mut(&window)
-            && a.acked.is_none_or(|old| serial > old)
-        {
-            a.acked = Some(serial);
-        }
-    }
-
-    /// A commit of `window`'s surface: it answers the newest serial it acked. True when that
-    /// makes a member of the transaction in flight done, so the loop should settle.
-    pub fn commit(&mut self, window: WindowId) -> bool {
-        let Some(a) = self.answers.get_mut(&window) else {
+    /// A commit of `window`'s surface takes effect: it answers `acked`, the configure that was
+    /// acked before that commit, if any was. True when that makes a member of the transaction in
+    /// flight done, so the loop should settle.
+    pub fn commit(&mut self, window: WindowId, acked: Option<Serial>) -> bool {
+        let (Some(answer), Some(acked)) = (self.answers.get_mut(&window), acked) else {
             return false;
         };
-        if a.acked == a.committed {
+        if answer.is_some_and(|old| acked <= old) {
             return false;
         }
-        a.committed = a.acked;
-        let committed = a.committed;
-        if let (Some(o), Some(c)) = (self.owed.get_mut(&window), committed) {
-            if c >= o.latest {
+        *answer = Some(acked);
+        if let Some(o) = self.owed.get_mut(&window) {
+            if acked >= o.latest {
                 self.owed.remove(&window);
                 self.resized.remove(&window);
             } else {
@@ -319,7 +303,7 @@ impl Transactions {
         self.flight.iter().any(|t| {
             t.members
                 .get(&window)
-                .is_some_and(|&need| done(need, committed))
+                .is_some_and(|&need| done(need, Some(acked)))
         })
     }
 
@@ -351,7 +335,7 @@ impl Transactions {
         while i < self.flight.len() {
             let t = &self.flight[i];
             let all_done = t.members.iter().all(|(w, &need)| {
-                done(need, self.answers.get(w).and_then(|a| a.committed))
+                done(need, self.answers.get(w).copied().flatten())
                     || self.owed.get(w).is_some_and(|o| o.behind)
             });
             if !all_done && now_ms < t.deadline_ms {
@@ -493,8 +477,7 @@ mod tests {
     }
 
     fn answer(t: &mut Transactions, w: WindowId, n: u32) -> bool {
-        t.ack(w, s(n));
-        t.commit(w)
+        t.commit(w, Some(s(n)))
     }
 
     #[test]
@@ -544,13 +527,11 @@ mod tests {
         let mut t = Transactions::default();
         build(&mut t, &[(A, 10)], 1_000);
         assert!(!answer(&mut t, A, 9), "acked before the configure was sent");
-        t.commit(A);
         assert!(t.tick(1_020).is_empty());
-        // A commit before the ack is no answer either.
-        t.commit(A);
-        t.ack(A, s(10));
+        // Nor is one without an ack.
+        assert!(!t.commit(A, None));
         assert!(t.tick(1_030).is_empty());
-        assert!(t.commit(A));
+        assert!(answer(&mut t, A, 10));
         assert_eq!(t.tick(1_040), vec![A]);
     }
 
@@ -607,12 +588,9 @@ mod tests {
             t.lags(A),
             "a drag waits for nothing, and it has drawn nothing"
         );
-        t.ack(A, Serial::from(2));
-        t.commit(A);
+        answer(&mut t, A, 2);
         assert!(t.lags(A), "it drew an older size");
-        t.ack(A, Serial::from(3));
-        assert!(t.lags(A), "it has not drawn yet");
-        t.commit(A);
+        answer(&mut t, A, 3);
         assert!(!t.lags(A));
     }
 

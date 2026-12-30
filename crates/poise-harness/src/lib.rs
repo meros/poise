@@ -329,6 +329,16 @@ impl HeadlessCompositor {
         })
     }
 
+    /// [`Self::start_with_syncobj`] with a clock that stands still between ticks.
+    pub fn start_with_syncobj_and_manual_clock(device: DrmDeviceFd, config: PoiseConfig) -> Self {
+        Self::start_cfg(HeadlessConfig {
+            syncobj_device: Some(device),
+            shell: poise_shell_i3::ShellI3::factory(config, None),
+            manual_clock: true,
+            ..HeadlessConfig::default()
+        })
+    }
+
     fn start_internal(
         width: u32,
         height: u32,

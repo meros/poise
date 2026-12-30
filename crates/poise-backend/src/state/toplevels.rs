@@ -7,15 +7,39 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::{se
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::Resource;
-use smithay::utils::Size as SmithaySize;
-use smithay::wayland::compositor::with_states;
+use smithay::reexports::wayland_server::{DisplayHandle, Resource};
+use smithay::utils::{Serial, Size as SmithaySize};
+use smithay::wayland::compositor::{Cacheable, with_states};
 use smithay::wayland::shell::xdg::decoration::XdgDecorationHandler;
 use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData};
 use smithay::{delegate_xdg_decoration, delegate_xdg_shell};
 
 use super::PoiseState;
 use crate::desktop_compat::monotonic_now;
+
+/// The configure that was acked before a commit. It takes effect with that commit, which may wait
+/// for the GPU while the client acks the next one.
+#[derive(Debug, Default)]
+struct Acked(Option<Serial>);
+
+impl Cacheable for Acked {
+    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
+        Self(self.0.take())
+    }
+
+    fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
+        if self.0.is_some() {
+            *into = self;
+        }
+    }
+}
+
+/// The configure that the commits of `surface` since the last call answer, if any.
+pub(super) fn take_acked(surface: &WlSurface) -> Option<Serial> {
+    with_states(surface, |states| {
+        states.cached_state.get::<Acked>().current().0.take()
+    })
+}
 
 impl PoiseState {
     /// The initial configure of a window that mapped before it was sent one: what the plan says.
@@ -151,7 +175,9 @@ impl XdgShellHandler for PoiseState {
         if let smithay::wayland::shell::xdg::Configure::Toplevel(c) = configure
             && let Some(&window) = self.surface_to_window.get(&surface.id())
         {
-            self.transactions.ack(window, c.serial);
+            with_states(&surface, |states| {
+                states.cached_state.get::<Acked>().pending().0 = Some(c.serial);
+            });
             let mut times = self.resize_times.borrow_mut();
             if !times.is_idle() {
                 times.acked(window, c.serial, monotonic_now());
