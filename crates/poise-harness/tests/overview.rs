@@ -131,7 +131,7 @@ fn inside(inner: [f64; 4], outer: [f64; 4]) -> bool {
 }
 
 /// [`config`] with these lines of a sway config.
-fn bound(lines: &str) -> PoiseConfig {
+pub fn bound(lines: &str) -> PoiseConfig {
     let parsed = poise_config::sway::parse_sway_config(&format!("set $mod Mod4\n{lines}"));
     let mut config = config();
     assert!(

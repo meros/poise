@@ -76,6 +76,7 @@ mod output_management;
 mod overview;
 mod overview_drag;
 mod overview_moves;
+mod overview_put_away;
 mod part_styles;
 mod per_output_scale;
 mod pins;

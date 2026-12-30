@@ -1900,6 +1900,7 @@ dependencies = [
  "image",
  "libc",
  "poise-config",
+ "poise-desktop",
  "poise-look-edge",
  "poise-math",
  "poise-presence",

@@ -19,6 +19,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **The scratchpad in the overview:** Windows that you put away stand in a row below the workspaces. Click one to
+  bring it to you, drag it onto a workspace to make it a tile, or drag a window onto the row to put it away. See
+  [OVERVIEW.md](OVERVIEW.md#windows-that-are-put-away).
 - **The bar when you switch to something fullscreen:** The workspace that comes now covers the bar, and one that
   goes uncovers it, as when a window becomes fullscreen. Before, the bar stayed on top and was gone from one
   frame to the next. It follows your fingers in a swipe, and stays away between two fullscreen workspaces.

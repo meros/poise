@@ -15,7 +15,7 @@
 //! ([`crate::stage`]) shows them there.
 
 use poise_config::{InputAction, Keymap};
-use poise_desktop::{Camera, Desktop, Motion, Overview, PictureLabel, SpaceId, View};
+use poise_desktop::{Align, Camera, Desktop, Motion, Overview, PictureLabel, SpaceId, View};
 use poise_math::{Point, Rect};
 use poise_shell::{Effect, Effects, Engine, KeyId, KeyReading, KeySource, Modifiers};
 use poise_types::OutputId;
@@ -330,13 +330,16 @@ impl Switcher {
                 note: caption.apps.clone(),
                 note_names: None,
                 current: self.picked == 0,
-                centered: true,
+                align: Align::Middle,
+                in_row: true,
                 pinned: caption.pinned,
             }],
             new_place: None,
             outlines: Vec::new(),
             mark: None,
             mark_stays: false,
+            plate: None,
+            asking: Vec::new(),
             search: None,
         });
     }

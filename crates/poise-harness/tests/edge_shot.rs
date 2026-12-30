@@ -1016,3 +1016,122 @@ fn a_bar_and_something_fullscreen() {
     film(&mut frames, 60, &|_| {});
     save("swipe", frames);
 }
+
+/// The windows that are put away in the overview (docs/OVERVIEW.md), with the same config: 3 and 12
+/// of them, one marked, one that asks for attention, and one on its way to a workspace.
+#[test]
+#[ignore = "draws pictures of a given config; see the module docs"]
+fn the_overview_with_windows_put_away() {
+    let var = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name}")));
+    let dir = var("POISE_EDGE_SHOT_DIR");
+    std::fs::create_dir_all(&dir).expect("the folder for the pictures");
+    let mut config = poise_config::PoiseConfig::load_file(var("POISE_EDGE_SHOT_CONFIG"))
+        .expect("load the config");
+    config.startup_exec.clear();
+    config.startup_exec_always.clear();
+    config.xwayland = poise_config::XwaylandMode::Disable;
+    poise_render::font::configure_fonts(poise_render::font::FontSettings {
+        source: poise_render::font::FontSource::System,
+        description: config.appearance.font.clone(),
+    });
+    let comp = HeadlessCompositor::start_with_gles(1440, 900, config, true);
+    let mut clients: Vec<(WaylandTestClient, [u8; 3], [u8; 3])> = Vec::new();
+    let settle = |clients: &mut Vec<(WaylandTestClient, [u8; 3], [u8; 3])>| {
+        for _ in 0..3 {
+            for (client, paper, ink) in clients.iter_mut() {
+                client.pump(Duration::from_millis(10));
+                draw_text(client, *paper, *ink);
+            }
+            for _ in 0..30 {
+                comp.tick_ms(16.0);
+            }
+        }
+    };
+    let shoot = |name: &str| {
+        let out = dir.join(format!("put-away-{name}.png"));
+        comp.capture_png(&out);
+        eprintln!("{}", out.display());
+    };
+    let run = |line: &str| {
+        let reply = comp.run_command(line);
+        assert!(reply.contains("\"success\": true"), "{line}: {reply}");
+    };
+    const COLOURS: [([u8; 3], [u8; 3]); 5] = [
+        ([40, 40, 40], [168, 153, 132]),
+        ([242, 229, 188], [80, 73, 69]),
+        ([29, 32, 33], [104, 157, 106]),
+        ([69, 45, 60], [211, 134, 155]),
+        ([38, 60, 70], [131, 165, 152]),
+    ];
+    let open = |clients: &mut Vec<_>, title: &str| {
+        let (paper, ink) = COLOURS[clients.len() % COLOURS.len()];
+        let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+        client.open_toplevel(title, title);
+        clients.push((client, paper, ink));
+        settle(clients);
+    };
+    for (workspace, titles) in [
+        ("1", &["Editor", "Terminal"][..]),
+        ("2", &["Reader"]),
+        ("3", &["Log", "Tasks", "Build"]),
+    ] {
+        run(&format!("workspace {workspace}"));
+        titles.iter().for_each(|title| open(&mut clients, title));
+    }
+    let away = |clients: &mut Vec<_>, title: &str, (w, h): (u32, u32)| {
+        open(clients, title);
+        run(&format!("floating enable, resize set {w} {h}"));
+        settle(clients);
+        run("move scratchpad");
+        settle(clients);
+    };
+    away(&mut clients, "Calculator", (420, 560));
+    away(&mut clients, "Music", (900, 560));
+    away(&mut clients, "Notes", (700, 620));
+    run("workspace 1");
+    settle(&mut clients);
+    run("poise_overview open");
+    comp.tick_ms(60.0);
+    shoot("0-opens");
+    settle(&mut clients);
+    shoot("1-three");
+    let place = |i: usize| {
+        let state: serde_json::Value =
+            serde_json::from_str(&comp.inspect("overview")).expect("json");
+        let r = state["put_away"]["places"][i]["rect"].clone();
+        let of = |i: usize| r[i].as_f64().expect("a number");
+        (of(0) + of(2) / 2.0, of(1) + of(3) / 2.0)
+    };
+    let point = |(x, y): (f64, f64)| run(&format!("poise_motion_abs {x} {y}"));
+    point(place(1));
+    settle(&mut clients);
+    shoot("2-marked");
+    run("[title=^Calculator$] urgent enable");
+    settle(&mut clients);
+    shoot("3-attention");
+    run("poise_button 272 1");
+    point((690.0, 160.0));
+    settle(&mut clients);
+    shoot("4-carried-out");
+    run("poise_button 272 0");
+    settle(&mut clients);
+    shoot("5-a-tile");
+    point((690.0, 160.0));
+    run("poise_button 272 1");
+    point(place(0));
+    settle(&mut clients);
+    shoot("6-carried-in");
+    run("poise_button 272 0");
+    settle(&mut clients);
+    shoot("7-put-away");
+    run("poise_overview close");
+    for i in 0..9 {
+        let size = [(900, 560), (420, 560), (700, 620), (1000, 500)][i % 4];
+        away(&mut clients, &format!("Window {}", i + 1), size);
+    }
+    run("poise_overview open");
+    settle(&mut clients);
+    point(place(8));
+    settle(&mut clients);
+    shoot("8-twelve");
+}

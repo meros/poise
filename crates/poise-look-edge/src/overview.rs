@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use poise_desktop::{Desktop, Motion, Overview, PictureLabel, SearchField, SpaceId};
+use poise_desktop::{
+    Align, Desktop, Motion, Overview, PictureLabel, SearchField, SpaceId, WindowPlate,
+};
 use poise_math::{Point, Rect, SpringConfig, Srgba};
 use poise_scene::{
     NodeView, SceneGraph, SceneNodeId, Transition, part_fill_on, part_line, part_surface,
@@ -23,6 +25,9 @@ const KEY: f32 = 24.0;
 const KEY_GAP: f32 = 10.0;
 /// The sign of a pin.
 const PIN: f32 = 10.0;
+/// The line around a window that asks for attention, and the radius of its dot.
+const ASKS: f32 = 2.0;
+const DOT: f32 = 5.0;
 /// The edge of the empty last place, and the arms of the plus in it, from its middle.
 const PLACE_LINE: f32 = 1.5;
 const PLUS: f32 = 10.0;
@@ -56,6 +61,11 @@ struct Drawn {
     outlines: BTreeMap<Option<SpaceId>, [Option<SceneNodeId>; 6]>,
     /// What the search field stands on, its edge, its text, the bar after it, and what it found.
     search: [Option<SceneNodeId>; 5],
+    /// What the plate of a window stands on, its edge, the title, and for each word its button and
+    /// the word.
+    plate: Vec<Option<SceneNodeId>>,
+    /// The line, the dot and the edge of the dot, for each window that asks for attention.
+    asking: Vec<Option<SceneNodeId>>,
     mark: Option<SceneNodeId>,
     /// Where the mark goes, and whether the user sent it there: then it is quicker.
     mark_to: Option<(Rect, bool)>,
@@ -146,6 +156,8 @@ impl SceneReconciler {
                 labels: BTreeMap::new(),
                 outlines: BTreeMap::new(),
                 search: [None; 5],
+                plate: Vec::new(),
+                asking: Vec::new(),
                 mark: None,
                 mark_to: None,
             }
@@ -209,6 +221,8 @@ impl SceneReconciler {
         self.draw_outlines(overview, drawn, glide, scene);
 
         self.draw_search(overview.search.as_ref(), drawn, glass, scene);
+        self.draw_plate(overview.plate.as_ref(), drawn, glass, scene);
+        self.draw_asking(&overview.asking, drawn, glide, scene);
 
         let mark = overview.mark.unwrap_or(rect).expand(MARK_GAP + MARK);
         let marked_before = (drawn.mark.and_then(|id| scene.get(id))).is_some_and(|n| n.visible);
@@ -336,6 +350,73 @@ impl SceneReconciler {
         }
     }
 
+    /// The title of the marked window that is put away, and the words beside it.
+    fn draw_plate(
+        &self,
+        plate: Option<&WindowPlate>,
+        drawn: &mut Drawn,
+        glass: &BTreeMap<String, LayerEffects>,
+        scene: &mut SceneGraph,
+    ) {
+        let mut pieces = Vec::new();
+        if let Some(plate) = plate {
+            let style = self.style(StyledPart::OverviewLabel);
+            let (bold, size) = (style.strong_font(), style.font_size);
+            let pane = style.glass(glass, plate.rect.h.min(plate.rect.w));
+            pieces.push(Draw::part(
+                part_surface(&style, pane, plate.rect),
+                plate.rect,
+                0,
+            ));
+            pieces.push(Draw::part(part_line(&style, plate.rect), plate.rect, 1));
+            pieces.push(
+                Self::words(&plate.title, style.text, &bold, size, plate.title_at)
+                    .naming(Some(plate.window)),
+            );
+            let ink = |a: f32| Srgba { a, ..style.text };
+            for word in &plate.words {
+                let radius = style.inner_radius(style.padding);
+                let fill = ink(if word.hover { 0.24 } else { 0.12 }).to_linear();
+                pieces.push(Draw::solid(fill, word.rect, 1).round(radius));
+                let font = style.plain_font();
+                let wide = self.label_width(word.text, &font, size);
+                let x = word.rect.x + (word.rect.w - wide) * 0.5;
+                let at = Rect::new(x, word.rect.y, wide + 1.0, word.rect.h);
+                pieces.push(Self::words(word.text, style.text, &font, size, at));
+            }
+        }
+        put_all(pieces, &mut drawn.plate, drawn.front, None, scene);
+    }
+
+    /// A line around each, and a dot at its corner: it reads without the colour too.
+    fn draw_asking(
+        &self,
+        asking: &[Rect],
+        drawn: &mut Drawn,
+        glide: Option<SpringConfig>,
+        scene: &mut SceneGraph,
+    ) {
+        let style = self.style(StyledPart::OverviewLabel);
+        let radius = self.config.corner_radius * 0.5 + MARK_GAP;
+        let paper = Srgba {
+            a: 1.0,
+            ..style.text
+        };
+        let mut pieces = Vec::with_capacity(asking.len() * 3);
+        for rect in asking {
+            let danger = style.danger.to_linear();
+            let around = rect.expand(MARK_GAP + ASKS);
+            let dot = |r: f32| {
+                let (x, y) = (rect.right(), rect.y);
+                Rect::new(x - r, y - r, 2.0 * r, 2.0 * r)
+            };
+            pieces.push(Draw::outline(danger, ASKS, around, 1).round(radius + ASKS));
+            pieces.push(Draw::solid(paper.to_linear(), dot(DOT + 2.0), 2).round(DOT + 2.0));
+            pieces.push(Draw::solid(danger, dot(DOT), 3).round(DOT));
+        }
+        put_all(pieces, &mut drawn.asking, drawn.front, glide, scene);
+    }
+
     /// The key, the name, and to the right the title or the number of windows. The name has the
     /// room it needs, and the rest is the note's.
     fn draw_label(
@@ -347,7 +428,7 @@ impl SceneReconciler {
     ) {
         let parent = nodes.group;
         let current = label.current;
-        let (style, key_style) = if label.centered {
+        let (style, key_style) = if label.in_row {
             (
                 self.style(StyledPart::SwitcherLabel),
                 self.style(StyledPart::SwitcherKey { current }),
@@ -366,7 +447,7 @@ impl SceneReconciler {
         let key_text = |key: &str| self.label_width(key, &key_font, key_style.font_size);
         let key_width = |text: f32| (text + 12.0).max(KEY);
         let mut x = row.x + pad;
-        if label.centered {
+        if label.align != Align::Start {
             // As wide as it gets below, with a gap between two parts.
             let key = label.key.as_ref();
             let words = [(&label.name, &bold), (&label.note, &regular)];
@@ -375,7 +456,8 @@ impl SceneReconciler {
                 .chain(words.map(|(text, font)| self.label_width(text, font, size) + 1.0))
                 .chain(label.pinned.then_some(PIN));
             let whole = widths.map(|w| w + KEY_GAP).sum::<f32>() - KEY_GAP + 4.0 * pad;
-            x += ((row.w - whole) * 0.5).max(0.0).round();
+            let part = if label.align == Align::End { 1.0 } else { 0.5 };
+            x += ((row.w - whole) * part).max(0.0).round();
         }
         let left_edge = x - pad;
         let y = row.y + (row.h - KEY) * 0.5;
@@ -469,5 +551,23 @@ impl SceneReconciler {
             true,
             None,
         );
+    }
+}
+
+/// Draw `pieces` as `nodes`, and drop the nodes that are too many.
+fn put_all(
+    pieces: Vec<Draw>,
+    nodes: &mut Vec<Option<SceneNodeId>>,
+    parent: SceneNodeId,
+    glide: Option<SpringConfig>,
+    scene: &mut SceneGraph,
+) {
+    for id in nodes.drain(pieces.len().min(nodes.len())..).flatten() {
+        scene.remove_node(id);
+    }
+    let known = nodes.len();
+    nodes.resize(pieces.len(), None);
+    for (i, (piece, node)) in pieces.into_iter().zip(nodes).enumerate() {
+        piece.put(scene, parent, node, true, glide.filter(|_| i < known));
     }
 }

@@ -656,7 +656,18 @@ fn golden_overview_live_windows() {
     let mut overview = OverviewMode::default();
     let world = poise_testkit::world_of(&wm);
     overview.read(&wm, &poise_config::default_keymap("foot"));
-    let arranged = overview.arrange(&mut desktop, &wm, &world);
+    let arranged = overview.arrange(
+        &mut desktop,
+        &wm,
+        &world,
+        poise_shell_i3::overview::Texts {
+            measure: &poise_render::font::RendererTextMeasure::new(),
+            label: &poise_desktop::Look::style(
+                &reconciler.look,
+                poise_types::StyledPart::OverviewLabel,
+            ),
+        },
+    );
     // The four windows, and the empty last place.
     assert_eq!(arranged.tiles.len(), 5);
     let held = std::collections::BTreeSet::new();

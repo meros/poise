@@ -8,6 +8,9 @@
 //! a workspace need not be shown to be dropped on. A floating window is carried so too there, as
 //! what the pointer moves is only its picture.
 //!
+//! One from the scratchpad comes to stay: it lands as a tile does, and is one from then on, also when
+//! the pictures are gone before it is let go. On a workspace that floats it floats as the others do.
+//!
 //! A window can also open in the hand: an app drags a tab out of its window, and the tab is a window
 //! from there on. It has no place yet, so it floats with the size its app gave it, and the tiles
 //! stay as they are until it lands ([`WmState::is_in_hand`]).
@@ -32,6 +35,8 @@ pub enum Over {
     Workspace(WorkspaceId, Point),
     /// The place on this output of a workspace that is not there yet.
     NewWorkspace(OutputId),
+    /// The windows that are put away: one of a workspace goes to them, into the scratchpad.
+    PutAway,
     Nothing,
 }
 
@@ -47,6 +52,8 @@ pub struct TiledDrag {
     output: Option<OutputId>,
     /// `None`: what is on the screen there. Else the shell draws the copy in its own way.
     over: Option<Over>,
+    /// It came out of the scratchpad, and is in there until it lands.
+    put_away: bool,
     landing: Option<(Drop, Landing)>,
     /// `WmState::layout_rev` when `landing` was worked out.
     layout_rev: u64,
@@ -150,8 +157,19 @@ impl WmState {
         self.pick_up(window, at, Some(over))
     }
 
+    /// The pointer at `at` picks up `window` where it shows that it is put away, by the part `grip`
+    /// of its width and height.
+    pub fn begin_put_away_drag(&mut self, window: WindowId, grip: (f32, f32), at: Point) -> bool {
+        let picks = self.is_window_put_away(window) && self.is_carriable(window);
+        if picks {
+            self.carry_copy(window, grip, at, Some(Over::PutAway));
+        }
+        picks
+    }
+
     fn pick_up(&mut self, window: WindowId, at: Point, over: Option<Over>) -> bool {
-        if !self.can_carry(window, over) {
+        // One that is put away is picked up where it is seen: `begin_put_away_drag`.
+        if !self.can_carry(window, over) || self.is_window_put_away(window) {
             return false;
         }
         let Some(container) = self
@@ -192,7 +210,10 @@ impl WmState {
             self.carry_on(at, over);
             return true;
         }
-        if !self.can_carry(window, over) || self.floats_for_itself(window) {
+        if !self.can_carry(window, over)
+            || self.floats_for_itself(window)
+            || self.is_window_put_away(window)
+        {
             return false;
         }
         let place = |id| Some(self.containers.get(id)?.rect);
@@ -246,6 +267,7 @@ impl WmState {
             drawn: at,
             output: None,
             over,
+            put_away: self.is_window_put_away(window),
             landing: None,
             layout_rev: self.layout_rev,
         });
@@ -285,15 +307,19 @@ impl WmState {
     }
 
     /// Whether the pointer can carry `window` from a picture: a tile, or a window that floats by
-    /// itself.
+    /// itself, also in the scratchpad.
     #[must_use]
     pub fn is_carriable(&self, window: WindowId) -> bool {
         self.is_draggable_tile(window)
             || self.window_to_node.get(&window).is_some_and(|&id| {
-                self.is_floating_toplevel(id)
-                    && !self.is_scratchpad_hidden(id)
-                    && self.fullscreen_ancestor(id).is_none()
+                self.is_floating_toplevel(id) && self.fullscreen_ancestor(id).is_none()
             })
+    }
+
+    /// Whether `window` is by itself in the scratchpad, and no workspace shows it.
+    fn is_window_put_away(&self, window: WindowId) -> bool {
+        (self.window_to_node.get(&window))
+            .is_some_and(|&id| self.is_floating_toplevel(id) && self.is_scratchpad_hidden(id))
     }
 
     /// Whether `id` opened in the hand and did not land yet: it floats, though nobody asked for that
@@ -325,6 +351,7 @@ impl WmState {
             drawn: self.drawn_pointer(at),
             output: self.output_at(at),
             over: None,
+            put_away: false,
             landing: None,
             layout_rev: self.layout_rev,
         });
@@ -351,6 +378,7 @@ impl WmState {
         match over {
             None => {
                 self.is_draggable_tile(window)
+                    || self.is_window_put_away(window)
                     || self.window_to_node.get(&window).is_some_and(in_hand)
             }
             Some(_) => self.is_carriable(window),
@@ -380,12 +408,17 @@ impl WmState {
         drag.output = output.or(drag.output);
         drag.over = over;
         let window = drag.window;
+        // One that was put away goes where it is let go on a workspace that floats.
+        let stays_floating = |ws| {
+            self.is_window_put_away(window) && self.workspaces.get(&ws).is_some_and(|ws| ws.floats)
+        };
         let target = match over {
             None => self.drop_target(window, at),
             Some(Over::Workspace(..)) if self.floats_for_itself(window) => None,
+            Some(Over::Workspace(ws, _)) if stays_floating(ws) => None,
             Some(Over::Workspace(ws, p)) => self.drop_target_on(window, ws, p),
             Some(Over::NewWorkspace(output)) => Some(Drop::NewWorkspace(output)),
-            Some(Over::Nothing) => None,
+            Some(Over::PutAway | Over::Nothing) => None,
         };
         let known = self.tiled_drag.as_ref().is_some_and(|drag| {
             drag.landing.map(|(t, _)| t) == target && drag.layout_rev == self.layout_rev
@@ -400,10 +433,12 @@ impl WmState {
         }
     }
 
-    /// Whether the carried `window` floats where it is let go. One that opened in the hand does not.
+    /// Whether the carried `window` floats where it is let go. One that opened in the hand does not,
+    /// and one from the scratchpad does not either.
     #[must_use]
     pub fn floats_for_itself(&self, window: WindowId) -> bool {
         self.floating_rect(window).is_some()
+            && !self.is_window_put_away(window)
             && !(self.window_to_node.get(&window)).is_some_and(|&id| self.is_in_hand(id))
     }
 
@@ -413,7 +448,9 @@ impl WmState {
         let Some(drag) = &self.tiled_drag else {
             return;
         };
-        if self.can_carry(drag.window, drag.over) {
+        // One that was put away on the way is let go, and so is one that was brought back.
+        let as_before = drag.put_away == self.is_window_put_away(drag.window);
+        if as_before && self.can_carry(drag.window, drag.over) {
             self.carry_on(drag.pointer, drag.over);
         } else {
             self.tiled_drag = None;
@@ -462,6 +499,15 @@ impl WmState {
     pub fn end_tiled_drag(&mut self) -> Vec<WmEvent> {
         // What changed since the last motion may have taken the target.
         self.refresh_tiled_drag();
+        if let Some(drag) = self.tiled_drag.as_ref()
+            && drag.over == Some(Over::PutAway)
+            && !self.is_window_put_away(drag.window)
+            && let Some(id) = self.window_to_node.get(&drag.window).copied()
+        {
+            self.tiled_drag = None;
+            let put_away = WmCommand::MoveToScratchpad.on_container(id);
+            return self.apply_transaction("move window", vec![put_away]).events;
+        }
         let target = self.tiled_drag.as_ref().and_then(|drag| {
             let landing = drag.landing.map(|(target, _)| target);
             landing.or_else(|| self.floating_target(drag))

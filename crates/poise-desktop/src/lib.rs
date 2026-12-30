@@ -84,8 +84,42 @@ pub struct Overview {
     /// It is on the same as before: when its place is another one, that moved, and the user did not
     /// pick something else.
     pub mark_stays: bool,
+    /// Below the marked one of the windows that are put away: what it is called, and what can be
+    /// done with it.
+    pub plate: Option<WindowPlate>,
+    /// Those of them that ask for attention.
+    pub asking: Vec<Rect>,
     /// What the user typed to find a window. `None` until they do.
     pub search: Option<SearchField>,
+}
+
+/// The name of a window, and words that can be clicked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowPlate {
+    pub rect: Rect,
+    /// Where the title stands. It is cut there.
+    pub title_at: Rect,
+    pub title: String,
+    pub window: WindowId,
+    pub words: Vec<PlateWord>,
+}
+
+/// A button with a word on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlateWord {
+    pub rect: Rect,
+    pub text: &'static str,
+    /// The pointer is on it.
+    pub hover: bool,
+}
+
+/// Where the words of a label stand in its rectangle.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Align {
+    #[default]
+    Start,
+    Middle,
+    End,
 }
 
 /// What was typed in the overview.
@@ -112,8 +146,9 @@ pub struct PictureLabel {
     pub note_names: Option<WindowId>,
     /// The user is there without the overview.
     pub current: bool,
-    /// It stands in the middle of `rect`, and not at its left edge.
-    pub centered: bool,
+    pub align: Align,
+    /// It names the workspaces of the switcher, which has a style of its own.
+    pub in_row: bool,
     /// The sign of a pin stands after the words.
     pub pinned: bool,
 }

@@ -240,6 +240,19 @@ impl WmState {
                 .is_none_or(|ws| !ws.floating.contains(&top))
     }
 
+    /// The containers in the scratchpad that no workspace shows: the first put away comes first.
+    pub fn put_away(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let all = self.scratchpad.iter().copied();
+        all.filter(|id| self.is_scratchpad_hidden(*id))
+    }
+
+    /// Whether `id` is in the scratchpad, and is seen when the container that it is in there is:
+    /// not behind another tab.
+    #[must_use]
+    pub fn is_front_put_away(&self, id: NodeId) -> bool {
+        self.is_scratchpad_hidden(id) && self.has_own_place(id)
+    }
+
     /// Fullscreen state of exactly this container.
     pub(crate) fn fullscreen_mode(&self, id: NodeId) -> FullscreenMode {
         self.containers

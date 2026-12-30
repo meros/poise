@@ -609,5 +609,20 @@ impl CommandError {
     }
 }
 
+impl WmCommand {
+    /// This, for the container `id` and not for what has the focus.
+    #[must_use]
+    pub fn on_container(self, id: NodeId) -> Self {
+        Self::WithCriteria {
+            criteria: Box::new(WindowCriteria {
+                con_id: Some(id.raw()),
+                ..WindowCriteria::default()
+            }),
+            same_match: false,
+            inner: Box::new(self),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

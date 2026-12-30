@@ -841,3 +841,110 @@ proptest! {
         prop_assert!(before.structural_eq(&WmSnapshot::capture(&desk.wm)));
     }
 }
+
+impl Desk {
+    /// Carry `name`, which is put away, to `over`, and let it go there.
+    fn drop_from_scratchpad(&mut self, name: &str, over: Option<Over>, at: Point) {
+        let window = self.window(name);
+        assert!(
+            self.wm.begin_put_away_drag(window, (0.5, 0.5), at),
+            "{name}"
+        );
+        match over {
+            Some(over) => self.wm.carry_picture(at, over),
+            None => self.wm.carry_tile(at),
+        }
+        self.wm.end_tiled_drag();
+        self.check("drop");
+    }
+
+    fn put_away(&self) -> Vec<String> {
+        self.wm.put_away().map(|id| self.describe(id)).collect()
+    }
+}
+
+/// From the scratchpad it lands as a tile does, where the preview was, and has left it for good.
+#[test]
+fn what_was_put_away_lands_as_a_tile() {
+    let start = "workspace 5; open x; open y; workspace 1; open a; open b; move scratchpad; open c; \
+                 move scratchpad";
+    let mut desk = Desk::build(start);
+    assert_eq!(
+        desk.put_away(),
+        ["b", "c"],
+        "the first put away comes first"
+    );
+    let (five, one) = (desk.named("5"), desk.named("1"));
+
+    // To a workspace that is not shown: the user stays where they are.
+    let at = part(desk.rect("x"), 0.05, 0.5);
+    let b = desk.window("b");
+    assert!(desk.wm.begin_put_away_drag(b, (0.5, 0.5), at));
+    desk.wm.carry_picture(at, Over::Workspace(five, at));
+    let landing = desk.wm.tiled_drag().and_then(|d| d.landing().copied());
+    let (_, landing) = landing.expect("it says where it lands");
+    desk.wm.end_tiled_drag();
+    desk.check("drop");
+    assert_eq!(desk.workspace(five), "H[b x y]");
+    assert_eq!(desk.rect("b"), landing.rect);
+    assert_eq!(desk.on(0), "H[a*]");
+    assert_eq!(desk.put_away(), ["c"]);
+    assert!(!desk.wm.is_scratchpad_hidden(desk.node("b")));
+    // One undo puts it back.
+    desk.wm.apply(WmCommand::Undo);
+    desk.check("undo");
+    assert_eq!(desk.put_away(), ["b", "c"]);
+    assert_eq!(desk.workspace(five), "H[x y]");
+
+    // To the one that is shown, also from the desktop when the pictures went meanwhile.
+    let at = part(desk.rect("a"), 0.95, 0.5);
+    desk.drop_from_scratchpad("c", Some(Over::Workspace(one, at)), at);
+    assert_eq!(desk.on(0), "H[a c*]");
+    let at = part(desk.rect("a"), 0.05, 0.5);
+    desk.drop_from_scratchpad("b", None, at);
+    assert_eq!(desk.on(0), "H[b* a c]");
+    assert!(desk.put_away().is_empty());
+}
+
+/// Beside everything, and back among the others, it stays put away. The empty place makes a workspace.
+#[test]
+fn what_was_put_away_goes_back_or_to_a_new_workspace() {
+    let mut desk = Desk::build("open a; open b; move scratchpad");
+    let at = Point::new(500.0, 480.0);
+    for over in [Over::Nothing, Over::PutAway] {
+        desk.drop_from_scratchpad("b", Some(over), at);
+        assert_eq!(desk.put_away(), ["b"], "{over:?}");
+        assert_eq!(desk.on(0), "H[a*]");
+    }
+    let output = desk.wm.find_output_by_name("O0").expect("output");
+    desk.drop_from_scratchpad("b", Some(Over::NewWorkspace(output)), at);
+    assert!(desk.put_away().is_empty());
+    let new = desk.wm.containers[&desk.node("b")].workspace;
+    assert_eq!(desk.workspace(new), "H[b]");
+    assert_eq!(desk.on(0), "H[a*]");
+}
+
+/// Where everything floats it does too, where it was let go, and is out of the scratchpad.
+#[test]
+fn what_was_put_away_floats_on_a_workspace_that_floats() {
+    let mut desk = Desk::build("poise_engine floating; open a; open b; move scratchpad");
+    let one = desk.named("1");
+    let at = Point::new(400.0, 200.0);
+    desk.drop_from_scratchpad("b", Some(Over::Workspace(one, at)), at);
+    assert!(desk.put_away().is_empty());
+    assert!(desk.wm.containers[&desk.node("b")].floating);
+    assert!(desk.rect("b").contains(at));
+}
+
+/// A window of a workspace is put away by a drop on those that are.
+#[test]
+fn a_drop_on_what_is_put_away_puts_a_window_away() {
+    let mut desk = Desk::build("open a; open b; open c; move scratchpad");
+    desk.drop_in_picture("a", Over::PutAway);
+    assert_eq!(desk.put_away(), ["c", "a"]);
+    assert_eq!(desk.on(0), "H[b*]");
+    desk.wm.apply(WmCommand::Undo);
+    desk.check("undo");
+    assert_eq!(desk.put_away(), ["c"]);
+    assert_eq!(desk.on(0), "H[a b*]");
+}

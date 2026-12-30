@@ -30,6 +30,7 @@ libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 poise-config = { workspace = true }
+poise-desktop = { workspace = true }
 libc = { workspace = true }
 poise-presence = { workspace = true }
 poise-shell = { workspace = true }

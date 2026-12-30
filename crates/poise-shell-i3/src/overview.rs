@@ -22,29 +22,38 @@
 //! Typing finds windows by title and app. The others fade, and only the found ones can be marked,
 //! also one behind another tab: by its title there.
 
+//!
+//! The windows that are put away, in the scratchpad, stand in rows of their own below the pictures of
+//! the output with the focus ([`shelf`]). On the WM's desktop they are in no space. Here each
+//! container of them gets one ([`put_away_space`]), and is seen in it as a workspace is in its
+//! picture: so they are live, private where they are, and fly to and from the pictures. One that
+//! shows from the scratchpad is in the picture of its workspace, and not here.
+
 pub mod grid;
+mod shelf;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_config::{InputAction, Keymap};
 use poise_desktop::{
-    Camera, Desktop, Item, ItemKey, Motion, Overview, PictureLabel, SearchField, Shown, SpaceId,
-    View,
+    Align, Camera, Desktop, Item, ItemKey, Motion, Overview, PictureLabel, PlateWord, SearchField,
+    Shown, Space, SpaceId, View, WindowPlate,
 };
 use poise_input::Modifiers;
-use poise_math::{Point, Rect};
+use poise_math::{Point, Rect, Size};
 use poise_scene::SceneGraph;
 use poise_shell::World;
-use poise_types::{OutputId, WindowId};
+use poise_types::{OutputId, PartStyle, TextMeasure, WindowId};
 use poise_wm::{
-    Beyond, BoundWorkspace, Direction, Over, TiledDrag, WindowCriteria, WmCommand, WmState,
-    WorkspaceId,
+    Beyond, BoundWorkspace, Direction, NodeId, Over, TiledDrag, WmCommand, WmState, WorkspaceId,
 };
 
 use crate::fingers::{Ends, Fingers};
 use crate::pointer::window_drawn_at;
 use crate::stage::Place;
 use grid::{Extent, Grid, between};
+use shelf::Shelf;
+pub(crate) use shelf::grip;
 
 /// Finger travel, in logical pixels, from closed to open.
 pub const SWIPE_DISTANCE: f32 = 300.0;
@@ -57,6 +66,75 @@ const FIELD: (f32, f32) = (360.0, 28.0);
 const FIELD_GAP: f32 = 6.0;
 /// How far around a picture its windows' shadows are drawn: half of the gap to the next.
 const PICTURE_EDGE: f32 = grid::GAP / 2.0;
+/// The spaces of the containers that are put away. No workspace comes near this.
+const PUT_AWAY: u64 = 1 << 62;
+/// The line around all of them, while a drop there puts a window away.
+const SHELF: SpaceId = SpaceId(PUT_AWAY);
+/// On the plate of one of them: how wide its title gets, the height of a word, and the room at the
+/// sides of one.
+const TITLE_MOST: f32 = 260.0;
+const WORD_HIGH: f32 = 24.0;
+const WORD_PAD: f32 = 10.0;
+const WORD_GAP: f32 = 8.0;
+
+/// The space that shows the container `top`, which is put away.
+const fn put_away_space(top: NodeId) -> SpaceId {
+    SpaceId(PUT_AWAY | top.raw())
+}
+
+/// Whether `space` is one of those.
+pub(crate) const fn is_put_away_space(space: SpaceId) -> bool {
+    space.raw() >> 62 == 1
+}
+
+/// What the plate of a window that is put away can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    /// It becomes a tile where the user is, and leaves the scratchpad.
+    Tile,
+    Close,
+}
+
+impl Act {
+    const ALL: [Self; 2] = [Self::Tile, Self::Close];
+
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::Tile => "Tile",
+            Self::Close => "Close",
+        }
+    }
+
+    /// What does it to the container `top`.
+    pub(crate) fn commands(self, top: NodeId) -> Vec<WmCommand> {
+        match self {
+            Self::Tile => vec![
+                WmCommand::ToggleScratchpad.on_container(top),
+                WmCommand::SetFloating(false).on_container(top),
+            ],
+            Self::Close => vec![WmCommand::KillFocused.on_container(top)],
+        }
+    }
+}
+
+/// How wide the words of a label are drawn.
+#[derive(Clone, Copy)]
+pub struct Texts<'a> {
+    pub measure: &'a dyn TextMeasure,
+    pub label: &'a PartStyle,
+}
+
+impl Texts<'_> {
+    fn width(&self, text: &str, strong: bool) -> f32 {
+        let font = if strong {
+            self.label.strong_font()
+        } else {
+            self.label.plain_font()
+        };
+        (self.measure.text_width(text, &font, self.label.font_size) + 1.0).ceil()
+    }
+}
+
 /// More is no search.
 const TYPED_MAX: usize = 60;
 
@@ -113,6 +191,23 @@ pub(crate) struct NewPlace {
     screen: Rect,
 }
 
+/// A container that is put away, as it stands in its row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PutAway {
+    pub top: NodeId,
+    /// The window that was last used in it, which it is marked by.
+    pub window: WindowId,
+    pub rect: Rect,
+}
+
+/// Its plate as it is on the screen.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Plate {
+    pub window: WindowId,
+    rect: Rect,
+    pub words: Vec<(Act, Rect)>,
+}
+
 /// The grid as it is on the screen: what the pointer and the keys find.
 #[derive(Debug, Clone, Default)]
 pub struct Arranged {
@@ -122,6 +217,12 @@ pub struct Arranged {
     pub tiles: Vec<Tile>,
     pub(crate) pictures: Vec<Picture>,
     pub(crate) new_places: Vec<NewPlace>,
+    /// The containers that are put away, and where a drop puts a window away.
+    pub(crate) put_away: Vec<PutAway>,
+    pub(crate) band: Option<Rect>,
+    /// The places of those that ask for attention.
+    pub(crate) asking: Vec<Rect>,
+    pub(crate) plate: Option<Plate>,
     /// Which place of the grid each workspace has.
     places: BTreeMap<OutputId, Places>,
     /// What is marked: another one when what was is gone.
@@ -149,7 +250,20 @@ impl Arranged {
         };
         (self.pictures.iter().find_map(in_picture))
             .or_else(|| self.new_places.iter().find_map(in_new_place))
+            .or_else(|| (self.band?.contains(at)).then_some(Over::PutAway))
             .unwrap_or(Over::Nothing)
+    }
+
+    /// The one of those that are put away at `at`.
+    pub(crate) fn put_away_at(&self, at: Point) -> Option<PutAway> {
+        self.put_away.iter().copied().find(|p| p.rect.contains(at))
+    }
+
+    /// The plate at `at`: whose it is, and which word that is on.
+    pub(crate) fn plate_at(&self, at: Point) -> Option<(WindowId, Option<Act>)> {
+        let plate = self.plate.as_ref().filter(|p| p.rect.contains(at))?;
+        let word = plate.words.iter().find(|(_, rect)| rect.contains(at));
+        Some((plate.window, word.map(|(act, _)| *act)))
     }
 
     /// How large a window that the pointer carries is there: as in the picture below it, or else as
@@ -195,7 +309,7 @@ pub struct OverviewMode {
     /// The key and the name of the workspace that is or would be there.
     pub(crate) new_names: Vec<(OutputId, Option<String>, String)>,
     /// The keys that go to a workspace, read when it opens.
-    keys: Option<Vec<(BoundWorkspace, String)>>,
+    keys: Option<Keys>,
     /// The window that had the focus when it was last arranged: the mark goes along with it.
     focused: Option<Option<WindowId>>,
     /// A key moves this one: it keeps the mark, also when the focus stays behind.
@@ -203,9 +317,20 @@ pub struct OverviewMode {
     /// What stands below the pictures, and how many times that has changed.
     pub(crate) labels: Vec<Words>,
     label_changes: u64,
+    /// The key that shows what is put away, and how many windows that is.
+    pub(crate) put_away: (Option<String>, String),
+    /// The word on the plate that the pointer is on.
+    pointed: Option<Act>,
     /// What the user typed, and the windows that finds. `None` when nothing was typed.
     pub(crate) typed: String,
     found: Option<BTreeSet<WindowId>>,
+}
+
+/// The keys of the user that a label names.
+#[derive(Debug, Clone)]
+struct Keys {
+    workspaces: Vec<(BoundWorkspace, String)>,
+    scratchpad: Option<String>,
 }
 
 /// The places of the grid of one output.
@@ -272,6 +397,8 @@ impl Default for OverviewMode {
             moving: None,
             labels: Vec::new(),
             label_changes: 0,
+            put_away: (None, String::new()),
+            pointed: None,
             typed: String::new(),
             found: None,
         }
@@ -285,6 +412,7 @@ pub struct OverviewKey {
     motion: Motion,
     marked: Option<Target>,
     labels: u64,
+    pointed: Option<Act>,
 }
 
 /// What a release did with the overview.
@@ -361,6 +489,7 @@ impl OverviewMode {
             motion: self.motion,
             marked: self.marked,
             labels: self.label_changes,
+            pointed: self.pointed,
         }
     }
 
@@ -386,9 +515,16 @@ impl OverviewMode {
             };
         }
         self.find(wm);
-        let keys = self.keys.get_or_insert_with(|| workspace_keys(keymap));
+        let keys = self.keys.get_or_insert_with(|| Keys {
+            workspaces: workspace_keys(keymap),
+            scratchpad: scratchpad_key(keymap),
+        });
+        let put_away = wm.put_away().map(|top| wm.windows_under(top).len()).sum();
+        let put_away = (keys.scratchpad.clone(), count(put_away));
+        let keys = &keys.workspaces;
+        // One that is put away has its title on a plate of its own.
         let marked = self.marked.and_then(Target::window).and_then(|w| {
-            let node = wm.window_to_node.get(&w)?;
+            let node = (wm.window_to_node.get(&w)).filter(|n| !wm.is_scratchpad_hidden(**n))?;
             Some((wm.workspace_of(*node)?, wm.window_title(w)?, w))
         });
         let words = wm.outputs.keys().flat_map(|&o| wm.workspaces_on_output(o));
@@ -400,8 +536,7 @@ impl OverviewMode {
                     Some((at, title, _)) if at == id => title.to_string(),
                     _ => match wm.window_count_on(id) {
                         0 => String::new(),
-                        1 => "1 window".to_string(),
-                        n => format!("{n} windows"),
+                        n => count(n),
                     },
                 };
                 let note_names = marked.filter(|(at, ..)| *at == id).map(|(.., w)| w);
@@ -427,7 +562,8 @@ impl OverviewMode {
                 (output, key, name)
             })
             .collect();
-        if labels != self.labels || new_names != self.new_names {
+        if labels != self.labels || new_names != self.new_names || put_away != self.put_away {
+            self.put_away = put_away;
             self.labels = labels;
             self.new_names = new_names;
             self.label_changes += 1;
@@ -459,6 +595,10 @@ impl OverviewMode {
             let node = *wm.window_to_node.get(w)?;
             let ws = wm.workspace_of(node)?;
             let rect = wm.containers.get(&node)?.rect;
+            if wm.is_scratchpad_hidden(node) {
+                let at = wm.put_away().position(|top| top == wm.toplevel(node))?;
+                return Some((true, spaces.len() + at, 0, 0, *w));
+            }
             let at = spaces.iter().position(|s| *s == ws)?;
             let away = wm.active_workspace_id() != Some(ws);
             Some((away, at, rect.y as i32, rect.x as i32, *w))
@@ -473,12 +613,19 @@ impl OverviewMode {
     /// While it closes the places stay as the user last saw them, so that it goes nearer to what
     /// was picked also when that made a workspace or removed the empty one that was left.
     #[must_use]
-    pub fn arrange(&self, desktop: &mut Desktop, wm: &WmState, world: &World) -> Arranged {
+    pub fn arrange(
+        &self,
+        desktop: &mut Desktop,
+        wm: &WmState,
+        world: &World,
+        texts: Texts<'_>,
+    ) -> Arranged {
         let mut now = Arranged::default();
         let before = &self.arranged;
         // What the pointer carries is over that.
         let under = wm.tiled_drag().and_then(TiledDrag::over);
         let t = self.progress.clamp(0.0, 1.0);
+        let mut shelves: Vec<(OutputId, Shelf)> = Vec::new();
         for (&output, info) in &wm.outputs {
             let front = info.active_workspace;
             if !is_shown_on(output, wm) {
@@ -501,7 +648,14 @@ impl OverviewMode {
                     scroll: wm.strip_scroll(*ws).unwrap_or(0.0),
                 })
             };
-            let grid = Grid::new(rect, usable, (0..places.count).map(extent).collect());
+            let put_away = if wm.focused_output == Some(output) {
+                self.put_away_on(wm, usable)
+            } else {
+                None
+            };
+            let below = put_away.as_ref().map_or(0.0, |(_, shelf)| shelf.band.h);
+            let left = Rect::new(usable.x, usable.y, usable.w, (usable.h - below).max(1.0));
+            let grid = Grid::new(rect, left, (0..places.count).map(extent).collect());
             // Another grid under the fingers is no step of theirs: the pictures glide there.
             let grid_stays =
                 (before.grids.get(&output)).is_none_or(|g| *g == (grid.clone(), front));
@@ -544,7 +698,8 @@ impl OverviewMode {
                         note: words.note.clone(),
                         note_names: words.note_names,
                         current: i == front,
-                        centered: false,
+                        align: Align::Start,
+                        in_row: false,
                         pinned: false,
                     });
                 }
@@ -575,8 +730,7 @@ impl OverviewMode {
                     text: self.typed.clone(),
                     note: match found.len() {
                         0 => "no window".to_string(),
-                        1 => "1 window".to_string(),
-                        n => format!("{n} windows"),
+                        n => count(n),
                     },
                 });
             if let Some((_, key, name)) = self.new_names.iter().find(|(o, ..)| *o == output) {
@@ -588,9 +742,60 @@ impl OverviewMode {
                     note: String::new(),
                     note_names: None,
                     current: front == last,
-                    centered: false,
+                    align: Align::Start,
+                    in_row: false,
                     pinned: false,
                 });
+            }
+            let mut asking = Vec::new();
+            if let Some((tops, shelf)) = put_away {
+                let step_in = grid.step_in(front);
+                for (top, &at) in tops.iter().zip(&shelf.places) {
+                    self.show_put_away(desktop, wm, (*top, at), step_in, (output, rect), motion);
+                    // Its place waits for it while the pointer has it.
+                    if wm.tiled_drag().is_some_and(|d| d.window() == top.window) {
+                        outlines.push((put_away_space(top.top), at));
+                    } else if wm.windows_under(top.top).iter().any(|w| is_urgent(wm, *w)) {
+                        asking.push(at);
+                    }
+                    now.put_away.push(PutAway { rect: at, ..*top });
+                    let found = self.found.as_ref();
+                    // Marked by the one that was found.
+                    let window = match found {
+                        None => Some(top.window),
+                        Some(found) if found.contains(&top.window) => Some(top.window),
+                        Some(found) => {
+                            let inside = wm.windows_under(top.top);
+                            inside.into_iter().find(|w| found.contains(w))
+                        }
+                    };
+                    if let Some(window) = window {
+                        now.tiles.push(Tile {
+                            target: Target::Window(window),
+                            output,
+                            rect: at,
+                        });
+                    }
+                }
+                if under == Some(Over::PutAway) {
+                    outlines.push((SHELF, shelf.band.expand(-6.0)));
+                }
+                let (key, note) = self.put_away.clone();
+                labels.push(PictureLabel {
+                    space: Some(SHELF),
+                    rect: shelf.head,
+                    key,
+                    name: "Put away".to_string(),
+                    note,
+                    note_names: None,
+                    current: false,
+                    align: Align::End,
+                    in_row: false,
+                    pinned: false,
+                });
+                now.band = Some(shelf.band);
+                now.asking.clone_from(&asking);
+                shelves.push((output, shelf));
             }
             desktop.overviews.push(Overview {
                 output,
@@ -602,6 +807,8 @@ impl OverviewMode {
                 outlines,
                 mark: None,
                 mark_stays: false,
+                plate: None,
+                asking,
                 search,
             });
         }
@@ -613,6 +820,7 @@ impl OverviewMode {
                 Target::Workspace(ws) => Some(ws) == wm.active_workspace_id(),
                 Target::Window(w) => {
                     let node = wm.window_to_node.get(&w).copied();
+                    let node = node.filter(|n| !wm.is_scratchpad_hidden(*n));
                     node.and_then(|n| wm.workspace_of(n)) == wm.active_workspace_id()
                 }
             };
@@ -623,9 +831,10 @@ impl OverviewMode {
         // look shows the others itself.
         let marked = match under {
             Some(Over::NewWorkspace(o)) => now.tile(Some(Target::NewWorkspace(o))),
-            Some(Over::Workspace(..) | Over::Nothing) => None,
+            Some(Over::Workspace(..) | Over::PutAway | Over::Nothing) => None,
             None => now.tile(now.marked),
-        };
+        }
+        .copied();
         if let Some(tile) = marked
             && let Some(overview) = (desktop.overviews.iter_mut()).find(|o| o.output == tile.output)
         {
@@ -633,10 +842,24 @@ impl OverviewMode {
             overview.mark_stays = before.mark_drawn == Some(tile.target);
         }
         now.mark_drawn = marked.map(|t| t.target);
+        if under.is_none()
+            && let Some(window) = marked.and_then(|t| t.target.window())
+        {
+            now.plate = self.show_plate(desktop, wm, &shelves, &now.tiles, window, texts);
+        }
         if let Some(found) = &self.found {
             let nodes = found.iter().filter_map(|w| wm.window_to_node.get(w));
-            let lit: BTreeSet<_> = nodes.filter_map(|n| wm.workspace_of(*n)).collect();
-            let is_lit = |s: SpaceId| lit.contains(&WorkspaceId::from(s));
+            let space = |n: &NodeId| {
+                let top = wm.toplevel(*n);
+                if wm.is_scratchpad_hidden(top) {
+                    Some(put_away_space(top))
+                } else {
+                    wm.workspace_of(*n).map(SpaceId::from)
+                }
+            };
+            let lit: BTreeSet<SpaceId> = nodes.filter_map(space).collect();
+            let is_lit =
+                |s: SpaceId| lit.contains(&s) || lit.contains(&SpaceId::from(WorkspaceId::from(s)));
             for space in &mut desktop.spaces {
                 if space.picture.is_some() && !is_lit(space.id) {
                     space.view.opacity *= FADED;
@@ -661,6 +884,133 @@ impl OverviewMode {
     pub fn mark_dropped(&mut self, window: WindowId, wm: &WmState) {
         self.focused = Some(wm.focused_window());
         self.marked = Some(Target::Window(window));
+    }
+
+    /// The containers that are put away and where they stand on an output with `usable` left by its
+    /// panels. `None` when there are none.
+    fn put_away_on(&self, wm: &WmState, usable: Rect) -> Option<(Vec<PutAway>, Shelf)> {
+        let tops = wm.put_away().filter_map(|top| {
+            let last = wm.focus_inactive_window(top)?;
+            Some(PutAway {
+                top,
+                window: wm.containers.get(&last)?.as_leaf()?.window,
+                rect: wm.containers.get(&top)?.rect,
+            })
+        });
+        let tops: Vec<PutAway> = tops
+            .filter(|p| p.rect.w >= 1.0 && p.rect.h >= 1.0)
+            .collect();
+        let sizes: Vec<Size> = tops.iter().map(|p| p.rect.size()).collect();
+        let shelf = Shelf::new(usable, &sizes)?;
+        Some((tops, shelf))
+    }
+
+    /// Give the container `put.top` a space, and show that at `at`. It comes from where the grid
+    /// has it while one workspace fills the output, below the edge, and from nothing.
+    fn show_put_away(
+        &self,
+        desktop: &mut Desktop,
+        wm: &WmState,
+        (put, at): (PutAway, Rect),
+        step_in: Camera,
+        (output, rect): (OutputId, Rect),
+        motion: Motion,
+    ) {
+        let id = put_away_space(put.top);
+        let within = |node: NodeId| wm.toplevel(node) == put.top;
+        for item in &mut desktop.items {
+            let node = match item {
+                Item::Window(p) => wm.window_to_node.get(&p.window).copied(),
+                Item::Group(g) => Some(NodeId(g.id.raw())),
+            };
+            let Some(node) = node.filter(|n| within(*n)) else {
+                continue;
+            };
+            let shown = if wm.is_front_put_away(node) {
+                Shown::Normal
+            } else {
+                Shown::Hidden
+            };
+            match item {
+                Item::Window(p) => (p.space, p.shown) = (Some(id), shown),
+                Item::Group(g) => (g.space, g.shown) = (Some(id), shown),
+            }
+        }
+        let far = Camera::showing(put.rect, at, rect.center());
+        let near = far.then(&step_in).view(0.0, Motion::Settle);
+        let far = far.view(1.0, Motion::Settle);
+        let view = between(near, far, self.progress.clamp(0.0, 1.0), motion);
+        // One that is put away while the others are here is there already.
+        let joins = !self.arranged.pictures.is_empty()
+            && !self.arranged.put_away.iter().any(|p| p.top == put.top);
+        desktop.spaces.push(Space {
+            id,
+            output: Some(output),
+            clip: rect,
+            pivot: rect.center(),
+            view,
+            enter_from: Some(if joins && !self.closing { view } else { near }),
+            picture: Some(put.rect.expand(PICTURE_EDGE / far.scale)),
+        });
+    }
+
+    /// The plate of `window` when it is marked and put away.
+    fn show_plate(
+        &self,
+        desktop: &mut Desktop,
+        wm: &WmState,
+        shelves: &[(OutputId, Shelf)],
+        tiles: &[Tile],
+        window: WindowId,
+        texts: Texts<'_>,
+    ) -> Option<Plate> {
+        let node = *wm.window_to_node.get(&window)?;
+        if !wm.is_scratchpad_hidden(node) {
+            return None;
+        }
+        let at = tiles.iter().find(|t| t.target == Target::Window(window))?;
+        let (_, shelf) = shelves.iter().find(|(o, _)| *o == at.output)?;
+        let place = shelf.places.iter().position(|p| *p == at.rect)?;
+        let title = wm.window_title(window)?.to_string();
+        let pad = texts.label.padding.max(4.0);
+        let title_wide = texts.width(&title, true).min(TITLE_MOST);
+        let words = Act::ALL.map(|act| (act, texts.width(act.word(), false) + 2.0 * WORD_PAD));
+        let title_room = if title.is_empty() {
+            0.0
+        } else {
+            title_wide + WORD_GAP
+        };
+        let whole = 3.0 * pad + title_room + words.iter().map(|w| w.1 + WORD_GAP).sum::<f32>()
+            - WORD_GAP
+            + pad;
+        let rect = shelf.plate(place, whole);
+        let y = rect.y + (rect.h - WORD_HIGH) / 2.0;
+        let title_at = Rect::new(rect.x + 3.0 * pad, y, title_wide.max(1.0), WORD_HIGH);
+        let mut x = title_at.x + title_room;
+        let words = words.map(|(act, wide)| {
+            let at = Rect::new(x, y, wide, WORD_HIGH);
+            x += wide + WORD_GAP;
+            (act, at)
+        });
+        let overview = (desktop.overviews.iter_mut()).find(|o| o.output == at.output)?;
+        overview.plate = Some(WindowPlate {
+            rect,
+            title_at,
+            title,
+            window,
+            words: (words.iter())
+                .map(|&(act, rect)| PlateWord {
+                    rect,
+                    text: act.word(),
+                    hover: self.pointed == Some(act),
+                })
+                .collect(),
+        });
+        Some(Plate {
+            window,
+            rect,
+            words: words.to_vec(),
+        })
     }
 
     /// Put the spaces of workspace `ws`, at place `i` of `grid`, where they are now.
@@ -813,6 +1163,11 @@ impl OverviewMode {
     /// or else the workspace whose picture it is.
     #[must_use]
     pub fn at(&self, scene: &SceneGraph, pos: Point) -> Option<Target> {
+        // One that is put away has one tile, also a container of several.
+        if self.arranged.put_away_at(pos).is_some() {
+            let tile = self.arranged.tiles.iter().find(|t| t.rect.contains(pos));
+            return tile.map(|t| t.target);
+        }
         let window = window_drawn_at(scene, pos).or_else(|| {
             match poise_input::hit_test_scene(scene, pos)? {
                 poise_input::SceneHit::Shell { tag, .. } => {
@@ -837,6 +1192,11 @@ impl OverviewMode {
 
     /// The pointer moved to `pos`, off the panels: what is there gets the mark.
     pub(crate) fn hover(&mut self, scene: &SceneGraph, pos: Point) {
+        let plate = self.arranged.plate_at(pos);
+        self.pointed = plate.and_then(|(_, act)| act);
+        if plate.is_some() {
+            return;
+        }
         let at = self.at(scene, pos);
         if at.is_some() && self.arranged.tile(at).is_some() {
             self.marked = at;
@@ -921,12 +1281,18 @@ impl OverviewMode {
     pub(crate) fn aim(&mut self, commands: Vec<WmCommand>, wm: &WmState) -> Vec<WmCommand> {
         let mut aimed = Vec::with_capacity(commands.len());
         for command in commands {
+            if let Some(top) = self.marked_put_away(wm)
+                && let Some(to) = for_put_away(&command, top)
+            {
+                aimed.extend(to);
+                continue;
+            }
             match command {
                 WmCommand::FocusDirection(Direction::Left) => self.go(-1.0, 0.0),
                 WmCommand::FocusDirection(Direction::Right) => self.go(1.0, 0.0),
                 WmCommand::FocusDirection(Direction::Up) => self.go(0.0, -1.0),
                 WmCommand::FocusDirection(Direction::Down) => self.go(0.0, 1.0),
-                command if means_the_mark(&command) => {
+                command if means_the_mark(&command) && !shows_or_tiles(&command) => {
                     let to = self.at_the_mark(&command, wm);
                     if moves(&command) && !matches!(to, WmCommand::Nop(_)) {
                         self.moving = self.marked_window().or(wm.focused_window());
@@ -937,6 +1303,12 @@ impl OverviewMode {
             }
         }
         aimed
+    }
+
+    /// The container of the marked window, when that is put away.
+    fn marked_put_away(&self, wm: &WmState) -> Option<NodeId> {
+        let node = *wm.window_to_node.get(&self.marked_window()?)?;
+        (wm.is_scratchpad_hidden(node)).then(|| wm.toplevel(node))
     }
 
     /// `command` for the marked window. What moves it goes from where that window is, as the
@@ -962,14 +1334,7 @@ impl OverviewMode {
         let node = wm.window_to_node.get(&window);
         let command = self.as_shown(command, node.and_then(|n| wm.workspace_of(*n)), wm);
         match node.filter(|_| wm.focused_window() != Some(window)) {
-            Some(node) => WmCommand::WithCriteria {
-                criteria: Box::new(WindowCriteria {
-                    con_id: Some(node.raw()),
-                    ..WindowCriteria::default()
-                }),
-                same_match: false,
-                inner: Box::new(command),
-            },
+            Some(node) => command.on_container(*node),
             None => command,
         }
     }
@@ -1135,6 +1500,10 @@ pub fn go_to(target: Target, wm: &WmState) -> Vec<WmCommand> {
     };
     match target {
         Target::Window(w) if wm.focused_window() == Some(w) => Vec::new(),
+        // One that is put away comes to the user, and floats.
+        Target::Window(w) if is_put_away(wm, w) => (wm.window_to_node.get(&w).into_iter())
+            .map(|n| WmCommand::ToggleScratchpad.on_container(wm.toplevel(*n)))
+            .collect(),
         Target::Window(w) => vec![WmCommand::FocusWindow(w)],
         Target::Workspace(ws) if wm.active_workspace_id() == Some(ws) => Vec::new(),
         Target::Workspace(ws) => {
@@ -1149,6 +1518,55 @@ pub fn go_to(target: Target, wm: &WmState) -> Vec<WmCommand> {
     }
 }
 
+fn is_put_away(wm: &WmState, window: WindowId) -> bool {
+    (wm.window_to_node.get(&window)).is_some_and(|n| wm.is_scratchpad_hidden(*n))
+}
+
+fn is_urgent(wm: &WmState, window: WindowId) -> bool {
+    let node = wm.window_to_node.get(&window);
+    let meta = node.and_then(|n| wm.containers.get(n)?.as_leaf());
+    meta.is_some_and(|m| m.urgent)
+}
+
+fn count(windows: usize) -> String {
+    if windows == 1 {
+        "1 window".to_string()
+    } else {
+        format!("{windows} windows")
+    }
+}
+
+/// What the user's `command` does to the container `top`, which is put away and marked. `None`: what
+/// it always does. It has no place that it could move from.
+fn for_put_away(command: &WmCommand, top: NodeId) -> Option<Vec<WmCommand>> {
+    let to = match command {
+        WmCommand::ToggleFloating | WmCommand::SetFloating(false) => Act::Tile.commands(top),
+        WmCommand::MoveToWorkspace(name)
+            if ["next", "prev", "next_on_output", "prev_on_output"].contains(&name.as_str()) =>
+        {
+            Vec::new()
+        }
+        WmCommand::ToggleScratchpad
+        | WmCommand::KillFocused
+        | WmCommand::MoveToWorkspace(_)
+        | WmCommand::MoveToWorkspaceNumber(_)
+        | WmCommand::MoveToOutput(_)
+        | WmCommand::MoveToMark(_) => vec![command.clone().on_container(top)],
+        WmCommand::MoveToScratchpad | WmCommand::SetFloating(true) => Vec::new(),
+        command if moves(command) => Vec::new(),
+        _ => return None,
+    };
+    Some(to)
+}
+
+/// Whether `command` is for the marked window only when that is put away.
+const fn shows_or_tiles(command: &WmCommand) -> bool {
+    matches!(
+        command,
+        WmCommand::ToggleScratchpad | WmCommand::ToggleFloating | WmCommand::SetFloating(_)
+    )
+}
+
 /// Whether `command` is for the marked window, or moves the mark.
 pub(crate) const fn means_the_mark(command: &WmCommand) -> bool {
     matches!(
@@ -1161,6 +1579,7 @@ pub(crate) const fn means_the_mark(command: &WmCommand) -> bool {
             | WmCommand::MoveToScratchpad
             | WmCommand::KillFocused
     ) || moves(command)
+        || shows_or_tiles(command)
 }
 
 /// Whether `command` moves the marked window, alone or with its workspace, which then stays marked
@@ -1183,6 +1602,19 @@ pub(crate) fn workspace_keys(keymap: &Keymap) -> Vec<(BoundWorkspace, String)> {
             Some((workspace, key_text(&b.key)?))
         })
         .collect()
+}
+
+/// What stands on the key that shows what is put away, as the user has bound it.
+fn scratchpad_key(keymap: &Keymap) -> Option<String> {
+    let shows = |b: &&poise_config::Keybinding| {
+        b.mode == "default" && b.raw_command.trim() == "scratchpad show"
+    };
+    let key = &keymap.bindings.iter().find(shows)?.key;
+    // `minus` is what the config calls it, and `-` is what the key says.
+    match crate::bindings::typed_char(key).filter(|c| !c.is_whitespace()) {
+        Some(c) => Some(c.to_uppercase().to_string()),
+        None => key_text(key),
+    }
 }
 
 /// What stands on the key named `key`. `None` for a key code, which tells nobody anything.

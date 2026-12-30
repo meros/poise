@@ -199,6 +199,8 @@ impl ShellI3 {
         fx: &mut Effects,
     ) {
         let picked = match self.stage.over(from, &self.wm) {
+            Some(Over::PutAway) => (self.stage.grip_of_put_away(window, from))
+                .is_some_and(|grip| self.wm.begin_put_away_drag(window, grip, from)),
             Some(over) => self.wm.begin_picture_drag(window, from, over),
             None => self.wm.begin_tiled_drag(window, from),
         };
