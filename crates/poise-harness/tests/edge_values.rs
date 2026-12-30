@@ -98,6 +98,33 @@ fn a_keymap_longer_than_its_file_ends_nothing() {
     }
 }
 
+/// The planes of a picture on the graphics card may come in any order, but none may be missing.
+#[test]
+fn a_picture_without_its_first_plane_ends_only_its_app() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut other = Other::new(&comp);
+    let mut app = RawClient::connect(&comp.wayland_socket);
+    let dmabuf = app.global("zwp_linux_dmabuf_v1");
+    let params = app.call(dmabuf, "create_params", vec![]);
+    let file = tempfile::tempfile().expect("file");
+    file.set_len(4096).expect("size");
+    let (plane, offset, stride) = (1, 0, 64);
+    let args = [plane, offset, stride, 0, 0].map(A::U);
+    let args = std::iter::once(A::Fd(file.into())).chain(args);
+    app.call(params, "add", args.collect());
+    // XRGB8888
+    let args = vec![A::I(16), A::I(16), A::U(0x3432_5258), A::U(0)];
+    app.call(params, "create", args);
+    assert!(!app.try_roundtrip(), "a picture without plane 0 is taken");
+    other.goes_on();
+    // zwp_linux_buffer_params_v1.error.incomplete
+    let error = app.error.expect("a protocol error");
+    assert!(
+        error.starts_with("zwp_linux_buffer_params_v1 error 3:"),
+        "{error}"
+    );
+}
+
 /// An app may ask about a screen before it has heard that it is gone.
 #[test]
 fn a_screen_that_is_gone_may_still_be_named() {
