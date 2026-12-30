@@ -23,7 +23,7 @@
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::time::Instant;
 
@@ -31,8 +31,8 @@ use poise_buffer::{CardFile, Dmabuf, Fourcc, GbmDevice};
 use poise_math::{Rect, TransferFunction, YuvCoding, pq_to_nits};
 use poise_render::gles::{CaptureParams, ImportedTexture, OffscreenGlesRenderer, TargetFormat};
 use poise_render::{
-    CaptureLook, DmabufDesc, DmabufPlane, DrawOp, FrameStats, HdrFrame, PassKind, RenderError,
-    RenderGraph, RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
+    CaptureLook, DrawOp, FrameStats, HdrFrame, PassKind, RenderError, RenderGraph, RgbaFrame,
+    VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_types::Wallpaper;
 use smithay::backend::egl::EGLDisplay;
@@ -156,25 +156,7 @@ impl Mirror {
         let renderer = &mut self.gles.renderer;
         let texture = poise_render::gles::import_dmabuf(renderer, dmabuf, coding, opaque)?;
         self.gles.textures.insert(id, texture);
-        let format = dmabuf.format();
-        let desc = DmabufDesc {
-            width: dmabuf.size().0,
-            height: dmabuf.size().1,
-            fourcc: format.code as u32,
-            modifier: format.modifier.into(),
-            planes: dmabuf
-                .planes()
-                .iter()
-                .map(|p| DmabufPlane {
-                    fd: p.fd.as_fd(),
-                    offset: p.offset,
-                    stride: p.stride,
-                })
-                .collect(),
-            y_inverted: dmabuf.y_inverted(),
-            coding,
-        };
-        self.vulkan().import_dmabuf(id, &desc, opaque)
+        self.vulkan().import_dmabuf(id, dmabuf, coding, opaque)
     }
 
     /// The same wallpaper for both, from an image file or a colour.

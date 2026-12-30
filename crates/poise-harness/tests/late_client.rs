@@ -285,12 +285,11 @@ fn two_buffers() -> Option<[Shared; 2]> {
         eprintln!("skipping: no render node or no GPU with Vulkan");
         return None;
     };
-    let modifiers: Vec<_> = renderer
+    let both = renderer
         .dmabuf_formats()
-        .iter()
-        .filter(|f| f.fourcc == Fourcc::Xrgb8888 as u32 && f.sampled && f.target)
-        .map(|f| Modifier::from(f.modifier))
-        .collect();
+        .intersection(&renderer.dmabuf_render_formats());
+    let xrgb = both.iter().filter(|f| f.code == Fourcc::Xrgb8888);
+    let modifiers: Vec<_> = xrgb.map(|f| f.modifier).collect();
     let gbm = GbmDevice::new(device).expect("gbm");
     let mut gbm = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING);
     Some([(); 2].map(|()| Shared::new(&mut gbm, &modifiers, (64, 64))))

@@ -8,15 +8,15 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ash::vk;
-use poise_buffer::Fence;
-use poise_math::Rect;
+use poise_buffer::format::is_yuv;
+use poise_buffer::{Dmabuf, Fence, Fourcc};
+use poise_math::{Rect, YuvCoding};
 
 use super::device::{Device, Image, ImageKind};
-use super::dmabuf::{DmabufKey, Use};
+use super::dmabuf::Use;
 use super::pyramids::disjoint;
 use super::recorder::Recorder;
 use super::{ClientBuffer, VulkanRenderBackend, dmabuf};
-use crate::DmabufDesc;
 use crate::backend::RenderError;
 use crate::memory::ClientTextureMemory;
 use crate::vulkan::Resources;
@@ -114,22 +114,28 @@ impl SpareImages {
 impl VulkanRenderBackend {
     /// Shows a client's dmabuf as `buffer_id`. Every commit has its own id, also of a buffer that
     /// was here before. Nothing is copied, so the client must not get the buffer back before the
-    /// last frame that shows it is done.
+    /// last frame that shows it is done. `coding` is for video, RGB has no use for it.
     pub fn import_dmabuf(
         &mut self,
         buffer_id: u64,
-        desc: &DmabufDesc<'_>,
+        dmabuf: &Dmabuf,
+        coding: YuvCoding,
         opaque: bool,
     ) -> Result<(), RenderError> {
         let now = self.now();
-        let key = DmabufKey::of(desc)?;
+        let coding = if is_yuv(dmabuf.format().code) {
+            coding
+        } else {
+            YuvCoding::default()
+        };
+        let key = (dmabuf.weak(), coding);
         let dev = &self.dev;
         let res = self.res.as_mut().expect("resources live until drop");
         let image = if let Some(known) = res.dmabufs.get_mut(&key) {
             known.used = now;
             Rc::clone(&known.image)
         } else {
-            let image = dmabuf::import(dev, desc, &key, false)?;
+            let image = dmabuf::import(dev, dmabuf, coding, false)?;
             let image = Rc::new(image);
             let buffer = ClientBuffer {
                 image: Rc::clone(&image),
@@ -141,7 +147,7 @@ impl VulkanRenderBackend {
         let texture = Texture {
             image,
             opaque,
-            y_inverted: desc.y_inverted,
+            y_inverted: dmabuf.y_inverted(),
             unsynced: Cell::new(true),
             rgb: None,
             shown: Cell::new(Some(now)),
@@ -156,7 +162,7 @@ impl VulkanRenderBackend {
     pub fn upload_shm(
         &mut self,
         buffer_id: u64,
-        fourcc: u32,
+        fourcc: Fourcc,
         (width, height): (u32, u32),
         stride: usize,
         pixels: &[u8],
@@ -164,7 +170,7 @@ impl VulkanRenderBackend {
         opaque: bool,
     ) -> Result<(), RenderError> {
         let format = dmabuf::shm_format(fourcc).ok_or_else(|| {
-            RenderError::Backend(format!("no upload for the pixel format {fourcc:#x}"))
+            RenderError::Backend(format!("no upload for the pixel format {fourcc}"))
         })?;
         let row = width as usize * 4;
         let needed = stride

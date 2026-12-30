@@ -8,20 +8,18 @@
 //! Vulkan is used only after it has drawn a frame. Otherwise GLES draws, and the log and the debug
 //! dump say why ([`start_vulkan`]).
 
-use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use poise_buffer::{Dmabuf, Fence, Format as DrmFormat, FormatSet, Fourcc, Modifier};
-use poise_math::{LinearRgba, Rect, YuvCoding};
+use poise_buffer::{Dmabuf, Fence, FormatSet, Fourcc};
+use poise_math::{LinearRgba, Rect};
 use poise_render::gles::{
     CaptureParams, DEFAULT_CLEAR_LINEAR, GlesRenderBackend, OffscreenGlesRenderer,
 };
 use poise_render::wallpaper::{WallpaperSource, WallpaperWaker};
 use poise_render::{
-    ActiveRendererKind, CaptureLook, DmabufDesc, DmabufPlane, FrameStats, RenderError, RenderGraph,
-    RendererPreference, RendererSelectionReport, RgbaFrame, VulkanDevicePreference,
-    VulkanRenderBackend,
+    ActiveRendererKind, CaptureLook, FrameStats, RenderError, RenderGraph, RendererPreference,
+    RendererSelectionReport, RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_scene::SceneGraph;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
@@ -159,33 +157,6 @@ impl CaptureRenderer for GlesScene<'_> {
     }
 }
 
-/// Calls `f` with `dmabuf` as the Vulkan renderer wants it. `coding` is for video buffers.
-pub(crate) fn with_desc<T>(
-    dmabuf: &Dmabuf,
-    coding: YuvCoding,
-    f: impl FnOnce(&DmabufDesc<'_>) -> T,
-) -> T {
-    let format = dmabuf.format();
-    let (width, height) = dmabuf.size();
-    f(&DmabufDesc {
-        width,
-        height,
-        fourcc: format.code as u32,
-        modifier: format.modifier.into(),
-        planes: dmabuf
-            .planes()
-            .iter()
-            .map(|p| DmabufPlane {
-                fd: p.fd.as_fd(),
-                offset: p.offset,
-                stride: p.stride,
-            })
-            .collect(),
-        y_inverted: dmabuf.y_inverted(),
-        coding,
-    })
-}
-
 /// The Vulkan renderer with the clients' buffers and the wallpaper.
 pub struct VulkanScene {
     pub vk: VulkanRenderBackend,
@@ -259,10 +230,10 @@ impl VulkanScene {
         let size = buffer.size();
         let output = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
         let graph = RenderGraph::compile(&SceneGraph::new(), output, vec![output]);
-        let (_, fence) = with_desc(buffer, YuvCoding::default(), |desc| {
-            self.vk.render_to_dmabuf(&graph, desc, 0, Vec::new())
-        })
-        .map_err(|e| format!("the first frame into a screen's buffer failed: {e}"))?;
+        let (_, fence) = self
+            .vk
+            .render_to_dmabuf(&graph, buffer, 0, Vec::new())
+            .map_err(|e| format!("the first frame into a screen's buffer failed: {e}"))?;
         let _ = fence.map(|fence| fence.wait());
         self.vk.release_rebuildable();
         Ok(())
@@ -287,18 +258,14 @@ impl VulkanScene {
         let drawn = if lost {
             Err(RenderError::Backend(format!("{FAIL_VARIABLE}=lost")))
         } else {
-            with_desc(frame.buffer, YuvCoding::default(), |desc| {
-                self.vk.render_to_dmabuf(graph, desc, frame.age, Vec::new())
-            })
+            self.vk
+                .render_to_dmabuf(graph, frame.buffer, frame.age, Vec::new())
         };
-        match drawn {
-            Ok(drawn) => Ok(drawn),
-            Err(err) => {
-                let why = err.to_string();
-                self.failed = Some(why.clone());
-                Err(why)
-            }
-        }
+        drawn.map_err(|err| {
+            let why = err.to_string();
+            self.failed = Some(why.clone());
+            why
+        })
     }
 
     /// Gives the renderer the themed pointer `signature` stands for, unless it has it.
@@ -324,20 +291,7 @@ impl VulkanScene {
 
     /// The formats clients may send, and those captures can be drawn into.
     pub(crate) fn formats(&self) -> (FormatSet, FormatSet) {
-        let list = |wanted: fn(&poise_render::DmabufFormat) -> bool| {
-            self.vk
-                .dmabuf_formats()
-                .iter()
-                .filter(|f| wanted(f))
-                .filter_map(|f| {
-                    Some(DrmFormat {
-                        code: Fourcc::try_from(f.fourcc).ok()?,
-                        modifier: Modifier::from(f.modifier),
-                    })
-                })
-                .collect()
-        };
-        (list(|f| f.sampled), list(|f| f.target))
+        (self.vk.dmabuf_formats(), self.vk.dmabuf_render_formats())
     }
 
     /// The debug dump's `gpu_memory` when this renderer draws.
@@ -385,9 +339,7 @@ impl VulkanScene {
                 continue;
             };
             let started = Instant::now();
-            let imported = with_desc(&dmabuf, coding, |desc| {
-                self.vk.import_dmabuf(id, desc, opaque)
-            });
+            let imported = self.vk.import_dmabuf(id, &dmabuf, coding, opaque);
             let took = started.elapsed();
             if slowest.is_none_or(|(_, longest)| took > longest) {
                 slowest = Some((id, took));
@@ -511,11 +463,10 @@ impl VulkanScene {
             // SAFETY: `with_buffer_contents` guarantees that `ptr` is valid for `len` bytes.
             let pixels = unsafe { std::slice::from_raw_parts(ptr.add(offset), rest) };
             let size = (w, h);
-            done =
-                Some(
-                    self.vk
-                        .upload_shm(id, fourcc as u32, size, stride, pixels, &damage, opaque),
-                );
+            done = Some(
+                self.vk
+                    .upload_shm(id, fourcc, size, stride, pixels, &damage, opaque),
+            );
         });
         match done {
             Some(Ok(())) => Ok(()),
@@ -586,9 +537,7 @@ impl CaptureRenderer for VulkanScene {
                 Ok(None)
             }
             ShotTarget::Dmabuf(dmabuf) => {
-                let drawn = with_desc(&dmabuf, YuvCoding::default(), |desc| {
-                    self.vk.capture_to_dmabuf(shot.graph, look, desc)
-                });
+                let drawn = self.vk.capture_to_dmabuf(shot.graph, look, &dmabuf);
                 let (_, fence) = drawn.map_err(|e| format!("dmabuf capture failed: {e}"))?;
                 Ok(fence)
             }

@@ -3,89 +3,80 @@
 //! The rules this follows, with where they come from, are in `docs/internals/RENDERING.md`.
 
 use std::cell::Cell;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::time::Duration;
 
 use ash::vk;
-use poise_buffer::Fence;
-use poise_math::{YuvCoding, is_yuv_format};
+use poise_buffer::{Dmabuf, Fence, Format, Fourcc, dmabuf};
+use poise_math::YuvCoding;
 
 use super::device::{COLOR_RANGE, Device, Image, ImageKind, ImageState, Plane};
 use super::vk_err;
 use crate::backend::RenderError;
 use crate::driver_time::driver_call;
 
-/// One plane of a [`DmabufDesc`].
+/// A format and layout that the device can import.
 #[derive(Debug, Clone, Copy)]
-pub struct DmabufPlane<'a> {
-    pub fd: BorrowedFd<'a>,
-    pub offset: u32,
-    pub stride: u32,
-}
-
-/// A dmabuf as Wayland and GBM describe one. The fds stay the caller's.
-#[derive(Debug, Clone)]
-pub struct DmabufDesc<'a> {
-    pub width: u32,
-    pub height: u32,
-    /// `DRM_FORMAT_*`.
-    pub fourcc: u32,
-    /// `DRM_FORMAT_MOD_*`. An implicit one (`INVALID`) cannot be imported.
-    pub modifier: u64,
-    pub planes: Vec<DmabufPlane<'a>>,
-    /// The first row in memory is the bottom one.
-    pub y_inverted: bool,
-    /// How a video buffer is coded. RGB has no use for it.
-    pub coding: YuvCoding,
-}
-
-/// A format and modifier the device can import.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DmabufFormat {
-    pub fourcc: u32,
-    pub modifier: u64,
+pub(super) struct Importable {
+    pub(super) format: Format,
     /// Clients may use it for their buffers.
-    pub sampled: bool,
+    pub(super) sampled: bool,
     /// The renderer can draw a screen into it.
-    pub target: bool,
+    pub(super) target: bool,
     planes: u32,
     max_size: (u32, u32),
 }
 
-const fn fourcc(code: [u8; 4]) -> u32 {
-    u32::from_le_bytes(code)
-}
-
-struct Format {
-    fourcc: u32,
+struct Known {
+    fourcc: Fourcc,
     vk: vk::Format,
     /// The alpha bits hold nothing.
     no_alpha: bool,
 }
 
-const fn format(code: [u8; 4], vk: vk::Format, no_alpha: bool) -> Format {
-    Format {
-        fourcc: fourcc(code),
+const fn known_as(fourcc: Fourcc, vk: vk::Format, no_alpha: bool) -> Known {
+    Known {
+        fourcc,
         vk,
         no_alpha,
     }
 }
 
 /// DRM names a format from its highest bit down, and Vulkan's unpacked formats from the first byte.
-const FORMATS: [Format; 13] = [
-    format(*b"AR24", vk::Format::B8G8R8A8_UNORM, false),
-    format(*b"XR24", vk::Format::B8G8R8A8_UNORM, true),
-    format(*b"AB24", vk::Format::R8G8B8A8_UNORM, false),
-    format(*b"XB24", vk::Format::R8G8B8A8_UNORM, true),
-    format(*b"AR30", vk::Format::A2R10G10B10_UNORM_PACK32, false),
-    format(*b"XR30", vk::Format::A2R10G10B10_UNORM_PACK32, true),
-    format(*b"AB30", vk::Format::A2B10G10R10_UNORM_PACK32, false),
-    format(*b"XB30", vk::Format::A2B10G10R10_UNORM_PACK32, true),
-    format(*b"AB4H", vk::Format::R16G16B16A16_SFLOAT, false),
-    format(*b"XB4H", vk::Format::R16G16B16A16_SFLOAT, true),
-    format(*b"RG16", vk::Format::R5G6B5_UNORM_PACK16, true),
-    format(*b"NV12", NV12, true),
-    format(*b"P010", P010, true),
+const FORMATS: [Known; 13] = [
+    known_as(Fourcc::Argb8888, vk::Format::B8G8R8A8_UNORM, false),
+    known_as(Fourcc::Xrgb8888, vk::Format::B8G8R8A8_UNORM, true),
+    known_as(Fourcc::Abgr8888, vk::Format::R8G8B8A8_UNORM, false),
+    known_as(Fourcc::Xbgr8888, vk::Format::R8G8B8A8_UNORM, true),
+    known_as(
+        Fourcc::Argb2101010,
+        vk::Format::A2R10G10B10_UNORM_PACK32,
+        false,
+    ),
+    known_as(
+        Fourcc::Xrgb2101010,
+        vk::Format::A2R10G10B10_UNORM_PACK32,
+        true,
+    ),
+    known_as(
+        Fourcc::Abgr2101010,
+        vk::Format::A2B10G10R10_UNORM_PACK32,
+        false,
+    ),
+    known_as(
+        Fourcc::Xbgr2101010,
+        vk::Format::A2B10G10R10_UNORM_PACK32,
+        true,
+    ),
+    known_as(
+        Fourcc::Abgr16161616f,
+        vk::Format::R16G16B16A16_SFLOAT,
+        false,
+    ),
+    known_as(Fourcc::Xbgr16161616f, vk::Format::R16G16B16A16_SFLOAT, true),
+    known_as(Fourcc::Rgb565, vk::Format::R5G6B5_UNORM_PACK16, true),
+    known_as(Fourcc::Nv12, NV12, true),
+    known_as(Fourcc::P010, P010, true),
 ];
 
 const NV12: vk::Format = vk::Format::G8_B8R8_2PLANE_420_UNORM;
@@ -102,12 +93,12 @@ fn plane_formats(format: vk::Format) -> Option<[vk::Format; 2]> {
     }
 }
 
-fn known(fourcc: u32) -> Option<&'static Format> {
+fn known(fourcc: Fourcc) -> Option<&'static Known> {
     FORMATS.iter().find(|f| f.fourcc == fourcc)
 }
 
 /// The Vulkan format of an RGB `fourcc` with four bytes a pixel, for `wl_shm`.
-pub(super) fn shm_format(fourcc: u32) -> Option<vk::Format> {
+pub(super) fn shm_format(fourcc: Fourcc) -> Option<vk::Format> {
     known(fourcc).map(|f| f.vk).filter(|f| {
         matches!(
             *f,
@@ -128,60 +119,6 @@ pub(super) const fn quant_steps(format: vk::Format) -> f32 {
     }
 }
 
-/// What tells one dmabuf from another: the kernel's buffers and how the image lies in them. An
-/// inode is not used again while the buffer lives, and an imported image keeps it alive.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct DmabufKey {
-    size: (u32, u32),
-    fourcc: u32,
-    modifier: u64,
-    y_inverted: bool,
-    coding: YuvCoding,
-    planes: Vec<(u64, u32, u32)>,
-}
-
-impl DmabufKey {
-    pub fn of(desc: &DmabufDesc<'_>) -> Result<Self, RenderError> {
-        let planes = desc
-            .planes
-            .iter()
-            .map(|p| Ok((inode(p.fd)?, p.offset, p.stride)))
-            .collect::<Result<_, RenderError>>()?;
-        Ok(Self {
-            size: (desc.width, desc.height),
-            fourcc: desc.fourcc,
-            modifier: desc.modifier,
-            y_inverted: desc.y_inverted,
-            coding: if is_yuv_format(desc.fourcc) {
-                desc.coding
-            } else {
-                YuvCoding::default()
-            },
-            planes,
-        })
-    }
-
-    /// Whether all planes lie in one kernel buffer.
-    fn one_buffer(&self) -> bool {
-        self.planes.iter().all(|p| p.0 == self.planes[0].0)
-    }
-}
-
-fn os_err(what: &str) -> RenderError {
-    RenderError::Backend(format!("{what}: {}", std::io::Error::last_os_error()))
-}
-
-fn inode(fd: BorrowedFd<'_>) -> Result<u64, RenderError> {
-    // SAFETY: `stat` is plain data the call fills; the fd is open.
-    unsafe {
-        let mut stat: libc::stat = std::mem::zeroed();
-        if libc::fstat(fd.as_raw_fd(), &raw mut stat) != 0 {
-            return Err(os_err("fstat of a dmabuf"));
-        }
-        Ok(stat.st_ino as u64)
-    }
-}
-
 /// What the device can import, for each format Poise knows.
 ///
 /// # Safety
@@ -190,7 +127,7 @@ fn inode(fd: BorrowedFd<'_>) -> Result<u64, RenderError> {
 pub(super) unsafe fn probe(
     instance: &ash::Instance,
     physical: vk::PhysicalDevice,
-) -> Vec<DmabufFormat> {
+) -> Vec<Importable> {
     use vk::FormatFeatureFlags2 as F;
     let mut out = Vec::new();
     for format in &FORMATS {
@@ -237,9 +174,11 @@ pub(super) unsafe fn probe(
             let Some(max_size) = sampled.or(target) else {
                 continue;
             };
-            out.push(DmabufFormat {
-                fourcc: format.fourcc,
-                modifier: m.drm_format_modifier,
+            out.push(Importable {
+                format: Format {
+                    code: format.fourcc,
+                    modifier: m.drm_format_modifier.into(),
+                },
                 sampled: sampled.is_some(),
                 target: target.is_some(),
                 planes: m.drm_format_modifier_plane_count,
@@ -314,53 +253,46 @@ unsafe fn importable(
 /// Makes an image over the dmabuf: a client's to sample, or a screen's to draw to.
 pub(super) fn import(
     dev: &Device,
-    desc: &DmabufDesc<'_>,
-    key: &DmabufKey,
+    dmabuf: &Dmabuf,
+    coding: YuvCoding,
     target: bool,
 ) -> Result<Image, RenderError> {
+    let size = dmabuf.size();
+    let Format { code, modifier } = dmabuf.format();
     let refuse = |why: &str| {
-        let code = desc.fourcc.to_le_bytes();
         RenderError::Backend(format!(
-            "cannot import a {}x{} dmabuf {} with modifier {:#x}: {why}",
-            desc.width,
-            desc.height,
-            String::from_utf8_lossy(&code),
-            desc.modifier
+            "cannot import a {}x{} dmabuf {code} with modifier {:#x}: {why}",
+            size.0,
+            size.1,
+            u64::from(modifier)
         ))
     };
-    let format = known(desc.fourcc).ok_or_else(|| refuse("unknown format"))?;
+    let format = known(code).ok_or_else(|| refuse("unknown format"))?;
     let offered = dev
         .dmabuf_formats
         .iter()
-        .find(|f| {
-            (f.fourcc, f.modifier) == (desc.fourcc, desc.modifier)
-                && if target { f.target } else { f.sampled }
-        })
+        .find(|f| f.format == dmabuf.format() && if target { f.target } else { f.sampled })
         .ok_or_else(|| refuse("the device does not offer it"))?;
-    if desc.planes.is_empty() || desc.planes.len() != offered.planes as usize {
+    let planes = dmabuf.planes();
+    if planes.len() != offered.planes as usize {
         return Err(refuse("wrong number of planes"));
     }
-    if desc.width == 0
-        || desc.height == 0
-        || desc.width > offered.max_size.0
-        || desc.height > offered.max_size.1
-    {
+    if size.0 == 0 || size.1 == 0 || size.0 > offered.max_size.0 || size.1 > offered.max_size.1 {
         return Err(refuse("bad size"));
     }
-    if !key.one_buffer() {
+    if !dmabuf.is_in_one_memory() {
         return Err(refuse("its planes are in different buffers"));
     }
 
-    let fd = desc.planes[0]
+    let fd = planes[0]
         .fd
-        .try_clone_to_owned()
+        .try_clone()
         .map_err(|e| RenderError::Backend(format!("dup of a dmabuf: {e}")))?;
-    let size = (desc.width, desc.height);
-    let modifier = desc.modifier;
+    let modifier = u64::from(modifier);
     let (image, chroma) = if let Some([y, c]) = plane_formats(format.vk) {
-        let y = import_plane(dev, y, size, modifier, &desc.planes[..1], target, false)?;
+        let y = import_plane(dev, y, size, modifier, &planes[..1], target, false)?;
         let half = (size.0.div_ceil(2), size.1.div_ceil(2));
-        match import_plane(dev, c, half, modifier, &desc.planes[1..], target, false) {
+        match import_plane(dev, c, half, modifier, &planes[1..], target, false) {
             Ok(c) => (y, Some(c)),
             Err(e) => {
                 // SAFETY: nothing uses the plane yet.
@@ -370,9 +302,8 @@ pub(super) fn import(
         }
     } else {
         let no_alpha = format.no_alpha && !target;
-        let all = &desc.planes;
         (
-            import_plane(dev, format.vk, size, modifier, all, target, no_alpha)?,
+            import_plane(dev, format.vk, size, modifier, planes, target, no_alpha)?,
             None,
         )
     };
@@ -381,9 +312,9 @@ pub(super) fn import(
         view: image.view,
         memory: image.memory,
         chroma,
-        coding: desc.coding,
-        width: desc.width,
-        height: desc.height,
+        coding,
+        width: size.0,
+        height: size.1,
         format: format.vk,
         kind: if target {
             ImageKind::Target
@@ -407,7 +338,7 @@ fn import_plane(
     format: vk::Format,
     (width, height): (u32, u32),
     modifier: u64,
-    planes: &[DmabufPlane<'_>],
+    planes: &[dmabuf::Plane],
     target: bool,
     no_alpha: bool,
 ) -> Result<Plane, RenderError> {
@@ -453,7 +384,7 @@ fn import_plane(
     // SAFETY: the caller's promise.
     let raw = unsafe { dev.raw.create_image(&info, None) }
         .map_err(|e| vk_err("vkCreateImage for a dmabuf", e))?;
-    let memory = match allocate(dev, external, raw, planes[0].fd) {
+    let memory = match allocate(dev, external, raw, planes[0].fd.as_fd()) {
         Ok(m) => m,
         Err(e) => {
             // SAFETY: nothing uses the image yet.

@@ -23,11 +23,12 @@ mod mode;
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
+use poise_buffer::format::is_yuv;
 use poise_buffer::{
     DrmNode, Fence, FormatSet, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Layouts, Slot,
     Swapchain,
 };
-use poise_math::{Point, Rect, is_yuv_format};
+use poise_math::{Point, Rect};
 use poise_render::gles::ImportedTexture;
 use poise_render::{
     CursorDescriptor, CursorPlanePlan, KmsCapabilities, PrimaryPlanePlan, RenderGraph,
@@ -935,7 +936,7 @@ impl KmsOutputPresenter {
     /// Whether a plane (0 is the primary one, then the overlays) shows this client buffer in the
     /// colours that Poise would draw.
     fn plane_reads(&mut self, plane: usize, record: &CommittedBufferRecord) -> bool {
-        let yuv = (record.dmabuf.as_ref()).is_some_and(|d| is_yuv_format(d.format().code as u32));
+        let yuv = (record.dmabuf.as_ref()).is_some_and(|d| is_yuv(d.format().code));
         !yuv || (self.plane_colors.get_mut(plane))
             .is_some_and(|p| p.set(self.surface.device_fd(), record.coding))
     }

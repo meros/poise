@@ -134,6 +134,14 @@ impl Dmabuf {
         )
     }
 
+    /// Whether all planes lie in the same memory.
+    #[must_use]
+    pub fn is_in_one_memory(&self) -> bool {
+        let mut memory = self.id.planes.iter().flatten().map(|p| (p.0, p.1));
+        let first = memory.next();
+        memory.all(|other| Some(other) == first)
+    }
+
     /// Whether the first row is the lowest.
     #[must_use]
     pub const fn y_inverted(&self) -> bool {

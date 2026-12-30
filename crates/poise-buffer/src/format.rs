@@ -163,6 +163,24 @@ impl IntoIterator for FormatSet {
     }
 }
 
+/// Whether the pixels are YUV: brightness and colour, not red, green and blue.
+#[must_use]
+pub fn is_yuv(fourcc: Fourcc) -> bool {
+    const YUV: [&[u8; 4]; 58] = [
+        // The brightness in one plane and the colour in another.
+        b"NV12", b"NV21", b"NV16", b"NV61", b"NV24", b"NV42", b"NV15", b"NV20", b"NV30", b"P010",
+        b"P012", b"P016", b"P030", b"P210", b"Q410", b"Q401", b"S010", b"S210", b"S410", b"S012",
+        b"S212", b"S412", b"S016", b"S216", b"S416", // Three planes.
+        b"YUV9", b"YVU9", b"YU11", b"YV11", b"YU12", b"YV12", b"YU16", b"YV16", b"YU24", b"YV24",
+        // One plane.
+        b"YUYV", b"YVYU", b"UYVY", b"VYUY", b"AYUV", b"AVUY", b"XYUV", b"XVUY", b"VU24", b"VU30",
+        b"Y210", b"Y212", b"Y216", b"Y410", b"Y412", b"Y416", b"XV30", b"XV36", b"XV48",
+        // In tiles.
+        b"Y0L0", b"X0L0", b"Y0L2", b"X0L2",
+    ];
+    YUV.contains(&&(fourcc as u32).to_le_bytes())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use proptest::prelude::*;
@@ -216,5 +234,16 @@ pub(crate) mod tests {
             let in_order: Vec<_> = first.iter().filter(|f| b.contains(f)).copied().collect();
             prop_assert_eq!(both.into_iter().collect::<Vec<_>>(), in_order);
         }
+    }
+
+    #[test]
+    fn video_is_told_from_pictures() {
+        use Fourcc::{Abgr16161616f, Argb2101010, Gr88, Nv12, P010, R8, Xrgb8888, Yuyv};
+        assert!([Nv12, P010, Yuyv].into_iter().all(is_yuv));
+        assert!(
+            ![Xrgb8888, Argb2101010, Abgr16161616f, R8, Gr88]
+                .into_iter()
+                .any(is_yuv)
+        );
     }
 }
