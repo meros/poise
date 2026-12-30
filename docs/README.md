@@ -16,7 +16,8 @@ New here? Start with the [README](../README.md), then [Install](INSTALL.md).
 | --- | --- |
 | [Live switch](LIVE_SWITCH.md) | Updating without logging out, and what survives a crash |
 | [Overview and workspace switcher](OVERVIEW.md) | Finding and moving windows across workspaces |
-| [Noctalia](NOCTALIA.md) | Using this desktop shell with Poise, in one theme |
+| [Noctalia](NOCTALIA.md), [Dux Shell](DUX_SHELL.md) (DankMaterialShell) | Using one of these desktop shells with Poise, in one theme |
+| [Waybar, fuzzel and mako](WAYBAR.md) | A desktop from small programs, with a complete theme |
 | [Pins](PINS.md) | Keeping a workspace or part of a window in sight |
 | [Layouts](LAYOUTS.md) | Choosing a layout, dragging, resizing, snapping and zooming |
 | [Edge](LOOK_EDGE.md) and [Retro](LOOK_RETRO.md) | The two looks and their settings |

@@ -1,0 +1,1 @@
+{"label":"Shell","light":{"fg":"{{colors.on_surface.light.hex}}","bg":"{{colors.surface.light.hex}}","link":"{{colors.primary.light.hex}}"},"dark":{"fg":"{{colors.on_surface.dark.hex}}","bg":"{{colors.surface.dark.hex}}","link":"{{colors.primary.dark.hex}}"}}

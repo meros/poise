@@ -1,0 +1,40 @@
+# Helix in the colours of the wallpaper, for matugen
+"attribute" = "tertiary"
+"type" = "tertiary"
+"constant" = "secondary"
+"constant.numeric" = "secondary"
+"string" = "secondary"
+"comment" = { fg = "outline", modifiers = ["italic"] }
+"variable" = "text"
+"variable.builtin" = "error"
+"variable.parameter" = "text"
+"variable.other.member" = "text"
+"punctuation" = "soft"
+"operator" = "soft"
+"keyword" = { fg = "primary", modifiers = ["bold"] }
+"function" = "primary"
+"namespace" = "tertiary"
+"special" = "tertiary"
+"ui.background" = { bg = "surface" }
+"ui.text" = "text"
+"ui.cursor.primary" = { fg = "surface", bg = "primary" }
+"ui.linenr" = "outline"
+"ui.linenr.selected" = "primary"
+"ui.cursorline.primary" = { bg = "container" }
+"ui.statusline" = { fg = "text", bg = "container" }
+"ui.statusline.normal" = { fg = "onprimary", bg = "primary", modifiers = ["bold"] }
+"ui.selection" = { bg = "high" }
+"ui.virtual" = "outline"
+"ui.popup" = { fg = "text", bg = "high" }
+[palette]
+primary = "{{colors.primary.default.hex}}"
+onprimary = "{{colors.on_primary.default.hex}}"
+secondary = "{{colors.secondary.default.hex}}"
+tertiary = "{{colors.tertiary.default.hex}}"
+error = "{{colors.error.default.hex}}"
+surface = "{{colors.background.default.hex}}"
+container = "{{colors.surface_container.default.hex}}"
+high = "{{colors.surface_container_high.default.hex}}"
+text = "{{colors.on_surface.default.hex}}"
+soft = "{{colors.on_surface_variant.default.hex}}"
+outline = "{{colors.outline.default.hex}}"
