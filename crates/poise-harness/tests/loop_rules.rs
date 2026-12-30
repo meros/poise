@@ -411,6 +411,11 @@ fn an_open_overview_draws_nothing_by_itself() {
     let mut client = WaylandTestClient::connect(&comp.wayland_socket);
     client.open_toplevel("loop", "loop-rules");
     client.commit_solid_shm_buffer(0xFF20_4080);
+    // One that is put away stands in a row there.
+    let mut away = WaylandTestClient::connect(&comp.wayland_socket);
+    away.open_toplevel("away", "away");
+    away.commit_solid_shm_buffer(0xFF80_4020);
+    let _ = comp.run_command("[title=away] move scratchpad");
     let _ = comp.run_command("workspace 2");
     rest(&mut client);
     let (frames, _) = counts();
@@ -418,6 +423,10 @@ fn an_open_overview_draws_nothing_by_itself() {
     rest(&mut client);
     let open = counts();
     assert!(open.0 > frames, "it is drawn as it opens");
+    let state: serde_json::Value = serde_json::from_str(&comp.inspect("overview")).expect("json");
+    let row = state["put_away"]["places"].as_array().map(Vec::len);
+    assert_eq!(row, Some(1), "{state}");
+    let open = counts();
     client.pump(Duration::from_secs(1));
     assert_eq!(counts(), open, "an open overview at rest draws nothing");
     let _ = comp.run_command("poise_overview close");
