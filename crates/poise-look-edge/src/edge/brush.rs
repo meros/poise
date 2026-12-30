@@ -9,7 +9,7 @@ use poise_scene::{
 };
 use poise_types::{GlassSurfaceKind, LayerEffects, Material, PartStyle, TextMeasure, WindowId};
 
-use super::palette::{Paint, Tone, paint};
+use super::palette::{Paint, Tone};
 use crate::reconciler::{remove_aux_node, set_node_rect, update_node_if_changed, write_part};
 
 /// What is drawn of a window, for the nodes around it.
@@ -195,7 +195,6 @@ pub(super) struct Brush<'a> {
     /// How titles look, whose glass all else of glass has too.
     pub(super) title: PartStyle,
     pub(super) measure: Option<&'a dyn TextMeasure>,
-    pub(super) text_px: f32,
 }
 
 impl Brush<'_> {
@@ -213,23 +212,30 @@ impl Brush<'_> {
     ) {
         let how = how.into();
         let radius = radius.min(rect.h * 0.5).min(rect.w * 0.5).max(0.0);
-        let kind = SceneNodeKind::LiquidGlassRect {
-            material: Box::new(self.title_glass(rect.h.min(rect.w))),
-            radii: [radius; 4],
-            feather: 0.75,
+        let style = PartStyle {
+            radius,
+            ..self.title.clone()
         };
-        Draw::new(kind, rect, z).put(scene, parent, &mut pane.glass, visible, how);
-        Draw::line(paint(self.tone.glass_rim), rect, z)
-            .round(radius)
-            .put(scene, parent, &mut pane.rim, visible, how);
+        let surface = part_surface(&style, self.title_glass(rect.h.min(rect.w)), rect);
+        Draw::part(surface, rect, z).put(scene, parent, &mut pane.glass, visible, how);
+        Draw::part(part_line(&style, rect), rect, z).put(
+            scene,
+            parent,
+            &mut pane.rim,
+            visible,
+            how,
+        );
     }
 
-    /// The glass of titles, `short` at its smallest.
-    fn title_glass(&self, short: f32) -> LayerEffects {
+    /// The glass of titles, `short` at its smallest. None with `material none`: their fill alone.
+    fn title_glass(&self, short: f32) -> Option<LayerEffects> {
+        if self.title.material == Material::Plain {
+            return None;
+        }
         let named = self.title.glass(self.glass, short);
-        named.unwrap_or_else(|| {
-            self.title
-                .tint(glass_of(self.glass, &self.tone, short), short)
+        named.or_else(|| {
+            let own = glass_of(self.glass, &self.tone, short);
+            Some(self.title.tint(own, short))
         })
     }
 
@@ -248,16 +254,17 @@ impl Brush<'_> {
     ) {
         let short = rect.h.min(rect.w);
         let glass = match style.material {
-            Material::Titles => Some(style.tint(self.title_glass(short), short)),
+            Material::Titles => self.title_glass(short).map(|g| style.tint(g, short)),
             _ => style.glass(self.glass, short),
         };
-        Draw::part(part_surface(style, glass, rect), rect, z).put(
-            scene,
-            parent,
-            &mut pane.glass,
-            visible,
-            how,
-        );
+        // As titles without glass are, unless it has a fill of its own.
+        let as_titles = (glass.is_none() && style.material == Material::Titles && !style.tinted)
+            .then(|| PartStyle {
+                fill: self.title.fill,
+                ..style.clone()
+            });
+        let surface = part_surface(as_titles.as_ref().unwrap_or(style), glass, rect);
+        Draw::part(surface, rect, z).put(scene, parent, &mut pane.glass, visible, how);
         Draw::part(part_line(style, rect), rect, z).put(scene, parent, &mut pane.rim, visible, how);
     }
 
@@ -269,11 +276,11 @@ impl Brush<'_> {
             .ceil()
     }
 
+    /// The words of a title, `size` pixels high.
     pub(super) fn label(
-        &self,
         text: &str,
         color: LinearRgba,
-        weight: u16,
+        (font, font_size): (&TextFont, f32),
         rect: Rect,
         z: i32,
     ) -> Draw {
@@ -281,8 +288,8 @@ impl Brush<'_> {
             SceneNodeKind::TextLabel {
                 text: text.to_string(),
                 color,
-                font_size: self.text_px,
-                font: TextFont::default().with_weight(weight),
+                font_size,
+                font: font.clone(),
                 names: None,
             },
             rect,

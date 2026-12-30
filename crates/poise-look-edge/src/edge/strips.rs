@@ -4,15 +4,15 @@ use std::collections::BTreeMap;
 
 use poise_desktop::{Desktop, Group, Item, ItemKey, slot_tag};
 use poise_math::{LinearRgba, Rect};
-use poise_scene::{HitTag, SceneGraph, SceneNodeId, SceneNodeKind, TextFont, Transition};
+use poise_scene::{HitTag, SceneGraph, SceneNodeId, SceneNodeKind, Transition, part_line};
 use poise_types::{
     LayerEffects, PartStyle, StyledPart, TabStyle, TitleAlign, TitleBars, TitleClass,
 };
 
-use super::brush::{Draw, Pane};
+use super::brush::{Brush, Draw, Pane};
 use super::fade::Fade;
 use super::palette::fill;
-use super::{PILL_RADIUS, STATE_MS, STRIP_GAP, STRIP_INSET, badge_dot};
+use super::{STATE_MS, STRIP_GAP, STRIP_INSET, badge_dot};
 use crate::SceneReconciler;
 use crate::reconciler::remove_aux_node;
 
@@ -121,12 +121,8 @@ impl SceneReconciler {
             .then(|| self.config.titles.unwrap_or_default());
         let ring_ms = self.config.ring_ms();
         let turns = self.config.animate_layout && ring_ms > 0.0;
-        let pad = match &self.config.titles {
-            Some(titles) if self.config.edge.title_padding => {
-                (titles.padding_h - STRIP_INSET).max(4.0)
-            }
-            _ => PILL_PAD,
-        };
+        let title = &brush.title;
+        let pad = title.padding;
         for (index, item) in desktop.items.iter().enumerate() {
             let Item::Group(g) = item else { continue };
             let shows = self.group_shows(g);
@@ -166,13 +162,22 @@ impl SceneReconciler {
             if let Some(titles) = solid {
                 let colors = &titles.unfocused;
                 Draw::solid(colors.background.to_linear(), bar, z)
-                    .round(16.0)
+                    .round(title.radius)
                     .put(scene, parent, &mut strip.pane.glass, true, spring);
                 Draw::line((colors.border.to_linear(), 1.0), bar, z)
-                    .round(16.0)
+                    .round(title.radius)
                     .put(scene, parent, &mut strip.pane.rim, true, spring);
             } else {
-                brush.pane(scene, parent, &mut strip.pane, bar, 16.0, z, true, spring);
+                brush.pane(
+                    scene,
+                    parent,
+                    &mut strip.pane,
+                    bar,
+                    title.radius,
+                    z,
+                    true,
+                    spring,
+                );
             }
 
             // Pills of tabs that went are removed; the others keep their nodes and their fade.
@@ -265,7 +270,12 @@ impl SceneReconciler {
                         }
                     },
                 };
-                let radius = PILL_RADIUS.min(rect.h * 0.5).min(rect.w * 0.5);
+                let radius = if slot.active {
+                    style.radius
+                } else {
+                    title.inner_radius(STRIP_INSET)
+                };
+                let radius = radius.min(rect.h * 0.5).min(rect.w * 0.5);
                 let id = Draw::new(kind, rect, z + 1).round(radius).put(
                     scene,
                     parent,
@@ -277,6 +287,15 @@ impl SceneReconciler {
                     Draw::line((c.border.to_linear(), 1.0), rect, z + 2)
                         .round(radius)
                         .put(scene, parent, &mut pill.edge, true, spring);
+                } else if colors.is_none() && slot.active && !slot.urgent && style.line_width > 0.0
+                {
+                    Draw::part(part_line(style, rect), rect, z + 2).put(
+                        scene,
+                        parent,
+                        &mut pill.edge,
+                        true,
+                        spring,
+                    );
                 } else {
                     remove_aux_node(scene, &mut pill.edge);
                 }
@@ -293,20 +312,26 @@ impl SceneReconciler {
                 } else {
                     badge.map(|b| badge_dot(b, &tone))
                 };
-                let (weight, ink) = if slot.urgent {
-                    (600, tone.danger)
+                let words = if slot.active { style } else { title };
+                let (strong, ink) = if slot.urgent {
+                    (true, tone.danger)
                 } else if slot.focused {
-                    (600, focused.text)
+                    (true, focused.text)
                 } else if slot.active {
-                    (400, current.text)
+                    (false, current.text)
                 } else {
-                    (400, tone.ink_soft)
+                    (false, tone.ink_soft)
                 };
                 let ink = colors.map_or(ink, |c| c.text);
-                let font = TextFont::default().with_weight(weight);
+                let font = if strong {
+                    words.strong_font()
+                } else {
+                    words.plain_font()
+                };
+                let size = words.font_size;
                 let dot_w = if dot.is_some() { 14.0 } else { 0.0 };
                 let pad = pad.min(rect.w * 0.25);
-                let text_w = brush.text_width(&slot.label, &font, brush.text_px) + 1.0;
+                let text_w = brush.text_width(&slot.label, &font, size) + 1.0;
                 let free = (rect.w - 2.0 * pad - dot_w - text_w).max(0.0);
                 let before = match align.unwrap_or(TitleAlign::Center) {
                     TitleAlign::Left => 0.0,
@@ -332,8 +357,7 @@ impl SceneReconciler {
                     (rect.right() - pad - x - dot_w).max(0.0),
                     rect.h,
                 );
-                brush
-                    .label(&slot.label, ink.to_linear(), weight, label, z + 3)
+                Brush::label(&slot.label, ink.to_linear(), (&font, size), label, z + 3)
                     .naming(slot.names)
                     .put(scene, parent, &mut pill.text, label.w >= 8.0, spring);
                 strip.pills.push(pill);

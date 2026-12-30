@@ -780,6 +780,94 @@ fn the_tab_strip_is_made_of_the_configured_glass() {
     assert_eq!(material(&mut scene), own);
 }
 
+/// What a panel asks for to save power: glass is drawn again for everything that moves behind it.
+#[test]
+fn titles_without_a_material_have_their_fill_alone() {
+    let mut wm = WmState::new();
+    wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+    let (_w1, _) = wm.open_window("Editor", "nvim");
+    let (_w2, _) = wm.open_window("Terminal", "foot");
+    wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
+    let mut scene = SceneGraph::new();
+    let mut reconciler = LookRig::new(ReconcilerConfig {
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    let mut shown = |wm: &WmState, now| {
+        reconciler.config.parts = wm.overrides.parts.clone();
+        reconciler.reconcile(wm, &mut scene, now);
+        let paint = scene.collect_paint_order();
+        let glass = |n: &&poise_scene::ResolvedNode| {
+            matches!(n.kind, SceneNodeKind::LiquidGlassRect { .. })
+        };
+        let fill = poise_types::parse_hex_rgba("#405060").unwrap().to_linear();
+        let strip = |n: &&poise_scene::ResolvedNode| matches!(n.kind, SceneNodeKind::SolidRect { color } if color == fill);
+        (
+            paint.iter().filter(glass).count(),
+            paint.iter().filter(strip).count(),
+        )
+    };
+    assert_eq!(shown(&wm, 0), (1, 0));
+    let (_, res) = wm.run_commands(r##"poise_style title "material none; fill #405060""##);
+    assert!(res.iter().all(Result::is_ok));
+    assert_eq!(shown(&wm, 16), (0, 1));
+    let (_, res) = wm.run_commands("poise_style reset");
+    assert!(res.iter().all(Result::is_ok));
+    assert_eq!(shown(&wm, 32), (1, 0));
+}
+
+#[test]
+fn titles_take_the_shape_and_the_font_of_their_style() {
+    let mut wm = WmState::new();
+    wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+    let (_w1, _) = wm.open_window("Editor", "nvim");
+    let (_w2, _) = wm.open_window("Terminal", "foot");
+    wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
+    let mut scene = SceneGraph::new();
+    let mut reconciler = LookRig::new(ReconcilerConfig {
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    // The corners of the strip and of the pills, the lines, and the words.
+    let mut shown = |wm: &WmState, now| {
+        reconciler.config.parts = wm.overrides.parts.clone();
+        reconciler.reconcile(wm, &mut scene, now);
+        let (mut strip, mut pills, mut words) = (0.0, Vec::new(), Vec::new());
+        for node in scene.collect_paint_order().iter() {
+            match &node.kind {
+                SceneNodeKind::LiquidGlassRect { radii, .. } => strip = radii[0],
+                SceneNodeKind::TabSlot { .. } => {
+                    pills.push(node.clip.map_or(0.0, |c| c.radius));
+                }
+                SceneNodeKind::TextLabel {
+                    font_size, font, ..
+                } => words.push((*font_size, font.weight)),
+                _ => {}
+            }
+        }
+        (strip, pills, words)
+    };
+    let own = (
+        12.0,
+        vec![8.0, 8.0],
+        vec![(13.0, Some(400)), (13.0, Some(600))],
+    );
+    assert_eq!(shown(&wm, 0), own);
+    let (_, res) = wm.run_commands(
+        r##"poise_style title "radius 10; font_size 15; font_weight 300 800"; poise_style title.focused "radius 3""##,
+    );
+    assert!(res.iter().all(Result::is_ok));
+    let styled = (
+        10.0,
+        vec![6.0, 3.0],
+        vec![(15.0, Some(300)), (15.0, Some(800))],
+    );
+    assert_eq!(shown(&wm, 16), styled);
+    let (_, res) = wm.run_commands("poise_style reset");
+    assert!(res.iter().all(Result::is_ok));
+    assert_eq!(shown(&wm, 32), own);
+}
+
 #[test]
 fn tiled_open_waits_for_buffer_and_scales_while_tabbed_fades_only() {
     let mut wm = WmState::new();
