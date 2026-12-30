@@ -64,6 +64,7 @@ impl PoiseState {
             caps,
             order: 0,
             refused: Vec::new(),
+            link_failed: false,
             choose_mode: false,
         };
         self.output_mgmt.heads.remove(&head.name);

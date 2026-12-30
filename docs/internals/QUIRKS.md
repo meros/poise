@@ -35,7 +35,7 @@ code for screens, graphics, devices or a protocol.
 
 | What goes wrong | Where it was seen | What holds it |
 | --- | --- | --- |
-| No picture after a cable or dock lost its link, until a mode is set again | [The kernel's rule for `link-status`](https://docs.kernel.org/gpu/drm-kms.html#standard-connector-properties), [KWin](https://github.com/KDE/kwin/commit/6d8f78b2c579cada21e795a9c386068dd0168ac8) | Issue [#299](https://github.com/meros/poise/issues/299) |
+| No picture after a cable or dock lost its link, until a mode is set again | [The kernel's rule for `link-status`](https://docs.kernel.org/gpu/drm-kms.html#standard-connector-properties), [KWin](https://github.com/KDE/kwin/commit/6d8f78b2c579cada21e795a9c386068dd0168ac8) | `drm/link.rs` sets the mode again, and a lower one if the link fails again soon. `dev/run-vkms.sh`. Test on the fake card with [#276](https://github.com/meros/poise/issues/276) |
 | A VR headset becomes a screen | [`non-desktop`](https://docs.kernel.org/gpu/drm-kms.html#standard-connector-properties) | Issue [#301](https://github.com/meros/poise/issues/301) |
 | Poise is sideways on a panel that is mounted turned | [`panel orientation`](https://docs.kernel.org/gpu/drm-kms.html#standard-connector-properties) | Issue [#302](https://github.com/meros/poise/issues/302) |
 | A TV names its shape as its size, and gets a scale of 2 | [Six sizes known to Mutter](https://gitlab.gnome.org/GNOME/mutter/-/blob/6d3c12c6f6ee1254724469fb0dd99f512d7fd55b/src/backends/meta-monitor-manager.c#L1670-1683) | Issue [#303](https://github.com/meros/poise/issues/303) |

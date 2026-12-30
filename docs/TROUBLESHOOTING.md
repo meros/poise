@@ -79,6 +79,10 @@ reload the config or turn it on.
 **A screen stays dark.** Poise drives one graphics card, and the log names the screens it leaves
 out. Otherwise, look for the screen in `poisectl debug dump`.
 
+**A screen has a lower resolution than it can do.** The cable, dock or adapter failed with the higher one,
+or the graphics card refused it: the log says `trying a lower mode`. Try another cable or port. After a
+failed cable, Poise tries the higher one again when you plug the screen in again.
+
 **An app closes with all its windows.** If Poise disconnected it for a protocol or buffer error, the
 log has a line with the app and the reason:
 

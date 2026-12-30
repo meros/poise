@@ -29,6 +29,7 @@ pub mod host_session;
 mod input;
 mod late_draw;
 mod libinput_config;
+mod link;
 pub mod output;
 mod plane_color;
 pub mod power;
@@ -208,6 +209,8 @@ struct DrmRuntime {
     sleep_watch: sleep::SleepWatch,
     /// By port: monitors that only seem to be there (`poise_test_monitor`).
     test_monitors: HashMap<String, TestMonitor>,
+    /// `poise_test_bad_link`, until the next look at the connectors.
+    test_bad_links: Vec<String>,
     /// Not the first Poise under `poise-host`: the screens show the last one's frames, and are
     /// taken over as they are (no outputs turned off, no modeset when the mode is the same).
     takeover: Option<Takeover>,
@@ -461,6 +464,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             || std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
         sleep_watch: sleep::SleepWatch::new(),
         test_monitors: HashMap::new(),
+        test_bad_links: Vec::new(),
         takeover,
     }));
 
@@ -753,6 +757,9 @@ impl DrmRuntime {
                 self.input_devices.iter_mut().map(|(device, _)| device),
                 state.keyboard_leds.state(),
             );
+        }
+        if !state.output_mgmt.test_bad_links.is_empty() {
+            self.take_test_bad_links(state);
         }
         if !state.output_mgmt.test_monitors.is_empty() {
             self.take_test_monitors(state);

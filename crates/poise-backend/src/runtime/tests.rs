@@ -582,6 +582,41 @@ fn a_reload_leaves_the_screen_of_a_closed_lid_off() {
     assert_eq!(set_after(&mut state, false, false), Some(true));
 }
 
+/// A mode that was refused gets another chance at the next plug event. One that the link failed with
+/// does not: a bad link sends such an event itself, and the two would go round for ever.
+#[test]
+fn a_mode_that_the_link_failed_with_stays_out() {
+    let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
+    state.process_virtual_output_requests();
+    let mut head = state.output_mgmt.heads["OUT-1"].clone();
+    let mode = |width, height, preferred| poise_types::OutputModeInfo {
+        width,
+        height,
+        refresh_mhz: 60_000,
+        preferred,
+    };
+    let [high, low] = [mode(1920, 1080, true), mode(1280, 720, false)];
+    head.modes = vec![high, low];
+    state.register_head(head.clone());
+    let refused = |state: &PoiseState| state.output_mgmt.heads["OUT-1"].refused.len();
+
+    assert!(state.frame_mode_refused("OUT-1", high, "no bandwidth"));
+    state.try_refused_modes_again();
+    assert_eq!(refused(&state), 0);
+
+    assert!(state.link_mode_failed("OUT-1", high));
+    state.try_refused_modes_again();
+    state.register_head(head.clone());
+    assert_eq!(refused(&state), 1);
+    assert!(!state.link_mode_failed("OUT-1", high), "once for each mode");
+
+    // The kernel took a mode away, or another monitor came.
+    head.modes = vec![low];
+    state.register_head(head);
+    assert_eq!(refused(&state), 0);
+    assert!(!state.output_mgmt.heads["OUT-1"].link_failed);
+}
+
 /// `hdr try` goes back by itself to what was set before, and only `hdr on` keeps HDR.
 #[test]
 fn hdr_try_goes_back_unless_it_is_kept() {

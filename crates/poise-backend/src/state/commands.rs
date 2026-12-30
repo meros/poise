@@ -339,6 +339,7 @@ impl PoiseState {
                     caps: Self::virtual_head_caps(),
                     order: 0,
                     refused: Vec::new(),
+                    link_failed: false,
                     choose_mode: false,
                 });
                 self.request_output_reconcile();
@@ -348,6 +349,14 @@ impl PoiseState {
             }
             let reply = json!([{ "success": false, "error": "bad or duplicate output" }]);
             return Some(reply.to_string());
+        } else if let Some(port) = trimmed.strip_prefix("poise_test_bad_link ") {
+            // As if the kernel said that the link of this port went bad.
+            let port = port.trim().to_string();
+            let ok = self.output_mgmt.heads.contains_key(&port);
+            if ok {
+                self.output_mgmt.test_bad_links.push(port);
+            }
+            return Some(json!([{ "success": ok }]).to_string());
         } else if let Some(rest) = trimmed.strip_prefix("poise_test_monitor ") {
             // Another monitor, or the same one with other modes, on a port that stays connected:
             // `poise_test_monitor PORT SERIAL WxH[@HZ]...`.

@@ -192,6 +192,8 @@ pub struct OutputManagement {
     pub test_refusals: BTreeMap<String, TestRefusal>,
     /// For the backend to take over ([`TestMonitor`]).
     pub test_monitors: Vec<TestMonitor>,
+    /// `poise_test_bad_link`: ports whose link seems bad at the next look.
+    pub test_bad_links: Vec<String>,
 }
 
 impl OutputManagement {
@@ -295,6 +297,7 @@ impl PoiseState {
             head.choose_mode = existing.choose_mode;
             if head.modes == existing.modes {
                 head.refused.clone_from(&existing.refused);
+                head.link_failed = existing.link_failed;
             } else if !head.caps.custom_modes {
                 let has = |m: &OutputModeInfo| head.modes.iter().any(|x| same_mode(x, m));
                 head.choose_mode |= !existing.current_mode.as_ref().is_some_and(has)
@@ -319,9 +322,23 @@ impl PoiseState {
         self.output_heads_changed();
     }
 
+    /// The link of the head failed twice with this mode. Returns whether another mode follows.
+    pub(crate) fn link_mode_failed(&mut self, name: &str, mode: OutputModeInfo) -> bool {
+        let follows = self.frame_mode_refused(name, mode, "the link does not carry the mode");
+        if let Some(head) = self.output_mgmt.heads.get_mut(name) {
+            head.link_failed = true;
+        }
+        follows
+    }
+
     /// A frame with a new mode was refused, although the test before passed: other screens took the
     /// bandwidth meanwhile. Returns whether another mode follows.
-    pub(crate) fn frame_mode_refused(&mut self, name: &str, mode: OutputModeInfo) -> bool {
+    pub(crate) fn frame_mode_refused(
+        &mut self,
+        name: &str,
+        mode: OutputModeInfo,
+        why: &str,
+    ) -> bool {
         let Some(head) = self.output_mgmt.heads.get_mut(name) else {
             return false;
         };
@@ -335,7 +352,7 @@ impl PoiseState {
         }
         head.choose_mode = true;
         let refused = mode_name(&mode);
-        warn!(output = %name, %refused, "the first frame was refused; trying a lower mode");
+        warn!(output = %name, %refused, "{why}; trying a lower mode");
         self.request_output_reconcile();
         true
     }
@@ -344,7 +361,7 @@ impl PoiseState {
     /// Takes effect with the next reconcile; a mode that is refused again changes nothing.
     pub fn try_refused_modes_again(&mut self) {
         for head in self.output_mgmt.heads.values_mut() {
-            if !std::mem::take(&mut head.refused).is_empty() {
+            if !head.link_failed && !std::mem::take(&mut head.refused).is_empty() {
                 head.choose_mode = true;
             }
         }

@@ -2,18 +2,20 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::Instant;
 
 use calloop::LoopHandle;
 use poise_types::{AdaptiveSync, OutputModeInfo, OutputTransform};
 use smithay::backend::drm::DrmDevice;
 use smithay::reexports::drm::control::{
-    Device as ControlDevice, Mode, ResourceHandles, connector, crtc,
+    Device as ControlDevice, Mode, ResourceHandles, connector, crtc, property,
 };
 use tracing::{info, warn};
 
-use super::{DrmRuntime, backlight, edid, scanout};
+use super::{DrmRuntime, backlight, edid, link, scanout};
 use crate::drm::backlight::NitsBacklight;
 use crate::drm::hdr::{ConnectorHdrState, DEFAULT_SDR_WHITE_NITS, DisplayHdr, PretendHdr};
+use crate::drm::link::LinkFix;
 use crate::drm::output::{
     ModeCandidate, connector_name, mode_refresh_mhz, resolve_output_scale, select_mode_index,
 };
@@ -59,6 +61,8 @@ impl DrmRuntime {
         let mut connected_now = HashSet::new();
         let mut new_heads = Vec::new();
         let mut found = Vec::new();
+        let mut bad_links = Vec::new();
+        let pretend_bad = std::mem::take(&mut self.test_bad_links);
         for &conn_handle in res_handles.connectors() {
             let Ok(info) = gpu.drm.get_connector(conn_handle, true) else {
                 continue;
@@ -68,6 +72,12 @@ impl DrmRuntime {
             }
             connected_now.insert(conn_handle);
             let name = connector_name(&info);
+            if pretend_bad.contains(&name)
+                || object_property(&gpu.drm, conn_handle, "link-status")
+                    .is_some_and(|status| status != link::GOOD)
+            {
+                bad_links.push(conn_handle);
+            }
             let pretend = self.test_monitors.get(&name);
             let modes: Vec<Mode> = info
                 .modes()
@@ -185,8 +195,49 @@ impl DrmRuntime {
         for head in new_heads {
             state.register_head(head);
         }
+        for conn in bad_links {
+            self.answer_bad_link(state, dev_id, conn);
+        }
         state.request_output_reconcile();
         self.process_output_requests(state);
+    }
+
+    /// The kernel says that the link of a connector went bad: its screen gets no picture until a mode
+    /// is set again. The next frame does that, on this screen alone.
+    fn answer_bad_link(
+        &mut self,
+        state: &mut PoiseState,
+        dev: libc::dev_t,
+        conn: connector::Handle,
+    ) {
+        let Some(gpu) = self.gpus.get_mut(&dev) else {
+            return;
+        };
+        let crtc = gpu.connector_to_crtc.get(&conn);
+        // Not one that was plugged in just now: its first frame sets a mode anyway.
+        let Some(presenter) = crtc.and_then(|c| gpu.outputs.get_mut(c)) else {
+            return;
+        };
+        let mode = mode_info(&presenter.mode);
+        match presenter.link.went_bad(Instant::now()) {
+            None => return,
+            Some(LinkFix::SetAgain) => {
+                warn!(output = %presenter.name, "the link of the screen went bad; its mode is set again");
+            }
+            Some(LinkFix::LowerMode) => {
+                if !state.link_mode_failed(&presenter.name, mode) {
+                    // Each mode is tried once, so this ends.
+                    warn!(
+                        output = %presenter.name,
+                        "the link of the screen went bad again, and no lower mode is left; plug it in again"
+                    );
+                    return;
+                }
+            }
+        }
+        presenter.link.set_mode();
+        presenter.pending_damage.mark_full();
+        presenter.needs_redraw = true;
     }
 
     /// Drain queued output requests (config, IPC, `wlr-output-management`) and gamma ramps.
@@ -541,6 +592,19 @@ impl DrmRuntime {
             .copied()
     }
 
+    /// `poise_test_bad_link`: look at the connectors as after a hotplug event.
+    pub(super) fn take_test_bad_links(&mut self, state: &mut PoiseState) {
+        let ports = std::mem::take(&mut state.output_mgmt.test_bad_links);
+        if !self.test_session_switches {
+            warn!("poise_test_bad_link needs LIBSEAT_BACKEND=noop; ignored");
+            return;
+        }
+        self.test_bad_links = ports;
+        if let Some(dev) = self.primary_gpu_id {
+            self.scan_gpu_connectors(state, dev);
+        }
+    }
+
     /// `poise_test_monitor`: from now on this monitor seems to be on its port.
     pub(super) fn take_test_monitors(&mut self, state: &mut PoiseState) {
         for monitor in std::mem::take(&mut state.output_mgmt.test_monitors) {
@@ -580,11 +644,20 @@ pub(super) fn object_property<D: ControlDevice>(
     object: impl smithay::reexports::drm::control::ResourceHandle,
     name: &str,
 ) -> Option<u64> {
+    object_property_handle(drm, object, name).map(|(_, value)| value)
+}
+
+/// The same with the property's handle, to write it.
+pub(super) fn object_property_handle<D: ControlDevice>(
+    drm: &D,
+    object: impl smithay::reexports::drm::control::ResourceHandle,
+    name: &str,
+) -> Option<(property::Handle, u64)> {
     let props = drm.get_properties(object).ok()?;
     let (handles, values) = props.as_props_and_values();
     handles.iter().zip(values).find_map(|(h, v)| {
         let info = drm.get_property(*h).ok()?;
-        (info.name().to_str().ok()? == name).then_some(*v)
+        (info.name().to_str().ok()? == name).then_some((*h, *v))
     })
 }
 
@@ -736,6 +809,7 @@ fn describe_connector(
         },
         order: 0,
         refused: Vec::new(),
+        link_failed: false,
         choose_mode: false,
     }
 }
