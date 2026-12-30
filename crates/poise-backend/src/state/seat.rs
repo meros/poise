@@ -163,14 +163,14 @@ impl SeatHandler for PoiseState {
 delegate_cursor_shape!(PoiseState);
 delegate_idle_notify!(PoiseState);
 delegate_idle_inhibit!(PoiseState);
-// `delegate_seat!`, but `wl_seat` requests go through `crate::late_pointer` first.
+// `delegate_seat!`, but `wl_seat` requests go through `crate::seat_requests` first.
 smithay::reexports::wayland_server::delegate_global_dispatch!(PoiseState: [
     smithay::reexports::wayland_server::protocol::wl_seat::WlSeat: smithay::wayland::seat::SeatGlobalData<PoiseState>
 ] => smithay::input::SeatState<PoiseState>);
 
 smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
     smithay::reexports::wayland_server::protocol::wl_seat::WlSeat: smithay::wayland::seat::SeatUserData<PoiseState>
-] => crate::late_pointer::SeatRequests);
+] => crate::seat_requests::SeatRequests);
 
 smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
     smithay::reexports::wayland_server::protocol::wl_pointer::WlPointer: smithay::wayland::seat::PointerUserData<PoiseState>

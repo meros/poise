@@ -1,7 +1,5 @@
-//! `wl_seat` requests, with two changes to smithay's handling: a `wl_pointer` that a client makes
-//! while it already has pointer focus gets `wl_pointer.enter`
-//! ([`PoiseState::create_pointer_for`]). `wl_touch` is Poise's own (`state/touch.rs`). Everything
-//! else goes to smithay's `SeatState`.
+//! `wl_seat` requests: `wl_touch` is Poise's own (`state/touch.rs`), everything else goes to
+//! smithay's `SeatState`.
 
 use smithay::input::SeatState;
 use smithay::reexports::wayland_server::protocol::wl_seat::{self, WlSeat};
@@ -27,14 +25,6 @@ impl Dispatch<WlSeat, SeatUserData<PoiseState>, PoiseState> for SeatRequests {
     ) {
         if let wl_seat::Request::GetTouch { id } = request {
             state.create_touch(id, data_init);
-            return;
-        }
-        if matches!(request, wl_seat::Request::GetPointer { .. }) {
-            state.create_pointer_for(client, |state| {
-                <Smithay as Dispatch<WlSeat, SeatUserData<PoiseState>, PoiseState>>::request(
-                    state, client, resource, request, data, dhandle, data_init,
-                );
-            });
             return;
         }
         <Smithay as Dispatch<WlSeat, SeatUserData<PoiseState>, PoiseState>>::request(
