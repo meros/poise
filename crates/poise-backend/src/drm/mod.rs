@@ -300,8 +300,11 @@ impl BackendLoopHooks for DrmHooks {
         if rt.gpu_restore.as_ref().is_some_and(|(r, _)| r.is_busy()) {
             return;
         }
-        for scene in rt.gpus.values_mut().filter_map(|g| g.vulkan.as_mut()) {
-            scene.release_uploads();
+        for gpu in rt.gpus.values_mut() {
+            match &mut gpu.vulkan {
+                Some(scene) => scene.release_uploads(),
+                None => poise_render::gles::release_uploads(&mut gpu.renderer),
+            }
         }
     }
 

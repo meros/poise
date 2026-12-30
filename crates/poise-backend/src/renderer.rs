@@ -772,10 +772,11 @@ impl Offscreen {
         }
     }
 
-    /// Gives back the memory of uploads while nothing is drawn. GLES leaves that to its driver.
+    /// Gives back the memory of uploads while nothing is drawn.
     pub(crate) fn release_uploads(&mut self) {
-        if let Self::Vulkan(scene) = self {
-            scene.release_uploads();
+        match self {
+            Self::Gles(gles) => poise_render::gles::release_uploads(&mut gles.renderer),
+            Self::Vulkan(scene) => scene.release_uploads(),
         }
     }
 

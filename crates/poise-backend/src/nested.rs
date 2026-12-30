@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use poise_math::Point;
 use poise_render::gles::{
-    GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer, import_dmabuf,
+    GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer, import_dmabuf, release_uploads,
+    trim_uploads, update_texture,
 };
 use poise_render::{
     CursorPlanePlan, DrawOp, PassKind, RenderGraph, RendererPreference, RgbaFrame,
@@ -28,7 +29,7 @@ use smithay::reexports::winit::dpi::LogicalSize;
 use smithay::reexports::winit::window::Window as WinitWindow;
 use smithay::utils::{Physical, Rectangle, Size};
 use smithay::wayland::shm::with_buffer_contents;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::host::Pretend;
 use crate::protocols::screencopy::{CaptureTextures, service_captures};
@@ -127,6 +128,7 @@ pub(crate) fn flush_pending_shm_uploads_gles(renderer: &mut GlesRenderer, state:
             }
         }
     }
+    trim_uploads(renderer);
     state.prune_unused_textures();
 }
 
@@ -172,26 +174,12 @@ fn upload_shm_buffer_to_gles(
                 && !damage_rects.is_empty()
                 && let Some(existing) = state.gles_textures.get(&buffer_id)
             {
-                let bounds = Rectangle::from_size((w as i32, h as i32).into());
-                let mut all_ok = true;
-                for rect in damage_rects {
-                    let Some(clipped) = rect.intersection(bounds) else {
-                        continue;
-                    };
-                    if clipped.size.w <= 0 || clipped.size.h <= 0 {
-                        continue;
+                match update_texture(renderer, &existing.texture, slice, damage_rects) {
+                    Ok(()) => {
+                        uploaded = true;
+                        return;
                     }
-                    if renderer
-                        .update_memory(&existing.texture, slice, clipped)
-                        .is_err()
-                    {
-                        all_ok = false;
-                        break;
-                    }
-                }
-                if all_ok {
-                    uploaded = true;
-                    return;
+                    Err(err) => debug!("a new texture, as the old one takes no pixels: {err}"),
                 }
             }
             if let Ok(tex) =
@@ -372,6 +360,7 @@ impl BackendLoopHooks for NestedHooks {
         if let Some(vulkan) = &mut self.vulkan {
             vulkan.scene.release_uploads();
         }
+        release_uploads(self.backend.renderer());
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {
