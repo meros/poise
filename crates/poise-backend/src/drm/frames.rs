@@ -828,7 +828,7 @@ impl DrmRuntime {
                     state.set_vrr_active(presenter.output_id, false);
                 } else if health::is_refused_modeset(&err) && presenter.surface.commit_pending() {
                     let mode = mode_info(&presenter.mode);
-                    state.frame_mode_refused(&presenter.name, mode);
+                    state.frame_mode_refused(&presenter.name, mode, "the first frame was refused");
                 }
                 if presenter.stats.record_present_error() {
                     warn!(

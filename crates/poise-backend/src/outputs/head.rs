@@ -33,6 +33,9 @@ pub struct HeadInfo {
     /// Modes that the hardware refused. The best one below them is used instead, until something
     /// changes ([`PoiseState::try_refused_modes_again`]).
     pub refused: Vec<OutputModeInfo>,
+    /// The link failed with the modes in `refused`, so a plug event does not bring them back: a bad
+    /// link sends one itself. Another cable or monitor does, or another list of modes.
+    pub link_failed: bool,
     /// Pick the mode as for a new head, instead of keeping the one it has.
     pub choose_mode: bool,
 }

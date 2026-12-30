@@ -699,6 +699,28 @@ if ((${#NAMES[@]} > 1)); then
     ipc poise_test_monitor "$last" S5 1024x768 800x600 640x480
     sleep 1
     monitor "the best mode when nothing is refused" S5 1024x768
+    # A link that goes bad: the screen is lit anew, and with a lower mode when it goes bad again.
+    own_modesets() { dump | jq --arg n "$last" "$outputs[] | select(.name == \$n) | .modesets"; }
+    own="$(own_modesets)"
+    ipc poise_test_bad_link "$last"
+    sleep 1
+    monitor "the same mode after a bad link" S5 1024x768
+    expect "a bad link leads to one mode set" $((own + 1)) "$(own_modesets)"
+    ipc poise_test_bad_link "$last"
+    sleep 1
+    monitor "a lower mode when the link goes bad again" S5 800x600
+    # The monitor has 800x600 at 60 and at 56 Hz.
+    ipc poise_test_bad_link "$last"
+    sleep 1
+    ipc poise_test_bad_link "$last"
+    sleep 1
+    monitor "and a lower one after that" S5 640x480
+    own="$(own_modesets)"
+    ipc poise_test_bad_link "$last"
+    ipc poise_test_bad_link "$last"
+    sleep 1
+    monitor "with no lower mode left it stays" S5 640x480
+    expect "and no mode is set for ever" "$own" "$(own_modesets)"
     expect "no mode was set on the other outputs" "$others" "$(others_modesets)"
 else
     say "skip the monitor on a connected port: one output only"

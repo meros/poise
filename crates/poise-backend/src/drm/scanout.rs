@@ -52,6 +52,7 @@ use crate::drm::evenness::{Evenness, Shown};
 use crate::drm::hdr::ConnectorHdrState;
 use crate::drm::health::{OutputStats, refresh_period};
 use crate::drm::late_draw::LateDraw;
+use crate::drm::link::Link;
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::plane_color::PlaneColor;
 use crate::drm::power::OutputPower;
@@ -289,6 +290,8 @@ pub struct KmsOutputPresenter {
     pub sdr_brightness: Option<f32>,
     /// Variable refresh rate: the setting, and whether it is on.
     pub vrr: Vrr,
+    /// What was done about a link that went bad.
+    pub(super) link: Link,
     /// Pretend that KMS refuses modes (tests only).
     pub test_refusal: Option<TestRefusal>,
 }
@@ -493,6 +496,7 @@ impl KmsOutputPresenter {
             hdr_ramp: None,
             sdr_brightness: None,
             vrr: Vrr::new(AdaptiveSync::Off),
+            link: Link::default(),
             test_refusal: None,
         }
     }
@@ -805,6 +809,9 @@ impl KmsOutputPresenter {
         if self.vblank_pending {
             // Preserve `pending_damage`, `needs_redraw`, and `cursor_dirty` intact until VBlank.
             return Ok(PresentOutcome::WaitingVBlank);
+        }
+        if self.link.mode_due() {
+            self.renew_link()?;
         }
         self.sync_color(state)?;
 

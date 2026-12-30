@@ -49,6 +49,7 @@ fn head(name: &str, order: u64, modes: Vec<OutputModeInfo>, auto_scale: f64) -> 
         },
         order,
         refused: Vec::new(),
+        link_failed: false,
         choose_mode: false,
     }
 }

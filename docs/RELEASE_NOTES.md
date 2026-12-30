@@ -28,6 +28,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   [OVERVIEW.md](OVERVIEW.md#windows-that-are-put-away).
 - **Jump to the window that asks for attention:** `bindsym Mod4+x [urgent=latest] focus` works, as in sway, also when
   the window is in the scratchpad. `oldest` takes the one that has waited longest.
+- **A screen comes back after its cable had trouble:** When a long cable, dock or adapter loses the connection for a
+  moment, Poise sets the resolution again instead of leaving the screen without a picture. If that fails again within 30
+  seconds, it takes a lower one until you plug the screen in again.
 - **Fewer long freezes when memory is short:** On Intel graphics, a program that nobody sees can stop the whole
   screen while its memory comes back from the disk, probably for seconds. Poise now lets go of the pictures of windows that
   it has not shown for a while. A window that is on the screen can still cause such a freeze.

@@ -6,12 +6,16 @@ use smithay::backend::allocator::{Format as DrmFormat, Fourcc, Modifier, Swapcha
 use smithay::backend::drm::exporter::ExportBuffer;
 use smithay::backend::drm::exporter::ExportFramebuffer;
 use smithay::backend::drm::{DrmDeviceFd, DrmSurface, PlaneConfig, PlaneState};
-use smithay::reexports::drm::control::{Device as ControlDevice, Mode, plane, property};
+use smithay::reexports::drm::control::atomic::AtomicModeReq;
+use smithay::reexports::drm::control::{
+    AtomicCommitFlags, Device as ControlDevice, Mode, plane, property,
+};
 use smithay::utils::Rectangle;
 use tracing::warn;
 
 use super::KmsOutputPresenter;
 use crate::drm::health::is_away_error;
+use crate::drm::{connectors, link};
 use crate::outputs::TestRefusal;
 use crate::state::PoiseState;
 
@@ -174,6 +178,30 @@ impl KmsOutputPresenter {
             link_was,
             "connector switched"
         );
+        Ok(())
+    }
+
+    /// After a bad link: turn this screen off and tell the kernel that the link counts as good again.
+    /// The frame that is drawn next then sets the mode, for which the driver trains the link anew.
+    /// Called with no flip in flight.
+    pub(super) fn renew_link(&mut self) -> Result<(), String> {
+        if self.power.lit() {
+            self.surface
+                .clear()
+                .map_err(|err| format!("dark for a bad link: {err}"))?;
+            self.went_dark();
+        }
+        self.link.mode_set(std::time::Instant::now());
+        let fd = self.surface.device_fd();
+        let status = connectors::object_property_handle(fd, self.connector, "link-status");
+        if let Some((status, _)) = status {
+            let mut request = AtomicModeReq::new();
+            request.add_property(self.connector, status, property::Value::Unknown(link::GOOD));
+            // The screen is off, so this changes no picture. If it fails, a mode set may still help.
+            if let Err(err) = fd.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request) {
+                warn!(output = %self.name, "the link status cannot be set: {err}");
+            }
+        }
         Ok(())
     }
 
