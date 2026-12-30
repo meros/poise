@@ -7,9 +7,10 @@ use std::sync::atomic::Ordering;
 
 use calloop::generic::Generic;
 use calloop::{EventSource, Interest, Mode as CalloopMode, PostAction};
+use poise_buffer::FormatSet;
+use poise_buffer::{Format as DrmFormat, Fourcc, Modifier};
+use smithay::backend::allocator::Buffer;
 use smithay::backend::allocator::dmabuf::Dmabuf;
-use smithay::backend::allocator::format::FormatSet;
-use smithay::backend::allocator::{Buffer, Format as DrmFormat, Fourcc, Modifier};
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::egl::EGLDevice;
 use smithay::backend::renderer::ImportDma;
@@ -66,12 +67,9 @@ impl PoiseState {
     ) {
         let (clients, captures) = scene.formats();
         let both = presenter.map(ImportDma::dmabuf_formats);
-        let clients = clients
-            .into_iter()
-            .filter(|f| both.as_ref().is_none_or(|b| b.contains(f)))
-            .collect();
+        let clients = both.map_or_else(|| clients.clone(), |b| clients.intersection(&b));
         let node = scene.vk.capabilities().render_node;
-        self.init_dmabufs(clients, &captures.into_iter().collect(), node);
+        self.init_dmabufs(clients, &captures, node);
     }
 
     /// Advertise `zwp-linux-dmabuf-v1` for buffers with these `formats`: v4 with default feedback
@@ -127,12 +125,12 @@ impl PoiseState {
     }
 
     /// Advertise `zwp-linux-dmabuf-v1` v3 with a static format list (headless / fallback).
-    pub fn init_dmabuf_v3(&mut self, formats: Vec<DrmFormat>) {
+    pub fn init_dmabuf_v3(&mut self, formats: FormatSet) {
         if let Some(old) = self.dmabuf_global.take() {
             self.dmabuf_state
                 .destroy_global::<Self>(&self.display_handle, old);
         }
-        self.dmabuf_formats = formats.iter().copied().collect();
+        self.dmabuf_formats = formats.clone();
         let global = self
             .dmabuf_state
             .create_global::<Self>(&self.display_handle, formats);
@@ -266,26 +264,18 @@ impl PoiseState {
 }
 
 #[must_use]
-pub fn default_dmabuf_formats() -> Vec<DrmFormat> {
-    let mut formats = Vec::new();
-    for code in [
+pub fn default_dmabuf_formats() -> FormatSet {
+    let codes = [
         Fourcc::Argb8888,
         Fourcc::Xrgb8888,
         Fourcc::Abgr8888,
         Fourcc::Xbgr8888,
         Fourcc::Argb2101010,
         Fourcc::Xrgb2101010,
-    ] {
-        formats.push(DrmFormat {
-            code,
-            modifier: Modifier::Linear,
-        });
-        formats.push(DrmFormat {
-            code,
-            modifier: Modifier::Invalid,
-        });
-    }
-    formats
+    ];
+    let both =
+        |code| [Modifier::Linear, Modifier::Invalid].map(|modifier| DrmFormat { code, modifier });
+    codes.into_iter().flat_map(both).collect()
 }
 
 /// The device file of the GPU that `renderer` draws with: its render node, if it has one.

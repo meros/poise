@@ -2,8 +2,8 @@
 
 use std::sync::Mutex;
 
+use poise_buffer::Fourcc;
 use poise_math::Rect;
-use smithay::backend::allocator::Fourcc;
 use smithay::reexports::wayland_protocols_wlr::screencopy::v1::server::{
     zwlr_screencopy_frame_v1::{self as wlr_frame, ZwlrScreencopyFrameV1},
     zwlr_screencopy_manager_v1::{self as wlr_mgr, ZwlrScreencopyManagerV1},

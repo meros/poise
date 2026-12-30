@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/poise-math",
     "crates/poise-types",
+    "crates/poise-buffer",
     "crates/poise-shell",
     "crates/poise-desktop",
     "crates/poise-wm",
@@ -52,6 +53,7 @@ new_without_default = "allow"
 # Pure core crates (math, types, shell, desktop, wm, scene, input, ipc, config, ai) have ZERO Smithay/Wayland/GPU deps.
 poise-math = { path = "crates/poise-math" }
 poise-types = { path = "crates/poise-types" }
+poise-buffer = { path = "crates/poise-buffer" }
 poise-shell = { path = "crates/poise-shell" }
 poise-desktop = { path = "crates/poise-desktop" }
 poise-wm = { path = "crates/poise-wm" }
@@ -124,6 +126,8 @@ zbus = "5"
 async-channel = "2"
 libseat = { version = "0.2", default-features = false }
 drm = "0.14"
+drm-fourcc = "2.2"
+indexmap = "2"
 
 [profile.dev]
 # Backtraces with line numbers, and nothing for a debugger: smaller files and faster links.

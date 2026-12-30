@@ -8,6 +8,7 @@
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
+use poise_buffer::{Fourcc, Modifier};
 use poise_math::{Rect, Squircle, YuvCoding};
 use poise_render::{
     DmabufDesc, DmabufPlane, RenderGraph, VulkanDevicePreference, VulkanRenderBackend,
@@ -15,7 +16,7 @@ use poise_render::{
 use poise_scene::{BufferHandle, CrossfadeParams, SceneGraph, SceneNodeKind};
 use poise_types::WindowBlur;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Allocator, Buffer as _, Fourcc, Modifier};
+use smithay::backend::allocator::{Allocator, Buffer as _};
 
 struct Shared {
     buffer: GbmBuffer,

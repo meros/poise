@@ -118,8 +118,8 @@ The looks are `edge`, the default, and `retro`. `poise_look` changes between the
 Two dependency rules keep the contracts real. `dev/check-crate-deps.py` checks them in `just check` and
 `nix flake check`:
 
-1. The engine's crates (`poise-math`, `poise-types`, `poise-scene`, `poise-shell`, `poise-input`,
-   `poise-render`, `poise-backend`, `poise-host`) depend on no workspace crate outside this list.
+1. The engine's crates (`poise-math`, `poise-types`, `poise-buffer`, `poise-scene`, `poise-shell`,
+   `poise-input`, `poise-render`, `poise-backend`, `poise-host`) depend on no workspace crate outside this list.
 2. A window manager and a look never reach each other, not even through a third crate.
 
 The same script holds [layouts](LAYOUT_ENGINE.md) to the few types they may use.

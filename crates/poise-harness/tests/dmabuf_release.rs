@@ -11,13 +11,14 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+use poise_buffer::{Fourcc, Modifier};
 use poise_config::{LookKind, PoiseConfig, XwaylandMode};
 use poise_harness::HeadlessCompositor;
 use poise_harness::common::render_node;
 use poise_harness::raw_client::{A, RawClient};
 use smithay::backend::allocator::dmabuf::{AsDmabuf, Dmabuf};
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Allocator, Buffer as _, Fourcc, Modifier};
+use smithay::backend::allocator::{Allocator, Buffer as _};
 use wayland_client::protocol::{wl_buffer, wl_compositor, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{

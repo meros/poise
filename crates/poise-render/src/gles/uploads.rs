@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use smithay::backend::allocator::Fourcc;
+use poise_buffer::Fourcc;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture, ffi};
 use smithay::backend::renderer::{ImportMem, Texture};
 use smithay::utils::{Buffer, Rectangle};

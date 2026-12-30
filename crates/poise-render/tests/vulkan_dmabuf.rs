@@ -11,6 +11,7 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use mirror::Mirror;
+use poise_buffer::{Fourcc, Modifier};
 use poise_math::{
     ColorDescription, LinearRgba, Mat4, Rect, RenderingIntent, Squircle, YuvCoding, YuvMatrix,
     YuvRange,
@@ -22,7 +23,7 @@ use poise_render::{
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SurfaceId};
 use smithay::backend::allocator::dmabuf::{AsDmabuf, Dmabuf, DmabufFlags};
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Allocator, Buffer as _, Fourcc, Modifier};
+use smithay::backend::allocator::{Allocator, Buffer as _};
 
 const OUTPUT: Rect = Rect::new(0.0, 0.0, 320.0, 240.0);
 const LINEAR: u64 = 0;

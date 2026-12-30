@@ -27,6 +27,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::time::Instant;
 
+use poise_buffer::Fourcc;
 use poise_math::{Rect, TransferFunction, YuvCoding, pq_to_nits};
 use poise_render::gles::{CaptureParams, ImportedTexture, OffscreenGlesRenderer, TargetFormat};
 use poise_render::{
@@ -34,9 +35,9 @@ use poise_render::{
     RenderGraph, RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_types::Wallpaper;
+use smithay::backend::allocator::Buffer as _;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::gbm::GbmDevice;
-use smithay::backend::allocator::{Buffer as _, Fourcc};
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::egl::EGLDisplay;
 use smithay::backend::renderer::gles::GlesTexture;

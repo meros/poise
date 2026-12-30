@@ -1,8 +1,8 @@
 //! Buffers as the kernel shows them: a framebuffer for each, and how it is let go.
 
+use poise_buffer::{Format as DrmFormat, Fourcc, Modifier};
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmBuffer, GbmDevice};
-use smithay::backend::allocator::{Format as DrmFormat, Fourcc, Modifier};
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
 use smithay::backend::drm::exporter::{ExportBuffer, ExportFramebuffer};
@@ -125,7 +125,7 @@ pub fn shared_framebuffer(
     }
     let format = dmabuf.format();
     let code = if use_opaque {
-        smithay::backend::allocator::format::get_opaque(format.code).unwrap_or(format.code)
+        poise_buffer::format::without_alpha(format.code).unwrap_or(format.code)
     } else {
         format.code
     };

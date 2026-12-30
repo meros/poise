@@ -21,4 +21,5 @@ poise-types = { workspace = true }
 poise-render = { workspace = true, features = ["gles", "vulkan"] }
 poise-wm = { workspace = true, features = ["test-support"] }
 # For poise-render's tests/support/mirror.rs.
+poise-buffer = { workspace = true }
 smithay = { workspace = true }

@@ -30,13 +30,14 @@ use std::rc::Rc;
 
 use calloop::generic::Generic;
 use calloop::{Interest, Mode as CalloopMode, PostAction};
+use poise_buffer::FormatSet;
+use poise_buffer::Fourcc;
 use poise_math::{LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::{DEFAULT_CLEAR_LINEAR, ImportedTexture};
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride};
 use poise_types::{OutputId, Privacy, WindowId};
-use smithay::backend::allocator::format::FormatSet;
-use smithay::backend::allocator::{Buffer, Fourcc};
+use smithay::backend::allocator::Buffer;
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::server::{
     ext_image_copy_capture_frame_v1::{self as ext_frame, ExtImageCopyCaptureFrameV1},

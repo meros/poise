@@ -26,6 +26,7 @@ from pathlib import Path
 ENGINE = {
     "poise-math",
     "poise-types",
+    "poise-buffer",
     "poise-scene",
     "poise-shell",
     "poise-input",

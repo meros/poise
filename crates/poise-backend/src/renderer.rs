@@ -12,6 +12,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use poise_buffer::{Format as DrmFormat, FormatSet, Fourcc, Modifier};
 use poise_math::{LinearRgba, Rect, YuvCoding};
 use poise_render::gles::{
     CaptureParams, DEFAULT_CLEAR_LINEAR, GlesRenderBackend, OffscreenGlesRenderer,
@@ -23,10 +24,8 @@ use poise_render::{
     VulkanRenderBackend,
 };
 use poise_scene::SceneGraph;
+use smithay::backend::allocator::Buffer as AllocatorBuffer;
 use smithay::backend::allocator::dmabuf::Dmabuf;
-use smithay::backend::allocator::{
-    Buffer as AllocatorBuffer, Format as DrmFormat, Fourcc, Modifier,
-};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::sync::{Fence, Interrupted, SyncPoint};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
@@ -364,7 +363,7 @@ impl VulkanScene {
     }
 
     /// The formats clients may send, and those captures can be drawn into.
-    pub(crate) fn formats(&self) -> (Vec<DrmFormat>, Vec<DrmFormat>) {
+    pub(crate) fn formats(&self) -> (FormatSet, FormatSet) {
         let list = |wanted: fn(&poise_render::DmabufFormat) -> bool| {
             self.vk
                 .dmabuf_formats()

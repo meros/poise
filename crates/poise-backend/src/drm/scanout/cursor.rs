@@ -2,12 +2,12 @@
 
 use std::time::Instant;
 
+use poise_buffer::{Format as DrmFormat, Fourcc, Modifier};
 use poise_math::{Rect, SdrPlaneEncoder};
 use poise_render::CursorDescriptor;
 use poise_render::gles::ImportedTexture;
 use poise_types::OutputTransform;
 use smithay::backend::allocator::gbm::{GbmBuffer, GbmBufferFlags};
-use smithay::backend::allocator::{Format as DrmFormat, Fourcc, Modifier};
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::drm::gbm::framebuffer_from_bo;
 use smithay::backend::renderer::ImportMem;

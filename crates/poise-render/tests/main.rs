@@ -14,6 +14,7 @@ mod copy_cost;
 mod crossfade_alpha;
 mod damage_churn;
 mod drag_patch;
+mod drawn_formats;
 mod gl_state_cache;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod golden_frames;

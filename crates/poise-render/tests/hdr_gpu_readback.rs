@@ -6,6 +6,7 @@ use crate::support::mirror;
 use std::os::fd::{AsFd, AsRawFd};
 
 use mirror::Mirror;
+use poise_buffer::{Fourcc, Modifier};
 use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Rect, RenderingIntent, SDR_DISPLAY_GAMMA,
     YuvCoding, nits_to_pq,
@@ -15,7 +16,7 @@ use poise_render::{DmabufDesc, DmabufPlane, KmsCapabilities, RenderGraph};
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeKind};
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Allocator, Buffer as _, Fourcc, Modifier};
+use smithay::backend::allocator::{Allocator, Buffer as _};
 use smithay::backend::renderer::Bind;
 use smithay::utils::Transform;
 

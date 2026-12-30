@@ -1,7 +1,7 @@
 //! The pixels of a client's buffer, read on the CPU.
 
+use poise_buffer::Fourcc;
 use poise_render::RgbaFrame;
-use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::utils::{Buffer as RendererBuffer, RendererSurfaceStateUserData};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;

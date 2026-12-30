@@ -1,8 +1,9 @@
 //! What a screen is set to: its mode, its rotation, its colours, and the format of its buffers.
 
+use poise_buffer::{Fourcc, Layouts};
 use poise_types::OutputTransform;
+use smithay::backend::allocator::Swapchain;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags};
-use smithay::backend::allocator::{Format as DrmFormat, Fourcc, Modifier, Swapchain};
 use smithay::backend::drm::exporter::ExportBuffer;
 use smithay::backend::drm::exporter::ExportFramebuffer;
 use smithay::backend::drm::{DrmDeviceFd, DrmSurface, PlaneConfig, PlaneState};
@@ -13,13 +14,11 @@ use smithay::reexports::drm::control::{
 use smithay::utils::Rectangle;
 use tracing::warn;
 
-use super::{KmsOutputPresenter, layouts};
+use super::KmsOutputPresenter;
 use crate::drm::health::is_away_error;
 use crate::drm::{connectors, link};
 use crate::outputs::TestRefusal;
 use crate::state::PoiseState;
-
-pub(super) type SwapchainFormat = (Fourcc, Vec<Modifier>);
 
 pub(super) const fn is_10bit(code: Fourcc) -> bool {
     matches!(
@@ -66,7 +65,7 @@ impl KmsOutputPresenter {
     /// Whether the primary plane and the renderer share a 10-bit format.
     #[must_use]
     pub const fn has_10bit_format(&self) -> bool {
-        self.formats.1.is_some()
+        self.hdr_layouts.is_some()
     }
 
     /// Bring the connector, the swapchain format and the output's colours to what `self.hdr`
@@ -118,18 +117,16 @@ impl KmsOutputPresenter {
     }
 
     /// The layouts to try for HDR (`ten_bit`) or SDR, best first.
-    fn layout_steps(&self, ten_bit: bool) -> (Fourcc, Vec<Vec<Modifier>>) {
-        let hdr = self.formats.1.as_ref().filter(|_| ten_bit);
-        let (code, best) = hdr.unwrap_or(&self.formats.0);
-        let driver_chooses = self.driver_chooses.contains(code);
-        (*code, layouts::steps(best, driver_chooses))
+    fn layouts(&self, ten_bit: bool) -> &Layouts {
+        let hdr = self.hdr_layouts.as_ref().filter(|_| ten_bit);
+        hdr.unwrap_or(&self.sdr_layouts)
     }
 
     /// New buffers if the format or the layouts for the next frame are others than now.
     fn renew_swapchain(&mut self, ten_bit: bool) {
-        let (code, mut steps) = self.layout_steps(ten_bit);
-        let step = self.layout_step.min(steps.len() - 1);
-        let format = (code, steps.swap_remove(step));
+        let layouts = self.layouts(ten_bit);
+        let step = self.layout_step.min(layouts.steps().len() - 1);
+        let format = (layouts.fourcc(), layouts.steps()[step].clone());
         if format == self.swapchain_format {
             return;
         }
@@ -152,7 +149,7 @@ impl KmsOutputPresenter {
     /// mode starts with the best ones again.
     pub fn try_plainer_layouts(&mut self, reason: &str) -> bool {
         let ten_bit = is_10bit(self.swapchain_format.0);
-        let more = self.layout_step + 1 < self.layout_steps(ten_bit).1.len();
+        let more = self.layout_step + 1 < self.layouts(ten_bit).steps().len();
         self.layout_step = if more { self.layout_step + 1 } else { 0 };
         let refused = std::mem::take(&mut self.swapchain_format.1);
         self.renew_swapchain(ten_bit);
@@ -363,144 +360,4 @@ pub(super) fn probe_primary_plane_props(
         }
     }
     (fb_id, in_fence, has_damage_clips)
-}
-
-/// Choose the highest-priority scanout format supported by both the KMS primary plane and renderer.
-///
-/// When `prefer_10bit` is `true` (HDR10 output), prefers 10-bit formats (`XRGB2101010`,
-/// `XBGR2101010`, `ARGB2101010`, `ABGR2101010`) before falling back to 8-bit formats.
-/// Only modifiers both sides accept are offered to GBM (on Intel Xe2 that is the tiled/CCS set
-/// plus `Linear`). `Linear` is kept as a fallback only when both sides support it, and the
-/// implicit-modifier fallback never mixes `Invalid` with explicit modifiers (GBM rejects that).
-pub(crate) fn choose_swapchain_format(
-    plane_formats: &[DrmFormat],
-    renderer_formats: &[DrmFormat],
-    prefer_10bit: bool,
-) -> (Fourcc, Vec<Modifier>) {
-    let sdr_fourccs = [
-        Fourcc::Xrgb8888,
-        Fourcc::Argb8888,
-        Fourcc::Xbgr8888,
-        Fourcc::Abgr8888,
-    ];
-    let hdr_fourccs = [
-        Fourcc::Xrgb2101010,
-        Fourcc::Xbgr2101010,
-        Fourcc::Argb2101010,
-        Fourcc::Abgr2101010,
-        Fourcc::Xrgb8888,
-        Fourcc::Argb8888,
-        Fourcc::Xbgr8888,
-        Fourcc::Abgr8888,
-    ];
-    let preferred_fourccs: &[Fourcc] = if prefer_10bit {
-        &hdr_fourccs
-    } else {
-        &sdr_fourccs
-    };
-    let renderer_has = |f: &DrmFormat| renderer_formats.contains(f);
-
-    for &fourcc in preferred_fourccs {
-        let mut modifiers: Vec<Modifier> = plane_formats
-            .iter()
-            .filter(|f| f.code == fourcc && f.modifier != Modifier::Invalid && renderer_has(f))
-            .map(|f| f.modifier)
-            .collect();
-        modifiers.sort_by_key(|m| u64::from(*m));
-        modifiers.dedup();
-        if !modifiers.is_empty() {
-            // Keep Linear last so GBM prefers the tiled/compressed layouts.
-            if let Some(pos) = modifiers.iter().position(|m| *m == Modifier::Linear) {
-                let linear = modifiers.remove(pos);
-                modifiers.push(linear);
-            }
-            return (fourcc, modifiers);
-        }
-    }
-
-    // No explicit-modifier overlap (legacy plane without IN_FORMATS, or a driver without
-    // modifier support): let GBM pick an implicit layout the scanout engine accepts.
-    for &fourcc in preferred_fourccs {
-        let plane_ok = plane_formats.iter().any(|f| f.code == fourcc);
-        let renderer_ok = renderer_formats.iter().any(|f| f.code == fourcc);
-        if plane_ok && renderer_ok {
-            return (fourcc, vec![Modifier::Invalid]);
-        }
-    }
-    (Fourcc::Xrgb8888, vec![Modifier::Invalid])
-}
-
-#[cfg(test)]
-mod format_tests {
-    use super::*;
-
-    fn f(code: Fourcc, modifier: Modifier) -> DrmFormat {
-        DrmFormat { code, modifier }
-    }
-
-    // I915_FORMAT_MOD_4_TILED_LNL_CCS, as advertised by the Xe2 (Lunar Lake) primary planes.
-    const LNL_CCS: u64 = 0x0100_0000_0000_0010;
-    const TILED_4: u64 = 0x0100_0000_0000_0009;
-
-    #[test]
-    fn intersects_plane_and_renderer_modifiers_with_linear_last() {
-        let plane = vec![
-            f(Fourcc::Xrgb8888, Modifier::Linear),
-            f(Fourcc::Xrgb8888, Modifier::from(LNL_CCS)),
-            f(Fourcc::Xrgb8888, Modifier::from(TILED_4)),
-        ];
-        let renderer = vec![
-            f(Fourcc::Xrgb8888, Modifier::Linear),
-            f(Fourcc::Xrgb8888, Modifier::from(TILED_4)),
-        ];
-        let (code, mods) = choose_swapchain_format(&plane, &renderer, false);
-        assert_eq!(code, Fourcc::Xrgb8888);
-        assert_eq!(mods, vec![Modifier::from(TILED_4), Modifier::Linear]);
-    }
-
-    #[test]
-    fn never_adds_linear_the_plane_does_not_support() {
-        let plane = vec![f(Fourcc::Xrgb8888, Modifier::from(TILED_4))];
-        let renderer = vec![
-            f(Fourcc::Xrgb8888, Modifier::Linear),
-            f(Fourcc::Xrgb8888, Modifier::from(TILED_4)),
-        ];
-        let (_, mods) = choose_swapchain_format(&plane, &renderer, false);
-        assert_eq!(mods, vec![Modifier::from(TILED_4)]);
-    }
-
-    #[test]
-    fn implicit_fallback_never_mixes_invalid_with_explicit() {
-        let plane = vec![f(Fourcc::Argb8888, Modifier::Invalid)];
-        let renderer = vec![f(Fourcc::Argb8888, Modifier::Linear)];
-        let (code, mods) = choose_swapchain_format(&plane, &renderer, false);
-        assert_eq!(code, Fourcc::Argb8888);
-        assert_eq!(mods, vec![Modifier::Invalid]);
-    }
-
-    #[test]
-    fn prefers_xrgb_over_argb() {
-        let both = vec![
-            f(Fourcc::Argb8888, Modifier::Linear),
-            f(Fourcc::Xrgb8888, Modifier::Linear),
-        ];
-        let (code, _) = choose_swapchain_format(&both, &both, false);
-        assert_eq!(code, Fourcc::Xrgb8888);
-    }
-
-    #[test]
-    fn prefers_10bit_format_when_hdr_requested_and_falls_back_cleanly() {
-        let formats = vec![
-            f(Fourcc::Xrgb8888, Modifier::Linear),
-            f(Fourcc::Xrgb2101010, Modifier::from(TILED_4)),
-            f(Fourcc::Xrgb2101010, Modifier::Linear),
-        ];
-        let (code_hdr, mods_hdr) = choose_swapchain_format(&formats, &formats, true);
-        assert_eq!(code_hdr, Fourcc::Xrgb2101010);
-        assert_eq!(mods_hdr, vec![Modifier::from(TILED_4), Modifier::Linear]);
-
-        let sdr_only = vec![f(Fourcc::Xrgb8888, Modifier::Linear)];
-        let (code_fb, _) = choose_swapchain_format(&sdr_only, &sdr_only, true);
-        assert_eq!(code_fb, Fourcc::Xrgb8888);
-    }
 }
