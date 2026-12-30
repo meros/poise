@@ -219,6 +219,8 @@ pub enum OutputDirective {
     HdrTry,
     /// What SDR white shows as on an HDR output, in cd/m²; `None` follows the backlight.
     SdrBrightness(Option<f32>),
+    /// Whether a video may be shown by a layer of its own in the graphics card.
+    Overlays(bool),
 }
 
 /// Parse the tokens after `output <name>` (e.g. `["mode", "2560x1440@144Hz"]`).
@@ -230,7 +232,7 @@ pub fn parse_output_directive(tokens: &[&str]) -> Option<OutputDirective> {
     // A word after the value is a setting that nobody knows, not something to pass over.
     let takes = match *head {
         "enable" | "disable" | "toggle" => 0,
-        "scale" | "adaptive_sync" | "hdr" | "sdr_brightness" => 1,
+        "scale" | "adaptive_sync" | "hdr" | "sdr_brightness" | "overlays" => 1,
         "transform" if matches!(rest.get(1), None | Some(&("clockwise" | "anticlockwise"))) => 2,
         "transform" => 1,
         "pos" | "position" => 2,
@@ -274,6 +276,7 @@ pub fn parse_output_directive(tokens: &[&str]) -> Option<OutputDirective> {
                     .then_some(OutputDirective::SdrBrightness(Some(nits.min(10_000.0))))
             }
         },
+        "overlays" => parse_bool(rest.first()?).map(OutputDirective::Overlays),
         _ => None,
     }
 }
@@ -295,6 +298,7 @@ const OUTPUT_KEYWORDS: &[&str] = &[
     "adaptive_sync",
     "hdr",
     "sdr_brightness",
+    "overlays",
     "bg",
     "background",
     "power",
@@ -471,6 +475,21 @@ mod tests {
             Some(OutputDirective::Disable)
         );
         assert_eq!(parse_output_directive(&["bg", "x.png", "fill"]), None);
+    }
+
+    #[test]
+    fn parses_overlays() {
+        let parse = parse_output_directive;
+        assert_eq!(
+            parse(&["overlays", "off"]),
+            Some(OutputDirective::Overlays(false))
+        );
+        assert_eq!(
+            parse(&["overlays", "on"]),
+            Some(OutputDirective::Overlays(true))
+        );
+        assert_eq!(parse(&["overlays"]), None);
+        assert_eq!(parse(&["overlays", "some"]), None);
     }
 
     #[test]

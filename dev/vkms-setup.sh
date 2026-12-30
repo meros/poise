@@ -11,7 +11,7 @@
 # uaccess) BEFORE the kernel creates it, so logind never makes a seat of it and the running sway
 # (seat0) ignores its hotplug. Access is by group (video, 0660) instead of the seat0 ACL.
 #
-# Topology: 2 CRTCs (crtc0 with writeback), each with a primary and a cursor plane; 2 encoders
+# Topology: 2 CRTCs (crtc0 with writeback), each with a primary, an overlay and a cursor plane; 2 encoders
 # that can each drive BOTH CRTCs, and 2 connected connectors. Both connectors appear in one scan
 # and may pick the same CRTC: the shape of the bare-metal bug "eDP-1 + DP-3 lit one screen".
 set -euo pipefail
@@ -74,11 +74,13 @@ if [[ -d "$INST" && "$(cat "$INST/enabled")" == 1 ]]; then
 else
     mkdir -p "$INST"
     for i in 0 1; do
-        mkdir -p "$INST/crtcs/crtc$i" "$INST/planes/primary$i" "$INST/planes/cursor$i" \
+        mkdir -p "$INST/crtcs/crtc$i" "$INST/planes/primary$i" "$INST/planes/overlay$i" "$INST/planes/cursor$i" \
             "$INST/encoders/encoder$i" "$INST/connectors/connector$i"
+        echo 0 >"$INST/planes/overlay$i/type"
         echo 1 >"$INST/planes/primary$i/type"
         echo 2 >"$INST/planes/cursor$i/type"
         ln -sfn "$INST/crtcs/crtc$i" "$INST/planes/primary$i/possible_crtcs/crtc$i"
+        ln -sfn "$INST/crtcs/crtc$i" "$INST/planes/overlay$i/possible_crtcs/crtc$i"
         ln -sfn "$INST/crtcs/crtc$i" "$INST/planes/cursor$i/possible_crtcs/crtc$i"
         echo 1 >"$INST/connectors/connector$i/status"
         ln -sfn "$INST/encoders/encoder$i" "$INST/connectors/connector$i/possible_encoders/encoder$i"

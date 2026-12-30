@@ -196,6 +196,8 @@ pub struct KmsOutputPresenter {
     pub scale: f32,
     pub direct_scanout_enabled: bool,
     pub hardware_cursor_enabled: bool,
+    /// Whether `overlay_planes` may be used: `overlays on|off`, else what the driver is good for.
+    pub overlays_enabled: bool,
     pub swapchain: Swapchain<GbmAllocator<DrmDeviceFd>>,
     pub exporter: KmsExporter,
     /// Allocates the swapchain: on Poise's own render file under `poise-host`, else the KMS file's
@@ -448,6 +450,7 @@ impl KmsOutputPresenter {
             scale: scale.clamp(0.25, 8.0),
             direct_scanout_enabled,
             hardware_cursor_enabled,
+            overlays_enabled: true,
             swapchain,
             exporter,
             gbm,
@@ -723,6 +726,7 @@ impl KmsOutputPresenter {
             "direct_scanout_enabled": self.direct_scanout_enabled,
             "hardware_cursor_enabled": self.hardware_cursor_enabled,
             "cursor_plane": self.cursor_plane.as_ref().map(|(p, _)| u32::from(*p)),
+            "overlays_enabled": self.overlays_enabled,
             "overlay_planes": self
                 .overlay_planes
                 .iter()
@@ -890,7 +894,10 @@ impl KmsOutputPresenter {
             session_locked: state.is_session_locked(),
             output_color: state.output_color_description_for(self.output_id),
             sdr_ramp: self.hdr_ramp.clone(),
-            overlay_planes_available: if untransformed && self.hdr_ramp.is_none() {
+            overlay_planes_available: if self.overlays_enabled
+                && untransformed
+                && self.hdr_ramp.is_none()
+            {
                 self.overlay_planes.len()
             } else {
                 0

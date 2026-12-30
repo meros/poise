@@ -741,7 +741,7 @@ fn apply_output_directive(
         word if is_unsupported_output_setting(word) => "the output keeps the default",
         "bg" | "background" | "mode" | "resolution" | "res" | "custom_mode" | "pos"
         | "position" | "scale" | "transform" | "adaptive_sync" | "hdr" | "sdr_brightness"
-        | "enable" | "disable" | "toggle" => {
+        | "overlays" | "enable" | "disable" | "toggle" => {
             let message = format!("cannot read `{}`, ignored", group.join(" "));
             return Err(Refused::Wrong(message));
         }

@@ -511,6 +511,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData> for PoiseState {
                     if let Some(set) = candidate.get(&entry.head) {
                         c.hdr = set.hdr;
                         c.sdr_brightness = set.sdr_brightness;
+                        c.overlays = set.overlays;
                     }
                     match &entry.enable {
                         None => c.enabled = Some(false),

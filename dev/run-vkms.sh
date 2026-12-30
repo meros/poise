@@ -830,6 +830,40 @@ if [[ -n "$WAYLAND_NAME" && -x "$SCANOUT_WINDOW" ]]; then
     went "and RGB again after it" ".direct > 10 and .format == \"XR24\""
     direct window
     went "not as a tile" ".direct == 0"
+    # A video in a tile may have a layer of its own, where the setting allows it: only with nothing
+    # drawn over it, so without the look's round corners and lines.
+    bare() { ipc 'corner_radius 0; poise_edge lines off'; }
+    layers() { # layers <description> <jq condition on the number of layers in use>
+        for _ in $(seq 1 25); do
+            dump >"$OUT/dump.json"
+            jq -e "$outputs | map(.last_overlay_count) | add | $2" "$OUT/dump.json" >/dev/null && break
+            sleep 0.2
+        done
+        check "$1" "$outputs | map(.last_overlay_count) | add | $2"
+    }
+    if jq -e "$outputs | all(.overlay_planes | length > 0)" "$OUT/dump.json" >/dev/null; then
+        echo video >&9
+        bare
+        layers "a video in a bare tile has a layer of its own" ". > 0"
+        ipc output '*' overlays off
+        layers "and none with overlays off" ". == 0"
+        ipc output '*' overlays on
+        layers "and one again with overlays on" ". > 0"
+        echo '[[outputs]]' >>"$CONFIG"
+        printf 'name = "*"\noverlays = false\n' >>"$CONFIG"
+        ipc reload
+        bare
+        sleep 2 # until the look alone would allow a layer again
+        layers "a reload takes the setting of the file" ". == 0"
+        sed -i 's/^overlays = false$/overlays = true/' "$CONFIG"
+        ipc reload
+        bare
+        layers "also the other way" ". > 0"
+        echo opaque >&9
+        ipc reload
+    else
+        say "skip overlays: the card has none (dev/vkms-setup.sh --teardown, then set it up again)"
+    fi
     direct fullscreen
     went "in fullscreen again it does" ".direct > 10"
     check "no window drawn before its texture was uploaded (direct scanout)" \

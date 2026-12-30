@@ -151,6 +151,7 @@ pub(crate) fn arranged(o: &OutputConfig) -> OutputConfig {
     OutputConfig {
         hdr: None,
         sdr_brightness: None,
+        overlays: None,
         ..o.clone()
     }
 }

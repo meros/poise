@@ -85,7 +85,7 @@ Keep these out of a file that sway reads too, as sway reports them as errors.
 | `settle_hold_ms` | milliseconds | `50` | How long a layout change waits for the windows to draw at their new size. A drag and a resize key never wait. `0` never waits |
 
 `poise_edge` is described [below](#the-look-edge). Poise also adds the value
-`adaptive_sync fullscreen` and the setting `sdr_brightness` to [`output`](#input-output-and-seat).
+`adaptive_sync fullscreen` and the settings `sdr_brightness` and `overlays` to [`output`](#input-output-and-seat).
 
 ### Windows that open at once
 
@@ -310,6 +310,7 @@ or `*`.
 | `adaptive_sync` | `on` and `off` as sway. `fullscreen` is **only in Poise**, and the default where the screen supports it: only while a fullscreen window covers the screen |
 | `hdr` | `on` or `off`. Default `off`. As a command also `try`, **only in Poise**: on for 15 seconds, then back unless `hdr on` follows. See [HARDWARE.md](HARDWARE.md#hdr) before you turn it on |
 | `sdr_brightness` | **Only in Poise.** How bright white is on an HDR screen, in cd/m², or `auto`. Default `auto` |
+| `overlays` | **Only in Poise.** `on` or `off`: whether a layer of the graphics card may show a window such as a video, which saves power. Default `on`, and `off` with NVIDIA's own driver. Turn it off if [colours change](TROUBLESHOOTING.md#common-problems) |
 | `power`, `dpms` | Only as a command. In the config: a warning |
 | `max_render_time`, `allow_tearing`, `color_profile`, `render_bit_depth`, `scale_filter`, `subpixel`, `modeline`, `lock_exempt` | Ignored with a warning |
 
@@ -725,7 +726,7 @@ These have no default value and are left out above:
 | `input.xcursor_theme` | `{ name = "...", size = 24 }` |
 | `input.hide_cursor` | `{ after_ms = 3000, when_typing = true }`; either can be left out |
 | `wallpaper.path` | A picture, or `"#rrggbb"` with `mode = "solid_color"` |
-| `[[outputs]]` | `name`, `mode = { width, height, refresh_mhz }`, `scale`, `position = [x, y]`, `enabled`, `transform`, `adaptive_sync`, `hdr`, `sdr_brightness`, `wallpaper` |
+| `[[outputs]]` | `name`, `mode = { width, height, refresh_mhz }`, `scale`, `position = [x, y]`, `enabled`, `transform`, `adaptive_sync`, `hdr`, `sdr_brightness`, `overlays`, `wallpaper` |
 
 For what the file does not set, the look `edge` uses its own values: `border_width` 2,
 `corner_radius` 16, `corner_exponent` 2, `animation_duration_ms` 300, `open_scale` 0.96, and shadows
