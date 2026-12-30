@@ -12,22 +12,45 @@ on:
 permissions:
   contents: read
 
-# Two at a time, by the last digit of the run's number: each more takes GitHub's computers from the
-# pull requests. In each lane only the newest commit waits, so after quick merges some have no answer.
+# One at a time. A run that has started goes on, so that one always ends, however quickly merges come.
+# Only the newest commit waits behind it: the ones in between have no answer, and dev/live/ goes by them.
 # dev/gate.sh runs the VMs itself for a commit without one.
 concurrency:
-  group: >-
-    main-${{ github.ref }}-${{ endsWith(github.run_number, '0') || endsWith(github.run_number, '2')
-    || endsWith(github.run_number, '4') || endsWith(github.run_number, '6') || endsWith(github.run_number, '8') }}
+  group: main-${{ github.ref }}
 
 jobs:
+  # A run that is skipped counts as passed: the commit builds the same as one that passed.
+  needed:
+    name: Is it more than documents?
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # To read which runs have passed.
+      actions: read
+    outputs:
+      run: ${{ steps.needed.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 25
+      - id: needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=yes
+          if [[ "$GITHUB_EVENT_NAME" == push ]] && scripts/ci-tested.sh before main.yml; then run=no; fi
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+
   package:
     name: Package (x86)
+    needs: needed
+    if: needs.needed.outputs.run == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
       checks: ${{ steps.checks.outputs.checks }}
-      rest: ${{ steps.checks.outputs.rest }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,17 +74,19 @@ jobs:
         run: |
           scripts/ci-store.sh load ~/kept/store
           nix build --no-link --print-build-logs .#poise
-      # Each check that starts a virtual machine has a computer of its own. All others are in `rest`,
-      # so that a new one is never left out.
+      # The checks that start a virtual machine, in groups that take as long as the slowest one alone.
+      # All others go with the last group, so that a new one is never left out.
       - id: checks
         name: Which checks the flake has
         run: |
           nix eval --json .#checks.x86_64-linux --apply builtins.attrNames >all
-          vms='["install", "login-session", "login-fallback", "login-gdm", "login-sddm", "host-upgrade"]'
-          jq -e --argjson vms "$vms" '$vms - . == []' all
-          echo "checks=$(jq -c --argjson vms "$vms" '$vms + ["rest"]' <<<null)" >>"$GITHUB_OUTPUT"
-          echo "rest=$(jq -r --argjson vms "$vms" '. - $vms | map(".#checks.x86_64-linux." + .) | join(" ")' all)" \
-            >>"$GITHUB_OUTPUT"
+          groups='[["login-fallback"], ["login-gdm", "login-sddm"], ["login-session", "host-upgrade"], ["install"]]'
+          jq -e --argjson groups "$groups" '($groups | add) - . == []' all
+          echo "checks=$(jq -c --argjson groups "$groups" '
+            (. - ($groups | add)) as $rest
+            | $groups | map({name: join(", "), checks: .})
+            | .[-1] |= {name: "\(.name) and the rest", checks: (.checks + $rest)}
+            | map(.checks |= (map(".#checks.x86_64-linux." + .) | join(" ")))' all)" | tee -a "$GITHUB_OUTPUT"
       # Only what was built here: the rest is on cache.nixos.org.
       - name: Pack it for the jobs below
         run: nix build --no-link --print-out-paths .#poise | xargs scripts/ci-store.sh save ~/package/store
@@ -82,14 +107,14 @@ jobs:
           key: ${{ steps.kept.outputs.cache-primary-key }}
 
   checks:
-    name: "Check: ${{ matrix.check }}"
+    name: "Check: ${{ matrix.name }}"
     needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        check: ${{ fromJSON(needs.package.outputs.checks) }}
+        include: ${{ fromJSON(needs.package.outputs.checks) }}
     steps:
       - *checkout
       - *nix
@@ -99,22 +124,24 @@ jobs:
           path: ~/package
       - name: Run
         env:
-          CHECK: ${{ matrix.check }}
-          REST: ${{ needs.package.outputs.rest }}
+          CHECKS: ${{ matrix.checks }}
+        # One after the other: a virtual machine has the whole computer, as its time limits expect.
         run: |
-          [[ "$CHECK" == rest ]] || REST=".#checks.x86_64-linux.$CHECK"
-          read -ra what <<<"$REST"
+          read -ra what <<<"$CHECKS"
           scripts/ci-store.sh load ~/package/store
-          nix build --no-link --print-build-logs --keep-going "${what[@]}"
+          nix build --no-link --print-build-logs --keep-going --max-jobs 1 "${what[@]}"
 
   screens:
-    name: "Virtual screens: ${{ matrix.script }}"
+    name: "Virtual screens: ${{ matrix.scripts }}"
+    needs: needed
+    if: needs.needed.outputs.run == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        script: [run-vkms, run-vkms-hdr, run-vkms-hosted]
+        # The two short ones take as long as the first.
+        scripts: [run-vkms, run-vkms-hdr run-vkms-hosted]
     env:
       CARGO_INCREMENTAL: "0"
     steps:
@@ -141,14 +168,21 @@ jobs:
             tests-${{ steps.names.outputs.shell }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-
             tests-${{ steps.names.outputs.shell }}-${{ hashFiles('.cargo/config.toml') }}-
       - run: scripts/ci-sources.sh load
-      - run: dev/vkms-vm.sh "$SCRIPT" "$RUNNER_TEMP/screens"
+      - name: Run
         env:
-          SCRIPT: ${{ matrix.script }}
+          SCRIPTS: ${{ matrix.scripts }}
+        run: |
+          read -ra scripts <<<"$SCRIPTS"
+          failed=0
+          for script in "${scripts[@]}"; do
+            dev/vkms-vm.sh "$script" "$RUNNER_TEMP/screens/$script" || { echo "::error::$script failed"; failed=1; }
+          done
+          exit "$failed"
       - name: Logs and pictures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.script }}
+          name: ${{ matrix.scripts }}
           path: ${{ runner.temp }}/screens
           if-no-files-found: ignore
           retention-days: 7
@@ -160,7 +194,8 @@ jobs:
   # approval before any outside contributor's workflow runs.
   home:
     name: Package at home
-    if: vars.HOME_RUNNER != ''
+    needs: needed
+    if: needs.needed.outputs.run == 'yes' && vars.HOME_RUNNER != ''
     runs-on: ${{ fromJSON(vars.HOME_RUNNER || '["self-hosted"]') }}
     # The server can have another repository's build first. The wait counts.
     timeout-minutes: 180
@@ -171,6 +206,8 @@ jobs:
 
   package-arm:
     name: Package (ARM)
+    needs: needed
+    if: needs.needed.outputs.run == 'yes'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -183,7 +220,7 @@ jobs:
   caches:
     name: Old caches go
     needs: package
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.package.result != 'skipped' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # The only job that may write anything. It builds nothing and runs nothing but the script.
