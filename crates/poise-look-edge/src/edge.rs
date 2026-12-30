@@ -335,6 +335,14 @@ impl EdgeState {
         self.windows.get(&window)?.dimmer
     }
 
+    /// The lines around `window`, its second shadow and its title bar, as they are drawn.
+    pub(crate) fn frame_nodes(&self, window: WindowId) -> impl Iterator<Item = SceneNodeId> {
+        self.windows.get(&window).into_iter().flat_map(|w| {
+            let lines = [w.contact, w.line, w.hairline, w.rim];
+            lines.into_iter().flatten().chain(w.bar.nodes())
+        })
+    }
+
     /// Its nodes went with its group, or go with the group's closing animation.
     pub(crate) fn forget(&mut self, window: WindowId) {
         self.windows.remove(&window);

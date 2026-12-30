@@ -100,6 +100,7 @@ impl WmState {
                 self.title_workspace(&workspace, title, events)?
             }
             WmCommand::Pin(cmd) => self.run_pin_command(cmd, selected, events)?,
+            WmCommand::PutAwayMarks { output, marks } => self.mark_put_away(&output, marks)?,
             WmCommand::SetLook(look) => {
                 self.overrides.look = Some(look);
                 events.push(WmEvent::SettingsChanged);

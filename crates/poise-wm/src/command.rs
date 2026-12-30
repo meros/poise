@@ -460,6 +460,12 @@ pub enum WmCommand {
     },
     /// `poise_pin ...`: small live pictures that stay in sight.
     Pin(crate::pins::PinCommand),
+    /// `poise_put_away_marks <output> ...`: where the panel there shows the windows in the
+    /// scratchpad. `None`: it does not say any more.
+    PutAwayMarks {
+        output: String,
+        marks: Option<crate::put_away::Marks>,
+    },
     ReloadConfig,
     /// `exit`: end the session (what `swaymsg exit` and logout menus send).
     Exit,

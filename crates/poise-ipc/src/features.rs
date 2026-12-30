@@ -6,7 +6,7 @@
 use std::sync::OnceLock;
 
 /// Every name, in the order of the page.
-pub const FEATURES: [&str; 12] = [
+pub const FEATURES: [&str; 13] = [
     "layer_effects",
     "liquid_glass",
     "tab_strip",
@@ -19,6 +19,7 @@ pub const FEATURES: [&str; 12] = [
     "pins",
     "workspace_switcher",
     "news_event",
+    "put_away_marks",
 ];
 
 static WITHOUT: OnceLock<Vec<String>> = OnceLock::new();

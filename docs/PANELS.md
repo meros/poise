@@ -237,6 +237,27 @@ which one that is. There is none for the start, a `reload`, a live switch, a new
 stays wrong is none either. Poise shows a question itself, and `poise_config` tells of
 [errors in the config](#config_event).
 
+### `put_away_marks`
+
+`poise_put_away_marks <output> <x> <y> <w> <h> [<con_id> <x> <y> <w> <h>]...` says where your panel on
+that output shows the windows in the scratchpad. A window that is put away then goes to its mark, and
+comes out of it when it is shown.
+
+```
+poise_put_away_marks DP-1 120 1046 24 24 17 64 1046 24 24 21 92 1046 24 24
+```
+
+- **The first place** is where the next window gets its mark. A window that you did not name goes there.
+- **After it** comes one place for each window or container, by its `con_id` in `get_tree`. One that is gone
+  is skipped.
+- Places are in logical pixels from the top left corner of the output.
+- **Each message replaces all marks of that output.** With the output alone, there are none any more.
+- Send them when they change. That draws nothing by itself.
+- They stay over a `reload`, but not over a live switch: send them again
+  [as above](#when-to-ask-again).
+- With reduced motion the window goes at once. While the overview is open on that output, your marks are not
+  used.
+
 ## Wayland protocols
 
 These have no name in the list, since the registry already says whether they are there. Look for the

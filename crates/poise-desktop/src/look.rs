@@ -4,12 +4,28 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_math::Point;
+use poise_math::{Point, Rect};
 use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
 use poise_types::{LayerEffects, OutputId, PartStyle, StyledPart, WindowId};
 
 use crate::{Desktop, GroupId, ItemKey, LookMetrics, Part};
+
+/// Where the panel of an output shows the windows that are put away in the scratchpad
+/// (`poise_put_away_marks`), counted from the corner of the output.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PutAwayMarks {
+    /// Where the next one gets its mark.
+    pub next: Rect,
+    pub windows: BTreeMap<WindowId, Rect>,
+}
+
+impl PutAwayMarks {
+    #[must_use]
+    pub fn of(&self, window: WindowId) -> Rect {
+        self.windows.get(&window).copied().unwrap_or(self.next)
+    }
+}
 
 /// What the look reads beside the [`Desktop`] and the engine's [`World`]: the windows the engine's
 /// transactions hold, and the materials.
@@ -22,6 +38,9 @@ pub struct Surroundings<'a> {
     /// Materials for layer-shell namespaces, straight from the config, and `tab-strip` for the
     /// titles of groups.
     pub layer_effects: &'a BTreeMap<String, LayerEffects>,
+    /// A window that is put away goes to its mark, and comes out of it. An output without a panel
+    /// that says so has none. New marks alone draw nothing.
+    pub put_away: &'a BTreeMap<OutputId, PutAwayMarks>,
 }
 
 /// A part of an item under a point.

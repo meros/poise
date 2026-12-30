@@ -47,6 +47,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **Colours of video:** Apps can say how the colours of their video are coded
   (`wp_color_representation_manager_v1`). A video that says nothing is now read as BT.709 instead of BT.601, as in
   other desktops, so its colours change a little.
+- **Windows that go to the scratchpad:** With a panel that shows them, such as Posture, a window goes to its mark
+  there when you put it away, and comes out of it. Its title bar now goes with it. A panel of your own can say
+  where its marks are ([PANELS.md](PANELS.md#put_away_marks)).
 - **News for panels:** Poise tells a panel in a few words what a command did, such as another layout for the
   workspace, so that it can show them for a moment. See [PANELS.md](PANELS.md#news_event).
 - **Keys that show nothing do nothing:** In dwindle, master-stack and scrolling, `split` and `layout tabbed`
