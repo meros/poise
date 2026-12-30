@@ -31,6 +31,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **The scratchpad in the overview:** Windows that you put away stand in a row below the workspaces. Click one to
   bring it to you, drag it onto a workspace to make it a tile, or drag a window onto the row to put it away. See
   [OVERVIEW.md](OVERVIEW.md#windows-that-are-put-away).
+- **A switch for hardware overlays:** `output * overlays off` keeps videos off the graphics card's extra layers, for
+  cards that change colours or flicker with them. With NVIDIA's own driver they are off unless you turn them on.
 - **Jump to the window that asks for attention:** `bindsym Mod4+x [urgent=latest] focus` works, as in sway, also when
   the window is in the scratchpad. `oldest` takes the one that has waited longest.
 - **A screen comes back after its cable had trouble:** When a long cable, dock or adapter loses the connection for a

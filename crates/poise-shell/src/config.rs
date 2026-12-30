@@ -306,6 +306,9 @@ pub struct OutputConfig {
     /// Unset: the backlight's setting where it is in `cd/m²`, else 203. `auto` unsets it, so at
     /// runtime it goes back to the config's value.
     pub sdr_brightness: Option<f32>,
+    /// Let layers of the graphics card show videos (`overlays on|off`). Unset: on, except with
+    /// drivers that are known for trouble.
+    pub overlays: Option<bool>,
     /// Allow zero-copy atomic KMS direct scanout on this output.
     pub direct_scanout: bool,
     /// Allow dedicated KMS hardware cursor plane on this output.
@@ -326,6 +329,7 @@ impl Default for OutputConfig {
             adaptive_sync: None,
             hdr: None,
             sdr_brightness: None,
+            overlays: None,
             direct_scanout: true,
             hardware_cursor: true,
             wallpaper: None,
@@ -372,6 +376,7 @@ impl OutputConfig {
             OutputDirective::Hdr(on) => self.hdr = Some(on),
             OutputDirective::HdrTry => self.hdr = Some(true),
             OutputDirective::SdrBrightness(nits) => self.sdr_brightness = nits,
+            OutputDirective::Overlays(on) => self.overlays = Some(on),
         }
     }
 
@@ -388,6 +393,7 @@ impl OutputConfig {
             adaptive_sync: self.adaptive_sync.or(base.adaptive_sync),
             hdr: self.hdr.or(base.hdr),
             sdr_brightness: self.sdr_brightness.or(base.sdr_brightness),
+            overlays: self.overlays.or(base.overlays),
             direct_scanout: self.direct_scanout && base.direct_scanout,
             hardware_cursor: self.hardware_cursor && base.hardware_cursor,
             wallpaper: self.wallpaper.clone().or_else(|| base.wallpaper.clone()),

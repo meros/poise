@@ -23,6 +23,8 @@ pub struct HeadPlan {
     pub hdr: Option<bool>,
     /// `sdr_brightness <nits>`; `None` follows the backlight.
     pub sdr_brightness: Option<f32>,
+    /// `overlays on|off`; `None`: on where the driver is not known for trouble.
+    pub overlays: Option<bool>,
 }
 
 impl HeadPlan {
@@ -262,6 +264,7 @@ fn resolve_head(
             adaptive_sync,
             hdr: cfg.and_then(|c| c.hdr),
             sdr_brightness: cfg.and_then(|c| c.sdr_brightness),
+            overlays: cfg.and_then(|c| c.overlays),
         },
         explicit.is_some(),
     ))

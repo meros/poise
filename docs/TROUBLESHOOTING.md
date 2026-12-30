@@ -83,6 +83,11 @@ out. Otherwise, look for the screen in `poisectl debug dump`.
 or the graphics card refused it: the log says `trying a lower mode`. Try another cable or port. After a
 failed cable, Poise tries the higher one again when you plug the screen in again.
 
+**The colours change, or the screen flickers, when a video starts or another window moves over it.** The
+graphics card may show the video in a layer of its own, and some cards draw that differently. Turn it off
+with `output * overlays off` in the config, or try it at once with `swaymsg 'output * overlays off'`. If it
+helps, please [report it](#report-a-problem) with the name of your graphics card.
+
 **An app closes with all its windows.** If Poise disconnected it for a protocol or buffer error, the
 log has a line with the app and the reason:
 

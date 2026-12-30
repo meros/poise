@@ -29,7 +29,7 @@ To see what your own config uses that Poise does not have, run `poise --check-co
 
 1. **What has a name in sway means the same in Poise.** Poise's own commands start with `poise_`. A
    few lack the prefix: `floating_snap`, `settle_hold_ms`, `lock_fade`, short forms such as
-   `overview`, and `adaptive_sync fullscreen` and `sdr_brightness` under `output`.
+   `overview`, and `adaptive_sync fullscreen`, `sdr_brightness` and `overlays` under `output`.
 2. **What Poise cannot do gives an error.** A command that fails gives
    `success: false` with a reason and changes nothing. One that does only a part of what it does in
    sway succeeds with a `warning` beside `success`.
