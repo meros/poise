@@ -114,10 +114,9 @@ use wayland_server::{
 mod handlers;
 mod pool;
 
-use crate::{
-    backend::allocator::format::get_bpp,
-    utils::UnmanagedResource,
-};
+use poise_buffer::format::bits_per_pixel;
+
+use crate::utils::UnmanagedResource;
 
 use self::pool::Pool;
 
@@ -300,7 +299,7 @@ where
 pub fn wl_bytes_per_pixel(format: WEnum<wl_shm::Format>) -> i32 {
     match format {
         WEnum::Value(f) => {
-            shm_format_to_fourcc(f).map_or(0, |fourcc| get_bpp(fourcc).map_or(0, |bpp| bpp / 8))
+            shm_format_to_fourcc(f).map_or(0, |fourcc| bits_per_pixel(fourcc).map_or(0, |bpp| bpp / 8))
         }
         WEnum::Unknown(_) => 0,
     }
@@ -314,21 +313,21 @@ macro_rules! shm_format_table {
             $fourcc: ident => $shm: ident
         ),* $(,)?
     ) => {
-        /// Convert from a [`Fourcc`](crate::backend::allocator::Fourcc) format to a wl_shm format
-        pub const fn fourcc_to_shm_format(value: $crate::backend::allocator::Fourcc) -> Option<$crate::reexports::wayland_server::protocol::wl_shm::Format> {
+        /// Convert from a [`Fourcc`](poise_buffer::Fourcc) format to a wl_shm format
+        pub const fn fourcc_to_shm_format(value: poise_buffer::Fourcc) -> Option<$crate::reexports::wayland_server::protocol::wl_shm::Format> {
             match value {
                 $(
-                    $crate::backend::allocator::Fourcc::$fourcc => Some($crate::reexports::wayland_server::protocol::wl_shm::Format::$shm),
+                    poise_buffer::Fourcc::$fourcc => Some($crate::reexports::wayland_server::protocol::wl_shm::Format::$shm),
                 )*
                 _ => None,
             }
         }
 
-        /// Convert from a wl_shm format to a [`Fourcc`](crate::backend::allocator::Fourcc) format
-        pub const fn shm_format_to_fourcc(value: $crate::reexports::wayland_server::protocol::wl_shm::Format) -> Option<$crate::backend::allocator::Fourcc> {
+        /// Convert from a wl_shm format to a [`Fourcc`](poise_buffer::Fourcc) format
+        pub const fn shm_format_to_fourcc(value: $crate::reexports::wayland_server::protocol::wl_shm::Format) -> Option<poise_buffer::Fourcc> {
             match value {
                 $(
-                    $crate::reexports::wayland_server::protocol::wl_shm::Format::$shm => Some($crate::backend::allocator::Fourcc::$fourcc),
+                    $crate::reexports::wayland_server::protocol::wl_shm::Format::$shm => Some(poise_buffer::Fourcc::$fourcc),
                 )*
                 _ => None,
             }

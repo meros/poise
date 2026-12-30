@@ -11,7 +11,7 @@ use std::{
     },
 };
 
-use crate::backend::drm::{DrmDeviceFd, WeakDrmDeviceFd};
+use poise_buffer::{CardFile, WeakCardFile};
 use crate::backend::renderer::sync::{Fence, Interrupted};
 use crate::wayland::compositor::{Blocker, BlockerState};
 
@@ -22,7 +22,7 @@ pub(super) struct DrmTimelineInner {
 }
 
 impl DrmTimelineInner {
-    pub(super) fn update_device(&self, device: &DrmDeviceFd) -> io::Result<()> {
+    pub(super) fn update_device(&self, device: &CardFile) -> io::Result<()> {
         let mut ctx = self.dev_ctx.lock().unwrap();
         let mut new = DrmTimelineDeviceSpecific::import(self.timeline_fd.as_fd(), device)?;
         for (point, eventfd) in ctx
@@ -44,13 +44,13 @@ impl DrmTimelineInner {
 
 #[derive(Debug)]
 struct DrmTimelineDeviceSpecific {
-    device: WeakDrmDeviceFd,
+    device: WeakCardFile,
     syncobj: drm::control::syncobj::Handle,
     event_fds: Vec<(u64, Weak<OwnedFd>)>,
 }
 
 impl DrmTimelineDeviceSpecific {
-    fn import(fd: BorrowedFd<'_>, device: &DrmDeviceFd) -> io::Result<Self> {
+    fn import(fd: BorrowedFd<'_>, device: &CardFile) -> io::Result<Self> {
         let syncobj = device.fd_to_syncobj(fd, false)?;
         Ok(DrmTimelineDeviceSpecific {
             device: device.downgrade(),
@@ -63,7 +63,7 @@ impl DrmTimelineDeviceSpecific {
         if let Some(device) = self.device.upgrade() {
             let _ = device.destroy_syncobj(self.syncobj);
         }
-        self.device = WeakDrmDeviceFd::new();
+        self.device = WeakCardFile::default();
         // trigger event fds
         for eventfd in self.event_fds.drain(..).filter_map(|(_, x)| Weak::upgrade(&x)) {
             let _ = rustix::io::write(&eventfd, &[1]);
@@ -95,7 +95,7 @@ impl PartialEq for DrmTimeline {
 
 impl DrmTimeline {
     /// Import DRM timeline from file descriptor
-    pub fn new(device: &DrmDeviceFd, fd: OwnedFd) -> io::Result<Self> {
+    pub fn new(device: &CardFile, fd: OwnedFd) -> io::Result<Self> {
         let dev_ctx = Mutex::new(DrmTimelineDeviceSpecific::import(fd.as_fd(), device)?);
         Ok(Self(Arc::new(DrmTimelineInner {
             timeline_fd: fd,

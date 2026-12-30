@@ -65,7 +65,7 @@
 //! an X11 client. This is generally quite helpful for development and debugging.
 //!
 //! The X11 backend does not concern itself with what renderer is in use, allowing presentation to
-//! the window assuming you can provide it with a [`Dmabuf`](crate::backend::allocator::dmabuf::Dmabuf).
+//! the window assuming you can provide it with a [`Dmabuf`](poise_buffer::Dmabuf).
 //! The X11 backend is also an input provider, and is accessible in the [`x11`] module, gated by
 //! the `backend_x11` cargo feature.
 //!
@@ -79,7 +79,6 @@
 //! accessible in the [`winit`] module, gated by the `backend_winit` cargo feature.
 //!
 
-pub mod allocator;
 pub mod input;
 pub mod renderer;
 

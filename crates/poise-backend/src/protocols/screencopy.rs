@@ -37,7 +37,6 @@ use poise_render::gles::{DEFAULT_CLEAR_LINEAR, ImportedTexture};
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride};
 use poise_types::{OutputId, Privacy, WindowId};
-use smithay::backend::allocator::Buffer;
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::server::{
     ext_image_copy_capture_frame_v1::{self as ext_frame, ExtImageCopyCaptureFrameV1},
@@ -400,11 +399,8 @@ fn validate_buffer(buffer: &WlBuffer, size: (u32, u32)) -> Option<BufferKind> {
         return ok.then_some(BufferKind::Shm);
     }
     let dmabuf = get_dmabuf(buffer).ok()?;
-    let sz = dmabuf.size();
-    (sz.w as u32 == size.0
-        && sz.h as u32 == size.1
-        && DMABUF_FOURCCS.contains(&dmabuf.format().code))
-    .then_some(BufferKind::Dmabuf)
+    (dmabuf.size() == size && DMABUF_FOURCCS.contains(&dmabuf.format().code))
+        .then_some(BufferKind::Dmabuf)
 }
 
 /// Copy top-down sRGB RGBA8 `rgba` into the SHM `buffer`, converting to its format.

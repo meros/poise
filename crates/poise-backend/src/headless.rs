@@ -20,11 +20,8 @@ use crate::renderer::{GlesScene, Offscreen};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::spring_clock::spring_step;
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba, default_dmabuf_formats};
-use poise_buffer::{Format, Fourcc, Modifier};
-use smithay::backend::allocator::gbm::GbmDevice;
-use smithay::backend::drm::DrmDeviceFd;
+use poise_buffer::{CardFile, Format, Fourcc, GbmDevice, Modifier};
 use smithay::backend::egl::EGLDisplay;
-use smithay::utils::DeviceFd;
 
 const HEADLESS_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 const STOP_FLAG_CHECK_INTERVAL: Duration = Duration::from_millis(20);
@@ -58,7 +55,7 @@ pub struct HeadlessConfig {
     /// `poise_tick <ms>` IPC calls for deterministic mid-flight golden-frame capture.
     pub manual_clock: bool,
     /// DRM render node to offer `linux-drm-syncobj-v1` on (plus linear DMA-BUFs), for tests.
-    pub syncobj_device: Option<DrmDeviceFd>,
+    pub syncobj_device: Option<CardFile>,
     /// Draw every frame with the GLES renderer on `llvmpipe`, uploading client buffers the way
     /// DRM does, and draw at most once per refresh (60 Hz) as DRM does, instead of recording the
     /// render graph whenever there is damage. For the baseline benchmark's renderer numbers.
@@ -484,7 +481,7 @@ fn render_node_gles(width: u32, height: u32) -> Result<OffscreenGlesRenderer, St
         .write(true)
         .open(node)
         .map_err(|e| format!("{}: {e}", node.display()))?;
-    let fd = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
+    let fd = CardFile::new(OwnedFd::from(file));
     let gbm = GbmDevice::new(fd).map_err(|e| format!("GBM: {e}"))?;
     // SAFETY: `gbm` is a valid GBM device; the display keeps its own clone of it.
     let display = unsafe { EGLDisplay::new(gbm) }.map_err(|e| format!("EGL on GBM: {e}"))?;

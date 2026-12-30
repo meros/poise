@@ -1,5 +1,6 @@
 //! A headless Poise as its own process, so that tests can kill it. See `poise_harness::hosted`.
 
+use poise_buffer::CardFile;
 use std::fs::OpenOptions;
 use std::os::fd::OwnedFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -13,8 +14,6 @@ use poise_config::sway::parse_sway_config;
 use poise_config::{DeviceSettings, InputAction, Keybinding, LookKind, PoiseConfig, XwaylandMode};
 use poise_input::Modifiers;
 use poise_wm::WmCommand;
-use smithay::backend::drm::DrmDeviceFd;
-use smithay::utils::DeviceFd;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -74,7 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Explicit sync on this render node.
             "--render-node" => {
                 let file = OpenOptions::new().read(true).write(true).open(value()?)?;
-                cfg.syncobj_device = Some(DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file))));
+                cfg.syncobj_device = Some(CardFile::new(OwnedFd::from(file)));
             }
             "--xwayland" => config.xwayland = XwaylandMode::default(),
             "--shell-float" => float_shell = true,

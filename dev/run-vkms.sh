@@ -695,15 +695,20 @@ if ((${#NAMES[@]} > 1)); then
     ipc poise_test_monitor "$last" S4 1024x768 800x600 640x480
     sleep 1
     monitor "a lower mode when the first frame is refused" S4 640x480
-    said() { grep -c 'the same mode with a plainer buffer follows' "$LOG" || true; }
-    said_before="$(said)"
-    ipc poise_test_refuse_modes "$last" 640x480 layouts
-    ipc poise_test_monitor "$last" S6 1024x768 800x600 640x480
-    sleep 1
-    monitor "the best mode with a plainer buffer when the first frame is refused" S6 1024x768
-    check "its buffer has other layouts than that of the other output" \
-        "$outputs | map(.swapchain_modifiers) | unique | length > 1"
-    expect "the log says what was refused" $((said_before + 1)) "$(said)"
+    # Vulkan without a GPU draws into one layout, so there is no plainer buffer to try.
+    if [[ "$(dump | jq -r .backend.renderer.active)" == vulkan ]]; then
+        say "skip a plainer buffer: this Vulkan has one layout"
+    else
+        said() { grep -c 'the same mode with a plainer buffer follows' "$LOG" || true; }
+        said_before="$(said)"
+        ipc poise_test_refuse_modes "$last" 640x480 layouts
+        ipc poise_test_monitor "$last" S6 1024x768 800x600 640x480
+        sleep 1
+        monitor "the best mode with a plainer buffer when the first frame is refused" S6 1024x768
+        check "its buffer has other layouts than that of the other output" \
+            "$outputs | map(.swapchain_modifiers) | unique | length > 1"
+        expect "the log says what was refused" $((said_before + 1)) "$(said)"
+    fi
     ipc poise_test_refuse_modes "$last" off
     ipc poise_test_monitor "$last" S5 1024x768 800x600 640x480
     sleep 1

@@ -23,11 +23,11 @@
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::time::Instant;
 
-use poise_buffer::Fourcc;
+use poise_buffer::{CardFile, Dmabuf, Fourcc, GbmDevice};
 use poise_math::{Rect, TransferFunction, YuvCoding, pq_to_nits};
 use poise_render::gles::{CaptureParams, ImportedTexture, OffscreenGlesRenderer, TargetFormat};
 use poise_render::{
@@ -35,14 +35,10 @@ use poise_render::{
     RenderGraph, RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_types::Wallpaper;
-use smithay::backend::allocator::Buffer as _;
-use smithay::backend::allocator::dmabuf::Dmabuf;
-use smithay::backend::allocator::gbm::GbmDevice;
-use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::egl::EGLDisplay;
 use smithay::backend::renderer::gles::GlesTexture;
 use smithay::backend::renderer::{Bind, Offscreen};
-use smithay::utils::{DeviceFd, Transform};
+use smithay::utils::Transform;
 
 const TOLERANCE: u8 = 2;
 const EFFECT_TOLERANCE: u8 = 4;
@@ -78,7 +74,7 @@ impl Mirror {
     }
 
     /// Both on the first GPU with a render node, and that node. For tests that are asked for.
-    pub fn new_on_the_gpu() -> Result<(Self, DrmDeviceFd), RenderError> {
+    pub fn new_on_the_gpu() -> Result<(Self, CardFile), RenderError> {
         let err = |e: &dyn std::fmt::Display| RenderError::Backend(e.to_string());
         let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
             .map_err(|e| err(&e))?
@@ -94,7 +90,7 @@ impl Mirror {
             .open(node)
             .map_err(|e| err(&e))?;
         let number = file.metadata().map_err(|e| err(&e))?.rdev();
-        let fd = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
+        let fd = CardFile::new(OwnedFd::from(file));
         let gbm = GbmDevice::new(fd.clone()).map_err(|e| err(&e))?;
         // SAFETY: a valid GBM device, of which the display keeps a clone.
         let display = unsafe { EGLDisplay::new(gbm) }.map_err(|e| err(&e))?;
@@ -162,14 +158,18 @@ impl Mirror {
         self.gles.textures.insert(id, texture);
         let format = dmabuf.format();
         let desc = DmabufDesc {
-            width: dmabuf.width(),
-            height: dmabuf.height(),
+            width: dmabuf.size().0,
+            height: dmabuf.size().1,
             fourcc: format.code as u32,
             modifier: format.modifier.into(),
             planes: dmabuf
-                .handles()
-                .zip(dmabuf.offsets().zip(dmabuf.strides()))
-                .map(|(fd, (offset, stride))| DmabufPlane { fd, offset, stride })
+                .planes()
+                .iter()
+                .map(|p| DmabufPlane {
+                    fd: p.fd.as_fd(),
+                    offset: p.offset,
+                    stride: p.stride,
+                })
                 .collect(),
             y_inverted: dmabuf.y_inverted(),
             coding,

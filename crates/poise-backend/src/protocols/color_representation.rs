@@ -7,7 +7,6 @@ use std::sync::Mutex;
 
 use poise_math::{ColorDescription, ColorPrimaries};
 use poise_math::{NamedPrimaries, PrimariesSpec, YuvCoding, YuvMatrix, YuvRange, is_yuv_format};
-use smithay::backend::allocator::Buffer as _;
 use smithay::reexports::wayland_protocols::wp::color_representation::v1::server::{
     wp_color_representation_manager_v1::{self as manager, WpColorRepresentationManagerV1},
     wp_color_representation_surface_v1::{

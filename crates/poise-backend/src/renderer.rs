@@ -8,11 +8,11 @@
 //! Vulkan is used only after it has drawn a frame. Otherwise GLES draws, and the log and the debug
 //! dump say why ([`start_vulkan`]).
 
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use poise_buffer::{Format as DrmFormat, FormatSet, Fourcc, Modifier};
+use poise_buffer::{Dmabuf, Format as DrmFormat, FormatSet, Fourcc, Modifier};
 use poise_math::{LinearRgba, Rect, YuvCoding};
 use poise_render::gles::{
     CaptureParams, DEFAULT_CLEAR_LINEAR, GlesRenderBackend, OffscreenGlesRenderer,
@@ -24,8 +24,6 @@ use poise_render::{
     VulkanRenderBackend,
 };
 use poise_scene::SceneGraph;
-use smithay::backend::allocator::Buffer as AllocatorBuffer;
-use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::sync::{Fence, Interrupted, SyncPoint};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
@@ -211,15 +209,20 @@ pub(crate) fn with_desc<T>(
     f: impl FnOnce(&DmabufDesc<'_>) -> T,
 ) -> T {
     let format = dmabuf.format();
+    let (width, height) = dmabuf.size();
     f(&DmabufDesc {
-        width: dmabuf.width(),
-        height: dmabuf.height(),
+        width,
+        height,
         fourcc: format.code as u32,
         modifier: format.modifier.into(),
         planes: dmabuf
-            .handles()
-            .zip(dmabuf.offsets().zip(dmabuf.strides()))
-            .map(|(fd, (offset, stride))| DmabufPlane { fd, offset, stride })
+            .planes()
+            .iter()
+            .map(|p| DmabufPlane {
+                fd: p.fd.as_fd(),
+                offset: p.offset,
+                stride: p.stride,
+            })
             .collect(),
         y_inverted: dmabuf.y_inverted(),
         coding,
@@ -297,7 +300,7 @@ impl VulkanScene {
     /// Draws a test frame into `buffer`, which is made as those of the screens are.
     pub(crate) fn prove(&mut self, buffer: &Dmabuf) -> Result<(), String> {
         let size = buffer.size();
-        let output = Rect::new(0.0, 0.0, size.w as f32, size.h as f32);
+        let output = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
         let graph = RenderGraph::compile(&SceneGraph::new(), output, vec![output]);
         let (_, fence) = with_desc(buffer, YuvCoding::default(), |desc| {
             self.vk.render_to_dmabuf(&graph, desc, 0, Vec::new())

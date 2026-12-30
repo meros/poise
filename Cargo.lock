@@ -1719,9 +1719,15 @@ dependencies = [
 name = "poise-buffer"
 version = "0.10.0"
 dependencies = [
+ "bitflags 2.13.2",
+ "drm",
  "drm-fourcc",
+ "gbm",
  "indexmap",
  "proptest",
+ "rustix 1.1.6",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -1999,7 +2005,6 @@ dependencies = [
  "atomic_float",
  "bitflags 2.13.2",
  "calloop 0.14.4",
- "cc",
  "cgmath",
  "cursor-icon",
  "downcast-rs",
@@ -2014,7 +2019,6 @@ dependencies = [
  "libc",
  "libloading",
  "libseat",
- "pkg-config",
  "poise-buffer",
  "profiling",
  "rand",

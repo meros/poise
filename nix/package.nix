@@ -131,7 +131,6 @@ let
       cargoArtifacts = releaseCargoArtifacts;
       doCheck = false;
       cargoExtraArgs = "--bin poise --bin poisectl --bin poise-host --bin poise-portal";
-      postBuild = "sh ${../dev/check-gbm-features.sh} target/release";
     }
   );
   # Reads the vendored crates and builds nothing.

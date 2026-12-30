@@ -8,8 +8,10 @@ use wayland_server::{
     Resource,
 };
 
+use poise_buffer::dmabuf::{Plane, MAX_PLANES};
+use poise_buffer::Dmabuf;
+
 use crate::{
-    backend::allocator::dmabuf::{Dmabuf, Plane, MAX_PLANES},
     wayland::{buffer::BufferHandler, compositor},
 };
 
@@ -262,7 +264,7 @@ where
                 let mut planes = data.planes.lock().unwrap();
 
                 // Is the index already set?
-                if planes.iter().any(|plane| plane.plane_idx == plane_idx) {
+                if planes.iter().any(|(idx, _)| *idx == plane_idx) {
                     params.post_error(
                         zwp_linux_buffer_params_v1::Error::PlaneSet,
                         format!("Plane index {} is already set.", plane_idx),
@@ -270,12 +272,7 @@ where
                     return;
                 }
 
-                planes.push(Plane {
-                    fd,
-                    plane_idx,
-                    offset,
-                    stride,
-                });
+                planes.push((plane_idx, Plane { fd, offset, stride }));
 
                 let modifier = Modifier::from(((modifier_hi as u64) << 32) + (modifier_lo as u64));
                 let mut data_modifier = data.modifier.lock().unwrap();

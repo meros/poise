@@ -8,25 +8,22 @@ use std::fs::OpenOptions;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-use poise_buffer::{Fourcc, Modifier};
+use poise_buffer::{
+    Allocator, CardFile, Fourcc, GbmAllocator, GbmBufferFlags, GbmDevice, Modifier,
+};
 use poise_harness::hosted::{HostedDesk, signal};
 use poise_harness::raw_client::{A, RawClient, Window};
 use poise_harness::wait::Patience;
-use smithay::backend::allocator::Allocator;
-use smithay::backend::allocator::dmabuf::AsDmabuf;
-use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
-use smithay::backend::drm::DrmDeviceFd;
 use smithay::reexports::drm::control::{Device as _, syncobj};
-use smithay::utils::DeviceFd;
 use smithay::wayland::drm_syncobj::supports_syncobj_eventfd;
 
 const NODE: &str = "/dev/dri/renderD128";
 
-fn render_node() -> Option<DrmDeviceFd> {
+fn render_node() -> Option<CardFile> {
     let open = OpenOptions::new().read(true).write(true).open(NODE);
     let device = open
         .ok()
-        .map(|f| DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(f))))
+        .map(|f| CardFile::new(OwnedFd::from(f)))
         .filter(supports_syncobj_eventfd);
     if device.is_none() {
         eprintln!("NOT RUN: no render node with syncobj eventfd support");
@@ -40,12 +37,12 @@ struct GpuApp {
     window: Window,
     viewport: u32,
     sync: u32,
-    device: DrmDeviceFd,
+    device: CardFile,
     /// Signalled by the app: its GPU has finished the frame.
     acquire: Timeline,
     /// Signalled by Poise: it does not need the frame any more.
     release: Timeline,
-    allocator: GbmAllocator<DrmDeviceFd>,
+    allocator: GbmAllocator,
     /// How many frames were drawn; each has its number as its point on both timelines.
     frames: u32,
 }
@@ -56,7 +53,7 @@ struct Timeline {
 }
 
 impl Timeline {
-    fn new(app: &mut RawClient, device: &DrmDeviceFd) -> Self {
+    fn new(app: &mut RawClient, device: &CardFile) -> Self {
         let syncobj = device.create_syncobj(false).expect("syncobj");
         let fd = device.syncobj_to_fd(syncobj, false).expect("syncobj fd");
         let manager = app.global("wp_linux_drm_syncobj_manager_v1");
@@ -66,7 +63,7 @@ impl Timeline {
 }
 
 impl GpuApp {
-    fn start(desk: &HostedDesk, device: DrmDeviceFd) -> Self {
+    fn start(desk: &HostedDesk, device: CardFile) -> Self {
         let mut app = RawClient::connect(&desk.wayland_socket);
         let shell = app.global("xdg_wm_base");
         let surface = app.surface();
@@ -99,20 +96,19 @@ impl GpuApp {
     fn buffer(&mut self, w: u32, h: u32) -> u32 {
         let dmabuf = self
             .allocator
-            .create_buffer(w, h, Fourcc::Argb8888, &[Modifier::Linear])
+            .create_buffer((w, h), Fourcc::Argb8888, &[Modifier::Linear])
             .expect("gbm buffer")
             .export()
             .expect("dmabuf");
         let manager = self.app.global("zwp_linux_dmabuf_v1");
         let params = self.app.call(manager, "create_params", vec![]);
-        let planes = dmabuf.handles().zip(dmabuf.offsets()).zip(dmabuf.strides());
-        for (i, ((fd, offset), stride)) in planes.enumerate() {
-            let fd = fd.try_clone_to_owned().expect("plane");
+        for (i, plane) in dmabuf.planes().iter().enumerate() {
+            let fd = plane.fd.try_clone().expect("plane");
             let args = vec![
                 A::Fd(fd),
                 A::U(i as u32),
-                A::U(offset),
-                A::U(stride),
+                A::U(plane.offset),
+                A::U(plane.stride),
                 A::U(0),
                 A::U(0),
             ];

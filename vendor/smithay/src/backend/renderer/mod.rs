@@ -30,7 +30,6 @@ pub mod gles;
 mod color;
 pub use color::Color32F;
 
-use crate::backend::allocator::{dmabuf::Dmabuf, Format, Fourcc};
 #[cfg(all(
     feature = "wayland_frontend",
     feature = "backend_egl",
@@ -41,7 +40,7 @@ use crate::backend::egl::{
     Error as EglError,
 };
 
-use super::allocator::format::FormatSet;
+use poise_buffer::{Dmabuf, Format, FormatSet, Fourcc};
 
 pub mod utils;
 
@@ -899,11 +898,11 @@ pub fn buffer_type(buffer: &wl_buffer::WlBuffer) -> Option<BufferType> {
 /// with a format that supports alpha.
 #[cfg(feature = "wayland_frontend")]
 pub fn buffer_has_alpha(buffer: &wl_buffer::WlBuffer) -> Option<bool> {
-    use super::allocator::format::has_alpha;
+    use poise_buffer::format::has_alpha;
     use crate::wayland::shm::shm_format_to_fourcc;
 
     if let Ok(dmabuf) = crate::wayland::dmabuf::get_dmabuf(buffer) {
-        return Some(crate::backend::allocator::format::has_alpha(dmabuf.0.format));
+        return Some(has_alpha(dmabuf.format().code));
     }
 
     if let Ok(has_alpha) = crate::wayland::shm::with_buffer_contents(buffer, |_, _, data| {
@@ -938,12 +937,12 @@ pub fn buffer_has_alpha(buffer: &wl_buffer::WlBuffer) -> Option<bool> {
 #[cfg(feature = "wayland_frontend")]
 pub fn buffer_dimensions(buffer: &wl_buffer::WlBuffer) -> Option<Size<i32, BufferCoord>> {
     use crate::{
-        backend::allocator::Buffer,
         wayland::shm::{self, BufferAccessError},
     };
 
     if let Ok(buf) = crate::wayland::dmabuf::get_dmabuf(buffer) {
-        return Some((buf.width() as i32, buf.height() as i32).into());
+        let (w, h) = buf.size();
+        return Some((w as i32, h as i32).into());
     }
 
     if crate::wayland::single_pixel_buffer::get_single_pixel_buffer(buffer).is_ok() {

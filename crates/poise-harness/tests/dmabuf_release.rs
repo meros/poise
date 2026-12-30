@@ -7,18 +7,15 @@
 //! The first test needs a DRM render node to allocate DMA-BUFs, and is skipped without one (CI,
 //! sandboxes). The others only look at who holds the buffers: memory files stand in for them.
 
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use poise_buffer::{Fourcc, Modifier};
+use poise_buffer::{Allocator, Dmabuf, Fourcc, GbmAllocator, GbmBufferFlags, GbmDevice, Modifier};
 use poise_config::{LookKind, PoiseConfig, XwaylandMode};
 use poise_harness::HeadlessCompositor;
 use poise_harness::common::render_node;
 use poise_harness::raw_client::{A, RawClient};
-use smithay::backend::allocator::dmabuf::{AsDmabuf, Dmabuf};
-use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Allocator, Buffer as _};
 use wayland_client::protocol::{wl_buffer, wl_compositor, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -83,18 +80,20 @@ fn wl_dmabuf(
     idx: usize,
 ) -> wl_buffer::WlBuffer {
     let params = client.dmabuf.as_ref().unwrap().create_params(qh, ());
-    for (plane, ((fd, offset), stride)) in dmabuf
-        .handles()
-        .zip(dmabuf.offsets())
-        .zip(dmabuf.strides())
-        .enumerate()
-    {
-        params.add(fd, plane as u32, offset, stride, 0, 0);
+    for (idx, plane) in dmabuf.planes().iter().enumerate() {
+        params.add(
+            plane.fd.as_fd(),
+            idx as u32,
+            plane.offset,
+            plane.stride,
+            0,
+            0,
+        );
     }
-    let size = dmabuf.size();
+    let (width, height) = dmabuf.size();
     params.create_immed(
-        size.w,
-        size.h,
+        width as i32,
+        height as i32,
         Fourcc::Argb8888 as u32,
         Flags::empty(),
         qh,
@@ -117,7 +116,7 @@ fn a_replaced_dmabuf_of_a_surface_without_a_window_is_released() {
     for _ in 0..3 {
         dmabufs.push(
             alloc
-                .create_buffer(64, 64, Fourcc::Argb8888, &[Modifier::Linear])
+                .create_buffer((64, 64), Fourcc::Argb8888, &[Modifier::Linear])
                 .expect("gbm buffer")
                 .export()
                 .expect("dmabuf"),

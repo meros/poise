@@ -241,10 +241,8 @@ fn first_render_node() -> Option<std::path::PathBuf> {
 
 /// A GLES renderer on `node` through GBM, as the DRM backend makes it.
 fn render_node(node: &std::path::Path) -> OffscreenGlesRenderer {
-    use smithay::backend::allocator::gbm::GbmDevice;
-    use smithay::backend::drm::DrmDeviceFd;
+    use poise_buffer::{CardFile, GbmDevice};
     use smithay::backend::egl::EGLDisplay;
-    use smithay::utils::DeviceFd;
     use std::os::fd::OwnedFd;
 
     let file = std::fs::OpenOptions::new()
@@ -252,7 +250,7 @@ fn render_node(node: &std::path::Path) -> OffscreenGlesRenderer {
         .write(true)
         .open(node)
         .expect("open the render node");
-    let fd = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
+    let fd = CardFile::new(OwnedFd::from(file));
     let gbm = GbmDevice::new(fd).expect("GBM");
     // SAFETY: `gbm` is a valid GBM device; the display keeps its own clone of it.
     let display = unsafe { EGLDisplay::new(gbm) }.expect("EGL on GBM");

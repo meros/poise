@@ -31,7 +31,6 @@ check: check-deps
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p poise-render --features gles,vulkan --all-targets -- -D warnings
-    ./dev/check-gbm-features.sh "${CARGO_TARGET_DIR:-target}/debug"
 
 # Before a pull request: `check`, and the tests of the crates that differ from BASE
 pr BASE="origin/main": check

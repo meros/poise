@@ -49,6 +49,12 @@ impl Layouts {
         Self::choose(&all, shown, drawn).filter(|l| TEN_BITS.contains(&l.fourcc))
     }
 
+    /// For one format, if there is a layout of it that one side can show or read and the other draw.
+    #[must_use]
+    pub fn for_format(code: Fourcc, shown: &FormatSet, drawn: &FormatSet) -> Option<Self> {
+        Self::choose(&[code], shown, drawn)
+    }
+
     /// The first of `codes` with a layout that both sides name. Without one, the first that can go
     /// from one to the other when the driver chooses the layout: a plane that names none, or a
     /// driver that has none to name.

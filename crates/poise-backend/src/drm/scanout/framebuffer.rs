@@ -1,15 +1,15 @@
 //! Buffers as the kernel shows them: a framebuffer for each, and how it is let go.
 
-use poise_buffer::{Format as DrmFormat, Fourcc, Modifier};
-use smithay::backend::allocator::dmabuf::AsDmabuf;
-use smithay::backend::allocator::gbm::{GbmBuffer, GbmDevice};
-use smithay::backend::drm::DrmDeviceFd;
+use std::os::fd::AsFd;
+
+use poise_buffer::{
+    CardFile, DrmNode, Format as DrmFormat, Fourcc, GbmBuffer, GbmDevice, Modifier,
+};
 use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
 use smithay::backend::drm::exporter::{ExportBuffer, ExportFramebuffer};
 use smithay::backend::drm::gbm::GbmFramebuffer;
 use smithay::reexports::drm::control::Device as ControlDevice;
 use smithay::reexports::drm::control::framebuffer;
-use smithay::reexports::drm::node::DrmNode;
 
 /// A framebuffer on the KMS file: Smithay's, or under `poise-host` one made from a dmabuf that
 /// leaves no GEM handle on the shared file.
@@ -42,7 +42,7 @@ impl smithay::backend::drm::Framebuffer for KmsFramebuffer {
 pub struct SharedFramebuffer {
     pub(super) fb: framebuffer::Handle,
     pub(super) format: DrmFormat,
-    pub(super) drm: DrmDeviceFd,
+    pub(super) drm: CardFile,
 }
 
 impl Drop for SharedFramebuffer {
@@ -90,32 +90,25 @@ impl smithay::reexports::drm::buffer::PlanarBuffer for PlanesOf {
 /// at once, so the framebuffer holds the only reference: a killed Poise leaves nothing else on the
 /// shared file. Unlike Smithay's GBM import this opens no GBM device (no driver screen) there.
 pub fn shared_framebuffer(
-    drm: &DrmDeviceFd,
-    dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf,
+    drm: &CardFile,
+    dmabuf: &poise_buffer::Dmabuf,
     use_opaque: bool,
 ) -> std::io::Result<SharedFramebuffer> {
-    use smithay::backend::allocator::Buffer as _;
     use smithay::reexports::drm::control::{Device as _, FbCmd2Flags};
     let mut handles = [None; 4];
     let mut pitches = [0; 4];
     let mut offsets = [0; 4];
     let mut opened = Vec::with_capacity(4);
     let mut result = Ok(());
-    for (i, ((fd, offset), stride)) in dmabuf
-        .handles()
-        .zip(dmabuf.offsets())
-        .zip(dmabuf.strides())
-        .enumerate()
-        .take(4)
-    {
-        match drm.prime_fd_to_buffer(fd) {
+    for (i, plane) in dmabuf.planes().iter().enumerate() {
+        match drm.prime_fd_to_buffer(plane.fd.as_fd()) {
             Ok(h) => {
                 if !opened.contains(&h) {
                     opened.push(h);
                 }
                 handles[i] = Some(h);
-                offsets[i] = offset;
-                pitches[i] = stride;
+                offsets[i] = plane.offset;
+                pitches[i] = plane.stride;
             }
             Err(err) => {
                 result = Err(err);
@@ -131,9 +124,8 @@ pub fn shared_framebuffer(
     };
     let modifier = (format.modifier != Modifier::Invalid).then_some(format.modifier);
     let fb = result.and_then(|()| {
-        let size = dmabuf.size();
         let planes = PlanesOf {
-            size: (size.w as u32, size.h as u32),
+            size: dmabuf.size(),
             format: code,
             modifier,
             pitches,
@@ -169,14 +161,14 @@ pub fn shared_framebuffer(
 /// which the next one closes.
 #[derive(Debug, Clone)]
 pub struct KmsExporter {
-    inner: GbmFramebufferExporter<DrmDeviceFd>,
+    inner: GbmFramebufferExporter,
     pub split: bool,
 }
 
 impl KmsExporter {
     /// `gbm`: the device buffers are allocated on; `split`: it is not the KMS file's.
     #[must_use]
-    pub fn new(gbm: GbmDevice<DrmDeviceFd>, split: bool, import_node: Option<DrmNode>) -> Self {
+    pub fn new(gbm: GbmDevice, split: bool, import_node: Option<DrmNode>) -> Self {
         Self {
             inner: GbmFramebufferExporter::new(gbm, import_node),
             split,
@@ -196,7 +188,7 @@ impl ExportFramebuffer<GbmBuffer> for KmsExporter {
 
     fn add_framebuffer(
         &self,
-        drm: &DrmDeviceFd,
+        drm: &CardFile,
         buffer: ExportBuffer<'_, GbmBuffer>,
         use_opaque: bool,
     ) -> Result<Option<KmsFramebuffer>, Self::Error> {

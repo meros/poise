@@ -148,8 +148,6 @@ jobs:
       - run: >-
           nix develop .#ci -c cargo clippy --locked -p poise-render --features gles,vulkan
           --all-targets -- -D warnings
-      # The package has the same check in nix/package.nix.
-      - run: dev/check-gbm-features.sh target/debug
       - name: Note what it was built from
         if: github.ref == 'refs/heads/main'
         run: scripts/ci-sources.sh save

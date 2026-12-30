@@ -1,7 +1,5 @@
 //! Utilities to attach [`framebuffer::Handle`]s to gbm backed buffers
 
-use std::os::unix::io::AsFd;
-
 use thiserror::Error;
 
 use drm::{
@@ -13,17 +11,9 @@ use tracing::{trace, warn};
 #[cfg(feature = "wayland_frontend")]
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
-#[cfg(feature = "wayland_frontend")]
-use crate::backend::allocator::Buffer;
-use crate::backend::{
-    allocator::{
-        dmabuf::Dmabuf,
-        format::{get_bpp, get_depth, get_opaque},
-        gbm::GbmBuffer,
-        Fourcc,
-    },
-    drm::DrmDeviceFd,
-};
+use poise_buffer::format::{bits_per_pixel, depth, without_alpha};
+use poise_buffer::{CardFile, Dmabuf, Fourcc, GbmBuffer, GbmDevice};
+
 use crate::utils::DevPath;
 
 use super::{error::AccessError, warn_legacy_fb_export, Framebuffer};
@@ -33,7 +23,7 @@ use super::{error::AccessError, warn_legacy_fb_export, Framebuffer};
 pub struct GbmFramebuffer {
     fb: framebuffer::Handle,
     format: drm_fourcc::DrmFormat,
-    drm: DrmDeviceFd,
+    drm: CardFile,
 }
 
 impl Drop for GbmFramebuffer {
@@ -69,9 +59,9 @@ impl Framebuffer for GbmFramebuffer {
 /// support attaching a framebuffer (e.g. shm-buffers)
 #[cfg(feature = "wayland_frontend")]
 #[profiling::function]
-pub fn framebuffer_from_wayland_buffer<A: AsFd + 'static>(
-    drm: &DrmDeviceFd,
-    gbm: &gbm::Device<A>,
+pub fn framebuffer_from_wayland_buffer(
+    drm: &CardFile,
+    gbm: &GbmDevice,
     buffer: &WlBuffer,
     use_opaque: bool,
 ) -> Result<Option<GbmFramebuffer>, Error> {
@@ -98,7 +88,7 @@ pub fn framebuffer_from_wayland_buffer<A: AsFd + 'static>(
     ) {
         let bo = gbm
             .import_buffer_object_from_wayland::<()>(buffer, gbm::BufferObjectFlags::SCANOUT)
-            .map(|bo| GbmBuffer::from_bo(bo, true))
+            .map(|bo| GbmBuffer::new(bo, true, None))
             .map_err(Error::Import)?;
         let (fb, format) = framebuffer_from_bo_internal(
             drm,
@@ -138,15 +128,14 @@ pub enum Error {
 /// This tries to import the [`Dmabuf`] using gbm and attach
 /// a [`framebuffer::Handle`] for the imported [`BufferObject`][gbm::BufferObject]
 #[profiling::function]
-pub fn framebuffer_from_dmabuf<A: AsFd + 'static>(
-    drm: &DrmDeviceFd,
-    gbm: &gbm::Device<A>,
+pub fn framebuffer_from_dmabuf(
+    drm: &CardFile,
+    gbm: &GbmDevice,
     dmabuf: &Dmabuf,
     use_opaque: bool,
     allow_legacy: bool,
 ) -> Result<GbmFramebuffer, Error> {
-    let bo: GbmBuffer = dmabuf
-        .import_to(gbm, gbm::BufferObjectFlags::SCANOUT)
+    let bo: GbmBuffer = GbmBuffer::import(gbm, dmabuf, gbm::BufferObjectFlags::SCANOUT)
         .map_err(Error::Import)?;
 
     // We override the offsets and pitches here cause the imported bo
@@ -155,12 +144,9 @@ pub fn framebuffer_from_dmabuf<A: AsFd + 'static>(
     let mut offsets: [u32; 4] = [0; 4];
     let mut pitches: [u32; 4] = [0; 4];
 
-    for (index, offset) in dmabuf.offsets().enumerate() {
-        offsets[index] = offset;
-    }
-
-    for (index, stride) in dmabuf.strides().enumerate() {
-        pitches[index] = stride;
+    for (index, plane) in dmabuf.planes().iter().enumerate() {
+        offsets[index] = plane.offset;
+        pitches[index] = plane.stride;
     }
 
     framebuffer_from_bo_internal(
@@ -184,7 +170,7 @@ pub fn framebuffer_from_dmabuf<A: AsFd + 'static>(
 /// Attach a [`framebuffer::Handle`] to an [`BufferObject`][gbm::BufferObject]
 #[profiling::function]
 pub fn framebuffer_from_bo(
-    drm: &DrmDeviceFd,
+    drm: &CardFile,
     bo: &GbmBuffer,
     use_opaque: bool,
 ) -> Result<GbmFramebuffer, AccessError> {
@@ -265,7 +251,7 @@ where
     #[inline]
     fn format(&self) -> Fourcc {
         let fmt = self.0.format();
-        get_opaque(fmt).unwrap_or(fmt)
+        without_alpha(fmt).unwrap_or(fmt)
     }
 
     #[inline]
@@ -353,8 +339,8 @@ where
             }
 
             let fourcc = bo.format();
-            let (depth, bpp) = get_depth(fourcc)
-                .and_then(|d| get_bpp(fourcc).map(|b| (d, b)))
+            let (depth, bpp) = depth(fourcc)
+                .and_then(|d| bits_per_pixel(fourcc).map(|b| (d, b)))
                 .ok_or_else(|| AccessError {
                     errmsg: "Unknown format for legacy framebuffer",
                     dev: drm.dev_path(),
@@ -362,7 +348,7 @@ where
                 })?;
 
             let fb = drm
-                .add_framebuffer(&*bo, depth as u32, bpp as u32)
+                .add_framebuffer(&**bo, depth as u32, bpp as u32)
                 .map_err(|source| AccessError {
                     errmsg: "Failed to add framebuffer",
                     dev: drm.dev_path(),

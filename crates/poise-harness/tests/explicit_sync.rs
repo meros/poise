@@ -8,17 +8,14 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use poise_buffer::{Fourcc, Modifier};
+use poise_buffer::{
+    Allocator, CardFile, Fourcc, GbmAllocator, GbmBufferFlags, GbmDevice, Modifier,
+};
 use poise_config::PoiseConfig;
 use poise_harness::HeadlessCompositor;
 use poise_harness::common::run;
 use poise_harness::raw_client::{A, RawClient};
-use smithay::backend::allocator::Allocator;
-use smithay::backend::allocator::dmabuf::AsDmabuf;
-use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
-use smithay::backend::drm::DrmDeviceFd;
 use smithay::reexports::drm::control::Device as _;
-use smithay::utils::DeviceFd;
 use smithay::wayland::drm_syncobj::supports_syncobj_eventfd;
 use wayland_client::protocol::{wl_buffer, wl_callback, wl_compositor, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
@@ -87,13 +84,13 @@ delegate_noop!(Client: ignore WpLinuxDrmSyncobjManagerV1);
 delegate_noop!(Client: ignore WpLinuxDrmSyncobjSurfaceV1);
 delegate_noop!(Client: ignore WpLinuxDrmSyncobjTimelineV1);
 
-fn render_node() -> Option<DrmDeviceFd> {
+fn render_node() -> Option<CardFile> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/dri/renderD128")
         .ok()?;
-    let device = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
+    let device = CardFile::new(OwnedFd::from(file));
     supports_syncobj_eventfd(&device).then_some(device)
 }
 
@@ -115,18 +112,20 @@ fn commit_waits_for_the_acquire_point() {
     // A GPU buffer whose rendering is "finished" only when the test signals point 1.
     let gbm = GbmDevice::new(device.clone()).expect("gbm");
     let dmabuf = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::LINEAR)
-        .create_buffer(64, 64, Fourcc::Argb8888, &[Modifier::Linear])
+        .create_buffer((64, 64), Fourcc::Argb8888, &[Modifier::Linear])
         .expect("gbm buffer")
         .export()
         .expect("dmabuf");
     let params = client.dmabuf.as_ref().unwrap().create_params(&qh, ());
-    for (idx, ((fd, offset), stride)) in dmabuf
-        .handles()
-        .zip(dmabuf.offsets())
-        .zip(dmabuf.strides())
-        .enumerate()
-    {
-        params.add(fd, idx as u32, offset, stride, 0, 0);
+    for (idx, plane) in dmabuf.planes().iter().enumerate() {
+        params.add(
+            plane.fd.as_fd(),
+            idx as u32,
+            plane.offset,
+            plane.stride,
+            0,
+            0,
+        );
     }
     let buffer = params.create_immed(64, 64, Fourcc::Argb8888 as u32, Flags::empty(), &qh, ());
 
@@ -245,16 +244,15 @@ fn a_picture_from_before_the_ack_does_not_answer_the_resize() {
     // A picture that the GPU is not done with.
     let gbm = GbmDevice::new(device.clone()).expect("gbm");
     let dmabuf = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::LINEAR)
-        .create_buffer(64, 64, Fourcc::Argb8888, &[Modifier::Linear])
+        .create_buffer((64, 64), Fourcc::Argb8888, &[Modifier::Linear])
         .expect("gbm buffer")
         .export()
         .expect("dmabuf");
     let manager = app.global("zwp_linux_dmabuf_v1");
     let params = app.call(manager, "create_params", vec![]);
-    let planes = dmabuf.handles().zip(dmabuf.offsets()).zip(dmabuf.strides());
-    for (plane, ((fd, offset), stride)) in planes.enumerate() {
-        let fd = fd.try_clone_to_owned().expect("fd");
-        let layout = [plane as u32, offset, stride, 0, 0].map(A::U);
+    for (idx, plane) in dmabuf.planes().iter().enumerate() {
+        let fd = plane.fd.try_clone().expect("fd");
+        let layout = [idx as u32, plane.offset, plane.stride, 0, 0].map(A::U);
         let args = std::iter::once(A::Fd(fd)).chain(layout).collect();
         app.call(params, "add", args);
     }

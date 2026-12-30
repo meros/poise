@@ -180,7 +180,7 @@ impl DrmRuntime {
         }
         if swapchains {
             for presenter in gpu.outputs.values_mut() {
-                presenter.swapchain.reset_buffers();
+                presenter.swapchain.free_buffers();
             }
         }
         Some(started.elapsed())

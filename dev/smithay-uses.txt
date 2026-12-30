@@ -1,7 +1,4 @@
 # Which modules of vendor/smithay each crate names. This list only gets shorter (dev/check-smithay-uses.py).
-poise-backend: backend::allocator
-poise-backend: backend::allocator::dmabuf
-poise-backend: backend::allocator::gbm
 poise-backend: backend::drm
 poise-backend: backend::drm::exporter
 poise-backend: backend::drm::exporter::gbm
@@ -66,18 +63,9 @@ poise-backend: wayland::viewporter
 poise-backend: wayland::virtual_keyboard
 poise-backend: wayland::xdg_activation
 poise-bench: input::keyboard
-poise-harness: backend::allocator
-poise-harness: backend::allocator::dmabuf
-poise-harness: backend::allocator::gbm
-poise-harness: backend::drm
 poise-harness: input::keyboard
 poise-harness: reexports::drm
-poise-harness: utils
 poise-harness: wayland::drm_syncobj
-poise-render: backend::allocator
-poise-render: backend::allocator::dmabuf
-poise-render: backend::allocator::gbm
-poise-render: backend::drm
 poise-render: backend::egl
 poise-render: backend::egl::display
 poise-render: backend::egl::ffi

@@ -1,17 +1,15 @@
 //! GL color format conversion helpers
 
 use super::ffi::{self, types::GLenum};
-use crate::backend::allocator::{
-    format::{get_transparent, has_alpha},
-    Fourcc,
-};
+use poise_buffer::format::{has_alpha, with_alpha};
+use poise_buffer::Fourcc;
 
 /// Returns (internal_format, read_format, type)
 pub const fn fourcc_to_gl_formats(value: Fourcc) -> Option<(GLenum, GLenum, GLenum)> {
     let Some(value) = (if has_alpha(value) {
         Some(value)
     } else {
-        get_transparent(value)
+        with_alpha(value)
     }) else {
         return None; // ? not allowed in const fn
     };

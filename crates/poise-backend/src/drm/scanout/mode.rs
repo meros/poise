@@ -1,12 +1,10 @@
 //! What a screen is set to: its mode, its rotation, its colours, and the format of its buffers.
 
-use poise_buffer::{Fourcc, Layouts};
+use poise_buffer::{Allocator, CardFile, Fourcc, GbmAllocator, GbmBufferFlags};
 use poise_types::OutputTransform;
-use smithay::backend::allocator::Swapchain;
-use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags};
 use smithay::backend::drm::exporter::ExportBuffer;
 use smithay::backend::drm::exporter::ExportFramebuffer;
-use smithay::backend::drm::{DrmDeviceFd, DrmSurface, PlaneConfig, PlaneState};
+use smithay::backend::drm::{DrmSurface, PlaneConfig, PlaneState};
 use smithay::reexports::drm::control::atomic::AtomicModeReq;
 use smithay::reexports::drm::control::{
     AtomicCommitFlags, Device as ControlDevice, Mode, plane, property,
@@ -102,7 +100,9 @@ impl KmsOutputPresenter {
         let _ = self.hdr.take_dirty();
         let ten_bit = target.is_some();
         let was_hdr = state.output_color_description_for(self.output_id).is_hdr();
-        self.renew_swapchain(ten_bit);
+        let hdr_layouts = self.hdr_layouts.as_ref().filter(|_| ten_bit);
+        self.swapchain
+            .set_layouts(hdr_layouts.unwrap_or(&self.sdr_layouts));
         state.set_output_color_description(
             self.output_id,
             target.unwrap_or_else(poise_math::ColorDescription::srgb),
@@ -116,48 +116,17 @@ impl KmsOutputPresenter {
         Ok(())
     }
 
-    /// The layouts to try for HDR (`ten_bit`) or SDR, best first.
-    fn layouts(&self, ten_bit: bool) -> &Layouts {
-        let hdr = self.hdr_layouts.as_ref().filter(|_| ten_bit);
-        hdr.unwrap_or(&self.sdr_layouts)
-    }
-
-    /// New buffers if the format or the layouts for the next frame are others than now.
-    fn renew_swapchain(&mut self, ten_bit: bool) {
-        let layouts = self.layouts(ten_bit);
-        let step = self.layout_step.min(layouts.steps().len() - 1);
-        let format = (layouts.fourcc(), layouts.steps()[step].clone());
-        if format == self.swapchain_format {
-            return;
-        }
-        let (w, h) = self.framebuffer_size();
-        self.swapchain = Swapchain::new(
-            GbmAllocator::new(
-                self.gbm.clone(),
-                GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-            ),
-            w,
-            h,
-            format.0,
-            format.1.clone(),
-        );
-        self.swapchain_format = format;
-    }
-
     /// The card refused a frame that sets a mode, although it took the mode with a plain buffer.
     /// Returns whether the same frame is worth another try, with plainer layouts. If not, the next
     /// mode starts with the best ones again.
     pub fn try_plainer_layouts(&mut self, reason: &str) -> bool {
-        let ten_bit = is_10bit(self.swapchain_format.0);
-        let more = self.layout_step + 1 < self.layouts(ten_bit).steps().len();
-        self.layout_step = if more { self.layout_step + 1 } else { 0 };
-        let refused = std::mem::take(&mut self.swapchain_format.1);
-        self.renew_swapchain(ten_bit);
+        let refused = self.swapchain.modifiers().to_vec();
+        let more = self.swapchain.plainer();
         if more {
             warn!(
                 output = %self.name,
                 ?refused,
-                next = ?self.swapchain_format.1,
+                next = ?self.swapchain.modifiers(),
                 "the card refused the first frame, the same mode with a plainer buffer follows: {reason}"
             );
         } else {
@@ -241,7 +210,7 @@ impl KmsOutputPresenter {
     pub fn refuse_hdr(&mut self, reason: &str) {
         warn!(output = %self.name, "HDR refused, the output stays SDR: {reason}");
         self.hdr.refuse(reason.to_string());
-        self.layout_step = 0;
+        self.swapchain.start_with_the_best();
         self.pending_damage.mark_full();
         self.needs_redraw = true;
     }
@@ -252,8 +221,7 @@ impl KmsOutputPresenter {
             return;
         }
         self.transform = transform;
-        let (w, h) = self.framebuffer_size();
-        self.swapchain.resize(w, h);
+        self.swapchain.resize(self.framebuffer_size());
         self.pending_damage.mark_full();
         self.needs_redraw = true;
     }
@@ -268,26 +236,21 @@ impl KmsOutputPresenter {
         }
         let (mw, mh) = self.mode.size();
         let (fw, fh) = transform.transformed_size(u32::from(mw).max(1), u32::from(mh).max(1));
-        let allocator = GbmAllocator::new(
+        let probe = GbmAllocator::new(
             self.gbm.clone(),
             GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-        );
-        let mut probe = Swapchain::new(
-            allocator,
-            fw,
-            fh,
-            self.swapchain_format.0,
-            self.swapchain_format.1.clone(),
-        );
-        let slot = probe
-            .acquire()
-            .map_err(|e| format!("probe buffer: {e}"))?
-            .ok_or_else(|| "probe buffer unavailable".to_string())?;
+        )
+        .create_buffer(
+            (fw, fh),
+            self.swapchain.fourcc(),
+            self.swapchain.modifiers(),
+        )
+        .map_err(|e| format!("probe buffer: {e}"))?;
         let fb = self
             .exporter
             .add_framebuffer(
                 self.surface.device_fd(),
-                ExportBuffer::Allocator(&*slot),
+                ExportBuffer::Allocator(&probe),
                 true,
             )
             .map_err(|e| format!("probe fb: {e}"))?
@@ -314,13 +277,11 @@ impl KmsOutputPresenter {
     pub fn update_mode(&mut self, mode: Mode, scale: f32) -> Result<(), String> {
         test_mode(&self.surface, mode, self.test_refusal)?;
         self.mode = mode;
-        self.layout_step = 0;
-        self.renew_swapchain(is_10bit(self.swapchain_format.0));
+        self.swapchain.start_with_the_best();
         self.scale = scale.clamp(0.25, 8.0);
         self.power.try_now();
         self.vrr.configure(self.vrr.setting);
-        let (w, h) = self.framebuffer_size();
-        self.swapchain.resize(w, h);
+        self.swapchain.resize(self.framebuffer_size());
         self.pending_damage.mark_full();
         self.needs_redraw = true;
         Ok(())
@@ -331,7 +292,7 @@ impl KmsOutputPresenter {
         self.test_refusal.is_some_and(|r| {
             r.late
                 && r.refuses(&crate::drm::connectors::mode_info(&self.mode))
-                && !(r.takes_plain && self.layout_step > 0)
+                && !(r.takes_plain && self.swapchain.is_plainer())
         }) && self.surface.commit_pending()
     }
 }
@@ -339,7 +300,7 @@ impl KmsOutputPresenter {
 /// Look up `"FB_ID"`, `"IN_FENCE_FD"`, and `"FB_DAMAGE_CLIPS"` on `plane` once so per-frame
 /// submission incurs zero property-lookup ioctls.
 pub(super) fn probe_primary_plane_props(
-    fd: &DrmDeviceFd,
+    fd: &CardFile,
     handle: plane::Handle,
 ) -> (Option<property::Handle>, Option<property::Handle>, bool) {
     let Ok(props) = fd.get_properties(handle) else {

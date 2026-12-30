@@ -1,4 +1,5 @@
 use std::io;
+use poise_buffer::CardFile;
 use std::os::unix::io::{AsFd, BorrowedFd};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use libc::dev_t;
 pub(super) mod atomic;
 pub(super) mod legacy;
 use super::{
-    device::PlaneClaimStorage, error::Error, plane_type, DrmDeviceFd, PlaneClaim, PlaneInfo, PlaneType,
+    device::PlaneClaimStorage, error::Error, plane_type, PlaneClaim, PlaneInfo, PlaneType,
     Planes,
 };
 use crate::utils::DevPath;
@@ -34,7 +35,7 @@ pub struct DrmSurface {
 
 #[derive(Debug)]
 struct PlaneDamageInner {
-    drm: DrmDeviceFd,
+    drm: CardFile,
     blob: Option<drm::control::property::Value<'static>>,
 }
 
@@ -64,7 +65,7 @@ impl PlaneDamageClips {
     /// Initialize damage clips for a a plane
     #[profiling::function]
     pub fn from_damage(
-        device: &DrmDeviceFd,
+        device: &CardFile,
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         damage: impl IntoIterator<Item = Rectangle<i32, Physical>>,
@@ -185,8 +186,8 @@ impl BasicDevice for DrmSurface {}
 impl ControlDevice for DrmSurface {}
 
 impl DrmSurface {
-    /// Returns the underlying [`DrmDeviceFd`]
-    pub fn device_fd(&self) -> &DrmDeviceFd {
+    /// Returns the underlying [`CardFile`]
+    pub fn device_fd(&self) -> &CardFile {
         match &*self.internal {
             DrmSurfaceInternal::Atomic(surf) => surf.device_fd(),
             DrmSurfaceInternal::Legacy(surf) => surf.device_fd(),

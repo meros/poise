@@ -166,9 +166,10 @@ Some comments still name what is gone.
 ## What is Poise's own now
 
 Steps of [#265](https://github.com/meros/poise/issues/265) take parts out of this copy. What the rest of
-it needs of them comes back under the old names:
+it needs of them it uses from there:
 
-- Pixel formats and sets of them: `crates/poise-buffer`, in `backend::allocator::format`.
+- `crates/poise-buffer`: all of `backend::allocator` (formats, dmabufs, GBM, the swapchain) and the open
+  card (`DrmDeviceFd`, now `CardFile`). What waits for a dmabuf's fences is in `wayland::dmabuf::blocker`.
 
 Changed here, and not upstream: a format that can only be read is not among those to draw into, also not
 with the layout that the driver chooses (`backend/egl/display.rs`).
@@ -182,6 +183,3 @@ with the layout that the driver chooses (`backend/egl/display.rs`).
 - It is no member of the workspace, so clippy leaves it alone and its tests do not run with ours. They
   run in a copy of this folder outside the repository, with the features that the root `Cargo.toml`
   asks for.
-- `build.rs` compiles two small C files to learn what the GBM library can do. When that fails for any
-  reason, also a warning from the C compiler, the feature is off and nothing says so.
-  `dev/check-gbm-features.sh` looks at what a build found.

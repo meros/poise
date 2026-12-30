@@ -14,18 +14,14 @@ use std::time::{Duration, Instant};
 use calloop::RegistrationToken;
 use poise_render::{RendererPreference, RendererSelectionReport, VulkanDevicePreference};
 use poise_render::gles::{GlesRenderBackend, WallpaperWaker};
-use poise_buffer::{FormatSet, Layouts, Modifier};
-use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
-use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmNode, NodeType};
+use poise_buffer::{Allocator, CardFile, DrmNode, FormatSet, GbmAllocator, GbmBufferFlags, GbmDevice, Layouts, Modifier, NodeType};
+use smithay::backend::drm::DrmDevice;
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::renderer::gles::{GlesRenderer, ffi};
 use smithay::reexports::drm::control::{connector, crtc};
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
-use smithay::utils::DeviceFd;
 use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
-use smithay::backend::allocator::Allocator;
-use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::renderer::ImportDma;
 use smithay::backend::session::Session;
 use tracing::{debug, error, info, warn};
@@ -49,7 +45,7 @@ pub(super) struct GpuDevice {
     pub(super) render_node: Option<DrmNode>,
     pub(super) drm: DrmDevice,
     /// Allocates and renders: on the KMS file, or under `poise-host` on Poise's own render file.
-    pub(super) gbm: GbmDevice<DrmDeviceFd>,
+    pub(super) gbm: GbmDevice,
     /// Under `poise-host`: `gbm` is on Poise's own file, and nothing but framebuffers goes on the
     /// shared KMS file (no GBM device there: its driver screen would outlive a killed Poise).
     pub(super) split: bool,
@@ -142,7 +138,7 @@ impl GpuDevice {
                 ));
             }
             let buffer = allocator
-                .create_buffer(256, 256, fourcc, modifiers)
+                .create_buffer((256, 256), fourcc, modifiers)
                 .map_err(|e| format!("no {fourcc} test buffer: {e}"))?;
             let dmabuf = buffer
                 .export()
@@ -228,7 +224,7 @@ impl DrmRuntime {
         let opened = rt.session.open(path, flags);
         let fd = opened.map_err(|err| format!("the seat does not open it: {err}"))?;
         rt.opened_cards.insert(dev_id, path.to_path_buf());
-        let drm_fd = DrmDeviceFd::new(DeviceFd::from(fd));
+        let drm_fd = CardFile::new(fd);
         let hosted = rt.session.host().is_some();
         if rt.takeover.is_some() {
             // Events of the last Poise's flips wait on the shared file; they are not ours.
@@ -453,7 +449,7 @@ impl DrmRuntime {
         &mut self,
         state: &mut PoiseState,
         dev_id: libc::dev_t,
-        drm_fd: DrmDeviceFd,
+        drm_fd: CardFile,
     ) {
         let Some(gpu) = self.gpus.get(&dev_id) else {
             return;
@@ -542,9 +538,9 @@ impl DrmRuntime {
 /// Returns whether the file is the render node, which `render_node` allows.
 fn open_render_file(
     node: &DrmNode,
-    kms: &DrmDeviceFd,
+    kms: &CardFile,
     render_node: bool,
-) -> Result<(DrmDeviceFd, bool), String> {
+) -> Result<(CardFile, bool), String> {
     use smithay::reexports::drm::Device as _;
     use std::os::unix::fs::OpenOptionsExt;
     let open = |path: &Path| {
@@ -553,7 +549,7 @@ fn open_render_file(
             .write(true)
             .custom_flags(libc::O_CLOEXEC)
             .open(path)
-            .map(|f| DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(f))))
+            .map(|f| CardFile::new(OwnedFd::from(f)))
             .map_err(|e| format!("{}: {e}", path.display()))
     };
     if render_node
@@ -579,7 +575,7 @@ fn open_render_file(
 }
 
 /// GBM and a GLES renderer on `file`.
-fn open_gles(file: &DrmDeviceFd) -> Result<(GbmDevice<DrmDeviceFd>, GlesRenderer), String> {
+fn open_gles(file: &CardFile) -> Result<(GbmDevice, GlesRenderer), String> {
     let gbm = GbmDevice::new(file.clone()).map_err(|e| format!("GBM: {e}"))?;
     // SAFETY: `gbm` is a valid open GBM device; the display keeps its own clone of it.
     let display = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|e| format!("EGL: {e}"))?;

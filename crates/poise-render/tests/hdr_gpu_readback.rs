@@ -6,7 +6,9 @@ use crate::support::mirror;
 use std::os::fd::{AsFd, AsRawFd};
 
 use mirror::Mirror;
-use poise_buffer::{Fourcc, Modifier};
+use poise_buffer::{
+    Allocator, Fourcc, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Modifier,
+};
 use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Rect, RenderingIntent, SDR_DISPLAY_GAMMA,
     YuvCoding, nits_to_pq,
@@ -14,9 +16,6 @@ use poise_math::{
 use poise_render::gles::TargetFormat;
 use poise_render::{DmabufDesc, DmabufPlane, KmsCapabilities, RenderGraph};
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeKind};
-use smithay::backend::allocator::dmabuf::AsDmabuf;
-use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Allocator, Buffer as _};
 use smithay::backend::renderer::Bind;
 use smithay::utils::Transform;
 
@@ -125,7 +124,7 @@ fn check_every_layout(name: &str, draw: impl Fn(&mut Mirror, &RenderGraph, &GbmB
         .filter(|f| f.target && Fourcc::try_from(f.fourcc) == Ok(Fourcc::Xrgb2101010))
     {
         let modifier = Modifier::from(f.modifier);
-        let Ok(buffer) = allocator.create_buffer(W, H, Fourcc::Xrgb2101010, &[modifier]) else {
+        let Ok(buffer) = allocator.create_buffer((W, H), Fourcc::Xrgb2101010, &[modifier]) else {
             eprintln!("{modifier:?}: GBM has none");
             continue;
         };
@@ -176,9 +175,13 @@ fn vulkan_leaves_a_pq_picture_in_a_ten_bit_screen_buffer() {
             fourcc: format.code as u32,
             modifier: format.modifier.into(),
             planes: dmabuf
-                .handles()
-                .zip(dmabuf.offsets().zip(dmabuf.strides()))
-                .map(|(fd, (offset, stride))| DmabufPlane { fd, offset, stride })
+                .planes()
+                .iter()
+                .map(|p| DmabufPlane {
+                    fd: p.fd.as_fd(),
+                    offset: p.offset,
+                    stride: p.stride,
+                })
                 .collect(),
             y_inverted: false,
             coding: YuvCoding::default(),

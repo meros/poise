@@ -4,19 +4,17 @@
 
 use std::os::fd::OwnedFd;
 
-use poise_buffer::{Fourcc, Modifier};
+use poise_buffer::{
+    CardFile, Fourcc, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Layouts, Slot, Swapchain,
+};
 use poise_math::YuvCoding;
 use poise_render::VulkanDevicePreference;
 use poise_render::{RenderGraph, RendererPreference, RendererSelectionReport};
-use smithay::backend::allocator::dmabuf::AsDmabuf;
-use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Slot, Swapchain};
-use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::renderer::gles::{GlesError, GlesRenderer, GlesTexture};
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{Frame, ImportDma, ImportMem, Renderer, Texture};
 use smithay::backend::winit::WinitGraphicsBackend;
-use smithay::utils::{DeviceFd, Rectangle, Transform};
+use smithay::utils::{Rectangle, Transform};
 use tracing::{info, warn};
 
 use crate::nested::collect_graph_buffers;
@@ -25,7 +23,7 @@ use crate::state::{PoiseState, render_node_of};
 
 const FORMAT: Fourcc = Fourcc::Xrgb8888;
 
-type Buffers = Swapchain<GbmAllocator<DrmDeviceFd>>;
+type Buffers = Swapchain<GbmAllocator>;
 
 pub(crate) struct VulkanWindow {
     pub scene: VulkanScene,
@@ -83,7 +81,7 @@ impl VulkanWindow {
         let (picture, done) = if let Some(buffers) = &mut self.buffers {
             let scale = graph.kms_plan.scale;
             let pixels = |v: f32| (v * scale).round().max(1.0) as u32;
-            buffers.resize(pixels(graph.output_rect.w), pixels(graph.output_rect.h));
+            buffers.resize((pixels(graph.output_rect.w), pixels(graph.output_rect.h)));
             let slot = buffers
                 .acquire()
                 .map_err(|e| format!("no buffer for the window: {e}"))?
@@ -91,9 +89,10 @@ impl VulkanWindow {
             let dmabuf = slot
                 .export()
                 .map_err(|e| format!("the window's buffer has no dmabuf: {e}"))?;
+            let age = buffers.begin(&slot);
             let vk = &mut self.scene.vk;
             let (stats, fence) = with_desc(&dmabuf, YuvCoding::default(), |desc| {
-                vk.render_to_dmabuf(graph, desc, slot.age(), Vec::new())
+                vk.render_to_dmabuf(graph, desc, age, Vec::new())
             })
             .map_err(|e| e.to_string())?;
             buffers.submitted(&slot);
@@ -163,24 +162,15 @@ fn buffers(
     scene: &VulkanScene,
     renderer: &GlesRenderer,
 ) -> Result<Buffers, String> {
-    let readable = renderer.dmabuf_formats();
-    let modifiers: Vec<Modifier> = scene
-        .formats()
-        .1
-        .into_iter()
-        .filter(|f| f.code == FORMAT && readable.contains(f))
-        .map(|f| f.modifier)
-        .collect();
-    if modifiers.is_empty() {
-        return Err(format!("no common modifier for {FORMAT:?}"));
-    }
+    let layouts = Layouts::for_format(FORMAT, &renderer.dmabuf_formats(), &scene.formats().1)
+        .ok_or_else(|| format!("no common modifier for {FORMAT:?}"))?;
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(node)
         .map_err(|e| format!("{}: {e}", node.display()))?;
-    let fd = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
+    let fd = CardFile::new(OwnedFd::from(file));
     let gbm = GbmDevice::new(fd).map_err(|e| format!("GBM: {e}"))?;
     let allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING);
-    Ok(Swapchain::new(allocator, 1, 1, FORMAT, modifiers))
+    Ok(Swapchain::new(allocator, (1, 1), layouts))
 }

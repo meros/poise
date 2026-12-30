@@ -1,29 +1,20 @@
 //! Implementation for ExportFramebuffer and related utilizes for gbm types
 
-use std::os::unix::io::AsFd;
-
-use drm::node::DrmNode;
+use poise_buffer::{CardFile, DrmNode, GbmBuffer, GbmDevice};
 
 use super::{ExportBuffer, ExportFramebuffer};
 #[cfg(feature = "wayland_frontend")]
 use crate::backend::drm::gbm::framebuffer_from_wayland_buffer;
 use crate::backend::{
-    allocator::{
-        dmabuf::AsDmabuf,
-        gbm::{GbmBuffer, GbmConvertError},
-    },
-    drm::{
-        gbm::{framebuffer_from_bo, framebuffer_from_dmabuf, Error as GbmError, GbmFramebuffer},
-        DrmDeviceFd,
-    },
+    drm::gbm::{framebuffer_from_bo, framebuffer_from_dmabuf, Error as GbmError, GbmFramebuffer},
 };
 
 /// Error for [`GbmFramebufferExporter`]
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// Exporting the [`GbmBuffer`] as a [`Dmabuf`](crate::backend::allocator::dmabuf::Dmabuf) failed
+    /// Exporting the [`GbmBuffer`] as a [`Dmabuf`](poise_buffer::Dmabuf) failed
     #[error(transparent)]
-    Dmabuf(#[from] GbmConvertError),
+    Dmabuf(#[from] std::io::Error),
     /// Exporting the [`GbmBuffer`] failed
     #[error(transparent)]
     Gbm(#[from] GbmError),
@@ -31,21 +22,21 @@ pub enum Error {
 
 /// Export framebuffers based on [`gbm::Device`]
 #[derive(Debug, Clone)]
-pub struct GbmFramebufferExporter<A: AsFd + 'static> {
-    gbm: gbm::Device<A>,
+pub struct GbmFramebufferExporter {
+    gbm: GbmDevice,
     drm_node: Option<DrmNode>,
     #[cfg_attr(not(feature = "wayland_frontend"), allow(unused))]
     import_node: Option<DrmNode>,
 }
 
-impl<A: AsFd + 'static> GbmFramebufferExporter<A> {
+impl GbmFramebufferExporter {
     /// Initialize a new framebuffer exporter.
     ///
     /// `import_node` will be used to filter dmabufs to originate from a particular
     /// device before considering them for direct scanout.
     /// If `import_node` is `None` direct-scanout of client-buffers won't be used.
-    pub fn new(gbm: gbm::Device<A>, import_node: Option<DrmNode>) -> Self {
-        let drm_node = DrmNode::from_file(gbm.as_fd()).ok();
+    pub fn new(gbm: GbmDevice, import_node: Option<DrmNode>) -> Self {
+        let drm_node = gbm.node();
         Self {
             gbm,
             drm_node,
@@ -54,14 +45,14 @@ impl<A: AsFd + 'static> GbmFramebufferExporter<A> {
     }
 }
 
-impl<A: AsFd + 'static> ExportFramebuffer<GbmBuffer> for GbmFramebufferExporter<A> {
+impl ExportFramebuffer<GbmBuffer> for GbmFramebufferExporter {
     type Framebuffer = GbmFramebuffer;
     type Error = Error;
 
     #[profiling::function]
     fn add_framebuffer(
         &self,
-        drm: &DrmDeviceFd,
+        drm: &CardFile,
         buffer: ExportBuffer<'_, GbmBuffer>,
         use_opaque: bool,
     ) -> Result<Option<Self::Framebuffer>, Self::Error> {
@@ -72,8 +63,8 @@ impl<A: AsFd + 'static> ExportFramebuffer<GbmBuffer> for GbmFramebufferExporter<
             }
             ExportBuffer::Allocator(buffer) => {
                 let foreign = self.drm_node.is_none()
-                    || buffer.device_node().is_none()
-                    || self.drm_node != buffer.device_node();
+                    || buffer.node().is_none()
+                    || self.drm_node != buffer.node();
                 if foreign {
                     tracing::debug!("importing foreign buffer");
                     let dmabuf = buffer.export()?;

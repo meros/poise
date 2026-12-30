@@ -9,28 +9,25 @@ use std::{
 #[cfg(feature = "wayland_frontend")]
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
-use crate::backend::allocator::Buffer;
+use poise_buffer::CardFile;
 
-use super::{DrmDeviceFd, Framebuffer};
+use super::Framebuffer;
 
 #[cfg(feature = "backend_gbm")]
 pub mod gbm;
 
 /// Possible buffers to export as a framebuffer using [`ExportFramebuffer`]
 #[derive(Debug)]
-pub enum ExportBuffer<'a, B: Buffer> {
+pub enum ExportBuffer<'a, B> {
     /// A wayland buffer
     #[cfg(feature = "wayland_frontend")]
     Wayland(&'a WlBuffer),
-    /// A [`Allocator`][crate::backend::allocator::Allocator] buffer
+    /// A [`Allocator`][poise_buffer::Allocator] buffer
     Allocator(&'a B),
 }
 
 /// Export a [`ExportBuffer`] as a framebuffer
-pub trait ExportFramebuffer<B: Buffer>
-where
-    B: Buffer,
-{
+pub trait ExportFramebuffer<B> {
     /// Type of the framebuffer
     type Framebuffer: Framebuffer;
 
@@ -40,7 +37,7 @@ where
     /// Add a framebuffer for the specified buffer
     fn add_framebuffer(
         &self,
-        drm: &DrmDeviceFd,
+        drm: &CardFile,
         buffer: ExportBuffer<'_, B>,
         use_opaque: bool,
     ) -> Result<Option<Self::Framebuffer>, Self::Error>;
@@ -52,7 +49,6 @@ where
 impl<F, B> ExportFramebuffer<B> for Arc<Mutex<F>>
 where
     F: ExportFramebuffer<B>,
-    B: Buffer,
 {
     type Framebuffer = <F as ExportFramebuffer<B>>::Framebuffer;
     type Error = <F as ExportFramebuffer<B>>::Error;
@@ -60,7 +56,7 @@ where
     #[inline]
     fn add_framebuffer(
         &self,
-        drm: &DrmDeviceFd,
+        drm: &CardFile,
         buffer: ExportBuffer<'_, B>,
         use_opaque: bool,
     ) -> Result<Option<Self::Framebuffer>, Self::Error> {
@@ -78,7 +74,6 @@ where
 impl<F, B> ExportFramebuffer<B> for Rc<RefCell<F>>
 where
     F: ExportFramebuffer<B>,
-    B: Buffer,
 {
     type Framebuffer = <F as ExportFramebuffer<B>>::Framebuffer;
     type Error = <F as ExportFramebuffer<B>>::Error;
@@ -86,7 +81,7 @@ where
     #[inline]
     fn add_framebuffer(
         &self,
-        drm: &DrmDeviceFd,
+        drm: &CardFile,
         buffer: ExportBuffer<'_, B>,
         use_opaque: bool,
     ) -> Result<Option<Self::Framebuffer>, Self::Error> {

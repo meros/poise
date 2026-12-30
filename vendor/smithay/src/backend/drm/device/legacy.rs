@@ -6,7 +6,7 @@ use std::sync::{
 
 use drm::control::{connector, crtc, Device as ControlDevice};
 
-use super::DrmDeviceFd;
+use poise_buffer::CardFile;
 use crate::backend::drm::error::{AccessError, Error};
 use crate::utils::DevPath;
 
@@ -14,14 +14,14 @@ use tracing::{debug, error, info_span, trace};
 
 #[derive(Debug)]
 pub struct LegacyDrmDevice {
-    pub(crate) fd: DrmDeviceFd,
+    pub(crate) fd: CardFile,
     pub(crate) active: Arc<AtomicBool>,
     old_state: HashMap<crtc::Handle, (crtc::Info, Vec<connector::Handle>)>,
     pub(super) span: tracing::Span,
 }
 
 impl LegacyDrmDevice {
-    pub fn new(fd: DrmDeviceFd, active: Arc<AtomicBool>, disable_connectors: bool) -> Result<Self, Error> {
+    pub fn new(fd: CardFile, active: Arc<AtomicBool>, disable_connectors: bool) -> Result<Self, Error> {
         let span = info_span!("drm_legacy");
         let mut dev = LegacyDrmDevice {
             fd,

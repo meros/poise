@@ -64,15 +64,11 @@ sha2 = "0.10.9"
 
 [build-dependencies]
 gl_generator = { version = "0.14", optional = true }
-pkg-config = { version = "0.3.17", optional = true }
-cc = { version = "1.0.79", optional = true }
 
 [features]
 backend_winit = ["winit", "backend_egl", "wayland-client", "wayland-cursor", "wayland-egl", "renderer_gl"]
 backend_drm = ["drm", "drm-ffi"]
-backend_gbm = ["gbm", "cc", "pkg-config", "backend_drm"]
-backend_gbm_has_fd_for_plane = []
-backend_gbm_has_create_with_modifiers2 = []
+backend_gbm = ["gbm", "backend_drm"]
 backend_egl = ["gl_generator", "libloading"]
 backend_libinput = ["input"]
 backend_session = []

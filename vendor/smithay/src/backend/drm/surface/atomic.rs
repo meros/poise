@@ -18,15 +18,16 @@ use std::sync::{
 };
 
 use crate::backend::drm::error::AccessError;
+use poise_buffer::format::{bits_per_pixel, depth};
+use poise_buffer::CardFile;
 use crate::utils::{Coordinate, Rectangle, Transform};
 use crate::{
     backend::{
-        allocator::format::{get_bpp, get_depth},
         drm::{
             device::atomic::{map_props, PropMapping},
             device::DrmDeviceInternal,
             error::Error,
-            plane_type, DrmDeviceFd,
+            plane_type,
         },
     },
     utils::DevPath,
@@ -231,14 +232,14 @@ impl AtomicDrmSurface {
         let (w, h) = size;
         let needs_alpha = plane_type(&*self.fd, plane)? != PlaneType::Primary;
         let format = if needs_alpha {
-            crate::backend::allocator::Fourcc::Argb8888
+            poise_buffer::Fourcc::Argb8888
         } else {
-            crate::backend::allocator::Fourcc::Xrgb8888
+            poise_buffer::Fourcc::Xrgb8888
         };
 
         let db = self
             .fd
-            .create_dumb_buffer((w as u32, h as u32), format, get_bpp(format).unwrap() as u32)
+            .create_dumb_buffer((w as u32, h as u32), format, bits_per_pixel(format).unwrap() as u32)
             .map_err(|source| {
                 Error::Access(AccessError {
                     errmsg: "Failed to create dumb buffer",
@@ -250,8 +251,8 @@ impl AtomicDrmSurface {
             .fd
             .add_framebuffer(
                 &db,
-                get_depth(format).unwrap() as u32,
-                get_bpp(format).unwrap() as u32,
+                depth(format).unwrap() as u32,
+                bits_per_pixel(format).unwrap() as u32,
             )
             .map_err(|source| {
                 Error::Access(AccessError {
@@ -1024,7 +1025,7 @@ impl AtomicDrmSurface {
         Ok(())
     }
 
-    pub(crate) fn device_fd(&self) -> &DrmDeviceFd {
+    pub(crate) fn device_fd(&self) -> &CardFile {
         self.fd.device_fd()
     }
 

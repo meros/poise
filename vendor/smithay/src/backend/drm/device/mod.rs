@@ -11,8 +11,7 @@ use drm::{ClientCapability, Device as BasicDevice, DriverCapability};
 use libc::dev_t;
 
 pub(super) mod atomic;
-mod fd;
-pub use self::fd::{DrmDeviceFd, WeakDrmDeviceFd};
+use poise_buffer::CardFile;
 pub(super) mod legacy;
 use crate::utils::{Buffer, DevPath, Size};
 
@@ -139,7 +138,7 @@ pub enum DrmDeviceInternal {
 }
 
 impl DrmDeviceInternal {
-    pub(crate) fn device_fd(&self) -> &DrmDeviceFd {
+    pub(crate) fn device_fd(&self) -> &CardFile {
         match self {
             DrmDeviceInternal::Atomic(dev) => &dev.fd,
             DrmDeviceInternal::Legacy(dev) => &dev.fd,
@@ -182,7 +181,7 @@ impl DrmDevice {
     /// # Return
     ///
     /// Returns an error if the file is no valid drm node or the device is not accessible.
-    pub fn new(fd: DrmDeviceFd, disable_connectors: bool) -> Result<(Self, DrmDeviceNotifier), Error> {
+    pub fn new(fd: CardFile, disable_connectors: bool) -> Result<(Self, DrmDeviceNotifier), Error> {
         // setup parent span for internal device types
         let span = debug_span!(
             "drm_device",
@@ -192,7 +191,9 @@ impl DrmDevice {
 
         info!("DrmDevice initializing");
 
-        let dev_id = fd.dev_id().map_err(Error::UnableToGetDeviceId)?;
+        let dev_id = rustix::fs::fstat(&fd)
+            .map_err(Error::UnableToGetDeviceId)?
+            .st_rdev;
         let active = Arc::new(AtomicBool::new(true));
 
         let has_universal_planes = fd
@@ -238,7 +239,7 @@ impl DrmDevice {
     }
 
     fn create_internal(
-        fd: DrmDeviceFd,
+        fd: CardFile,
         active: Arc<AtomicBool>,
         disable_connectors: bool,
     ) -> Result<DrmDeviceInternal, Error> {
@@ -406,7 +407,7 @@ impl DrmDevice {
     }
 
     /// Returns the underlying file descriptor
-    pub fn device_fd(&self) -> &DrmDeviceFd {
+    pub fn device_fd(&self) -> &CardFile {
         self.internal.device_fd()
     }
 
@@ -418,7 +419,7 @@ impl DrmDevice {
     pub fn pause(&mut self) {
         self.set_active(false);
         self.surfaces.retain(|surface| surface.strong_count() != 0);
-        if self.device_fd().is_privileged() {
+        if self.device_fd().took_master() {
             if let Err(err) = self.release_master_lock() {
                 error!("Failed to drop drm master state Error: {}", err);
             }
@@ -432,7 +433,7 @@ impl DrmDevice {
     /// conflicting requirements when enabling or creating surfaces or you are prepared
     /// to handle errors caused by those.
     pub fn activate(&mut self, disable_connectors: bool) -> Result<(), Error> {
-        if self.device_fd().is_privileged() {
+        if self.device_fd().took_master() {
             if let Err(err) = self.acquire_master_lock() {
                 error!("Failed to acquire drm master again. Error: {}", err);
             }

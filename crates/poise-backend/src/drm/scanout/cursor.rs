@@ -2,13 +2,11 @@
 
 use std::time::Instant;
 
-use poise_buffer::{Format as DrmFormat, Fourcc, Modifier};
+use poise_buffer::{CardFile, Format as DrmFormat, Fourcc, GbmBuffer, GbmBufferFlags, Modifier};
 use poise_math::{Rect, SdrPlaneEncoder};
 use poise_render::CursorDescriptor;
 use poise_render::gles::ImportedTexture;
 use poise_types::OutputTransform;
-use smithay::backend::allocator::gbm::{GbmBuffer, GbmBufferFlags};
-use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::drm::gbm::framebuffer_from_bo;
 use smithay::backend::renderer::ImportMem;
 use smithay::backend::renderer::gles::GlesRenderer;
@@ -35,7 +33,7 @@ pub(super) struct CursorPlaneBuffer {
 /// An ARGB8888 cursor image as a framebuffer on the shared KMS file, from a dumb buffer whose
 /// handle is closed once the framebuffer holds it.
 fn shared_cursor(
-    drm: &DrmDeviceFd,
+    drm: &CardFile,
     w: u32,
     h: u32,
     argb: &[u8],
@@ -271,7 +269,7 @@ impl KmsOutputPresenter {
 
         bo.write(&argb_pixels)
             .map_err(|e| format!("failed to upload cursor pixels: {e}"))?;
-        let gbm_buf = GbmBuffer::from_bo(bo, true);
+        let gbm_buf = GbmBuffer::new(bo, true, self.gbm.node());
         let fb = framebuffer_from_bo(self.surface.device_fd(), &gbm_buf, false)
             .map_err(|e| format!("failed to create cursor DRM fb: {e}"))?;
 
