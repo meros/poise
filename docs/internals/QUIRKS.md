@@ -20,7 +20,7 @@ code for screens, graphics, devices or a protocol.
 | What goes wrong | Where it was seen | What holds it |
 | --- | --- | --- |
 | A mode passes its test with a plain buffer, and the first real frame is refused: compressed layouts and 10 bits need more bandwidth. The screen stays dark | [Older Intel with two screens](https://gitlab.gnome.org/GNOME/mutter/-/commit/9fab8410d794344b6d953e577b1dedbb21b855b2), [niri](https://github.com/niri-wm/niri/commit/0bed2538351824ac31e20fad186099612c1af4ce) | On a refusal, plainer layouts first (`poise-buffer`, `layouts.rs` and `swapchain.rs`), then a lower mode. `dev/run-vkms.sh`. Test on the fake card with [#271](https://github.com/meros/poise/issues/271) |
-| Overlay layers change colours, stop flips or make tests slow | [Intel](https://github.com/KDE/kwin/commit/f67cedb5befa4f758453fea2c0a55c94e1e843c8), [NVIDIA](https://github.com/KDE/kwin/commit/c8465e96be7719e5956ab9453d26c13fc0217d37), some AMD | `output * overlays off` turns them off, and with NVIDIA's own driver they are off. Intel: issue [#300](https://github.com/meros/poise/issues/300) |
+| Overlay layers change colours, stop flips or make tests slow | [Intel](https://github.com/KDE/kwin/commit/f67cedb5befa4f758453fea2c0a55c94e1e843c8), [NVIDIA](https://github.com/KDE/kwin/commit/c8465e96be7719e5956ab9453d26c13fc0217d37), some AMD | `output * overlays off` turns them off, and with NVIDIA's own driver they are off (`quirks.rs` in `poise-backend`). Intel: issue [#300](https://github.com/meros/poise/issues/300) |
 | The screen goes black for 0.2 s when a frame repeats a property of the connector, though its value is the same | [Samsung TVs](https://github.com/hyprwm/aquamarine/commit/e33e0d8da2fa99efc34d38da112361146c0cb00e) | Rule: a frame sends no connector property. Test with [#270](https://github.com/meros/poise/issues/270) |
 | A commit is refused because it sets `max bpc` | [Radeon 890M, built-in panel](https://github.com/hyprwm/aquamarine/commit/5a9a6da9dd31efd3c4141abf034c74a5e00a0fd9) | Tested with the rest of HDR before use; the screen stays in SDR. [#272](https://github.com/meros/poise/issues/272) tries without it |
 | A commit is refused because it has a fence | [NVIDIA](https://github.com/KDE/kwin/commit/50899f3f34bacb70c5fcdc0e6dea1803400d0b60) | Test with [#271](https://github.com/meros/poise/issues/271) |
@@ -123,8 +123,25 @@ These hurt most of those that apps bring. The protocols' own issues, from [#281]
 
 ## Adding one
 
+How the code takes it in. The first point that fits is the one to use:
+
+1. **A rule for everybody.** Often plain good manners cover the case: "a frame sends no property of a connector".
+   Then no code names a driver or an app.
+2. **Ask what it can do.** Try the state with a test commit, or read what the card or the app says that it can do.
+   Do not go by its name.
+3. **A name, as data in one table.** The crate that owns the area has it in a file `quirks.rs`, as `poise-backend`
+   does for drivers. The name becomes a value with a meaning, such as "use overlays where the config says nothing".
+   That is decided once, when the card, the screen or the app appears. The rest of the code sees the value and never
+   the name. `dev/check-quirks.py`, a part of `just check`, holds this.
+
+An odd answer, such as a flip with the time 0, is corrected where it comes in. Nothing further in knows of it.
+
+What goes into this page, in the same pull request:
+
 - What a user sees, and on what hardware or app. A single old report without a cause is not enough.
 - A link to a commit or a line that stays, and what it says in your own words. KWin, Mutter, niri and cosmic-comp
   are under the GPL: take the fact and never the code.
 - A test on the fake card or with a scripted client, if there can be one. Name it here, and take the issue away
-  once it is fixed. An entry goes when the code that it warns about is gone.
+  once it is fixed. The test fails without the fix.
+- What makes it go away: a version of the driver or the app, or a step of Poise. An entry goes when the code that
+  it warns about is gone.

@@ -26,6 +26,8 @@ levels, running without a screen, and what only a real screen can show.
 - Find your way with [Which file to open](docs/internals/ARCHITECTURE.md#which-file-to-open).
 - A new setting, command or default goes into [SETTINGS.md](docs/SETTINGS.md). A test compares that
   page with the parser.
+- A driver, a screen or an app does something odd: [Quirks](docs/internals/QUIRKS.md#adding-one) says how Poise
+  takes that in. `just check` fails on a driver's or an app's name in other code.
 - What sway has a name for behaves as in sway. What only Poise has starts with `poise_`.
 - Say what you tested by hand, and on which hardware. Results from AMD and NVIDIA are especially useful.
 - Documentation describes Poise as it is; see [the writing rules](docs/README.md#writing-these-pages).

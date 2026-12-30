@@ -13,31 +13,10 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::quirks::{CardQuirks, driver_of, is_software_gl};
+
 /// Rasterizer threads Poise asks llvmpipe for on a software renderer.
 pub const SOFTWARE_RASTER_THREADS: u32 = 2;
-
-/// DRM drivers that scan out but cannot render: with only these, EGL and Vulkan fall back to
-/// llvmpipe and lavapipe. `virtio_gpu` and `vmwgfx` are left out, as they may accelerate.
-const SOFTWARE_ONLY_KMS_DRIVERS: &[&str] = &[
-    "vkms",
-    "simpledrm",
-    "ofdrm",
-    "efidrm",
-    "vesadrm",
-    "bochs-drm",
-    "bochs",
-    "cirrus",
-    "cirrus-qemu",
-    "qxl",
-    "vboxvideo",
-    "hyperv_drm",
-    "udl",
-    "gud",
-    "gm12u320",
-    "ast",
-    "mgag200",
-    "appletbdrm",
-];
 
 /// What [`plan`] decided about `LP_NUM_THREADS`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,14 +89,10 @@ fn decide(
     if libgl_always_software.is_some_and(|v| !v.is_empty() && v != "0") {
         return cap("LIBGL_ALWAYS_SOFTWARE is set".into());
     }
-    if let Some(d @ ("llvmpipe" | "softpipe")) = gallium_driver {
+    if let Some(d) = gallium_driver.filter(|d| is_software_gl(d)) {
         return cap(format!("GALLIUM_DRIVER={d}"));
     }
-    if !kms_drivers.is_empty()
-        && kms_drivers
-            .iter()
-            .all(|d| SOFTWARE_ONLY_KMS_DRIVERS.contains(&d.as_str()))
-    {
+    if !kms_drivers.is_empty() && !kms_drivers.iter().any(|d| CardQuirks::of(d).renders) {
         return cap(format!(
             "no GPU that renders, only {}",
             kms_drivers.join(", ")
@@ -157,19 +132,17 @@ fn all_cards() -> Vec<PathBuf> {
     cards
 }
 
-/// The kernel driver of a DRM node, from `DRM_IOCTL_VERSION` (which needs no master).
+/// The kernel driver of a DRM node.
 fn kms_driver(node: &Path) -> Option<String> {
-    use smithay::reexports::drm::Device;
     struct Node(std::fs::File);
     impl std::os::fd::AsFd for Node {
         fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
             self.0.as_fd()
         }
     }
-    impl Device for Node {}
+    impl smithay::reexports::drm::Device for Node {}
     let file = std::fs::OpenOptions::new().read(true).open(node).ok()?;
-    let driver = Node(file).get_driver().ok()?;
-    Some(driver.name().to_string_lossy().into_owned())
+    Some(driver_of(&Node(file))).filter(|name| !name.is_empty())
 }
 
 #[cfg(test)]

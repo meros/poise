@@ -27,6 +27,7 @@ pub mod outputs;
 pub mod popups;
 pub mod privacy;
 pub mod protocols;
+mod quirks;
 pub mod renderer;
 mod resize_times;
 pub mod runtime;

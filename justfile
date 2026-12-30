@@ -67,6 +67,8 @@ check-deps:
     python3 dev/check-crate-deps.py
     python3 dev/test-check-smithay-uses.py
     python3 dev/check-smithay-uses.py
+    python3 dev/test-check-quirks.py
+    python3 dev/check-quirks.py
     python3 dev/test-upstream-fixes.py
     python3 dev/check-files.py
     python3 dev/check-bench-features.py
