@@ -98,6 +98,10 @@ const SCENARIOS: &[&str] = &[
     "open|open|open|[app_id=w1] move container to workspace 3|[app_id=w2] focus|[app_id=\"w.\"] mark m|[app_id=nope] focus",
     "open|open|[app_id=w1] floating enable, sticky enable, mark x|[floating] floating disable|[tiling] move scratchpad",
     "open|open|splitv|open|close|close|close",
+    // Which one asks for attention.
+    "open|open|open|open|[app_id=w2] urgent enable|[app_id=w3] urgent enable|[app_id=w1] urgent enable|[app_id=w2] urgent enable|[urgent=latest] mark --add l|[urgent=oldest] mark --add o|[urgent=first app_id=w1] mark no|[urgent=recent] focus|[urgent=newest] focus|[urgent=last] focus|[urgent=last] focus",
+    "open|open|open|[app_id=w1] urgent enable|[app_id=w2] urgent enable|[app_id=w2] move scratchpad|[urgent=latest] focus|workspace 3|[urgent=first] focus|[urgent=yes] focus",
+    "open|open|[app_id=w1] urgent enable|[app_id=w1] move container to workspace 3|[app_id=w1] urgent disable|[app_id=w1] urgent enable|workspace 3",
     // Things that cannot be done.
     "move left|focus left|focus parent|splitv|open|scratchpad show|move container to mark none|swap container with mark none|layout bogus|resize grow width 10 ppt|floating toggle|resize grow width 9999 px",
 ];
@@ -172,6 +176,10 @@ const RANDOM: &[&str] = &[
     "[con_mark=a] split toggle",
     "[con_mark=b] layout toggle all",
     "[con_mark=a] scratchpad show",
+    "[con_mark=a] urgent enable",
+    "[con_mark=b] urgent enable",
+    "[urgent=latest] focus",
+    "[urgent=oldest] move container to workspace 3",
     "resize grow width 5 ppt",
     "resize shrink height 40 px",
     "resize grow left 30 px",
@@ -197,7 +205,8 @@ impl Sway {
             "output HEADLESS-1 resolution 1280x720 position 0 0\n\
              output HEADLESS-2 resolution 1280x720 position 1280 0\n\
              default_border none\ndefault_floating_border none\nfocus_follows_mouse no\n\
-             mouse_warping none\nxwayland disable\n",
+             mouse_warping none\nxwayland disable\n\
+             force_display_urgency_hint 0\n",
         )
         .expect("sway config");
         let socket = dir.path().join("sway.sock");
@@ -472,6 +481,9 @@ fn describe(node: &Value, exact: bool, out: &mut Picture) {
     }
     if node["sticky"] == true {
         out.text += "$";
+    }
+    if node["urgent"] == true {
+        out.text += "?";
     }
     let mut marks: Vec<&str> = node["marks"]
         .as_array()

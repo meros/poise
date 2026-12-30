@@ -211,6 +211,7 @@ impl WmState {
             private: Privacy::Off,
             decoration: DecorationWish::None,
             urgent: false,
+            urgent_order: 0,
         }
     }
 

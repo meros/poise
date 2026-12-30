@@ -80,10 +80,11 @@ whole containers; on what has the focus or what `[criteria]` select.
 ## Criteria and IPC
 
 **Criteria:** `con_id`, `con_mark`, `app_id`, `class`, `instance`, `title`, `shell`, `workspace`,
-`pid`, `id`, `floating`, `tiling` and `all`, with regular expressions and `__focused__`. X11 apps
+`pid`, `id`, `urgent`, `floating`, `tiling` and `all`, with regular expressions and `__focused__`. X11 apps
 run through xwayland-satellite, an ordinary Wayland client, so Poise does not know X11 ids: `id` and
-`swap container with id` match nothing. `urgent`, `window_role`, `window_type`, `tag` and the
-criteria for sandboxes give an error.
+`swap container with id` match nothing. `window_role`, `window_type`, `tag` and the criteria for
+sandboxes give an error. A window stops being urgent as soon as it has the focus; sway waits half a
+second when it was on another workspace, as Poise has no `force_display_urgency_hint`.
 
 **`get_tree`** has sway's shape: the focus order of every container, `floating`, `scratchpad_state`,
 the hidden `__i3` output for the scratchpad, and `representation`. `border` is `normal` for a window
