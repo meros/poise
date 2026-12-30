@@ -350,6 +350,7 @@ impl SharedRuntime {
         }
         state.report_to_host();
         let _ = self.display.flush_clients();
+        let mut turn = turn::Turn::new(&self.loop_handle);
 
         while state.running && !safety::shutdown_requested() && !hooks.should_stop() {
             let holding = (!started).then(|| state.hold_frames().unwrap_or_default());
@@ -370,7 +371,9 @@ impl SharedRuntime {
                     trim_due = Some(self.last_activity + HEAP_TRIM_AFTER);
                 }
             }
+            turn.ends();
             self.event_loop.dispatch(timeout, state)?;
+            turn.events_done();
             if trim_due.is_none_or(|due| Instant::now() < due) {
                 self.last_activity = Instant::now();
                 self.heap_dirty = true;
@@ -383,6 +386,7 @@ impl SharedRuntime {
             // A device came in with the events above. What follows may already send to the apps.
             state.save_new_touchscreen();
             let _ = self.display.dispatch_clients(state);
+            turn.done("requests of the apps");
             state.flush_scene_sync();
             state.finish_new_pointers();
             state.color_management_state.flush_pending_infos();
@@ -395,6 +399,7 @@ impl SharedRuntime {
             // The engine answers its part after `post_dispatch`, so that a command sees what
             // the commands before it queued (an output change, a frame to capture).
             state.poll_shell();
+            turn.done("the shell");
 
             // Before the frame: an app starts on what it was told while this one is drawn.
             let _ = self.display.flush_clients();
@@ -408,14 +413,18 @@ impl SharedRuntime {
                 started = true;
             }
 
+            turn.done("the frame and the outputs");
+
             // Send what `post_dispatch` caused (output reconcile, captures, agents' waits), and
             // answer the engine's commands, through the backend hook so debug snapshots stay
             // lazy.
             state.poll_shell();
             hooks.answer_engine_commands(state);
             state.prune_restored_selections();
+            turn.done("answers to commands");
             state.report_to_host();
             let _ = self.display.flush_clients();
+            turn.done("the state for poise-host");
         }
         state.leave_host(!state.running);
 
@@ -439,3 +448,4 @@ impl SharedRuntime {
 
 #[cfg(test)]
 mod tests;
+mod turn;

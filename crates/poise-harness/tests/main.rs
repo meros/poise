@@ -57,6 +57,7 @@ mod live_switch_old_build;
 mod live_switch_protocols;
 mod live_switch_session;
 mod live_switch_settings;
+mod live_switch_slow;
 mod live_switch_sync;
 mod lock_fade;
 mod logout;

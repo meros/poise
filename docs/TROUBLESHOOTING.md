@@ -63,6 +63,19 @@ A sway setting that has no effect in Poise is only logged; `poise --check-config
 **Poise starts with the wrong keys or no wallpaper.** It could not read the config file and used
 its defaults. The box at the top of the screen says why. Fix the file, then run `poisectl reload`.
 
+**Everything stood still for a while, or Poise started again by itself.** The log says who waited, and
+for what:
+
+```sh
+journalctl -b | grep -E "stood still|has said nothing|does not answer"
+```
+
+`the host stood still` is about `poise-host`, `Poise stood still` about Poise. Before the host restarts
+Poise it logs where Poise was, how much of it was in swap, and how loaded the computer was.
+
+**HDR is off after a restart of Poise.** After a crash it may be the reason, so it stays off until you
+reload the config or turn it on.
+
 **A screen stays dark.** Poise drives one graphics card, and the log names the screens it leaves
 out. Otherwise, look for the screen in `poisectl debug dump`.
 

@@ -39,6 +39,23 @@ impl HostedDesk {
     /// The session does not come up.
     #[must_use]
     pub fn start_with(host_args: &[&str], poise_args: &[&str]) -> Self {
+        Self::start_in(&[], host_args, poise_args)
+    }
+
+    /// With a seat that nobody else has: `ctl session away` and `back` play the console switch, and
+    /// each answer of its logind takes `slow`.
+    #[must_use]
+    pub fn start_with_seat(slow: Duration, host_args: &[&str], poise_args: &[&str]) -> Self {
+        let slow = slow.as_millis().to_string();
+        let env = [
+            ("LIBSEAT_BACKEND", "noop"),
+            ("POISE_TEST_SLOW_SEAT", slow.as_str()),
+        ];
+        let args = [&["--probation", "0", "--seat"], host_args].concat();
+        Self::start_in(&env, &args, poise_args)
+    }
+
+    fn start_in(env: &[(&str, &str)], host_args: &[&str], poise_args: &[&str]) -> Self {
         let tmp = TempDir::new().expect("runtime dir");
         let wayland_socket = tmp.path().join("wayland-test");
         let ipc_socket = tmp.path().join("ipc.sock");
@@ -53,6 +70,7 @@ impl HostedDesk {
             .env("XDG_STATE_HOME", tmp.path())
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("DISPLAY")
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stderr(Stdio::piped());
         let mut host = cmd.spawn().expect("start test-host");

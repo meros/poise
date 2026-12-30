@@ -184,6 +184,8 @@ pub struct OutputManagement {
     /// A backlight setting changed: SDR white of the HDR outputs may follow it.
     pub backlight_changed: bool,
     pub hdr_dimming: HdrDimming,
+    /// [`hold_hdr_off`] did something, and nobody has asked for HDR since.
+    pub(crate) hdr_held: bool,
     /// Lid switch state as last reported (`lid:on` = closed).
     pub lid_closed: Option<bool>,
     /// By port ([`TestRefusal`]).
@@ -246,6 +248,12 @@ pub(crate) fn hold_hdr_off(
         .or_insert_with(|| OutputConfig::named("*"))
         .hdr = Some(false);
     true
+}
+
+/// Whether what [`hold_hdr_off`] did still stands.
+fn holds_hdr_off(overrides: &BTreeMap<String, OutputConfig>) -> bool {
+    overrides.get("*").is_some_and(|o| o.hdr == Some(false))
+        && !overrides.values().any(|o| o.hdr == Some(true))
 }
 
 #[must_use]
@@ -623,6 +631,10 @@ impl PoiseState {
                     }
                 }
                 self.output_mgmt.overrides = request.candidate;
+                if self.output_mgmt.hdr_held && !holds_hdr_off(&self.output_mgmt.overrides) {
+                    self.output_mgmt.hdr_held = false;
+                    self.deliver(&poise_shell::Event::HdrHeldOff(false));
+                }
             }
             Ok(()) => {}
             Err(err) => match &request.origin {

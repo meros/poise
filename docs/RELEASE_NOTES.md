@@ -22,6 +22,13 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **Fewer long freezes when memory is short:** On Intel graphics, a program that nobody sees can stop the whole
   screen while its memory comes back from the disk, probably for seconds. Poise now lets go of the pictures of windows that
   it has not shown for a while. A window that is on the screen can still cause such a freeze.
+- **When the computer is overloaded:** After a sleep with little free memory, Ctrl+Alt+F3
+  could do nothing, and Poise was stopped although it worked. The console switch no longer waits for a
+  slow Poise or a slow logind, and Poise is restarted only when it hangs. When something stands still
+  for a second, the log says what. **Most of this is in `poise-host`, which changes only at your next login.** See
+  [when a build is bad](LIVE_SWITCH.md#when-a-build-is-bad).
+- **HDR after a restart of Poise:** One hang no longer turns HDR off if it had worked before. When it does stay
+  off, after a crash, a box on the screen says so and how to get it back.
 - **The bar when you switch to something fullscreen:** The workspace that comes now covers the bar, and one that
   goes uncovers it, as when a window becomes fullscreen. Before, the bar stayed on top and was gone from one
   frame to the next. It follows your fingers in a swipe, and stays away between two fullscreen workspaces.

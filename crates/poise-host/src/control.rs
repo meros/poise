@@ -127,6 +127,21 @@ pub enum Lock {
     Locked,
 }
 
+/// How the last Poise ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ended {
+    /// The host asked it to, for a switch.
+    Asked,
+    Crashed,
+    /// It did not answer, and the host stopped it.
+    Hung,
+    /// There was none, or this side does not know the word.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Welcome {
     pub protocol: u32,
@@ -139,6 +154,12 @@ pub struct Welcome {
     /// hung, or this is the way back from a build that did. Also `false` from an older host.
     #[serde(default)]
     pub after_switch: bool,
+    /// More than `after_switch` says. `Unknown` from an older host.
+    #[serde(default)]
+    pub ended: Ended,
+    /// How many Poises of this session crashed or hung in the last ten minutes.
+    #[serde(default)]
+    pub bad_ends: u32,
     pub wayland_display: String,
     /// Use only serials above this.
     pub serial: u32,

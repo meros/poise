@@ -1,15 +1,73 @@
 //! Small wrappers around system calls that the standard library does not have.
 
-use std::io::{self, Write as _};
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::time::Duration;
 
-/// Write a line to stderr. Unlike `eprintln!` it does not panic when stderr is gone.
-pub fn log(text: &str) {
-    let _ = writeln!(io::stderr(), "poise-host: {text}");
+pub use crate::logger::log;
+
+/// Stack of the host's helper threads: it is locked into memory with the rest.
+const HELPER_STACK: usize = 256 * 1024;
+
+/// Start a helper thread that never gets the signals that the host's loop reads.
+///
+/// # Errors
+/// No thread can be made.
+pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    let builder = std::thread::Builder::new()
+        .name(name.into())
+        .stack_size(HELPER_STACK);
+    // SAFETY: plain signal set calls on local sets. The new thread inherits the mask; SIGXCPU is
+    // the watchdog of `steady` and stays open.
+    unsafe {
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        let mut old: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&raw mut all);
+        libc::sigdelset(&raw mut all, libc::SIGXCPU);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const all, &raw mut old);
+        let made = builder.spawn(f);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const old, std::ptr::null_mut());
+        made.map(drop)
+    }
+}
+
+/// Wakes a thread that waits in [`poll`]. Rings until it is cleared.
+#[derive(Debug)]
+pub struct Bell(OwnedFd);
+
+impl Bell {
+    /// # Errors
+    /// Out of descriptors.
+    pub fn new() -> io::Result<Self> {
+        // SAFETY: the new descriptor is ours.
+        unsafe {
+            let fd = libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC);
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(OwnedFd::from_raw_fd(fd)))
+        }
+    }
+
+    pub fn ring(&self) {
+        let one = 1u64;
+        // SAFETY: writes 8 bytes from a local. A full counter rings already.
+        unsafe { libc::write(self.0.as_raw_fd(), (&raw const one).cast(), 8) };
+    }
+
+    pub fn clear(&self) {
+        let mut count = 0u64;
+        // SAFETY: reads 8 bytes into a local, and does not wait.
+        unsafe { libc::read(self.0.as_raw_fd(), (&raw mut count).cast(), 8) };
+    }
+
+    #[must_use]
+    pub fn raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -113,10 +171,14 @@ pub fn connect_now(path: &std::path::Path) -> io::Result<UnixStream> {
 /// is a Poise, which dies with the host: it must not hold on to the devices when the login goes
 /// on without a host.
 pub fn prepare_child(cmd: &mut Command, files: libc::rlimit, keep: Option<RawFd>) {
+    let busy = crate::steady::busy_limit_of_children();
     // SAFETY: runs in the forked child before exec and only makes async-signal-safe calls.
     unsafe {
         cmd.pre_exec(move || {
             libc::setrlimit(libc::RLIMIT_NOFILE, &raw const files);
+            if let Some(busy) = &busy {
+                libc::setrlimit(libc::RLIMIT_RTTIME, busy);
+            }
             let mut none: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&raw mut none);
             libc::sigprocmask(libc::SIG_SETMASK, &raw const none, std::ptr::null_mut());
@@ -209,14 +271,8 @@ pub fn describe(status: i32) -> String {
 /// kernel can still land. A killed process ends at once unless it is inside a long syscall.
 pub fn wait_dead(pid: i32, limit: Duration) {
     let until = std::time::Instant::now() + limit;
-    let path = format!("/proc/{pid}/stat");
     loop {
-        // The state is the field after the `(comm)`, which may itself hold spaces or parens.
-        let ended = std::fs::read_to_string(&path).map_or(true, |stat| {
-            stat.rsplit_once(')')
-                .and_then(|(_, rest)| rest.split_whitespace().next())
-                .is_none_or(|state| state == "Z" || state == "X")
-        });
+        let ended = crate::diagnose::state(pid).is_none_or(|s| s == 'Z' || s == 'X');
         if ended || std::time::Instant::now() >= until {
             return;
         }

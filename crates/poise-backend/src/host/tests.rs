@@ -3,7 +3,7 @@
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
-use poise_host::control::MAX_FRAME;
+use poise_host::control::{MAX_FRAME, PROTOCOL};
 use poise_host::wire::{Conn, FdCount, HeldFd};
 
 use super::*;
@@ -80,6 +80,61 @@ fn a_device_arrives_after_other_messages_and_their_descriptors() {
     assert!(channel.next().unwrap().is_none());
 }
 
+/// Nothing wakes the loop for what is already read, so it must be where the loop looks.
+#[test]
+fn a_question_right_after_a_device_is_not_left_lying() {
+    for error in [None, Some("no such device".to_owned())] {
+        let (mut channel, mut host) = pair();
+        let opened = FromHost::DeviceOpened {
+            id: 1,
+            path: "/dev/input/event3".into(),
+            error: error.clone(),
+        };
+        let file = std::fs::File::open("/dev/zero").unwrap().into();
+        let fds = (error.is_none()).then(|| HeldFd::new(file, &FdCount::default()));
+        // In one write, as a busy host does it.
+        host.send_frame(
+            &serde_json::to_vec(&opened).unwrap(),
+            fds.into_iter().collect(),
+        );
+        host_says(&mut host, &FromHost::Ping { id: 5 }, None);
+        let got = channel.open_device(Path::new("/dev/input/event3"));
+        assert_eq!(got.is_ok(), error.is_none());
+        assert!(matches!(
+            channel.waiting.pop_front(),
+            Some((FromHost::Ping { id: 5 }, _))
+        ));
+        assert!(channel.waiting.is_empty());
+    }
+}
+
+/// The host may still get the device from logind: it must not keep it open for nobody.
+#[test]
+fn a_device_that_does_not_come_is_given_back() {
+    let (mut channel, mut host) = pair();
+    let path = Path::new("/dev/input/event3");
+    let err = channel.open_device_within(path, Duration::from_millis(20));
+    assert!(err.is_err());
+    // It comes after all: nobody waits for it.
+    let late = FromHost::DeviceOpened {
+        id: 1,
+        path: "/dev/input/event3".into(),
+        error: None,
+    };
+    host_says(&mut host, &late, Some("/dev/zero"));
+    assert_eq!(channel.flush(), Link::Open);
+    host.read();
+    let mut said = Vec::new();
+    while let Some(frame) = host.next_frame(MAX_FRAME).unwrap() {
+        said.push(serde_json::from_slice::<FromPoise>(&frame).unwrap());
+    }
+    assert!(matches!(
+        &said[..],
+        [FromPoise::OpenDevice { id: 1, .. }, FromPoise::CloseDevice { path, gone: false }]
+            if path == "/dev/input/event3"
+    ));
+}
+
 #[test]
 fn a_refused_device_is_an_error() {
     let (mut channel, mut host) = pair();
@@ -112,4 +167,26 @@ fn a_snapshot_of_a_build_before_the_settings_reads() {
     assert_eq!(read.settings, EngineSettings::default());
     assert_eq!(read.outputs_off, ["DP-1"]);
     assert!(read.shell.contains_key("wm"));
+}
+
+/// A resume on a loaded computer must not cost HDR; HDR that makes Poise hang must go off.
+#[test]
+fn a_first_hang_after_hdr_worked_does_not_turn_it_off() {
+    let welcome = |generation, ended: Ended, bad_ends, proven| {
+        serde_json::from_value::<Welcome>(serde_json::json!({
+            "protocol": PROTOCOL, "generation": generation, "ended": ended,
+            "after_switch": ended == Ended::Asked, "bad_ends": bad_ends,
+            "wayland_display": "w", "serial": 1, "uptime_ms": 1,
+            "snapshot": {"hdr_proven": proven},
+        }))
+        .unwrap()
+    };
+    let suspect = |g, ended, bad, proven| hdr_is_suspect(&welcome(g, ended, bad, proven));
+    assert!(!suspect(2, Ended::Hung, 1, true));
+    assert!(suspect(2, Ended::Hung, 1, false), "HDR had just come on");
+    assert!(suspect(3, Ended::Hung, 2, true), "again");
+    assert!(suspect(2, Ended::Crashed, 1, true));
+    assert!(suspect(2, Ended::Unknown, 0, true), "an older host");
+    assert!(!suspect(2, Ended::Asked, 0, false));
+    assert!(!suspect(1, Ended::Unknown, 0, false));
 }

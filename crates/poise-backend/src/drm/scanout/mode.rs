@@ -11,6 +11,7 @@ use smithay::utils::Rectangle;
 use tracing::warn;
 
 use super::KmsOutputPresenter;
+use crate::drm::health::is_away_error;
 use crate::outputs::TestRefusal;
 use crate::state::PoiseState;
 
@@ -69,7 +70,7 @@ impl KmsOutputPresenter {
     ///
     /// The connector is only switched while the CRTC is dark, and the kernel is asked before the
     /// screen goes dark: a screen that cannot do it never blinks. If the switch or the first frame
-    /// fails, the output goes on in SDR.
+    /// fails, the output goes on in SDR. While the session is away nothing is known: it asks again.
     pub(super) fn sync_color(&mut self, state: &mut PoiseState) -> Result<(), String> {
         if !self.hdr.take_dirty() {
             return Ok(());
@@ -81,6 +82,10 @@ impl KmsOutputPresenter {
                     self.hdr
                         .test(self.surface.device_fd(), self.connector, target.as_ref())
             {
+                if is_away_error(&err) {
+                    self.hdr.mark_dirty();
+                    return Err(err);
+                }
                 self.refuse_hdr(&err);
                 target = None;
             }
@@ -152,7 +157,7 @@ impl KmsOutputPresenter {
             .hdr
             .switch(self.surface.device_fd(), self.connector, target.as_ref())
         {
-            if target.is_none() {
+            if target.is_none() || is_away_error(&err) {
                 return Err(err);
             }
             self.refuse_hdr(&err);

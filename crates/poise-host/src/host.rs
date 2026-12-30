@@ -3,6 +3,7 @@
 mod admin;
 mod apps;
 mod listen;
+mod pace;
 mod poise;
 
 use std::collections::{BTreeMap, HashMap};
@@ -14,19 +15,23 @@ use std::os::unix::net::UnixListener;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use crate::app::{App, End};
-use crate::control::{FromHost, Sandbox, Xwayland};
+use crate::control::{Ended, FromHost, Sandbox, Xwayland};
 use crate::ipc::{self, Relay};
 use crate::seat::{self, LibSeat, Seat};
-use crate::sys::{self, Signals, log};
+use crate::steady;
+use crate::sys::{self, Bell, Signals, log};
 use crate::table::Table;
 use crate::wire::{Conn, HeldFd, Link};
-use crate::x11::{XDisplay, restart_backoff, satellite_command};
+use crate::x11::{QUICK_EXIT, XDisplay, restart_backoff, satellite_command};
 use listen::{bind, bind_wayland, lock_path};
+use pace::Pace;
 use poise::Poise;
 
 /// An app whose connection Poise closed waits this long, to see whether Poise itself is gone. Then
@@ -102,9 +107,20 @@ struct X11 {
     wake: Vec<UnixListener>,
     satellite: PathBuf,
     pid: Option<i32>,
+    /// The pid of the program that a thread starts now: until it runs, a start waits for the disk.
+    starting: Option<Receiver<io::Result<u32>>>,
+    /// Children that ended meanwhile; it may be one of them.
+    ended: Vec<(i32, i32)>,
     started: Instant,
     failures: u32,
     start_after: Option<Instant>,
+}
+
+impl X11 {
+    fn failed(&mut self) {
+        self.failures += 1;
+        self.start_after = Some(Instant::now() + restart_backoff(self.failures));
+    }
 }
 
 pub struct Host {
@@ -128,6 +144,10 @@ pub struct Host {
     generation: u32,
     /// The last Poise ended because it was asked to ([`Welcome::after_switch`]).
     after_switch: bool,
+    /// How the last Poise ended ([`Welcome::ended`]).
+    ended: Ended,
+    /// When Poises of this session crashed or hung, in the last [`poise::BAD_ENDS`].
+    bad_ends: Vec<Instant>,
     /// A Poise of this session got as far as running the startup commands.
     was_ready: bool,
     /// A Poise of this session has run for as long as the probation.
@@ -149,8 +169,11 @@ pub struct Host {
     last_move: Option<Duration>,
     exit: Option<i32>,
     seat: Option<Seat>,
-    /// libseat's descriptor, to poll.
-    seat_fd: Option<RawFd>,
+    pace: Pace,
+    /// Real-time priority was taken away and comes back then.
+    go_on_at: Option<Instant>,
+    /// Rung by the thread that starts a program.
+    started_bell: Arc<Bell>,
 }
 
 /// What became readable or writable.
@@ -163,6 +186,7 @@ enum Source {
     Admin(u64),
     Poise,
     Seat,
+    Started,
     AppDown(u64),
     AppUp(u64),
     Ipc(ipc::Source),
@@ -178,8 +202,8 @@ impl Host {
         }
         let signals = Signals::new()?;
         let (child_files, files) = sys::raise_file_limit();
-        let mut seat = if options.seat {
-            let seat = Seat::new(Box::new(LibSeat::open()?), options.seat_rules.clone());
+        let seat = if options.seat {
+            let seat = Seat::new(LibSeat::open, options.seat_rules.clone())?;
             log(&format!(
                 "seat {} ({})",
                 seat.name(),
@@ -193,7 +217,6 @@ impl Host {
         } else {
             None
         };
-        let seat_fd = seat.as_mut().and_then(Seat::poll_fd);
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
         let (sock, display_name, path, lock) = bind_wayland(options.socket.as_deref(), runtime)?;
         let admin_path = options
@@ -232,6 +255,8 @@ impl Host {
             poise: None,
             generation: 0,
             after_switch: false,
+            ended: Ended::Unknown,
+            bad_ends: Vec::new(),
             was_ready: false,
             was_good: false,
             restart_at: Some(Instant::now()),
@@ -249,7 +274,9 @@ impl Host {
             last_move: None,
             exit: None,
             seat,
-            seat_fd,
+            pace: Pace::default(),
+            go_on_at: None,
+            started_bell: Arc::new(Bell::new()?),
             options,
         })
     }
@@ -280,14 +307,19 @@ impl Host {
     fn turn(&mut self) {
         let (mut fds, sources) = self.sources();
         let now = Instant::now();
-        let timeout = self.deadline().map(|d| d.saturating_duration_since(now));
+        let timeout = self.deadline(now).map(|d| d.saturating_duration_since(now));
         sys::poll(&mut fds, timeout);
+        self.pace.woke(now, timeout, Instant::now());
         let ready: Vec<(i16, Source)> = fds
             .iter()
             .map(|p| p.revents)
             .zip(sources)
             .filter(|(e, _)| *e != 0)
             .collect();
+        // The X11 helper connects as an app and is known by its pid.
+        if ready.iter().any(|(_, s)| matches!(s, Source::Started)) {
+            self.satellite_started();
+        }
         // What Poise sent to apps first: relaying an app's requests can take a while, and Poise
         // closes an app whose events nobody reads.
         let (up, rest): (Vec<_>, Vec<_>) = ready
@@ -295,10 +327,19 @@ impl Host {
             .partition(|(_, s)| matches!(s, Source::AppUp(_)));
         for (events, source) in up.into_iter().chain(rest) {
             self.handle(source, events);
+            self.pace.did(Instant::now(), || format!("{source:?}"));
         }
         self.reap();
+        self.pace
+            .did(Instant::now(), || "children that ended".into());
         self.timers();
+        self.pace.did(Instant::now(), || "what was due".into());
         self.flush();
+        let now = Instant::now();
+        self.pace.did(now, || "writing".into());
+        if let Some(text) = self.pace.slept(now) {
+            log(&text);
+        }
     }
 
     fn sources(&self) -> (Vec<libc::pollfd>, Vec<Source>) {
@@ -343,9 +384,10 @@ impl Host {
                 Source::Poise,
             );
         }
-        if let Some(fd) = self.seat_fd {
-            add(fd, libc::POLLIN, Source::Seat);
+        if let Some(seat) = &self.seat {
+            add(seat.poll_fd(), libc::POLLIN, Source::Seat);
         }
+        add(self.started_bell.raw_fd(), libc::POLLIN, Source::Started);
         for (id, app) in &self.apps {
             let lost = self.lost.contains_key(id);
             let down = io(!lost && app.wants_down(), app.down.queued() > 0);
@@ -362,6 +404,7 @@ impl Host {
         }
         if let Some(x) = &self.x11
             && x.pid.is_none()
+            && x.starting.is_none()
             && x.start_after.is_none()
         {
             for l in &x.wake {
@@ -415,6 +458,7 @@ impl Host {
             }
             Source::X11 => self.start_satellite(),
             Source::Seat => self.seat_events(),
+            Source::Started => {}
         }
     }
 
@@ -450,40 +494,41 @@ impl Host {
     // ---- Time ---------------------------------------------------------------------------------
 
     /// When something must happen without an event.
-    fn deadline(&self) -> Option<Instant> {
+    fn deadline(&self, now: Instant) -> Option<Instant> {
         let mut times: Vec<Instant> = self.lost.values().map(|t| *t + GRACE).collect();
         times.extend(self.ipc.as_ref().into_iter().flat_map(Relay::lost_until));
-        if self.poise.as_ref().is_some_and(|p| p.ping_sent.is_some()) {
+        if self.poise.as_ref().is_some_and(Poise::owes_answer) {
             // What is overdue waits for the answer.
-            let now = Instant::now();
             times.retain(|t| *t > now);
         }
-        times.extend(self.restart_at);
+        // While the session is away nothing starts, and coming back is an event.
+        times.extend(self.restart_at.filter(|_| self.may_start()));
+        times.extend(self.go_on_at);
         times.extend(self.x11.as_ref().and_then(|x| x.start_after));
         times.extend(self.listeners.iter().filter_map(|l| l.paused_until));
         times.extend(self.ipc.as_ref().and_then(Relay::deadline));
         if let Some(seat) = &self.seat {
-            times.extend(seat.deadline());
-            if seat.has_simulated() {
-                times.push(Instant::now());
-            }
+            times.extend(seat.deadline(now));
         }
         if let Some(p) = &self.poise {
             times.extend(p.stopping);
             times.extend(self.start_deadline(p));
             times.extend(self.probation_end(p));
-            if !self.options.hang_limit.is_zero() && p.ready.is_some() {
-                times.push(match p.ping_sent {
-                    Some(t) => p.ready.map_or(t, |r| r.max(t)) + self.options.hang_limit,
-                    None => p.pong + self.ping_interval(),
-                });
-            }
+            times.extend(self.next_look(p));
         }
         times.into_iter().min()
     }
 
     fn timers(&mut self) {
         let now = Instant::now();
+        if steady::stepped_back() {
+            log("busy for too long without a pause: ordinary priority for a while");
+            self.go_on_at = Some(now + steady::STEP_BACK);
+        }
+        if self.go_on_at.is_some_and(|t| now >= t) {
+            self.go_on_at = None;
+            steady::go_on();
+        }
         self.listeners.retain(|l| !l.closed);
         for l in &mut self.listeners {
             l.paused_until = l.paused_until.filter(|t| *t > now);
@@ -502,17 +547,17 @@ impl Host {
         if let Some(x) = &mut self.x11 {
             x.start_after = x.start_after.filter(|t| *t > now);
         }
-        if self.seat.as_ref().is_some_and(Seat::has_simulated) {
-            self.seat_events();
-        }
         if let Some(seat) = &mut self.seat {
             seat.timers(now);
+        }
+        if self.seat.as_ref().is_some_and(Seat::has_waiting) {
+            self.seat_events();
         }
         if let Some(relay) = &mut self.ipc {
             relay.timers(now, alive);
         }
         self.check_poise(now);
-        if self.restart_at.is_some_and(|t| now >= t) && self.exit.is_none() && self.seat_active() {
+        if self.restart_at.is_some_and(|t| now >= t) && self.exit.is_none() && self.may_start() {
             self.start_poise();
         }
     }
@@ -581,6 +626,8 @@ impl Host {
                     display,
                     satellite: satellite.into(),
                     pid: None,
+                    starting: None,
+                    ended: Vec::new(),
                     started: Instant::now(),
                     failures: 0,
                     start_after: None,
@@ -591,20 +638,67 @@ impl Host {
     }
 
     fn start_satellite(&mut self) {
-        let Some(x) = self.x11.as_mut().filter(|x| x.pid.is_none()) else {
+        let idle = |x: &&mut X11| x.pid.is_none() && x.starting.is_none();
+        let Some(x) = self.x11.as_mut().filter(idle) else {
             return;
         };
         let mut cmd = satellite_command(&x.satellite, &x.display, &self.display_name);
         sys::prepare_child(&mut cmd, self.child_files, None);
         x.started = Instant::now();
-        match cmd.spawn() {
-            Ok(child) => x.pid = i32::try_from(child.id()).ok(),
+        // A start lasts until the program is read from the disk. The apps do not wait for that.
+        let (tell, started) = channel();
+        x.starting = Some(started);
+        let bell = Arc::clone(&self.started_bell);
+        let start = move || {
+            let _ = tell.send(cmd.spawn().map(|child| child.id()));
+            bell.ring();
+        };
+        if let Err(e) = sys::thread("host-start", start) {
+            log(&format!("cannot start xwayland-satellite: {e}"));
+            x.starting = None;
+            x.failed();
+        }
+    }
+
+    fn satellite_started(&mut self) {
+        self.started_bell.clear();
+        let Some(x) = &mut self.x11 else { return };
+        let Some(result) = x.starting.as_ref().and_then(|s| s.try_recv().ok()) else {
+            return;
+        };
+        x.starting = None;
+        let ended = std::mem::take(&mut x.ended);
+        match result {
+            Ok(pid) => {
+                x.pid = i32::try_from(pid).ok();
+                for (pid, status) in ended {
+                    self.satellite_ended(pid, status);
+                }
+            }
             Err(e) => {
                 log(&format!("cannot start xwayland-satellite: {e}"));
-                x.failures += 1;
-                x.start_after = Some(Instant::now() + restart_backoff(x.failures));
+                x.failed();
             }
         }
+    }
+
+    /// A child other than Poise has ended.
+    fn satellite_ended(&mut self, pid: i32, status: i32) {
+        let Some(x) = &mut self.x11 else { return };
+        if x.starting.is_some() {
+            x.ended.push((pid, status));
+        }
+        if x.pid != Some(pid) {
+            return;
+        }
+        x.pid = None;
+        if x.started.elapsed() < QUICK_EXIT {
+            x.failed();
+        } else {
+            x.failures = 0;
+            x.start_after = None;
+        }
+        log(&format!("xwayland-satellite: {}", sys::describe(status)));
     }
 
     // ---- poise-host ctl -----------------------------------------------------------------------

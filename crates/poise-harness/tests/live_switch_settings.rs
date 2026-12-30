@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use poise_harness::hosted::HostedDesk;
+use poise_harness::hosted::{HostedDesk, signal};
 use poise_harness::input_client::InputTestClient;
 use serde_json::{Value, json};
 
@@ -198,6 +198,34 @@ fn what_commands_set_outlives_switch_crash_and_fallback() {
     let tree = ask(&desk, "dump")["tree"].clone();
     assert!(floats(&tree, "late"), "{tree:#}");
     assert!(!floats(&tree, "one"), "{tree:#}");
+}
+
+/// A hang that comes after HDR has worked may be a loaded computer: HDR stays. The second one soon
+/// after turns it off, as a crash does, and the log says so.
+#[test]
+fn hdr_outlives_one_hang() {
+    let desk = HostedDesk::start_with(&["--probation", "0", "--hang-limit", "1"], &[]);
+    let hdr = || facts(&desk)["set_at_runtime"]["outputs"]["*"]["hdr"].clone();
+    run(&desk, "output * hdr on");
+    wait_facts(&desk, "HDR on", |f| {
+        f["set_at_runtime"]["outputs"]["HEADLESS-1"]["hdr"] == true
+    });
+    // A virtual output has no connector: this gives it the colours.
+    run(&desk, "poise_set_output_hdr * on");
+    // HDR counts as working after 10 s, and Poise looks when something happens.
+    let until = Instant::now() + Duration::from_secs(11);
+    while Instant::now() < until {
+        run(&desk, "nop");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    signal(desk.poise_pid(), libc::SIGSTOP);
+    desk.wait_for(2);
+    assert_eq!(hdr(), Value::Null, "after a hang");
+    assert!(!desk.log().contains("HDR starts off"));
+    signal(desk.poise_pid(), libc::SIGSTOP);
+    desk.wait_for(3);
+    assert_eq!(hdr(), json!(false), "after another one");
+    assert!(desk.log().contains("HDR starts off"));
 }
 
 /// HDR goes on over a switch. After a crash, and on the way back from a build that crashes or

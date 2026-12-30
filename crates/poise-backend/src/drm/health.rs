@@ -298,6 +298,13 @@ pub fn is_busy_error(err: &str) -> bool {
     err.contains("(os error 16)")
 }
 
+/// Whether the kernel refused because the session is away or has not got the card back (`EACCES`):
+/// that says nothing about what was asked.
+#[must_use]
+pub fn is_away_error(err: &str) -> bool {
+    err.contains("(os error 13)")
+}
+
 /// Whether the kernel refused the state of a frame that sets a mode (`EINVAL`, `ENOSPC`, `ERANGE`:
 /// no bandwidth, no clock, no link for it). Not when the device was busy or belongs to another.
 #[must_use]

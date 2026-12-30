@@ -20,6 +20,9 @@ use crate::xwayland::find_satellite;
 /// How long the host may take to open a device (one logind round trip, usually a millisecond).
 const DEVICE_LIMIT: Duration = Duration::from_secs(5);
 
+/// From here on the log says how long a device took.
+const SLOW_DEVICE: Duration = Duration::from_secs(1);
+
 /// How long the host may take to answer.
 const WELCOME_LIMIT: Duration = Duration::from_secs(20);
 
@@ -89,16 +92,42 @@ impl Channel {
     /// Ask the host to open a seat device, and wait for it.
     ///
     /// # Errors
-    /// The host refused or is gone.
+    /// The host refused, does not answer or is gone.
     pub fn open_device(&mut self, path: &Path) -> io::Result<OwnedFd> {
+        self.open_device_within(path, DEVICE_LIMIT)
+    }
+
+    pub(super) fn open_device_within(
+        &mut self,
+        path: &Path,
+        limit: Duration,
+    ) -> io::Result<OwnedFd> {
+        let asked = Instant::now();
+        let path = path.to_string_lossy().into_owned();
+        let opened = self.wait_for_device(&path, asked + limit);
+        // What came with the answer is out of the socket, so nothing would wake the loop for it:
+        // a ping that lies there gets this Poise killed.
+        while let Some(message) = self.read_frame().map_err(io::Error::other)? {
+            self.waiting.push_back(message);
+        }
+        let took = asked.elapsed();
+        if took >= SLOW_DEVICE {
+            warn!(
+                path,
+                "poise-host needed {} ms for a device",
+                took.as_millis()
+            );
+        }
+        opened
+    }
+
+    fn wait_for_device(&mut self, path: &str, until: Instant) -> io::Result<OwnedFd> {
         self.next_id += 1;
         let id = self.next_id;
-        let path = path.to_string_lossy().into_owned();
         self.send(&FromPoise::OpenDevice {
             id,
-            path: path.clone(),
+            path: path.to_owned(),
         });
-        let until = Instant::now() + DEVICE_LIMIT;
         loop {
             while let Some((message, mut fds)) = self.read_frame().map_err(io::Error::other)? {
                 match message {
@@ -113,8 +142,17 @@ impl Channel {
                     other => self.waiting.push_back((other, fds)),
                 }
             }
-            if wait(&mut self.conn, until)? == Link::Closed {
-                return Err(io::Error::other("poise-host is gone"));
+            match wait(&mut self.conn, until) {
+                Ok(Link::Open) => {}
+                Ok(Link::Closed) => return Err(io::Error::other("poise-host is gone")),
+                Err(err) => {
+                    // logind may still give it to the host, which must not keep it for nobody.
+                    self.send(&FromPoise::CloseDevice {
+                        path: path.to_owned(),
+                        gone: false,
+                    });
+                    return Err(err);
+                }
             }
         }
     }

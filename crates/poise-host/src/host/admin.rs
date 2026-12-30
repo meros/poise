@@ -60,7 +60,7 @@ impl Host {
                 .start_switch(id, request)
                 .err()
                 .map(|why| json!({"ok": false, "error": why})),
-            Some("vt") => Some(self.admin_vt(request)),
+            Some("vt") => self.admin_vt(id, request),
             Some("session") => Some(self.admin_session(request)),
             _ => Some(json!({"ok": false, "error": "unknown command"})),
         };
@@ -69,16 +69,15 @@ impl Host {
         }
     }
 
-    fn admin_vt(&mut self, request: &Value) -> Value {
+    /// `None`: the answer comes when the seat has done it.
+    fn admin_vt(&mut self, id: u64, request: &Value) -> Option<Value> {
         let vt = request["vt"].as_i64().and_then(|v| i32::try_from(v).ok());
-        match (&mut self.seat, vt) {
-            (None, _) => json!({"ok": false, "error": "the host does not own the seat"}),
-            (_, None) => json!({"ok": false, "error": "vt needs a number"}),
-            (Some(seat), Some(vt)) => match seat.switch_vt(vt) {
-                Ok(()) => json!({"ok": true}),
-                Err(e) => json!({"ok": false, "error": e}),
-            },
-        }
+        let error = match (&mut self.seat, vt) {
+            (None, _) => "the host does not own the seat".to_owned(),
+            (_, None) => "vt needs a number".to_owned(),
+            (Some(seat), Some(vt)) => seat.switch_vt(Some(id), vt).err()?,
+        };
+        Some(json!({"ok": false, "error": error}))
     }
 
     fn admin_session(&mut self, request: &Value) -> Value {

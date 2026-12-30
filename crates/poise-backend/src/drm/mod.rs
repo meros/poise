@@ -36,7 +36,7 @@ mod power_and_gamma;
 mod priority;
 pub mod scanout;
 mod sleep;
-mod stall;
+pub(crate) mod stall;
 mod stall_watch;
 mod takeover;
 mod turns;

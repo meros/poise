@@ -652,6 +652,7 @@ impl DrmRuntime {
         // with the next fullscreen window, a refused HDR only with its setting.
         if let Err(err) = &result
             && !health::is_busy_error(err)
+            && !health::is_away_error(err)
             && presenter.hdr.unproven()
             && presenter
                 .vrr
@@ -662,6 +663,7 @@ impl DrmRuntime {
         }
         if let Err(err) = &result
             && !health::is_busy_error(err)
+            && !health::is_away_error(err)
             && presenter.hdr.frame_failed()
         {
             // Never a dark screen because of HDR: the same frame again, in SDR.

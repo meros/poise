@@ -87,7 +87,7 @@ keeps what you changed with commands since the config was last read:
 | Set with a command | Kept |
 | --- | --- |
 | `output`: `bg`, `mode`, `scale`, `position`, `transform`, `adaptive_sync`, `sdr_brightness`, `hdr off`, `enable`, `disable`, `power` | Yes, also when a program such as kanshi set them |
-| `output ... hdr on` | Over a switch. After a crash or a fallback HDR starts off, even if the config turns it on |
+| `output ... hdr on` | Over a switch. After a crash or a fallback HDR starts off, even if the config turns it on, and a box on the screen says so. A `reload` turns it on again. One hang does not turn it off if HDR had worked for 10 seconds; a second hang within 10 minutes does |
 | Other settings, such as `input`, `gaps`, `corner_radius`, `poise_look`, `client.*`, `for_window` and `layer_effects` | Yes |
 | `blur`, `shadows`, `poise_window_scale`, `poise_window_zoom`, `border`, `title_format`, marks | Yes, with the window |
 
@@ -107,7 +107,7 @@ help.
 | The new build crashes within 10 seconds after it was ready | The old one comes back |
 | Poise crashes later | The same build starts again at once. If a start fails within 10 seconds, the next attempts wait 200 ms, 1 s and 2 s |
 | Four starts in a row fail | The build before starts, if there is one. Otherwise the session ends at the login screen |
-| Poise does not answer for 20 seconds | It is stopped and started again |
+| Poise says nothing for 20 seconds | It is stopped and started again. If it waits for the graphics driver, a disk or memory, it gets up to a minute, because a loaded computer can need that after a sleep. Time asleep does not count |
 | The config has mistakes when Poise starts again | Poise leaves out the wrong lines, and uses its defaults only if it cannot read the file at all. `reload` reads it again |
 | One app cannot be moved within 15 seconds | That app is disconnected. The others stay |
 | `poise-host` does not start at login, crashes in the first minute, or no Poise runs under it | `poise-session` starts Poise without it |
