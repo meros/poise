@@ -38,9 +38,15 @@ pub struct DataSourceUserData {
 }
 
 impl DataSourceUserData {
-    pub(super) fn new() -> Self {
+    /// `version` is that of the source.
+    pub(super) fn new(version: u32) -> Self {
+        let mut metadata = SourceMetadata::default();
+        // It cannot name an action, and a drop is a copy.
+        if version < wl_data_source::REQ_SET_ACTIONS_SINCE {
+            metadata.dnd_action = DndAction::Copy;
+        }
         Self {
-            inner: Default::default(),
+            inner: Mutex::new(metadata),
             alive_tracker: Default::default(),
         }
     }

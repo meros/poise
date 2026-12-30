@@ -145,11 +145,20 @@ where
             let (x, y) = (location - *surface_location).into();
             if self.current_focus.is_none() {
                 // We entered a new surface, send the data offer
+                // Before version 3 a client cannot choose, and a drop is a copy.
+                let chooses = seat_data
+                    .known_data_devices()
+                    .any(|d| d.id().same_client_as(&surface.id()) && d.version() >= 3);
                 let offer_data = Arc::new(Mutex::new(ServerDndOfferData {
                     active: true,
                     dropped: false,
-                    accepted: true,
-                    chosen_action: DndAction::empty(),
+                    accepted: chooses,
+                    finished: false,
+                    chosen_action: if chooses {
+                        DndAction::empty()
+                    } else {
+                        DndAction::Copy
+                    },
                 }));
                 for device in seat_data
                     .known_data_devices()
@@ -180,7 +189,9 @@ where
                     for mime_type in self.metadata.mime_types.iter().cloned() {
                         offer.offer(mime_type);
                     }
-                    offer.source_actions(self.metadata.dnd_action);
+                    if offer.version() >= wl_data_offer::EVT_SOURCE_ACTIONS_SINCE {
+                        offer.source_actions(self.metadata.dnd_action);
+                    }
                     device.enter(serial.into(), &surface, x, y, Some(&offer));
                     self.pending_offers.push(offer);
                 }
@@ -478,6 +489,7 @@ struct ServerDndOfferData {
     active: bool,
     dropped: bool,
     accepted: bool,
+    finished: bool,
     chosen_action: DndAction,
 }
 
@@ -554,27 +566,23 @@ fn handle_server_dnd<D>(
                 handler.send(mime_type, fd, seat);
             }
         }
-        Request::Destroy => {}
+        Request::Destroy => {
+            // A client with an older version has no other way to say that it is done.
+            if data.dropped && data.active && offer.version() < wl_data_offer::REQ_FINISH_SINCE {
+                handler.finished(seat);
+                data.active = false;
+            }
+        }
         Request::Finish => {
-            if !data.active {
+            if data.finished {
                 offer.post_error(
-                    wl_data_offer::Error::InvalidFinish as u32,
-                    "Cannot finish a data offer that is no longer active.",
+                    wl_data_offer::Error::InvalidFinish,
+                    "Cannot finish a data offer twice.",
                 );
                 return;
             }
-            if !data.accepted {
-                offer.post_error(
-                    wl_data_offer::Error::InvalidFinish,
-                    "Cannot finish a data offer that has not been accepted.",
-                );
-                return;
-            }
-            if !data.dropped {
-                offer.post_error(
-                    wl_data_offer::Error::InvalidFinish,
-                    "Cannot finish a data offer that has not been dropped.",
-                );
+            // The drop was cancelled, or is still to come: nothing to finish.
+            if !data.active || !data.accepted || !data.dropped {
                 return;
             }
             if data.chosen_action.is_empty() {
@@ -587,6 +595,7 @@ fn handle_server_dnd<D>(
 
             handler.finished(seat);
             data.active = false;
+            data.finished = true;
         }
         Request::SetActions {
             dnd_actions,

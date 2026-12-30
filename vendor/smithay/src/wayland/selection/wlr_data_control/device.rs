@@ -5,7 +5,7 @@ use wayland_protocols_wlr::data_control::v1::server::zwlr_data_control_device_v1
     self, ZwlrDataControlDeviceV1,
 };
 use wayland_server::protocol::wl_seat::WlSeat;
-use wayland_server::{Client, Dispatch, DisplayHandle};
+use wayland_server::{backend::ClientId, Client, Dispatch, DisplayHandle};
 
 use crate::input::Seat;
 use crate::wayland::selection::device::SelectionDevice;
@@ -32,7 +32,7 @@ where
     fn request(
         handler: &mut D,
         client: &Client,
-        resource: &ZwlrDataControlDeviceV1,
+        _resource: &ZwlrDataControlDeviceV1,
         request: <ZwlrDataControlDeviceV1 as wayland_server::Resource>::Request,
         data: &DataControlDeviceUserData,
         dh: &DisplayHandle,
@@ -85,17 +85,20 @@ where
                     .borrow_mut()
                     .set_primary_selection::<D>(dh, source.map(OfferReplySource::Client));
             }
-            zwlr_data_control_device_v1::Request::Destroy => seat
-                .user_data()
-                .get::<RefCell<SeatData<D::SelectionUserData>>>()
-                .unwrap()
-                .borrow_mut()
-                .retain_devices(|ndd| match ndd {
-                    SelectionDevice::WlrDataControl(ndd) => ndd != resource,
-                    _ => true,
-                }),
-
+            zwlr_data_control_device_v1::Request::Destroy => {}
             _ => unreachable!(),
+        }
+    }
+
+    fn destroyed(_handler: &mut D, _client: ClientId, resource: &ZwlrDataControlDeviceV1, data: &DataControlDeviceUserData) {
+        let Some(seat) = Seat::<D>::from_resource(&data.wl_seat) else {
+            return;
+        };
+        if let Some(seat_data) = seat.user_data().get::<RefCell<SeatData<D::SelectionUserData>>>() {
+            seat_data.borrow_mut().retain_devices(|ndd| match ndd {
+                SelectionDevice::WlrDataControl(ndd) => ndd != resource,
+                _ => true,
+            });
         }
     }
 }

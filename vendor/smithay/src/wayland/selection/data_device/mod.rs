@@ -464,7 +464,7 @@ mod handlers {
         fn request(
             _state: &mut D,
             client: &wayland_server::Client,
-            _resource: &WlDataDeviceManager,
+            resource: &WlDataDeviceManager,
             request: wl_data_device_manager::Request,
             _data: &(),
             _dhandle: &DisplayHandle,
@@ -472,7 +472,7 @@ mod handlers {
         ) {
             match request {
                 wl_data_device_manager::Request::CreateDataSource { id } => {
-                    data_init.init(id, DataSourceUserData::new());
+                    data_init.init(id, DataSourceUserData::new(wayland_server::Resource::version(resource)));
                 }
                 wl_data_device_manager::Request::GetDataDevice { id, seat: wl_seat } => {
                     match Seat::<D>::from_resource(&wl_seat) {

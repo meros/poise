@@ -67,7 +67,7 @@ impl<U: Clone + Send + Sync + 'static> SeatData<U> {
     {
         if let Some(OfferReplySource::Client(source)) = self.clipboard_selection.as_ref() {
             match new_selection.as_ref() {
-                Some(OfferReplySource::Client(new_source)) if new_source == source => (),
+                Some(OfferReplySource::Client(new_source)) if new_source == source => return,
                 _ => source.cancel(),
             }
         }
@@ -97,12 +97,29 @@ impl<U: Clone + Send + Sync + 'static> SeatData<U> {
     {
         if let Some(OfferReplySource::Client(source)) = self.primary_selection.as_ref() {
             match new_selection.as_ref() {
-                Some(OfferReplySource::Client(new_source)) if new_source == source => (),
+                Some(OfferReplySource::Client(new_source)) if new_source == source => return,
                 _ => source.cancel(),
             }
         }
         self.primary_selection = new_selection;
         self.send_selection::<D>(dh, SelectionTarget::Primary, None, true)
+    }
+
+    /// Clear the selections whose source is gone, and tell everyone.
+    pub fn clear_dead_selections<D>(&mut self, dh: &DisplayHandle)
+    where
+        D: SelectionHandler<SelectionUserData = U> + 'static,
+    {
+        let dead = |selection: &Option<OfferReplySource<U>>| {
+            matches!(selection, Some(OfferReplySource::Client(source)) if !source.alive())
+        };
+        // `send_selection` clears a selection of which the source is gone.
+        if dead(&self.clipboard_selection) {
+            self.send_selection::<D>(dh, SelectionTarget::Clipboard, None, true);
+        }
+        if dead(&self.primary_selection) {
+            self.send_selection::<D>(dh, SelectionTarget::Primary, None, true);
+        }
     }
 
     /// Get the current selection which will be used as a clipboard selection.

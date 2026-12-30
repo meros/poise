@@ -4,7 +4,7 @@ use tracing::debug;
 use wayland_protocols::wp::primary_selection::zv1::server::zwp_primary_selection_device_v1::{
     self as primary_device, ZwpPrimarySelectionDeviceV1 as PrimaryDevice,
 };
-use wayland_server::{protocol::wl_seat::WlSeat, Client, DataInit, Dispatch, DisplayHandle, Resource};
+use wayland_server::{backend::ClientId, protocol::wl_seat::WlSeat, Client, DataInit, Dispatch, DisplayHandle, Resource};
 
 use crate::{
     input::{Seat, SeatHandler},
@@ -79,16 +79,20 @@ where
                     .borrow_mut()
                     .set_primary_selection::<D>(dh, source.map(OfferReplySource::Client));
             }
-            primary_device::Request::Destroy => seat
-                .user_data()
-                .get::<RefCell<SeatData<D::SelectionUserData>>>()
-                .unwrap()
-                .borrow_mut()
-                .retain_devices(|ndd| match ndd {
-                    SelectionDevice::Primary(ndd) => ndd != resource,
-                    _ => true,
-                }),
+            primary_device::Request::Destroy => {}
             _ => unreachable!(),
+        }
+    }
+
+    fn destroyed(_handler: &mut D, _client: ClientId, resource: &PrimaryDevice, data: &PrimaryDeviceUserData) {
+        let Some(seat) = Seat::<D>::from_resource(&data.wl_seat) else {
+            return;
+        };
+        if let Some(seat_data) = seat.user_data().get::<RefCell<SeatData<D::SelectionUserData>>>() {
+            seat_data.borrow_mut().retain_devices(|ndd| match ndd {
+                SelectionDevice::Primary(ndd) => ndd != resource,
+                _ => true,
+            });
         }
     }
 }
