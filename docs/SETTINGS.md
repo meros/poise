@@ -386,6 +386,7 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_undo`, `poise_redo` | Takes back the last step, or does it again: what an AI agent changed, a tile you dropped, or an edge you dragged. Only the layout goes back: screens, settings such as gaps, and what an app says of itself stay as they are. Fails when there is none |
 | `poise_approve`, `poise_reject` | Says yes or no to what an AI agent asks, shown at the top of the screen. Only alone in a `bindsym` or `bindcode`, and without a default key: see [AI_AGENTS.md](AI_AGENTS.md#approve-or-reject) |
 | `poise_private_layer <namespace> on\|off\|auto` | As the setting, which wins where the config has it. It stays, also over a reload and a live switch |
+| `poise_put_away_marks <output> <x> <y> <w> <h> ...` | For a panel: where it shows the windows in the scratchpad, so that they go there and come out of it. See [PANELS.md](PANELS.md#put_away_marks) |
 | `poise_config_error close` | Takes the box with the errors of the config off the screen |
 | `poise_forget_shortcuts <app>\|all` | Takes back the shortcuts you allowed to an app, or to all. `poisectl shortcuts` lists them: see [GLOBAL_SHORTCUTS.md](GLOBAL_SHORTCUTS.md) |
 | `floating_snap on\|off\|toggle` | As the setting |
