@@ -15,6 +15,10 @@
 # .github/workflows/checks.yml runs: keep the two the same. When it passes, each pull request that did
 # not get a new commit meanwhile gets the commit status local/test=success. Nothing is merged or pushed.
 #
+# One thing GitHub has and this has not: other processors, on which drawing in software rounds a little
+# differently, and which have failed a test that passed here. So this prints no line "covers checks.yml",
+# with which Fyr would stop GitHub's runs of a train that passed.
+#
 # It runs the code of the pull requests as you, without a sandbox: name only those you trust.
 #
 # One train at a time, in one worktree in the git folder (mq-worktree) that keeps its target folder, so
@@ -118,11 +122,13 @@ main() {
         say "the quick checks passed; no gate (-n)"
         exit 0
     fi
-    if [[ $main_only == 0 ]] && only_documents "$main_sha"; then
+    if [[ $main_only == 0 ]] && scripts/only-documents.sh "$main_sha" HEAD; then
         say "only documents differ from main: no clippy, no tests"
     else
         limit_target
         step clippy in_shell cargo clippy --locked --workspace --all-targets -- -D warnings
+        step clippy-render in_shell cargo clippy --locked -p poise-render --features gles,vulkan \
+            --all-targets -- -D warnings
         step build in_shell cargo nextest run --locked --workspace --no-run
         step tests tests
     fi
@@ -169,24 +175,15 @@ in_shell() {
 
 rules() {
     local c=.#checks.x86_64-linux
+    nix shell --inputs-from . nixpkgs#jq --command scripts/test-ci-tested.sh || return
     nix build --no-link --print-build-logs --keep-going \
-        "$c.fmt" "$c.crate-deps" "$c.bench-features" "$c.licences" "$c.vkms-module"
+        "$c.fmt" "$c.crate-deps" "$c.bench-features" "$c.licences" "$c.vkms-module" "$c.module" "$c.system-gl"
 }
 
 tests() {
-    # More time before a wait counts as a hang, as on GitHub: other work runs on this computer too.
-    POISE_REQUIRE_XWAYLAND=1 POISE_TEST_TIMEOUT_SCALE=2 \
+    # As on GitHub. More time before a wait counts as a hang: other work runs on this computer too.
+    LP_NUM_THREADS=0 POISE_REQUIRE_XWAYLAND=1 POISE_TEST_TIMEOUT_SCALE=2 \
         in_shell cargo nextest run --locked --workspace --no-fail-fast
-}
-
-# only_documents MAIN: the question of the job `changes` in checks.yml.
-only_documents() {
-    local changed path
-    changed="$(git diff --name-only --no-renames "$1" HEAD)" || return 1
-    while IFS= read -r path; do
-        # A test compares docs/SETTINGS.md with the parser.
-        [[ -n "$path" && "$path" != docs/SETTINGS.md && "$path" =~ ^(docs/.*|[^/]*\.md|LICENSE)$ ]] || return 1
-    done <<<"$changed"
 }
 
 limit_target() {
