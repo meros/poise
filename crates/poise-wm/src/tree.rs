@@ -162,6 +162,7 @@ pub struct WindowMeta {
     /// What the user's rule says of the frame (`border`); `None` without a rule.
     #[serde(flatten, with = "border_rule")]
     pub border: Option<Border>,
+    /// `title_format`, without markup. [`Self::formatted_title`] is what it makes.
     pub title_format: Option<String>,
     #[serde(default)]
     pub annotation: AgentAnnotation,

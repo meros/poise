@@ -816,6 +816,41 @@ fn titles_without_a_material_have_their_fill_alone() {
     assert_eq!(shown(&wm, 32), (1, 0));
 }
 
+/// `title_format` makes the words, and `poise_style` how they look.
+#[test]
+fn a_formatted_title_is_drawn_in_the_style_of_titles() {
+    let mut wm = WmState::new();
+    wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+    let (first, _) = wm.open_window("Editor", "nvim");
+    let (_second, _) = wm.open_window("Terminal", "foot");
+    wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
+    let mut scene = SceneGraph::new();
+    let mut reconciler = LookRig::new(ReconcilerConfig {
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    let mut words = |wm: &WmState, now| {
+        reconciler.config.parts = wm.overrides.parts.clone();
+        reconciler.reconcile(wm, &mut scene, now);
+        let paint = scene.collect_paint_order();
+        let labels = paint.iter().filter_map(|node| match &node.kind {
+            SceneNodeKind::TextLabel {
+                text, font_size, ..
+            } => Some((text.to_string(), *font_size)),
+            _ => None,
+        });
+        labels.collect::<Vec<_>>()
+    };
+    let (_, res) = wm.run_commands(
+        r#"poise_style title "font_size 15"; [title="."] title_format "%app_id: <b>%title</b>""#,
+    );
+    assert!(res.iter().all(Result::is_ok), "{res:?}");
+    let shown = |a: &str| vec![(a.to_string(), 15.0), ("foot: Terminal".to_string(), 15.0)];
+    assert_eq!(words(&wm, 0), shown("nvim: Editor"));
+    wm.update_window_metadata(first, Some("<u>other</u>".into()), None);
+    assert_eq!(words(&wm, 16), shown("nvim: <u>other</u>"));
+}
+
 #[test]
 fn titles_take_the_shape_and_the_font_of_their_style() {
     let mut wm = WmState::new();

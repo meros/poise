@@ -235,9 +235,15 @@ impl WmState {
                 ))),
             },
             WmCommand::SetTitleFormat(format) => {
-                // `%title` alone is the window's own; others do not come here.
-                let fixed = (format != "%title").then_some(format);
-                self.edit_window(target, |meta| meta.title_format.clone_from(&fixed))
+                // `%title` alone is what a window shows without one.
+                let format = (format != "%title").then_some(format);
+                self.edit_window(target, |meta| meta.title_format.clone_from(&format))?;
+                let nodes = self.target_nodes(target);
+                let windows = nodes
+                    .iter()
+                    .filter_map(|id| self.containers.get(id)?.as_leaf());
+                events.extend(windows.map(|m| WmEvent::WindowTitleChanged { window: m.window }));
+                Ok(())
             }
             WmCommand::SetWindowBlur(on) => {
                 let default_on = self.default_blur_enabled;

@@ -639,8 +639,8 @@ fn describe_container(c: &Container, context: &ContainerContext) -> IpcTreeNode 
             node.orientation = orientation(*layout).to_string();
         }
         ContainerKind::Leaf(meta) => {
-            let title = meta.title_format.as_ref().unwrap_or(&meta.title);
-            node.name = Some(title.clone());
+            // As sway: a `title_format` is for the title bar, and the name is the app's own title.
+            node.name = Some(meta.title.clone());
             node.layout = "none".to_string();
             node.orientation = "none".to_string();
             if context.border == ShownBorder::None {

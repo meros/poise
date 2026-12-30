@@ -157,8 +157,11 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         }),
         "border" => parse_border(&rest, cmd),
         "title_format" => {
-            let fmt = rest.join(" ");
-            Ok(WmCommand::SetTitleFormat(fmt))
+            if rest.is_empty() {
+                return Err(expected("title_format <format>"));
+            }
+            let format = crate::title_format::without_markup(&rest.join(" "));
+            Ok(WmCommand::SetTitleFormat(format))
         }
         "blur" => Ok(WmCommand::SetWindowBlur(parse_toggle(
             &rest,

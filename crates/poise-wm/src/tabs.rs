@@ -57,8 +57,8 @@ impl WmState {
         };
         match &node.kind {
             ContainerKind::Leaf(meta) => {
-                let raw = meta
-                    .title_format
+                let formatted = meta.formatted_title();
+                let raw = formatted
                     .as_deref()
                     .into_iter()
                     .chain([meta.title.as_str(), meta.app_id.as_str()])
