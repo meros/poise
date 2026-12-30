@@ -148,6 +148,7 @@ impl WmState {
             focused_node: self.focused_node,
             next_focus_seq: self.next_focus_seq,
             focused_whole: self.focused_whole.clone(),
+            told_workspaces: self.told_workspaces.clone(),
             urgent_workspaces: self.urgent_workspaces.clone(),
             focus_wrapping: self.focus_wrapping,
             pointer: self.pointer,
@@ -251,10 +252,15 @@ impl WmState {
         let mut settled = Vec::new();
         self.finish_restored(&mut settled);
         let mut events = self.events_since(now, label, is_redo);
-        // But for the pins, which are not in it.
-        settled.retain(|e| matches!(e, WmEvent::PinsChanged { .. }));
-        events.append(&mut settled);
-        events
+        // But for the pins and the workspaces that came back, which are not in it.
+        settled.retain(|e| {
+            matches!(
+                e,
+                WmEvent::PinsChanged { .. } | WmEvent::WorkspaceCreated { .. }
+            )
+        });
+        settled.append(&mut events);
+        settled
     }
 
     /// Put the layout of `snapshot` in place of `now`. Returns the outputs it is for.

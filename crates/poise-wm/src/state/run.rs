@@ -610,7 +610,30 @@ impl WmState {
         self.passes |= changes.lifts;
         self.settle_layouts();
         self.refresh_tiled_drag();
+        self.tell_new_workspaces(events);
         self.tell_urgent_workspaces(events);
+    }
+
+    /// Tell about the workspaces that are new, each before anything else that is said about it.
+    pub(crate) fn tell_new_workspaces(&mut self, events: &mut Vec<WmEvent>) {
+        self.told_workspaces
+            .retain(|ws| self.workspaces.contains_key(ws));
+        for (&workspace, ws) in &self.workspaces {
+            if !self.told_workspaces.insert(workspace) {
+                continue;
+            }
+            let first = events.iter().position(|event| {
+                matches!(event,
+                    WmEvent::WorkspaceChanged { workspace: w, .. }
+                    | WmEvent::WorkspaceRenamed { workspace: w, .. }
+                    | WmEvent::WorkspaceMoved { workspace: w, .. } if *w == workspace)
+            });
+            let name = ws.name.clone();
+            events.insert(
+                first.unwrap_or(events.len()),
+                WmEvent::WorkspaceCreated { workspace, name },
+            );
+        }
     }
 
     /// Sway's `workspace_detect_urgent`, for all workspaces at once.

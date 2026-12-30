@@ -33,6 +33,8 @@ impl ShellI3 {
 
     /// Answer what waits on the sockets, and send what happened since the last time.
     pub(crate) fn poll_sockets(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
+        // First: a client that subscribes now does not hear what came before.
+        self.flush_ipc_events(eng);
         if let Some(mut server) = self.ipc.server.take() {
             server.flush_pending_writes();
             ipc::poll(&mut server, &mut ShellCall::new(self, eng, fx));

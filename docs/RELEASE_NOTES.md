@@ -19,6 +19,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **Bars hear about a new workspace:** A new workspace sends the `workspace` event `init`, as in sway. Bars that wait for
+  it, like the one of Dux Shell (DankMaterialShell), now show each workspace at once.
 - **An app can no longer end Poise with a bad request:** Some requests with a wrong size, format or object, or about a
   monitor that was just unplugged, stopped Poise, and without `poise-host` the whole session. Now at most the app that
   sent one is closed. If an app still ends Poise twice in a row, `poise-host` closes that app and keeps the session; this
