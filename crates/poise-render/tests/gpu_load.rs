@@ -5,47 +5,15 @@
 //! that keeps the GPU busy and makes and frees memory, as the GPU tests do. `POISE_LOAD_SECS` ends
 //! both.
 
-use std::os::fd::{AsFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use poise_buffer::{
-    Allocator, CardFile, Fourcc, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Modifier,
+    Allocator, CardFile, Dmabuf, Fourcc, GbmAllocator, GbmBufferFlags, GbmDevice, Modifier,
 };
 use poise_math::{Rect, Squircle, YuvCoding};
-use poise_render::{
-    DmabufDesc, DmabufPlane, RenderGraph, VulkanDevicePreference, VulkanRenderBackend,
-};
+use poise_render::{RenderGraph, VulkanDevicePreference, VulkanRenderBackend};
 use poise_scene::{BufferHandle, CrossfadeParams, SceneGraph, SceneNodeKind};
 use poise_types::WindowBlur;
-
-struct Shared {
-    buffer: GbmBuffer,
-    fds: Vec<OwnedFd>,
-}
-
-impl Shared {
-    fn desc(&self) -> DmabufDesc<'_> {
-        let b = &self.buffer;
-        DmabufDesc {
-            width: b.size().0,
-            height: b.size().1,
-            fourcc: b.format().code as u32,
-            modifier: b.format().modifier.into(),
-            planes: self
-                .fds
-                .iter()
-                .enumerate()
-                .map(|(i, fd)| DmabufPlane {
-                    fd: fd.as_fd(),
-                    offset: b.offset(i as i32),
-                    stride: b.stride_for_plane(i as i32),
-                })
-                .collect(),
-            y_inverted: false,
-            coding: YuvCoding::default(),
-        }
-    }
-}
 
 struct Maker {
     gbm: GbmAllocator,
@@ -63,25 +31,22 @@ impl Maker {
             GbmDevice::new(CardFile::new(node.into())).unwrap(),
             GbmBufferFlags::RENDERING,
         );
-        let modifiers = vk
+        let both = vk
             .dmabuf_formats()
+            .intersection(&vk.dmabuf_render_formats());
+        let modifiers = both
             .iter()
-            .filter(|f| f.fourcc == Fourcc::Xrgb8888 as u32 && f.sampled && f.target)
-            .map(|f| Modifier::from(f.modifier))
+            .filter(|f| f.code == Fourcc::Xrgb8888)
+            .map(|f| f.modifier)
             .collect();
         Self { gbm, modifiers }
     }
 
-    fn make(&mut self, w: u32, h: u32) -> Shared {
-        let buffer = self
-            .gbm
+    fn make(&mut self, w: u32, h: u32) -> Dmabuf {
+        self.gbm
             .create_buffer((w, h), Fourcc::Xrgb8888, &self.modifiers)
-            .expect("a GBM buffer");
-        let planes = buffer.plane_count() as i32;
-        let fds = (0..planes)
-            .map(|i| buffer.fd_for_plane(i).unwrap())
-            .collect();
-        Shared { buffer, fds }
+            .and_then(|buffer| buffer.export())
+            .expect("a GBM buffer")
     }
 }
 
@@ -192,7 +157,7 @@ fn probe(until: Instant) {
     };
     let (mut import, mut draw) = (step("import"), step("draw"));
     let (mut sample, mut gpu) = (step("sample"), step("gpu"));
-    let mut kept: Vec<(u64, Shared)> = Vec::new();
+    let mut kept: Vec<(u64, Dmabuf)> = Vec::new();
     for frame in 0u64.. {
         let started = Instant::now();
         if started > until {
@@ -202,7 +167,10 @@ fn probe(until: Instant) {
         if frame % 4 == 0 {
             let client = maker.make(1600, 1000);
             let id = 100 + frame;
-            import.time(|| vk.import_dmabuf(id, &client.desc(), true).unwrap());
+            import.time(|| {
+                vk.import_dmabuf(id, &client, YuvCoding::default(), true)
+                    .unwrap()
+            });
             kept.push((id, client));
             if kept.len() > 6 {
                 let (old, _) = kept.remove(0);
@@ -215,10 +183,7 @@ fn probe(until: Instant) {
         let graph = graph(SIZE, handle(newest, 1600, 1000), old);
         let screen = &screens[frame as usize % 3];
         let step = if samples { &mut sample } else { &mut draw };
-        let (_, fence) = step.time(|| {
-            vk.render_to_dmabuf(&graph, &screen.desc(), 0, Vec::new())
-                .unwrap()
-        });
+        let (_, fence) = step.time(|| vk.render_to_dmabuf(&graph, screen, 0, Vec::new()).unwrap());
         if let Some(fence) = fence {
             let _ = gpu.time(|| fence.wait_for(Duration::from_secs(10)));
         }
@@ -287,7 +252,8 @@ fn frames_with_buffers_nobody_sees() {
     let hidden: Vec<_> = (0..HIDDEN).map(|_| maker.make(1600, 1000)).collect();
     let own: Vec<_> = (0..ITS_OWN).map(|_| maker.make(16, 16)).collect();
     let front = maker.make(1600, 1000);
-    vk.import_dmabuf(1, &front.desc(), true).unwrap();
+    vk.import_dmabuf(1, &front, YuvCoding::default(), true)
+        .unwrap();
     let graph = graph(SIZE, handle(1, 1600, 1000), None);
     let frames = |vk: &mut VulkanRenderBackend, name| {
         let mut step = Step {
@@ -316,7 +282,10 @@ fn frames_with_buffers_nobody_sees() {
             ..Step::default()
         };
         for (id, buffer) in (100..).zip(&hidden) {
-            step.time(|| vk.import_dmabuf(id, &buffer.desc(), true).unwrap());
+            step.time(|| {
+                vk.import_dmabuf(id, buffer, YuvCoding::default(), true)
+                    .unwrap()
+            });
         }
         step.print();
     };
@@ -326,7 +295,8 @@ fn frames_with_buffers_nobody_sees() {
             hidden.len()
         );
         vk.trim(Duration::ZERO).unwrap();
-        vk.import_dmabuf(1, &front.desc(), true).unwrap();
+        vk.import_dmabuf(1, &front, YuvCoding::default(), true)
+            .unwrap();
     };
     frames(&mut vk, "none");
     import(&mut vk);
@@ -353,7 +323,8 @@ fn frames_with_buffers_nobody_sees() {
             }
             let mut its = VulkanRenderBackend::new(VulkanDevicePreference::Auto).unwrap();
             for (id, buffer) in (100..).zip(hidden.iter().chain(&own)) {
-                its.import_dmabuf(id, &buffer.desc(), true).unwrap();
+                its.import_dmabuf(id, buffer, YuvCoding::default(), true)
+                    .unwrap();
             }
             let small = self::graph((256, 256), handle(100, 1600, 1000), None);
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {

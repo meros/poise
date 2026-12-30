@@ -101,24 +101,6 @@ impl YuvCoding {
     }
 }
 
-/// Whether pixels of this `DRM_FORMAT_*` are YUV.
-#[must_use]
-pub fn is_yuv_format(fourcc: u32) -> bool {
-    const YUV: [&[u8; 4]; 58] = [
-        // The brightness in one plane and the colour in another.
-        b"NV12", b"NV21", b"NV16", b"NV61", b"NV24", b"NV42", b"NV15", b"NV20", b"NV30", b"P010",
-        b"P012", b"P016", b"P030", b"P210", b"Q410", b"Q401", b"S010", b"S210", b"S410", b"S012",
-        b"S212", b"S412", b"S016", b"S216", b"S416", // Three planes.
-        b"YUV9", b"YVU9", b"YU11", b"YV11", b"YU12", b"YV12", b"YU16", b"YV16", b"YU24", b"YV24",
-        // One plane.
-        b"YUYV", b"YVYU", b"UYVY", b"VYUY", b"AYUV", b"AVUY", b"XYUV", b"XVUY", b"VU24", b"VU30",
-        b"Y210", b"Y212", b"Y216", b"Y410", b"Y412", b"Y416", b"XV30", b"XV36", b"XV48",
-        // In tiles.
-        b"Y0L0", b"X0L0", b"Y0L2", b"X0L2",
-    ];
-    YUV.contains(&&fourcc.to_le_bytes())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,16 +135,6 @@ mod tests {
                     "{matrix:?} {range:?} {yuv:?}: {have} for {want}"
                 );
             }
-        }
-    }
-
-    #[test]
-    fn formats_are_told_apart() {
-        for yuv in [b"NV12", b"P010", b"YUYV"] {
-            assert!(is_yuv_format(u32::from_le_bytes(*yuv)));
-        }
-        for rgb in [b"XR24", b"AR30", b"AB4H", b"R8  ", b"GR88"] {
-            assert!(!is_yuv_format(u32::from_le_bytes(*rgb)));
         }
     }
 }

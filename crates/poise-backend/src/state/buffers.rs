@@ -3,8 +3,9 @@
 mod dmabuf;
 mod pixels;
 
+use poise_buffer::format::is_yuv;
 use poise_buffer::{Dmabuf, TimelinePoint};
-use poise_math::{Rect, YuvCoding, is_yuv_format};
+use poise_math::{Rect, YuvCoding};
 use poise_render::RgbaFrame;
 use poise_scene::{BufferHandle, ResolvedNode, SceneNodeId, SurfaceId};
 use poise_shell::Shell;
@@ -364,12 +365,12 @@ impl PoiseState {
         let id = self.surface_latest_buffer.get(&surface_id)?;
         let record = self.committed_buffers.get(id)?;
         let format = record.dmabuf.as_ref()?.format();
-        is_yuv_format(format.code as u32).then_some(record.coding)
+        is_yuv(format.code).then_some(record.coding)
     }
 
     /// How `dmabuf`, which `surface` shows, is coded.
     fn coding_of(&self, surface: &WlSurface, surface_id: SurfaceId, dmabuf: &Dmabuf) -> YuvCoding {
-        if !is_yuv_format(dmabuf.format().code as u32) {
+        if !is_yuv(dmabuf.format().code) {
             return YuvCoding::default();
         }
         let source = self.scene.surfaces.get(surface_id);

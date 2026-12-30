@@ -12,7 +12,7 @@ use ash::{khr, vk};
 use poise_math::YuvCoding;
 use tracing::warn;
 
-use super::dmabuf::{self, DmabufFormat};
+use super::dmabuf::{self, Importable};
 use super::{VulkanCapabilities, VulkanDevicePreference, vk_err};
 use crate::backend::RenderError;
 use crate::driver_time::driver_call;
@@ -64,7 +64,7 @@ pub(super) struct Device {
     memory: vk::PhysicalDeviceMemoryProperties,
     pub external: Option<External>,
     /// The dmabufs it can import.
-    pub dmabuf_formats: Vec<DmabufFormat>,
+    pub dmabuf_formats: Vec<Importable>,
     /// Counts the submissions the GPU has finished.
     pub timeline: vk::Semaphore,
     /// The last submission's number.

@@ -28,8 +28,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ash::vk;
-use poise_buffer::Fence;
-use poise_math::LinearRgba;
+use poise_buffer::{Dmabuf, Fence, FormatSet, WeakDmabuf};
+use poise_math::{LinearRgba, YuvCoding};
 use poise_scene::SurfaceId;
 use tracing::info;
 
@@ -42,7 +42,7 @@ use crate::targets::{
     RELEASE_AFTER, SceneFormats, TargetFormat, UPLOAD_RELEASE_AFTER, idle_since,
 };
 use device::{Device, Image, ImageKind, ImageState};
-use dmabuf::{DmabufKey, Use};
+use dmabuf::Use;
 use frame::{FrameContext, Output, Pyramid};
 use memory_target::{MemoryKey, MemoryTarget};
 use pipelines::Pipelines;
@@ -51,7 +51,6 @@ use recorder::Recorder;
 use textures::{SpareImages, Texture, take_where, upload_new};
 
 pub use device::GpuWaker;
-pub use dmabuf::{DmabufDesc, DmabufFormat, DmabufPlane};
 
 /// Default clear colour, the same as the GLES renderer's.
 pub const DEFAULT_VK_CLEAR_LINEAR: LinearRgba = LinearRgba::new(0.005, 0.006, 0.011, 1.0);
@@ -153,10 +152,10 @@ struct Resources {
     spare: SpareImages,
     textures: HashMap<u64, Texture>,
     /// Client dmabufs seen lately. A client draws into a few buffers in turn, and each commit gives
-    /// one of them a new id.
-    dmabufs: HashMap<DmabufKey, ClientBuffer>,
+    /// one of them a new id. A video that says another coding is another picture.
+    dmabufs: HashMap<(WeakDmabuf, YuvCoding), ClientBuffer>,
     /// The screens' buffers.
-    screens: HashMap<DmabufKey, ScreenBuffer>,
+    screens: HashMap<WeakDmabuf, ScreenBuffer>,
     wallpaper: Option<Texture>,
     /// The pointer of a screen without a cursor plane, when no client's buffer is it.
     cursor: Option<Texture>,
@@ -184,7 +183,7 @@ struct ScreenBuffer {
 enum Target<'a> {
     /// The key in `Resources::memory`, and whether the picture is read back from there.
     Memory(MemoryKey, Read),
-    Screen(&'a DmabufKey),
+    Screen(&'a WeakDmabuf),
 }
 
 /// What becomes of a picture in [`MemoryTarget`].
@@ -474,22 +473,33 @@ impl VulkanRenderBackend {
         self.fixed_now.unwrap_or_else(Instant::now)
     }
 
-    /// The dmabufs clients may send and screens may have. Implicit modifiers are not among them.
+    /// The dmabufs that clients may send. Implicit modifiers are not among them.
     #[must_use]
-    pub fn dmabuf_formats(&self) -> &[DmabufFormat] {
-        &self.dev.dmabuf_formats
+    pub fn dmabuf_formats(&self) -> FormatSet {
+        self.dmabufs_that(|f| f.sampled)
     }
 
-    fn ensure_screen(&mut self, desc: &DmabufDesc<'_>) -> Result<DmabufKey, RenderError> {
+    /// The dmabufs that this can draw into, such as the screens'.
+    #[must_use]
+    pub fn dmabuf_render_formats(&self) -> FormatSet {
+        self.dmabufs_that(|f| f.target)
+    }
+
+    fn dmabufs_that(&self, can: impl Fn(&dmabuf::Importable) -> bool) -> FormatSet {
+        let formats = self.dev.dmabuf_formats.iter();
+        formats.filter(|f| can(f)).map(|f| f.format).collect()
+    }
+
+    fn ensure_screen(&mut self, dmabuf: &Dmabuf) -> Result<WeakDmabuf, RenderError> {
         let now = self.now();
-        let key = DmabufKey::of(desc)?;
+        let key = dmabuf.weak();
         let dev = &self.dev;
         let res = self.res.as_mut().expect("resources live until drop");
         if let Some(known) = res.screens.get_mut(&key) {
             known.used = now;
             return Ok(key);
         }
-        let image = dmabuf::import(dev, desc, &key, true)?;
+        let image = dmabuf::import(dev, dmabuf, YuvCoding::default(), true)?;
         if let Err(e) = res.pipelines.add_screen_format(dev, image.format) {
             dev.retire_image(image);
             return Err(e);
@@ -505,11 +515,11 @@ impl VulkanRenderBackend {
         &mut self,
         graph: &RenderGraph,
         look: CaptureLook,
-        desc: &DmabufDesc<'_>,
+        dmabuf: &Dmabuf,
     ) -> Result<(FrameStats, Option<Fence>), RenderError> {
         self.render_to_buffer(
             &look.sized(graph),
-            desc,
+            dmabuf,
             Redraw::All,
             Vec::new(),
             look.into(),
@@ -536,30 +546,30 @@ impl VulkanRenderBackend {
     pub fn render_to_dmabuf(
         &mut self,
         graph: &RenderGraph,
-        desc: &DmabufDesc<'_>,
+        dmabuf: &Dmabuf,
         buffer_age: u8,
         waits: Vec<Fence>,
     ) -> Result<(FrameStats, Option<Fence>), RenderError> {
         let redraw = Redraw::Damage { buffer_age };
-        self.render_to_buffer(graph, desc, redraw, waits, self.screen_look())
+        self.render_to_buffer(graph, dmabuf, redraw, waits, self.screen_look())
     }
 
     fn render_to_buffer(
         &mut self,
         graph: &RenderGraph,
-        desc: &DmabufDesc<'_>,
+        dmabuf: &Dmabuf,
         redraw: Redraw,
         mut waits: Vec<Fence>,
         look: Look,
     ) -> Result<(FrameStats, Option<Fence>), RenderError> {
         let (width, height, _) = frame::output_size(graph);
-        if (desc.width, desc.height) != (width, height) {
+        let (w, h) = dmabuf.size();
+        if (w, h) != (width, height) {
             return Err(RenderError::Backend(format!(
-                "a {}x{} buffer for a {width}x{height} output",
-                desc.width, desc.height
+                "a {w}x{h} buffer for a {width}x{height} output"
             )));
         }
-        let key = self.ensure_screen(desc)?;
+        let key = self.ensure_screen(dmabuf)?;
         let screen = &self.res_mut().screens[&key].image;
         let steps = dmabuf::quant_steps(screen.format);
         // Nothing is known of what a new image holds.

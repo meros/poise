@@ -1,21 +1,18 @@
 //! What the GPU leaves in a 10-bit screen buffer of an HDR10 output, read back as the display engine
 //! would read it: drawn as the session does, into every layout GBM gives, at the size of a laptop panel.
 
-use crate::support::mirror;
-
-use std::os::fd::AsFd;
 use std::time::Duration;
 
+use crate::support::mirror;
+
 use mirror::Mirror;
-use poise_buffer::{
-    Allocator, Fence, Fourcc, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Modifier,
-};
+use poise_buffer::{Allocator, Fence, Fourcc, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
 use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Rect, RenderingIntent, SDR_DISPLAY_GAMMA,
-    YuvCoding, nits_to_pq,
+    nits_to_pq,
 };
 use poise_render::gles::TargetFormat;
-use poise_render::{DmabufDesc, DmabufPlane, KmsCapabilities, RenderGraph};
+use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeKind};
 use smithay::backend::renderer::Bind;
 use smithay::utils::Transform;
@@ -115,16 +112,13 @@ fn check(got: [f32; 8], what: &str) {
 fn check_every_layout(name: &str, draw: impl Fn(&mut Mirror, &RenderGraph, &GbmBuffer)) {
     let (mut gpu, node) = Mirror::new_on_the_gpu().expect("a GPU");
     gpu.set_scene_format(TargetFormat::Srgb8A8);
-    let layouts = gpu.vulkan().dmabuf_formats().to_vec();
+    let layouts = gpu.vulkan().dmabuf_render_formats();
     let graph = scene(&mut gpu);
     let gbm = GbmDevice::new(node).expect("GBM");
     let mut allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING);
     let mut seen = 0;
-    for f in layouts
-        .iter()
-        .filter(|f| f.target && Fourcc::try_from(f.fourcc) == Ok(Fourcc::Xrgb2101010))
-    {
-        let modifier = Modifier::from(f.modifier);
+    for f in layouts.iter().filter(|f| f.code == Fourcc::Xrgb2101010) {
+        let modifier = f.modifier;
         let Ok(buffer) = allocator.create_buffer((W, H), Fourcc::Xrgb2101010, &[modifier]) else {
             eprintln!("{modifier:?}: GBM has none");
             continue;
@@ -173,27 +167,9 @@ fn gles_leaves_a_pq_picture_in_a_ten_bit_screen_buffer() {
 fn vulkan_leaves_a_pq_picture_in_a_ten_bit_screen_buffer() {
     check_every_layout("Vulkan", |gpu, graph, buffer| {
         let dmabuf = buffer.export().expect("a dmabuf");
-        let format = dmabuf.format();
-        let desc = DmabufDesc {
-            width: W,
-            height: H,
-            fourcc: format.code as u32,
-            modifier: format.modifier.into(),
-            planes: dmabuf
-                .planes()
-                .iter()
-                .map(|p| DmabufPlane {
-                    fd: p.fd.as_fd(),
-                    offset: p.offset,
-                    stride: p.stride,
-                })
-                .collect(),
-            y_inverted: false,
-            coding: YuvCoding::default(),
-        };
         let (_, fence) = gpu
             .vulkan()
-            .render_to_dmabuf(graph, &desc, 0, Vec::new())
+            .render_to_dmabuf(graph, &dmabuf, 0, Vec::new())
             .expect("drawn");
         wait(fence);
     });

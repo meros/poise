@@ -7,7 +7,7 @@
 use crate::support::mirror;
 
 use std::fs::File;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use mirror::Mirror;
@@ -20,13 +20,12 @@ use poise_math::{
     YuvRange,
 };
 use poise_render::{
-    CursorPlanePlan, DmabufDesc, DmabufPlane, DrawOp, PassId, PassKind, RenderGraph, RenderPass,
-    RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
+    CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, RenderPass, RgbaFrame,
+    VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SurfaceId};
 
 const OUTPUT: Rect = Rect::new(0.0, 0.0, 320.0, 240.0);
-const LINEAR: u64 = 0;
 
 /// Memory that is both mapped here and a dmabuf.
 struct Memory {
@@ -177,38 +176,22 @@ impl Buffer {
         );
     }
 
-    fn desc(&self) -> DmabufDesc<'_> {
-        DmabufDesc {
-            width: self.size.0,
-            height: self.size.1,
-            fourcc: self.fourcc as u32,
-            modifier: LINEAR,
-            planes: self
-                .planes
-                .iter()
-                .map(|(offset, stride)| DmabufPlane {
-                    fd: self.memory.dmabuf.as_fd(),
-                    offset: *offset,
-                    stride: *stride,
-                })
-                .collect(),
-            y_inverted: false,
-            coding: YuvCoding::default(),
-        }
-    }
-
-    fn smithay(&self) -> Dmabuf {
-        let planes = self.planes.iter().map(|&(offset, stride)| Plane {
+    fn dmabuf_planes(&self) -> Vec<Plane> {
+        let plane = |&(offset, stride): &(u32, u32)| Plane {
             fd: self.memory.dmabuf.try_clone().unwrap(),
             offset,
             stride,
-        });
+        };
+        self.planes.iter().map(plane).collect()
+    }
+
+    fn dmabuf(&self) -> Dmabuf {
         let format = Format {
             code: self.fourcc,
             modifier: Modifier::Linear,
         };
         Dmabuf::new(
-            planes.collect(),
+            self.dmabuf_planes(),
             self.size,
             format,
             DmabufFlags::empty(),
@@ -412,7 +395,7 @@ fn client_dmabufs_look_as_with_gles() {
         };
         buffer.write_rgb(&pixels(size, translucent));
         let mut gpu = mirror();
-        gpu.import_dmabuf(1, &buffer.smithay(), YuvCoding::default(), !translucent)
+        gpu.import_dmabuf(1, &buffer.dmabuf(), YuvCoding::default(), !translucent)
             .unwrap_or_else(|e| panic!("{fourcc:?}: {e}"));
         let b = handle(1, size, !translucent);
         let ops = vec![
@@ -431,7 +414,7 @@ fn compare_linear_yuv(gpu: impl Fn() -> Mirror) {
             return;
         };
         buffer.write_yuv();
-        compare_yuv(&mut gpu(), &buffer.smithay());
+        compare_yuv(&mut gpu(), &buffer.dmabuf());
     }
 }
 
@@ -556,7 +539,7 @@ fn show_known_colors(mut gpu: Mirror) {
         let Some(mut buffer) = Buffer::new(VIDEO, fourcc) else {
             return;
         };
-        let dmabuf = buffer.smithay();
+        let dmabuf = buffer.dmabuf();
         for matrix in YuvMatrix::ALL {
             for range in YuvRange::ALL {
                 let coding = YuvCoding::new(matrix, range);
@@ -600,18 +583,20 @@ fn known_colors_come_out_of_every_coding_on_the_gpu() {
 fn tiled_video_looks_as_with_gles_on_the_gpu() {
     let formats = {
         let (mut gpu, _) = Mirror::new_on_the_gpu().expect("a GPU");
-        gpu.vulkan().dmabuf_formats().to_vec()
+        gpu.vulkan().dmabuf_formats()
     };
     let (w, h) = VIDEO;
     let mut tiled = 0;
-    for f in &formats {
-        let fourcc = Fourcc::try_from(f.fourcc).unwrap();
+    for &Format {
+        code: fourcc,
+        modifier,
+    } in formats.iter()
+    {
         let bytes = match fourcc {
             Fourcc::Nv12 => 1,
             Fourcc::P010 => 2,
             _ => continue,
         };
-        let modifier = Modifier::from(f.modifier);
         let (mut gpu, node) = Mirror::new_on_the_gpu().expect("a GPU");
         let gbm = GbmDevice::new(node).expect("GBM");
         let mut allocator = GbmAllocator::new(gbm, GbmBufferFlags::empty());
@@ -666,14 +651,18 @@ fn tiled_buffers_are_drawn_to_and_read_on_the_gpu() {
     let mut seen = 0;
     let formats = {
         let (mut gpu, _) = Mirror::new_on_the_gpu().expect("a GPU");
-        gpu.vulkan().dmabuf_formats().to_vec()
+        let vk = gpu.vulkan();
+        vk.dmabuf_formats()
+            .intersection(&vk.dmabuf_render_formats())
     };
-    for f in formats.iter().filter(|f| f.target && f.sampled) {
-        let fourcc = Fourcc::try_from(f.fourcc).unwrap();
+    for Format {
+        code: fourcc,
+        modifier,
+    } in formats.iter().copied()
+    {
         if !matches!(fourcc, Fourcc::Xrgb8888 | Fourcc::Xrgb2101010) {
             continue;
         }
-        let modifier = Modifier::from(f.modifier);
         let (mut gpu, node) = Mirror::new_on_the_gpu().expect("a GPU");
         let gbm = GbmDevice::new(node).expect("GBM");
         let mut allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING);
@@ -688,30 +677,12 @@ fn tiled_buffers_are_drawn_to_and_read_on_the_gpu() {
         gpu.import_rgba(1, w, h, &picture).unwrap();
         let ops = vec![surface(handle(1, (w, h), true), OUTPUT)];
         let drawn = graph(ops, vec![OUTPUT]);
-        let format = buffer.format();
-        let desc = DmabufDesc {
-            width: w,
-            height: h,
-            fourcc: format.code as u32,
-            modifier: format.modifier.into(),
-            planes: buffer
-                .planes()
-                .iter()
-                .map(|p| DmabufPlane {
-                    fd: p.fd.as_fd(),
-                    offset: p.offset,
-                    stride: p.stride,
-                })
-                .collect(),
-            y_inverted: false,
-            coding: YuvCoding::default(),
-        };
         // Twice, the second time over the first picture and only in a part of it.
         let first = graph(vec![solid(OUTPUT, LinearRgba::BLACK)], vec![OUTPUT]);
         for g in [&first, &drawn] {
             let (_, fence) = gpu
                 .vulkan()
-                .render_to_dmabuf(g, &desc, 0, Vec::new())
+                .render_to_dmabuf(g, &buffer, 0, Vec::new())
                 .unwrap_or_else(|e| panic!("{fourcc:?} {modifier:?}: {e}"));
             wait(fence);
         }
@@ -748,7 +719,7 @@ fn a_screen_buffer_gets_the_picture_upright() {
         )];
         let g = graph(ops, vec![OUTPUT]);
         let (_, fence) = gpu
-            .render_to_dmabuf(&g, &screen.desc(), 0, Vec::new())
+            .render_to_dmabuf(&g, &screen.dmabuf(), 0, Vec::new())
             .unwrap();
         wait(fence);
         let (_, want) = gpu.render_rgba(&g).unwrap();
@@ -780,7 +751,7 @@ fn frames_overlap_and_draw_only_their_damage() {
     }
     let mut gpu = vulkan();
     let mut shm = pixels(client, false);
-    let xrgb = Fourcc::Xrgb8888 as u32;
+    let xrgb = Fourcc::Xrgb8888;
     gpu.upload_shm(1, xrgb, client, 64 * 4, &shm, &[], true)
         .unwrap();
     let mut made = 0;
@@ -788,7 +759,8 @@ fn frames_overlap_and_draw_only_their_damage() {
     for n in 0..24usize {
         // The dmabuf client commits a new frame in a buffer it used before.
         let id = 100 + n as u64;
-        gpu.import_dmabuf(id, &clients[n % 3].desc(), true).unwrap();
+        gpu.import_dmabuf(id, &clients[n % 3].dmabuf(), YuvCoding::default(), true)
+            .unwrap();
         if n > 0 {
             gpu.remove_texture(id - 1);
         }
@@ -813,7 +785,7 @@ fn frames_overlap_and_draw_only_their_damage() {
         let (stats, fence) = gpu
             .render_to_dmabuf(
                 &g,
-                &screens[n % 3].desc(),
+                &screens[n % 3].dmabuf(),
                 age,
                 last.take().into_iter().collect(),
             )
@@ -864,7 +836,8 @@ fn a_buffer_that_no_frame_shows_is_let_go_of() {
     };
     gpu.set_fixed_time(at(0));
     for (id, buffer) in [(1, &buffers[0]), (2, &buffers[1])] {
-        gpu.import_dmabuf(id, &buffer.desc(), true).unwrap();
+        gpu.import_dmabuf(id, &buffer.dmabuf(), YuvCoding::default(), true)
+            .unwrap();
     }
     let before = show(&mut gpu, 2);
     show(&mut gpu, 1);
@@ -878,7 +851,8 @@ fn a_buffer_that_no_frame_shows_is_let_go_of() {
     show(&mut gpu, 1);
     assert_eq!(gpu.client_dmabuf_count(), 1);
 
-    gpu.import_dmabuf(2, &buffers[1].desc(), true).unwrap();
+    gpu.import_dmabuf(2, &buffers[1].dmabuf(), YuvCoding::default(), true)
+        .unwrap();
     assert_eq!(show(&mut gpu, 2), before);
     assert_eq!(gpu.validation_messages(), Some(0));
 }
@@ -902,7 +876,7 @@ fn padded_and_partial_shared_memory() {
         )],
         vec![OUTPUT],
     );
-    let abgr = Fourcc::Abgr8888 as u32;
+    let abgr = Fourcc::Abgr8888;
     let mut gpu = vulkan();
     gpu.import_rgba8(1, 90, 60, &tight, false).unwrap();
     let (_, want) = gpu.render_rgba(&g).unwrap();
@@ -940,32 +914,40 @@ fn bad_dmabufs_are_refused() {
     };
     let other = Buffer::new(size, Fourcc::Nv12).unwrap();
     let mut gpu = vulkan();
-    gpu.import_dmabuf(1, &buffer.desc(), true).unwrap();
+    gpu.import_dmabuf(1, &buffer.dmabuf(), YuvCoding::default(), true)
+        .unwrap();
 
-    let mut cases = Vec::new();
-    let mut desc = buffer.desc();
-    desc.planes.pop();
-    cases.push(("a plane is missing", desc));
-    let mut desc = buffer.desc();
-    desc.planes[1].fd = other.memory.dmabuf.as_fd();
-    cases.push(("planes in two buffers", desc));
-    let mut desc = buffer.desc();
-    desc.modifier = 0x00ff_ffff_ffff_ffff;
-    cases.push(("an implicit modifier", desc));
-    let mut desc = buffer.desc();
-    desc.fourcc = u32::from_le_bytes(*b"nope");
-    cases.push(("an unknown format", desc));
-    let mut desc = buffer.desc();
-    desc.height = 4096;
-    cases.push(("a buffer that is too small", desc));
-    let mut desc = buffer.desc();
-    desc.width = 0;
-    cases.push(("no width", desc));
-    for (what, desc) in &cases {
-        assert!(gpu.import_dmabuf(2, desc, true).is_err(), "{what}");
+    let plane = |of: &Buffer, i: usize| of.dmabuf_planes().remove(i);
+    let both = || buffer.dmabuf_planes();
+    let nv12 = buffer.dmabuf().format();
+    let implicit = Format {
+        modifier: Modifier::Invalid,
+        ..nv12
+    };
+    let unknown = Format {
+        code: Fourcc::Yuyv,
+        ..nv12
+    };
+    let cases = [
+        ("a plane is missing", vec![plane(&buffer, 0)], size, nv12),
+        (
+            "planes in two buffers",
+            vec![plane(&buffer, 0), plane(&other, 1)],
+            size,
+            nv12,
+        ),
+        ("an implicit modifier", both(), size, implicit),
+        ("an unknown format", both(), size, unknown),
+        ("a buffer that is too small", both(), (64, 4096), nv12),
+        ("no width", both(), (0, 64), nv12),
+    ];
+    for (what, planes, size, format) in cases {
+        let bad = Dmabuf::new(planes, size, format, DmabufFlags::empty(), None).unwrap();
+        let done = gpu.import_dmabuf(2, &bad, YuvCoding::default(), true);
+        assert!(done.is_err(), "{what}");
     }
     let g = graph(Vec::new(), vec![OUTPUT]);
-    let refused = gpu.render_to_dmabuf(&g, &buffer.desc(), 0, Vec::new());
+    let refused = gpu.render_to_dmabuf(&g, &buffer.dmabuf(), 0, Vec::new());
     assert!(refused.is_err(), "a YUV screen of another size");
     assert!(!gpu.is_broken());
     gpu.render_rgba(&g).unwrap();

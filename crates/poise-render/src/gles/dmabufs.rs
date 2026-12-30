@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use poise_buffer::format::is_yuv;
 use poise_buffer::{Dmabuf, WeakDmabuf};
-use poise_math::{YuvCoding, YuvMatrix, YuvRange, is_yuv_format};
+use poise_math::{YuvCoding, YuvMatrix, YuvRange};
 use smithay::backend::egl::display::EGLDisplayHandle;
 use smithay::backend::egl::ffi::egl;
 use smithay::backend::egl::ffi::egl::types::EGLImage;
@@ -52,7 +53,7 @@ pub fn import_dmabuf(
     coding: YuvCoding,
     opaque: bool,
 ) -> Result<ImportedTexture, RenderError> {
-    if is_yuv_format(dmabuf.format().code as u32) {
+    if is_yuv(dmabuf.format().code) {
         return import_video(renderer, dmabuf, coding, opaque);
     }
     let context = renderer.egl_context();

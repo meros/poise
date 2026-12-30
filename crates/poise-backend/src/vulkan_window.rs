@@ -8,7 +8,6 @@ use poise_buffer::{
     CardFile, Fence, Fourcc, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Layouts, Slot,
     Swapchain,
 };
-use poise_math::YuvCoding;
 use poise_render::VulkanDevicePreference;
 use poise_render::{RenderGraph, RendererPreference, RendererSelectionReport};
 use smithay::backend::renderer::gles::{GlesError, GlesRenderer, GlesTexture};
@@ -18,7 +17,7 @@ use smithay::utils::{Rectangle, Transform};
 use tracing::{info, warn};
 
 use crate::nested::collect_graph_buffers;
-use crate::renderer::{CaptureRenderer, VulkanScene, start_vulkan, with_desc};
+use crate::renderer::{CaptureRenderer, VulkanScene, start_vulkan};
 use crate::state::{PoiseState, render_node_of};
 
 const FORMAT: Fourcc = Fourcc::Xrgb8888;
@@ -90,11 +89,11 @@ impl VulkanWindow {
                 .export()
                 .map_err(|e| format!("the window's buffer has no dmabuf: {e}"))?;
             let age = buffers.begin(&slot);
-            let vk = &mut self.scene.vk;
-            let (stats, fence) = with_desc(&dmabuf, YuvCoding::default(), |desc| {
-                vk.render_to_dmabuf(graph, desc, age, Vec::new())
-            })
-            .map_err(|e| e.to_string())?;
+            let (stats, fence) = self
+                .scene
+                .vk
+                .render_to_dmabuf(graph, &dmabuf, age, Vec::new())
+                .map_err(|e| e.to_string())?;
             buffers.submitted(&slot);
             state.scene.damage.add_rects(stats.copies_wait_at);
             self.shown = Some(slot);

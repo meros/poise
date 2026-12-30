@@ -29,4 +29,4 @@ pub use spring::{
     DEFAULT_RUBBER_BAND_RESISTANCE, EPSILON_ANGLE, EPSILON_NORMALIZED, EPSILON_PIXELS, Spring,
     SpringConfig, SpringUnit, rubber_band, rubber_band_clamp,
 };
-pub use yuv::{YuvCoding, YuvMatrix, YuvRange, is_yuv_format};
+pub use yuv::{YuvCoding, YuvMatrix, YuvRange};

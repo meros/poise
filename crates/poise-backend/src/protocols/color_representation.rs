@@ -5,8 +5,10 @@
 
 use std::sync::Mutex;
 
-use poise_math::{ColorDescription, ColorPrimaries};
-use poise_math::{NamedPrimaries, PrimariesSpec, YuvCoding, YuvMatrix, YuvRange, is_yuv_format};
+use poise_buffer::format::is_yuv;
+use poise_math::{
+    ColorDescription, ColorPrimaries, NamedPrimaries, PrimariesSpec, YuvCoding, YuvMatrix, YuvRange,
+};
 use smithay::reexports::wayland_protocols::wp::color_representation::v1::server::{
     wp_color_representation_manager_v1::{self as manager, WpColorRepresentationManagerV1},
     wp_color_representation_surface_v1::{
@@ -138,7 +140,7 @@ pub(crate) fn check_pixel_format(surface: &WlSurface, replayed: bool) {
             let mut attributes = states.cached_state.get::<SurfaceAttributes>();
             match &attributes.pending().buffer {
                 Some(BufferAssignment::NewBuffer(buffer)) => Some(Some(
-                    get_dmabuf(buffer).is_ok_and(|d| is_yuv_format(d.format().code as u32)),
+                    get_dmabuf(buffer).is_ok_and(|d| is_yuv(d.format().code)),
                 )),
                 Some(BufferAssignment::Removed) => Some(None),
                 None => None,

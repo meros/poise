@@ -1,6 +1,7 @@
 //! What the backend keeps and lets go of.
 
-use poise_math::{Rect, YuvCoding};
+use poise_buffer::{Format, Fourcc, Modifier, dmabuf};
+use poise_math::Rect;
 use poise_scene::SceneGraph;
 
 use super::*;
@@ -67,23 +68,25 @@ fn a_frame_never_frees_the_target_it_draws_into() {
     assert_eq!(left, [drawn]);
 
     // The same for the screens' buffers.
-    let [drawn, idle] = [1, 2].map(|fourcc| {
-        let desc = DmabufDesc {
-            width: 64,
-            height: 64,
-            fourcc,
-            modifier: 0,
-            planes: Vec::new(),
-            y_inverted: false,
-            coding: YuvCoding::default(),
+    let [drawn, idle] = [0, 4096].map(|offset| {
+        let plane = dmabuf::Plane {
+            fd: std::fs::File::open("/dev/null").unwrap().into(),
+            offset,
+            stride: 256,
         };
+        let format = Format {
+            code: Fourcc::Xrgb8888,
+            modifier: Modifier::Linear,
+        };
+        let flags = dmabuf::DmabufFlags::empty();
+        let buffer = Dmabuf::new(vec![plane], (64, 64), format, flags, None).unwrap();
         let format = vk::Format::R8G8B8A8_UNORM;
         let image = vk.dev.create_image(64, 64, format, ImageKind::Target);
         let screen = ScreenBuffer {
             image: image.unwrap(),
             used: t0,
         };
-        let key = DmabufKey::of(&desc).unwrap();
+        let key = buffer.weak();
         vk.res_mut().screens.insert(key.clone(), screen);
         key
     });
