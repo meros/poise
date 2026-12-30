@@ -10,25 +10,25 @@ and stays. The package of Poise brings it along (`dist/licences.py`).
 
 ## The version
 
-Smithay 0.7.1, upstream commit `0d24b4a3989d3ffc7c558e702732f0534cd86f25`, with fourteen fixes from
+Smithay 0.7.1, upstream commit `0d24b4a3989d3ffc7c558e702732f0534cd86f25`, with these fixes from
 upstream's main branch:
 
-| Upstream | What it does |
-| --- | --- |
-| `4ecc206f` | Leaving a surface whose lock or confinement is already inactive sends no second `unlocked` or `unconfined` (by hand) |
-| `0d49747f` | Explicit sync leaves no kernel object behind for each frame that is shown directly |
-| `52a47d10` | Nor for each timeline that an app destroys |
-| `e68923f2` | The mode is made again after sleep |
-| `ca932e04` | All of an app's text inputs hear about the focus, not only the first |
-| `ff5fa7df` | An unknown text-input value from an app does not end the session |
-| `496c98b1` | Nor does a size below zero in a region |
-| `cd5f1da7` | A window geometry with an invalid size is a protocol error |
-| `d09642cc` | A size of zero or below from an app is checked before it is used |
-| `54cf9c10` | A text cursor without a width is kept |
-| `574018b7` | A sandbox socket that does not listen is refused |
-| `f0bc1a0b` | A shared memory pool resized to nothing ends only its app |
-| `66ded2f1` | So does a subsurface that is placed beside itself |
-| `bc21b828` | A smallest or largest window size below zero is a protocol error (by hand) |
+| Upstream | Decision | What it does |
+| --- | --- | --- |
+| `4ecc206f` | taken | Leaving a surface whose lock or confinement is already inactive sends no second `unlocked` or `unconfined` (by hand) |
+| `0d49747f` | taken | Explicit sync leaves no kernel object behind for each frame that is shown directly |
+| `52a47d10` | taken | Nor for each timeline that an app destroys |
+| `e68923f2` | taken | The mode is made again after sleep |
+| `ca932e04` | taken | All of an app's text inputs hear about the focus, not only the first |
+| `ff5fa7df` | taken | An unknown text-input value from an app does not end the session |
+| `496c98b1` | taken | Nor does a size below zero in a region |
+| `cd5f1da7` | taken | A window geometry with an invalid size is a protocol error |
+| `d09642cc` | taken | A size of zero or below from an app is checked before it is used |
+| `54cf9c10` | taken | A text cursor without a width is kept |
+| `574018b7` | taken | A sandbox socket that does not listen is refused |
+| `f0bc1a0b` | taken | A shared memory pool resized to nothing ends only its app |
+| `66ded2f1` | taken | So does a subsurface that is placed beside itself |
+| `bc21b828` | taken | A smallest or largest window size below zero is a protocol error (by hand) |
 
 These changes are Poise's own; upstream had none of them on 30 December 2026:
 
@@ -42,6 +42,12 @@ These changes are Poise's own; upstream had none of them on 30 December 2026:
 
 The exact source of the first copy is commit `74e380f6f6b766ab5fa2f80f09339160dfb3768c` of
 <https://github.com/meros/smithay>.
+
+## What upstream does now
+
+Every commit on upstream's main branch that touches a file which is still here gets an answer in a table of
+this page: `taken`, `not needed` or `replaced`, with a few words. `dev/upstream-fixes.py` lists those without
+one, and a workflow writes them into [#314](https://github.com/meros/poise/issues/314) each week.
 
 ## What is not here
 
@@ -58,6 +64,8 @@ Some comments still name what is gone.
 
 ## Working on it
 
+- Use less of it, not more. `dev/smithay-uses.txt` lists which modules each of Poise's crates names, and
+  `just check` fails when one is added, and when one is no longer named but still listed.
 - Edit as little as you can. Every line that is as upstream has it makes the next fix easy to take.
   `rustfmt.toml` keeps `cargo fmt` away.
 - It is no member of the workspace, so clippy leaves it alone and its tests do not run with ours. They
