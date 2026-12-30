@@ -2,6 +2,7 @@
 
 use std::fs::OpenOptions;
 use std::os::fd::OwnedFd;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -39,6 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut float_shell = false;
     let mut slow_exit = Duration::ZERO;
+    let mut slow_crash = Duration::ZERO;
     let mut pretend = Pretend::default();
     let mut without_features = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -103,6 +105,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Seconds from the close of the apps' sockets to the end of the process, as when a
             // busy machine or a GPU driver takes long.
             "--slow-exit" => slow_exit = Duration::from_secs_f32(value()?.parse()?),
+            // Seconds from the close of all sockets to the end after a panic: the real Poise writes
+            // its log out then.
+            "--slow-crash" => slow_crash = Duration::from_secs_f32(value()?.parse()?),
             // Seconds a fading lock may take to its first frame.
             "--lock-first-frame" => {
                 cfg.lock_first_frame_limit = Some(Duration::from_secs_f32(value()?.parse()?));
@@ -133,7 +138,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     // The host sees the end of this Poise when its control socket closes.
     let host = cfg.host.clone();
-    let result = run_headless(cfg);
+    let result = catch_unwind(AssertUnwindSafe(|| run_headless(cfg)));
+    let Ok(result) = result else {
+        drop(host);
+        std::thread::sleep(slow_crash);
+        std::process::exit(101);
+    };
     std::thread::sleep(slow_exit);
     drop(host);
     result
