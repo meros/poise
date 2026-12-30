@@ -7,21 +7,27 @@
 //! - [`dmabuf`]: a buffer that goes between programs, cards and renderers
 //! - [`gbm`]: makes buffers on a card
 //! - [`swapchain`]: the buffers that a screen is drawn into in turn
+//! - [`fence`]: when a card is done with a piece of work
+//! - [`timeline`]: the same for an app and us, in a row of numbers
 //!
 //! Parts are made from [Smithay](https://github.com/Smithay/smithay)'s code; those files say so.
 
 pub mod card;
 pub mod dmabuf;
+pub mod fence;
 pub mod format;
 pub mod gbm;
 pub mod layouts;
 pub mod swapchain;
+pub mod timeline;
 
 pub use card::{CardFile, WeakCardFile};
 pub use dmabuf::{Dmabuf, WeakDmabuf};
 pub use drm::node::{DrmNode, NodeType};
 pub use drm_fourcc::{DrmFormat as Format, DrmFourcc as Fourcc, DrmModifier as Modifier};
+pub use fence::Fence;
 pub use format::FormatSet;
 pub use gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
 pub use layouts::Layouts;
 pub use swapchain::{Allocator, Slot, Swapchain};
+pub use timeline::{Timeline, TimelinePoint};

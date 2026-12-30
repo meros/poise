@@ -10,6 +10,7 @@ use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use ash::vk;
+use poise_buffer::Fence;
 
 use super::device::{Buffer, COLOR_LAYER, COLOR_RANGE, Device, Image, ImageState};
 use super::pipelines::{Pipelines, Program};
@@ -479,16 +480,15 @@ impl Recorder {
         done
     }
 
-    /// Runs what was recorded, after the uploads, once the sync_files in `waits` have signalled.
+    /// Runs what was recorded, after the uploads, once all of `waits` have signalled.
     ///
-    /// With `fence` it returns a sync_file that signals when the GPU is done; `None` then means it
-    /// is done already.
+    /// With `fence` the answer signals when the GPU is done; `None` then means it is done already.
     pub fn submit(
         &mut self,
         dev: &Device,
-        waits: Vec<OwnedFd>,
+        waits: Vec<Fence>,
         fence: bool,
-    ) -> Result<Option<OwnedFd>, RenderError> {
+    ) -> Result<Option<Fence>, RenderError> {
         if self.pending.is_none() && !self.cur_open {
             return Ok(None);
         }
@@ -504,17 +504,17 @@ impl Recorder {
     fn try_submit(
         &mut self,
         dev: &Device,
-        waits: Vec<OwnedFd>,
+        waits: Vec<Fence>,
         fence: bool,
-    ) -> Result<Option<OwnedFd>, RenderError> {
+    ) -> Result<Option<Fence>, RenderError> {
         let everything = vk::PipelineStageFlags2::ALL_COMMANDS;
         let mut wait_infos = Vec::with_capacity(waits.len());
-        for (i, sync_file) in waits.into_iter().enumerate() {
+        for (i, fence) in waits.into_iter().enumerate() {
             if self.cur.waits.len() == i {
                 self.cur.waits.push(new_semaphore(dev, false)?);
             }
             let semaphore = self.cur.waits[i];
-            import_sync_file(dev, semaphore, sync_file)?;
+            import_sync_file(dev, semaphore, fence.into())?;
             wait_infos.push(
                 vk::SemaphoreSubmitInfo::default()
                     .semaphore(semaphore)
@@ -592,11 +592,7 @@ impl Recorder {
     }
 
     /// Runs what was recorded and waits until the GPU is done with it.
-    pub fn submit_and_wait(
-        &mut self,
-        dev: &Device,
-        waits: Vec<OwnedFd>,
-    ) -> Result<(), RenderError> {
+    pub fn submit_and_wait(&mut self, dev: &Device, waits: Vec<Fence>) -> Result<(), RenderError> {
         self.submit(dev, waits, false)?;
         dev.wait(dev.submitted.get())
     }
@@ -1218,10 +1214,7 @@ fn import_sync_file(
 }
 
 /// The sync_file of a semaphore whose signal has been submitted; `None` when it is done.
-fn export_sync_file(
-    dev: &Device,
-    semaphore: vk::Semaphore,
-) -> Result<Option<OwnedFd>, RenderError> {
+fn export_sync_file(dev: &Device, semaphore: vk::Semaphore) -> Result<Option<Fence>, RenderError> {
     let info = vk::SemaphoreGetFdInfoKHR::default()
         .semaphore(semaphore)
         .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
@@ -1232,5 +1225,5 @@ fn export_sync_file(
     })
     .map_err(|e| vk_err("vkGetSemaphoreFdKHR", e))?;
     // SAFETY: a valid fd is ours.
-    Ok((fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) }))
+    Ok((fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) }.into()))
 }

@@ -30,14 +30,12 @@ use std::rc::Rc;
 
 use calloop::generic::Generic;
 use calloop::{Interest, Mode as CalloopMode, PostAction};
-use poise_buffer::FormatSet;
-use poise_buffer::Fourcc;
+use poise_buffer::{Fence, FormatSet, Fourcc};
 use poise_math::{LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::{DEFAULT_CLEAR_LINEAR, ImportedTexture};
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride};
 use poise_types::{OutputId, Privacy, WindowId};
-use smithay::backend::renderer::sync::SyncPoint;
 use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::server::{
     ext_image_copy_capture_frame_v1::{self as ext_frame, ExtImageCopyCaptureFrameV1},
     ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1,
@@ -541,7 +539,8 @@ fn compile_capture(
     }
 }
 
-/// Draws the capture into the client's buffer, which holds it once the answer has signalled.
+/// Draws the capture into the client's buffer, which holds it once the answer has signalled, or
+/// already for `None`.
 fn render_into_buffer(
     state: &PoiseState,
     renderer: &mut impl CaptureRenderer,
@@ -549,7 +548,7 @@ fn render_into_buffer(
     geo: &CaptureGeometry,
     buffer: &WlBuffer,
     kind: &BufferKind,
-) -> Result<SyncPoint, String> {
+) -> Result<Option<Fence>, String> {
     let shot = Shot {
         graph: &compiled.graph,
         clear: compiled.clear,
@@ -560,9 +559,9 @@ fn render_into_buffer(
     match kind {
         BufferKind::Shm => {
             let mut rgba = Vec::new();
-            let sync = renderer.capture(state, &shot, ShotTarget::Pixels(&mut rgba))?;
+            let done = renderer.capture(state, &shot, ShotTarget::Pixels(&mut rgba))?;
             write_shm(buffer, geo.size, &rgba)?;
-            Ok(sync)
+            Ok(done)
         }
         BufferKind::Dmabuf => {
             let dmabuf = get_dmabuf(buffer)
@@ -739,21 +738,18 @@ pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRende
         renderer.import_dmabufs(state, &compiled.graph);
         let sampled_buffers = crate::nested::collect_graph_buffers(&compiled.graph, state);
         match render_into_buffer(state, renderer, &compiled, &geo, &p.buffer, &kind) {
-            Ok(sync) => {
+            Ok(done) => {
                 if let CaptureSource::Toplevel(window) = p.source
                     && !locked
                 {
                     state.gave_new_picture(window);
                 }
-                if sync.is_reached() {
-                    drop(sampled_buffers);
-                    send_ready(&p, &geo, &damage);
-                } else if let Some(fence_fd) = sync.export() {
+                if let Some(done) = done.filter(|done| !done.is_signaled()) {
                     let pending_item =
                         Rc::new(RefCell::new(Some((p, geo, damage, sampled_buffers))));
                     let item_cb = Rc::clone(&pending_item);
                     let inserted = state.loop_handle.insert_source(
-                        Generic::new(fence_fd, Interest::READ, CalloopMode::OneShot),
+                        Generic::new(done, Interest::READ, CalloopMode::OneShot),
                         move |_, _, _state| {
                             if let Some((cap, geo, dmg, bufs)) = item_cb.borrow_mut().take() {
                                 if cap.alive() {
@@ -766,7 +762,7 @@ pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRende
                     );
                     if let Err(err) = inserted {
                         warn!("failed to watch dmabuf capture fence ({err}); falling back to wait");
-                        let _ = sync.wait();
+                        let _ = err.inserted.get_ref().wait();
                         if let Some((cap, geo, dmg, bufs)) = pending_item.borrow_mut().take() {
                             if cap.alive() {
                                 send_ready(&cap, &geo, &dmg);
@@ -775,12 +771,7 @@ pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRende
                         }
                     }
                 } else {
-                    if sync.wait().is_err() {
-                        warn!("dmabuf capture fence wait interrupted");
-                        fail_capture(&p, ext_frame::FailureReason::Unknown);
-                    } else {
-                        send_ready(&p, &geo, &damage);
-                    }
+                    send_ready(&p, &geo, &damage);
                     drop(sampled_buffers);
                 }
             }

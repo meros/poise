@@ -3,7 +3,7 @@
 mod dmabuf;
 mod pixels;
 
-use poise_buffer::Dmabuf;
+use poise_buffer::{Dmabuf, TimelinePoint};
 use poise_math::{Rect, YuvCoding, is_yuv_format};
 use poise_render::RgbaFrame;
 use poise_scene::{BufferHandle, ResolvedNode, SceneNodeId, SurfaceId};
@@ -18,7 +18,7 @@ use smithay::utils::{Buffer as BufferCoords, Rectangle};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes, with_states};
 use smithay::wayland::dmabuf::get_dmabuf;
-use smithay::wayland::drm_syncobj::{DrmSyncPoint, DrmSyncobjCachedState};
+use smithay::wayland::drm_syncobj::DrmSyncobjCachedState;
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
 use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 use smithay::wayland::viewporter::ViewportCachedState;
@@ -106,7 +106,7 @@ pub struct CommittedBufferRecord {
     pub surface_id: SurfaceId,
     pub renderer_buffer: RendererBuffer,
     pub dmabuf: Option<Dmabuf>,
-    pub acquire_point: Option<DrmSyncPoint>,
+    pub acquire_point: Option<TimelinePoint>,
     pub width: u32,
     pub height: u32,
     pub opaque: bool,
@@ -324,7 +324,7 @@ impl PoiseState {
         &mut self,
         surface: &WlSurface,
         surface_id: SurfaceId,
-        acquire_point: Option<DrmSyncPoint>,
+        acquire_point: Option<TimelinePoint>,
     ) {
         let prev_commit = self.surface_damage_commits.get(&surface_id).copied();
         let (renderer_buf_opt, new_commit, buffer_damage) = with_states(surface, |states| {
@@ -397,7 +397,7 @@ impl PoiseState {
         surface: &WlSurface,
         surface_id: SurfaceId,
         renderer_buffer: RendererBuffer,
-        acquire_point: Option<DrmSyncPoint>,
+        acquire_point: Option<TimelinePoint>,
         mut buffer_damage: Vec<Rectangle<i32, BufferCoords>>,
     ) {
         // 1. DMA-BUF (`zwp-linux-dmabuf-v1`) — zero-copy direct scanout & lazy GLES import.

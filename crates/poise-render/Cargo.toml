@@ -12,7 +12,7 @@ workspace = true
 [features]
 default = []
 gles = ["dep:poise-buffer", "dep:smithay", "dep:image"]
-vulkan = ["dep:ash", "dep:libc"]
+vulkan = ["dep:ash", "dep:libc", "dep:poise-buffer"]
 
 [dependencies]
 poise-buffer = { workspace = true, optional = true }

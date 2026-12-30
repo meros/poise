@@ -3,11 +3,12 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::AsFd;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ash::vk;
+use poise_buffer::Fence;
 use poise_math::Rect;
 
 use super::device::{Device, Image, ImageKind};
@@ -57,7 +58,7 @@ impl Texture {
 
     /// The fence of the client that may still draw into it. Later submissions come after the one
     /// that waits, so this is asked once.
-    pub(super) fn wait(&self) -> Option<OwnedFd> {
+    pub(super) fn wait(&self) -> Option<Fence> {
         let fd = self.image.dmabuf.as_ref()?;
         self.unsynced
             .replace(false)

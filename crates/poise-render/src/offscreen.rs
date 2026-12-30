@@ -242,7 +242,7 @@ impl OffscreenGlesRenderer {
             .renderer
             .bind(target_tex)
             .map_err(|e| RenderError::Backend(format!("bind offscreen target failed: {e}")))?;
-        let (stats, sync) = self.backend.render_output_frame_with_options(
+        let (stats, done) = self.backend.render_output_frame_with_options(
             &mut self.renderer,
             &mut target,
             graph,
@@ -256,7 +256,7 @@ impl OffscreenGlesRenderer {
             false,
         )?;
         drop(target);
-        let _ = sync.wait();
+        let _ = done.map(|fence| fence.wait());
         Ok(stats)
     }
 

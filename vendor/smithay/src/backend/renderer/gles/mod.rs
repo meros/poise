@@ -35,10 +35,10 @@ pub use uniform::*;
 use self::version::GlVersion;
 
 use poise_buffer::format::{bits_per_pixel, has_alpha, without_alpha};
-use poise_buffer::{Dmabuf, Format, FormatSet, Fourcc, WeakDmabuf};
+use poise_buffer::{Dmabuf, Fence, Format, FormatSet, Fourcc, WeakDmabuf};
 
 use super::{
-    sync::SyncPoint, Bind, Blit, BlitFrame, Color32F, ContextId, DebugFlags, ExportMem, Frame, ImportDma,
+    Bind, Blit, BlitFrame, Color32F, ContextId, DebugFlags, ExportMem, Frame, ImportDma,
     ImportMem, Offscreen, Renderer, RendererSuper, Texture, TextureFilter, TextureMapping,
 };
 use crate::{
@@ -2125,38 +2125,20 @@ impl Renderer for GlesRenderer {
     }
 
     #[profiling::function]
-    fn wait(&mut self, sync: &super::sync::SyncPoint) -> Result<(), Self::Error> {
+    fn wait(&mut self, fence: &Fence) -> Result<(), Self::Error> {
         unsafe {
             self.egl.make_current()?;
         }
 
         let display = self.egl_context().display();
-
-        // if the sync point holds a EGLFence we can try
-        // to directly insert it in our context
-        if let Some(fence) = sync.get::<EGLFence>() {
-            if fence.wait(display).is_ok() {
+        if let Ok(file) = fence.try_clone() {
+            if EGLFence::import(display, file).is_ok_and(|fence| fence.wait().is_ok()) {
                 return Ok(());
             }
         }
 
-        // alternative we try to create a temporary fence
-        // out of the native fence if available and try
-        // to insert it in our context
-        if let Some(native) = EGLFence::supports_importing(display)
-            .then(|| sync.export())
-            .flatten()
-        {
-            if let Ok(fence) = EGLFence::import(display, native) {
-                if fence.wait(display).is_ok() {
-                    return Ok(());
-                }
-            }
-        }
-
-        // if everything above failed we can only
-        // block until the sync point has been reached
-        sync.wait().map_err(|_| GlesError::SyncInterrupted)
+        // The GPU does not take it, so the CPU waits.
+        fence.wait().map_err(|_| GlesError::SyncInterrupted)
     }
 
     #[profiling::function]
@@ -2314,23 +2296,18 @@ impl Frame for GlesFrame<'_, '_> {
     }
 
     #[profiling::function]
-    fn wait(&mut self, sync: &SyncPoint) -> Result<(), Self::Error> {
-        self.renderer.wait(sync)
-    }
-
-    #[profiling::function]
-    fn finish(mut self) -> Result<SyncPoint, Self::Error> {
+    fn finish(mut self) -> Result<Option<Fence>, Self::Error> {
         self.finish_internal()
     }
 }
 
 impl GlesFrame<'_, '_> {
     #[profiling::function]
-    fn finish_internal(&mut self) -> Result<SyncPoint, GlesError> {
+    fn finish_internal(&mut self) -> Result<Option<Fence>, GlesError> {
         let _guard = self.span.enter();
 
         if self.finished.swap(true, Ordering::SeqCst) {
-            return Ok(SyncPoint::signaled());
+            return Ok(None);
         }
 
         unsafe {
@@ -2345,21 +2322,23 @@ impl GlesFrame<'_, '_> {
         // delayed destruction until the next frame rendering.
         self.renderer.cleanup();
 
-        // if we support egl fences we should use it
         if self.renderer.capabilities.contains(&Capability::ExportFence) {
             if let Ok(fence) = EGLFence::create(self.renderer.egl.display()) {
+                // The fence has no file before this.
                 unsafe {
                     self.renderer.gl.Flush();
                 }
-                return Ok(SyncPoint::from(fence));
+                if let Ok(fence) = fence.export() {
+                    return Ok(Some(fence));
+                }
             }
         }
 
-        // as a last option we force finish, this is unlikely to happen
+        // Without a file nobody else can wait for it, so this does.
         unsafe {
             self.renderer.gl.Finish();
         }
-        Ok(SyncPoint::signaled())
+        Ok(None)
     }
 
     /// Overrides the default texture shader used, if none is specified.
@@ -2986,9 +2965,10 @@ impl GlesFrame<'_, '_> {
 impl Drop for GlesFrame<'_, '_> {
     fn drop(&mut self) {
         match self.finish_internal() {
-            Ok(sync) => {
-                let _ = sync.wait(); // nothing we can do
+            Ok(Some(fence)) => {
+                let _ = fence.wait(); // nothing we can do
             }
+            Ok(None) => {}
             Err(err) => {
                 warn!("Ignored error finishing GlesFrame on drop: {}", err);
             }

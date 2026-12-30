@@ -22,12 +22,13 @@ mod shaders;
 mod textures;
 
 use std::collections::HashMap;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::AsFd;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ash::vk;
+use poise_buffer::Fence;
 use poise_math::LinearRgba;
 use poise_scene::SurfaceId;
 use tracing::info;
@@ -505,7 +506,7 @@ impl VulkanRenderBackend {
         graph: &RenderGraph,
         look: CaptureLook,
         desc: &DmabufDesc<'_>,
-    ) -> Result<(FrameStats, Option<OwnedFd>), RenderError> {
+    ) -> Result<(FrameStats, Option<Fence>), RenderError> {
         self.render_to_buffer(
             &look.sized(graph),
             desc,
@@ -528,17 +529,17 @@ impl VulkanRenderBackend {
     }
 
     /// Draws the damage of `graph` into a screen's buffer, which holds the frame drawn `buffer_age`
-    /// frames ago, or nothing usable for 0. The GPU starts when the `waits` sync_files have
+    /// frames ago, or nothing usable for 0. The GPU starts when all of `waits` have
     /// signalled and whoever used the buffer before is done.
     ///
-    /// Returns a sync_file that signals when the picture is there; `None` when it is already.
+    /// The fence signals when the picture is there; `None` when it is already.
     pub fn render_to_dmabuf(
         &mut self,
         graph: &RenderGraph,
         desc: &DmabufDesc<'_>,
         buffer_age: u8,
-        waits: Vec<OwnedFd>,
-    ) -> Result<(FrameStats, Option<OwnedFd>), RenderError> {
+        waits: Vec<Fence>,
+    ) -> Result<(FrameStats, Option<Fence>), RenderError> {
         let redraw = Redraw::Damage { buffer_age };
         self.render_to_buffer(graph, desc, redraw, waits, self.screen_look())
     }
@@ -548,9 +549,9 @@ impl VulkanRenderBackend {
         graph: &RenderGraph,
         desc: &DmabufDesc<'_>,
         redraw: Redraw,
-        mut waits: Vec<OwnedFd>,
+        mut waits: Vec<Fence>,
         look: Look,
-    ) -> Result<(FrameStats, Option<OwnedFd>), RenderError> {
+    ) -> Result<(FrameStats, Option<Fence>), RenderError> {
         let (width, height, _) = frame::output_size(graph);
         if (desc.width, desc.height) != (width, height) {
             return Err(RenderError::Backend(format!(
@@ -578,7 +579,7 @@ impl VulkanRenderBackend {
             && let Some(fd) = &self.res_mut().screens[&key].image.dmabuf
             && !dmabuf::fence_after(fd.as_fd(), Use::Write, fence.as_fd())
         {
-            dmabuf::wait(fence, libc::POLLIN, Duration::from_secs(1));
+            let _ = fence.wait_for(Duration::from_secs(1));
         }
         Ok((stats, fence))
     }
@@ -590,9 +591,9 @@ impl VulkanRenderBackend {
         target: &Target<'_>,
         quant_steps: f32,
         redraw: Redraw,
-        mut waits: Vec<OwnedFd>,
+        mut waits: Vec<Fence>,
         look: Look,
-    ) -> Result<(FrameStats, Option<OwnedFd>), RenderError> {
+    ) -> Result<(FrameStats, Option<Fence>), RenderError> {
         self.dev.check()?;
         let now = self.now();
         self.frame_seq += 1;
@@ -849,10 +850,10 @@ impl VulkanRenderBackend {
         shown: &[u64],
         quant_steps: f32,
         redraw: Redraw,
-        waits: Vec<OwnedFd>,
+        waits: Vec<Fence>,
         look: Look,
         stats: &mut FrameStats,
-    ) -> Result<(FramePlan, Option<OwnedFd>), RenderError> {
+    ) -> Result<(FramePlan, Option<Fence>), RenderError> {
         let now = self.now();
         let dev = &self.dev;
         let Resources {

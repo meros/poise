@@ -1,9 +1,10 @@
 //! The loop: what wakes it, what it does then, and that it sleeps otherwise.
 
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::io::Write as _;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
+use poise_buffer::Fence;
 use poise_math::Point;
 use poise_scene::BufferHandle;
 use poise_shell_i3::ShellI3;
@@ -13,72 +14,12 @@ use poise_wm::WmCommand;
 fn i3(state: &mut PoiseState) -> &mut ShellI3 {
     state.shell.downcast_mut().expect("the i3 shell")
 }
-use smithay::backend::renderer::sync::{Fence, Interrupted, SyncPoint};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferUserData;
 
 use super::*;
-
-/// Test `Fence` backed by a Linux `eventfd` so we can simulate an in-flight GPU finish fence
-/// without requiring GPU hardware.
-#[derive(Debug)]
-struct EventfdFenceInner {
-    fd: OwnedFd,
-    signaled: AtomicBool,
-}
-
-#[derive(Debug, Clone)]
-struct EventfdFence(Arc<EventfdFenceInner>);
-
-impl EventfdFence {
-    fn new() -> Self {
-        // SAFETY: `eventfd` with EFD_NONBLOCK | EFD_CLOEXEC has no memory preconditions.
-        let raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-        assert!(raw >= 0, "eventfd failed");
-        // SAFETY: `raw` is a valid freshly created fd.
-        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-        Self(Arc::new(EventfdFenceInner {
-            fd,
-            signaled: AtomicBool::new(false),
-        }))
-    }
-
-    fn signal(&self) {
-        self.0.signaled.store(true, Ordering::Release);
-        let val: u64 = 1;
-        // SAFETY: `write` on a valid eventfd with an 8-byte stack integer.
-        let n = unsafe {
-            libc::write(
-                self.0.fd.as_raw_fd(),
-                (&raw const val).cast(),
-                std::mem::size_of::<u64>(),
-            )
-        };
-        assert_eq!(n, 8);
-    }
-}
-
-impl Fence for EventfdFence {
-    fn is_signaled(&self) -> bool {
-        self.0.signaled.load(Ordering::Acquire)
-    }
-
-    fn wait(&self) -> Result<(), Interrupted> {
-        Ok(())
-    }
-
-    fn is_exportable(&self) -> bool {
-        true
-    }
-
-    fn export(&self) -> Option<OwnedFd> {
-        // SAFETY: `fcntl(F_DUPFD_CLOEXEC)` on our open eventfd.
-        let dup = unsafe { libc::fcntl(self.0.fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
-        (dup >= 0).then(|| unsafe { OwnedFd::from_raw_fd(dup) })
-    }
-}
 
 fn make_test_runtime_and_state() -> (tempfile::TempDir, SharedRuntime, PoiseState) {
     make_test_session(poise_config::PoiseConfig::default())
@@ -864,8 +805,8 @@ fn explicit_sync_retains_buffer_until_fence_fd_signals() {
         .insert_client(server_sock, Arc::new(PoiseClientState::default()))
         .expect("insert client");
 
-    let fence = EventfdFence::new();
-    let sync_point = SyncPoint::from(fence.clone());
+    let (done, mut gpu) = std::io::pipe().expect("a pipe");
+    let done = Fence::from(OwnedFd::from(done));
 
     let wl_buf = client
         .create_resource::<WlBuffer, _, PoiseState>(
@@ -882,11 +823,7 @@ fn explicit_sync_retains_buffer_until_fence_fd_signals() {
     let renderer_buf = RendererBuffer::with_implicit(wl_buf);
 
     assert_eq!(state.in_flight_gl_releases.load(Ordering::Relaxed), 0);
-    let retained = state.retain_buffers_until_fence(vec![renderer_buf], &sync_point);
-    assert!(
-        retained,
-        "exportable unsignaled fence must retain asynchronously"
-    );
+    state.retain_buffers_until_fence(vec![renderer_buf], Some(&done));
     assert_eq!(state.in_flight_gl_releases.load(Ordering::Relaxed), 1);
 
     // Dispatch before signaling: buffer MUST remain retained!
@@ -901,7 +838,7 @@ fn explicit_sync_retains_buffer_until_fence_fd_signals() {
     );
 
     // Signal fence: calloop wakes immediately and drops the retained `RendererBuffer`.
-    fence.signal();
+    gpu.write_all(&[1]).expect("the GPU is done");
     runtime
         .event_loop
         .dispatch(Some(Duration::from_millis(50)), &mut state)

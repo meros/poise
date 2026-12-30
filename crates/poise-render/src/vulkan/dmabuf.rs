@@ -7,6 +7,7 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::time::Duration;
 
 use ash::vk;
+use poise_buffer::Fence;
 use poise_math::{YuvCoding, is_yuv_format};
 
 use super::device::{COLOR_RANGE, Device, Image, ImageKind, ImageState, Plane};
@@ -564,7 +565,7 @@ const CPU_WAIT: Duration = Duration::from_secs(1);
 
 /// The fence `usage` of the dmabuf has to wait for, or `None` when it may start now. When the
 /// kernel gives none out, this waits for the buffer itself.
-pub(super) fn fence_before(dmabuf: BorrowedFd<'_>, usage: Use) -> Option<OwnedFd> {
+pub(super) fn fence_before(dmabuf: BorrowedFd<'_>, usage: Use) -> Option<Fence> {
     let mut arg = SyncFileArg {
         flags: usage as u32,
         fd: -1,
@@ -579,8 +580,8 @@ pub(super) fn fence_before(dmabuf: BorrowedFd<'_>, usage: Use) -> Option<OwnedFd
     });
     if ret == 0 && arg.fd >= 0 {
         // SAFETY: the kernel made this fd for us.
-        let fence = unsafe { OwnedFd::from_raw_fd(arg.fd) };
-        return (!wait(&fence, libc::POLLIN, Duration::ZERO)).then_some(fence);
+        let fence = Fence::from(unsafe { OwnedFd::from_raw_fd(arg.fd) });
+        return (!fence.is_signaled()).then_some(fence);
     }
     let events = match usage {
         Use::Read => libc::POLLIN,
@@ -609,7 +610,7 @@ pub(super) fn fence_after(dmabuf: BorrowedFd<'_>, usage: Use, fence: BorrowedFd<
 }
 
 /// Whether `fd` becomes ready within `limit`.
-pub(super) fn wait(fd: &impl AsRawFd, events: i16, limit: Duration) -> bool {
+fn wait(fd: &impl AsRawFd, events: i16, limit: Duration) -> bool {
     let mut poll = libc::pollfd {
         fd: fd.as_raw_fd(),
         events,

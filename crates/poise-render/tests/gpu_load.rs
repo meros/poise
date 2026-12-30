@@ -5,7 +5,7 @@
 //! that keeps the GPU busy and makes and frees memory, as the GPU tests do. `POISE_LOAD_SECS` ends
 //! both.
 
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use poise_buffer::{
@@ -181,16 +181,6 @@ impl Step {
     }
 }
 
-fn wait(fence: &OwnedFd) {
-    let mut poll = libc::pollfd {
-        fd: fence.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: one valid pollfd.
-    unsafe { libc::poll(&raw mut poll, 1, 10_000) };
-}
-
 fn probe(until: Instant) {
     const SIZE: (u32, u32) = (2880, 1800);
     let mut vk = VulkanRenderBackend::new(VulkanDevicePreference::Auto).expect("Vulkan");
@@ -230,7 +220,7 @@ fn probe(until: Instant) {
                 .unwrap()
         });
         if let Some(fence) = fence {
-            gpu.time(|| wait(&fence));
+            let _ = gpu.time(|| fence.wait_for(Duration::from_secs(10)));
         }
         std::thread::sleep(Duration::from_micros(16_666).saturating_sub(started.elapsed()));
     }

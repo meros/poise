@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use calloop::RegistrationToken;
 use poise_render::{RendererPreference, RendererSelectionReport, VulkanDevicePreference};
 use poise_render::gles::{GlesRenderBackend, WallpaperWaker};
-use poise_buffer::{Allocator, CardFile, DrmNode, FormatSet, GbmAllocator, GbmBufferFlags, GbmDevice, Layouts, Modifier, NodeType};
+use poise_buffer::{Allocator, CardFile, DrmNode, Fence, FormatSet, GbmAllocator, GbmBufferFlags, GbmDevice, Layouts, Modifier, NodeType};
 use smithay::backend::drm::DrmDevice;
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::renderer::gles::{GlesRenderer, ffi};
@@ -65,7 +65,7 @@ pub(super) struct GpuDevice {
     pub(super) connectors: HashMap<connector::Handle, ConnectorMeta>,
     pub(super) notifier_token: RegistrationToken,
     /// The finish fence of the last frame it got, of any output.
-    pub(super) last_drawn: Option<std::os::fd::OwnedFd>,
+    pub(super) last_drawn: Option<Fence>,
 }
 
 impl GpuDevice {

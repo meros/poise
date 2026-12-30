@@ -9,14 +9,13 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use poise_buffer::{
-    Allocator, CardFile, Fourcc, GbmAllocator, GbmBufferFlags, GbmDevice, Modifier,
+    Allocator, CardFile, Fourcc, GbmAllocator, GbmBufferFlags, GbmDevice, Modifier, Timeline,
 };
 use poise_config::PoiseConfig;
 use poise_harness::HeadlessCompositor;
 use poise_harness::common::run;
 use poise_harness::raw_client::{A, RawClient};
 use smithay::reexports::drm::control::Device as _;
-use smithay::wayland::drm_syncobj::supports_syncobj_eventfd;
 use wayland_client::protocol::{wl_buffer, wl_callback, wl_compositor, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -91,7 +90,7 @@ fn render_node() -> Option<CardFile> {
         .open("/dev/dri/renderD128")
         .ok()?;
     let device = CardFile::new(OwnedFd::from(file));
-    supports_syncobj_eventfd(&device).then_some(device)
+    Timeline::works_on(&device).then_some(device)
 }
 
 #[test]

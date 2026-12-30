@@ -33,12 +33,11 @@ use std::collections::HashMap;
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use poise_buffer::Fourcc;
+use poise_buffer::{Fence, Fourcc};
 use poise_math::{LinearRgba, Rect};
 use poise_types::Wallpaper;
 use smithay::backend::renderer::gles::ffi::types::GLint;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ffi};
-use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{Frame, ImportMem, Renderer, Texture};
 use smithay::utils::{Physical, Size, Transform};
 use tracing::warn;
@@ -398,7 +397,7 @@ impl GlesRenderBackend {
     ) -> Result<FrameStats, RenderError> {
         let out_w = graph.output_rect.w.round().max(1.0) as i32;
         let out_h = graph.output_rect.h.round().max(1.0) as i32;
-        let (stats, _sync) = self.render_internal(
+        let (stats, _done) = self.render_internal(
             renderer,
             target,
             graph,
@@ -417,8 +416,8 @@ impl GlesRenderBackend {
 
     /// Execute `graph` onto `target` with explicit physical output size, fractional scale,
     /// transform (`Transform::Normal` for DRM/KMS scanout FBOs, `Transform::Flipped180` for
-    /// winit/windowed EGL), clear color, and optional software cursor texture, returning a GPU
-    /// `SyncPoint` for explicit KMS/atomic synchronization. `buffer_age` is the swapchain buffer's
+    /// winit/windowed EGL), clear color, and optional software cursor texture. The fence signals when
+    /// the picture is there; `None` when it is already. `buffer_age` is the swapchain buffer's
     /// age for the damage history, and `is_10bit_target` selects the dithering.
     #[allow(clippy::too_many_arguments)]
     pub fn render_output_frame_with_options(
@@ -434,7 +433,7 @@ impl GlesRenderBackend {
         software_cursor_texture: Option<&ImportedTexture>,
         buffer_age: u8,
         is_10bit_target: bool,
-    ) -> Result<(FrameStats, SyncPoint), RenderError> {
+    ) -> Result<(FrameStats, Option<Fence>), RenderError> {
         self.render_internal(
             renderer,
             target,
@@ -476,7 +475,7 @@ impl GlesRenderBackend {
         let out_w = (graph.output_rect.w * scale).round().max(1.0) as i32;
         let out_h = (graph.output_rect.h * scale).round().max(1.0) as i32;
         let mut rgba = Vec::new();
-        let (stats, _sync) = self.render_internal(
+        let (stats, _done) = self.render_internal(
             renderer,
             target,
             graph,
@@ -504,7 +503,7 @@ impl GlesRenderBackend {
         textures: &HashMap<u64, ImportedTexture>,
         params: CaptureParams,
         readback_out: Option<&mut Vec<u8>>,
-    ) -> Result<(FrameStats, SyncPoint), RenderError> {
+    ) -> Result<(FrameStats, Option<Fence>), RenderError> {
         let hidden_wallpaper = if params.draw_wallpaper {
             None
         } else {
@@ -545,7 +544,7 @@ impl GlesRenderBackend {
         readback_out: Option<&mut Vec<u8>>,
         buffer_age: u8,
         is_10bit_target: bool,
-    ) -> Result<(FrameStats, SyncPoint), RenderError> {
+    ) -> Result<(FrameStats, Option<Fence>), RenderError> {
         let out_w = physical_size.w.max(1);
         let out_h = physical_size.h.max(1);
         let out_size = Size::<i32, Physical>::from((out_w, out_h));
@@ -599,12 +598,12 @@ impl GlesRenderBackend {
             .map_err(|e| RenderError::Backend(format!("gles with_context failed: {e}")))?;
 
         lap = Instant::now();
-        let sync = frame
+        let done = frame
             .finish()
             .map_err(|e| RenderError::Backend(format!("gles finish failed: {e}")))?;
         stats.cpu.finish = lap_time(&mut lap);
 
         render_res?;
-        Ok((stats, sync))
+        Ok((stats, done))
     }
 }

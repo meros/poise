@@ -14,7 +14,7 @@ drm = { workspace = true }
 drm-fourcc = { workspace = true }
 gbm = { workspace = true }
 indexmap = { workspace = true }
-rustix = { workspace = true }
+rustix = { workspace = true, features = ["event"] }
 tracing = { workspace = true }
 
 [dev-dependencies]

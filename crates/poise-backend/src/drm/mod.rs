@@ -18,7 +18,6 @@ mod card_retry;
 mod connectors;
 pub mod edid;
 mod evenness;
-pub mod fence_time;
 mod frames;
 pub mod gpu_restore;
 mod gpus;

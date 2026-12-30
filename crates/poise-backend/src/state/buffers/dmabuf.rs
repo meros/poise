@@ -1,5 +1,6 @@
 //! Buffers on the GPU: which formats Poise takes, and when one is ready to be read.
 
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -7,11 +8,12 @@ use std::sync::atomic::Ordering;
 
 use calloop::generic::Generic;
 use calloop::{EventSource, Interest, Mode as CalloopMode, PostAction};
-use poise_buffer::{CardFile, Dmabuf, Format as DrmFormat, FormatSet, Fourcc, Modifier};
+use poise_buffer::{
+    CardFile, Dmabuf, Fence, Format as DrmFormat, FormatSet, Fourcc, Modifier, Timeline,
+};
 use smithay::backend::egl::EGLDevice;
 use smithay::backend::renderer::ImportDma;
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::backend::renderer::sync::{Fence, SyncPoint};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{
@@ -22,7 +24,7 @@ use smithay::wayland::dmabuf::{
     ImportNotifier, get_dmabuf, wait_until_written,
 };
 use smithay::wayland::drm_syncobj::{
-    DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, supports_syncobj_eventfd,
+    DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, wait_until_reached,
 };
 use tracing::{debug, info, warn};
 use wayland_server::Resource;
@@ -136,8 +138,8 @@ impl PoiseState {
     /// Initialize or update `linux-drm-syncobj-v1` explicit sync when the DRM kernel driver
     /// supports `DRM_IOCTL_SYNCOBJ_EVENTFD`.
     pub fn init_drm_syncobj(&mut self, import_device: CardFile) -> bool {
-        if !supports_syncobj_eventfd(&import_device) {
-            warn!("DRM device does not support syncobj_eventfd; linux-drm-syncobj-v1 disabled");
+        if !Timeline::works_on(&import_device) {
+            warn!("the graphics card has no timelines to wait for; linux-drm-syncobj-v1 is off");
             return false;
         }
         if let Some(syncobj) = &mut self.drm_syncobj_state {
@@ -178,10 +180,10 @@ impl PoiseState {
             (acquire_point, dmabuf)
         });
         if let Some(point) = acquire_point {
-            if Fence::is_signaled(&point) {
+            if point.is_reached() {
                 return;
             }
-            match point.generate_blocker() {
+            match wait_until_reached(&point) {
                 Ok((blocker, source)) => self.hold_commit(surface, blocker, source),
                 Err(err) => warn!("cannot wait for a client's acquire point: {err}"),
             }
@@ -220,42 +222,46 @@ impl PoiseState {
         }
     }
 
-    /// Retain `buffers` (clones of `RendererBuffer`) until the GLES render finish `sync_point`
-    /// signals, preventing `linux-drm-syncobj-v1` release points and `wl_buffer.release` from
-    /// firing while the GPU is still sampling client DMA-BUFs.
-    ///
-    /// Returns `true` when an async calloop fence watcher took ownership of `buffers`. When
-    /// `false` is returned (fence already reached or export unsupported), the caller is
-    /// responsible for waiting on `sync_point` (if not reached) before dropping any buffers.
-    pub fn retain_buffers_until_fence(
-        &mut self,
-        buffers: Vec<RendererBuffer>,
-        sync_point: &SyncPoint,
-    ) -> bool {
-        if buffers.is_empty() || sync_point.is_reached() {
-            return false;
-        }
-        let Some(fence_fd) = sync_point.export() else {
-            return false;
+    /// Keeps `buffers` until `done` signals: until the GPU has read them. Before that no app gets its
+    /// release point or its `wl_buffer.release`. `None` is done already.
+    pub fn retain_buffers_until_fence(&self, buffers: Vec<RendererBuffer>, done: Option<&Fence>) {
+        let Some(done) = done.filter(|done| !buffers.is_empty() && !done.is_signaled()) else {
+            return;
+        };
+        let Ok(watched) = done.try_clone() else {
+            let _ = done.wait();
+            return;
+        };
+        let read = BuffersInUse {
+            done: watched,
+            _buffers: buffers,
         };
         let counter = Arc::clone(&self.in_flight_gl_releases);
         counter.fetch_add(1, Ordering::Relaxed);
-        let mut held = Some(buffers);
         let inserted = self.loop_handle.insert_source(
-            Generic::new(fence_fd, Interest::READ, CalloopMode::OneShot),
+            Generic::new(read, Interest::READ, CalloopMode::OneShot),
             move |_, _, _state| {
-                drop(held.take());
                 counter.fetch_sub(1, Ordering::Relaxed);
                 Ok(PostAction::Remove)
             },
         );
         if let Err(err) = inserted {
-            warn!("failed to register GLES release fence watcher ({err}); waiting synchronously");
+            warn!("cannot watch the GPU's fence ({err}); waiting for it");
             self.in_flight_gl_releases.fetch_sub(1, Ordering::Relaxed);
-            let _ = sync_point.wait();
-            return false;
+            let _ = done.wait();
         }
-        true
+    }
+}
+
+/// Buffers that the GPU reads until `done`.
+struct BuffersInUse {
+    done: Fence,
+    _buffers: Vec<RendererBuffer>,
+}
+
+impl AsFd for BuffersInUse {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.done.as_fd()
     }
 }
 

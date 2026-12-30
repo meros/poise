@@ -1,5 +1,7 @@
 #[cfg(feature = "backend_drm")]
-use crate::wayland::drm_syncobj::{DrmSyncPoint, DrmSyncobjCachedState};
+use crate::wayland::drm_syncobj::DrmSyncobjCachedState;
+#[cfg(feature = "backend_drm")]
+use poise_buffer::TimelinePoint;
 use crate::{
     backend::renderer::{
         buffer_dimensions, buffer_has_alpha, ContextId, ErasedContextId, ImportAll,
@@ -60,9 +62,9 @@ unsafe impl Sync for RendererSurfaceState {}
 struct InnerBuffer {
     buffer: WlBuffer,
     #[cfg(feature = "backend_drm")]
-    acquire_point: Option<DrmSyncPoint>,
+    acquire_point: Option<TimelinePoint>,
     #[cfg(feature = "backend_drm")]
-    release_point: Option<DrmSyncPoint>,
+    release_point: Option<TimelinePoint>,
 }
 
 impl Drop for InnerBuffer {
@@ -71,7 +73,7 @@ impl Drop for InnerBuffer {
         self.buffer.release();
         #[cfg(feature = "backend_drm")]
         if let Some(release_point) = &self.release_point {
-            if let Err(err) = release_point.signal() {
+            if let Err(err) = release_point.reach() {
                 tracing::error!("Failed to signal syncobj release point: {}", err);
             }
         }
@@ -100,7 +102,7 @@ impl Buffer {
 
     /// Create a buffer with explicit acquire and release sync points
     #[cfg(feature = "backend_drm")]
-    pub fn with_explicit(buffer: WlBuffer, acquire_point: DrmSyncPoint, release_point: DrmSyncPoint) -> Self {
+    pub fn with_explicit(buffer: WlBuffer, acquire_point: TimelinePoint, release_point: TimelinePoint) -> Self {
         Self {
             inner: Arc::new(InnerBuffer {
                 buffer,
@@ -112,7 +114,7 @@ impl Buffer {
 
     #[cfg(feature = "backend_drm")]
     #[allow(dead_code)]
-    pub(crate) fn acquire_point(&self) -> Option<&DrmSyncPoint> {
+    pub(crate) fn acquire_point(&self) -> Option<&TimelinePoint> {
         self.inner.acquire_point.as_ref()
     }
 }

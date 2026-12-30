@@ -15,7 +15,6 @@ use poise_harness::hosted::{HostedDesk, signal};
 use poise_harness::raw_client::{A, RawClient, Window};
 use poise_harness::wait::Patience;
 use smithay::reexports::drm::control::{Device as _, syncobj};
-use smithay::wayland::drm_syncobj::supports_syncobj_eventfd;
 
 const NODE: &str = "/dev/dri/renderD128";
 
@@ -24,7 +23,7 @@ fn render_node() -> Option<CardFile> {
     let device = open
         .ok()
         .map(|f| CardFile::new(OwnedFd::from(f)))
-        .filter(supports_syncobj_eventfd);
+        .filter(poise_buffer::Timeline::works_on);
     if device.is_none() {
         eprintln!("NOT RUN: no render node with syncobj eventfd support");
     }

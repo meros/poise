@@ -5,20 +5,20 @@
 use std::os::fd::OwnedFd;
 
 use poise_buffer::{
-    CardFile, Fourcc, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Layouts, Slot, Swapchain,
+    CardFile, Fence, Fourcc, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Layouts, Slot,
+    Swapchain,
 };
 use poise_math::YuvCoding;
 use poise_render::VulkanDevicePreference;
 use poise_render::{RenderGraph, RendererPreference, RendererSelectionReport};
 use smithay::backend::renderer::gles::{GlesError, GlesRenderer, GlesTexture};
-use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{Frame, ImportDma, ImportMem, Renderer, Texture};
 use smithay::backend::winit::WinitGraphicsBackend;
 use smithay::utils::{Rectangle, Transform};
 use tracing::{info, warn};
 
 use crate::nested::collect_graph_buffers;
-use crate::renderer::{CaptureRenderer, VulkanScene, start_vulkan, sync_point, with_desc};
+use crate::renderer::{CaptureRenderer, VulkanScene, start_vulkan, with_desc};
 use crate::state::{PoiseState, render_node_of};
 
 const FORMAT: Fourcc = Fourcc::Xrgb8888;
@@ -102,7 +102,7 @@ impl VulkanWindow {
                 .renderer()
                 .import_dmabuf(&dmabuf, None)
                 .map_err(|e| format!("the window cannot read the frame: {e}"))?;
-            (picture, sync_point(fence))
+            (picture, fence)
         } else {
             let (stats, frame) = self
                 .scene
@@ -115,13 +115,11 @@ impl VulkanWindow {
                 .renderer()
                 .import_memory(&frame.data, Fourcc::Abgr8888, size, false)
                 .map_err(|e| format!("the window cannot take the frame: {e}"))?;
-            (picture, SyncPoint::signaled())
+            (picture, None)
         };
-        let copied = copy_to_window(window, &picture, &done);
+        let copied = copy_to_window(window, &picture, done.as_ref());
         // The clients get their buffers back when Vulkan has read them.
-        if !state.retain_buffers_until_fence(sampled, &done) {
-            let _ = done.wait();
-        }
+        state.retain_buffers_until_fence(sampled, done.as_ref());
         copied
     }
 }
@@ -129,11 +127,13 @@ impl VulkanWindow {
 fn copy_to_window(
     window: &mut WinitGraphicsBackend<GlesRenderer>,
     picture: &GlesTexture,
-    done: &SyncPoint,
+    done: Option<&Fence>,
 ) -> Result<(), String> {
     let failed = |e: GlesError| format!("window: {e}");
     // Before the window is bound: the wait makes the context current without the window's surface.
-    window.renderer().wait(done).map_err(failed)?;
+    if let Some(done) = done {
+        window.renderer().wait(done).map_err(failed)?;
+    }
     let size = window.window_size();
     let (renderer, mut target) = window.bind().map_err(|e| format!("window: {e}"))?;
     let mut copy = || {
