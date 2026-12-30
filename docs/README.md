@@ -47,6 +47,7 @@ Start with [CONTRIBUTING.md](../CONTRIBUTING.md) and [Architecture](internals/AR
 | [Live switch, inside](internals/LIVE_SWITCH.md) | The ledger, the replay, and why it sits at the protocol |
 | [Rendering](internals/RENDERING.md) | The render graph, Vulkan and OpenGL ES, direct scanout |
 | [Performance](internals/PERFORMANCE.md) | The benchmark, and the counters of a running session |
+| [Quirks](internals/QUIRKS.md) | What drivers, screens and apps get wrong, and what holds each |
 | [Icon](internals/ICON.md) | What it means, its grid, colours and files |
 | [Testing](internals/TESTING.md) | What to run when, and running Poise without a screen |
 
