@@ -34,6 +34,8 @@ pub(crate) struct PendingChanges {
     pub moved: BTreeMap<WindowId, WorkspaceId>,
     /// Containers whose fullscreen state a primitive changed, with the one they started with.
     pub fullscreen: BTreeMap<NodeId, FullscreenMode>,
+    /// The user moved [`WmState::lifted`]: the layout that follows is that move.
+    pub lifts: bool,
 }
 
 /// Where a container is attached, so that another one can take its place.
@@ -136,6 +138,19 @@ impl WmState {
     #[must_use]
     pub fn has_ancestor(&self, id: NodeId, ancestor: NodeId) -> bool {
         std::iter::successors(self.parent(id), |n| self.parent(*n)).any(|n| n == ancestor)
+    }
+
+    /// The user moves `id`.
+    pub(crate) fn lift(&mut self, id: NodeId) {
+        self.lifted = Some(id);
+        self.pending.lifts = true;
+    }
+
+    /// Whether `id` is on its way because the user moved it, and not because the layout changed
+    /// again since.
+    #[must_use]
+    pub fn is_passing(&self, id: NodeId) -> bool {
+        self.passes && self.is_lifted(id)
     }
 
     /// Whether `id` is the container the user moved last, or inside of it.

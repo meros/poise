@@ -37,6 +37,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   as large as they should be on a screen at scale 2. Poise now enlarges their windows. Fullscreen games keep every
   pixel. For another X11 app that is too small, set `POISE_X11_ENLARGE=1` for it
   ([TROUBLESHOOTING.md](TROUBLESHOOTING.md)). This works after your next login, not after a live switch.
+- **A tile that you moved once:** It no longer gets a shadow each time a window opens, closes or changes size
+  beside it. It has one only while it goes where you sent it.
+- **Less work for each picture of an app:** Builds of 29 December worked out the scene twice for each.
 - **Colours of video:** Apps can say how the colours of their video are coded
   (`wp_color_representation_manager_v1`). A video that says nothing is now read as BT.709 instead of BT.601, as in
   other desktops, so its colours change a little.

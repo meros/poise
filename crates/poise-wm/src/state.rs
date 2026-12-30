@@ -159,6 +159,8 @@ pub struct WmState {
     /// The tiled container the user moved last: drawn above the other tiles while it passes
     /// them, and left there, where at rest it overlaps nothing.
     pub(crate) lifted: Option<NodeId>,
+    /// No layout changed since the one that moved `lifted`.
+    pub(crate) passes: bool,
     /// Snap-to-edge of dragged floating windows (`floating_snap`).
     pub snap: crate::snap::Snap,
     /// Live trigger metadata for the currently executing keybinding (`nop <payload>`).
@@ -270,6 +272,7 @@ impl WmState {
             floating_drag_home: None,
             tiled_drag: None,
             lifted: None,
+            passes: false,
             snap: crate::snap::Snap::default(),
             active_binding_trigger: None,
             input_devices: Vec::new(),
@@ -804,6 +807,7 @@ impl WmState {
         // `carry_over` is part of this layout, not a reason for another one.
         self.pending.dirty_layout.remove(&ws_id);
         self.layout_rev = self.layout_rev.wrapping_add(1);
+        self.passes = false;
 
         // A configure carries a size, not a place. On a strip, windows that only move along when
         // a column opens or closes next to them are not told anything.

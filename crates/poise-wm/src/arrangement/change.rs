@@ -336,7 +336,7 @@ impl WmState {
             if let Some(other) = outcome.traded {
                 self.traded(id, other);
             }
-            self.lifted = Some(id);
+            self.lift(id);
             self.announce_window(id, ContainerChange::Move, events);
         }
         if outcome.side_chosen {

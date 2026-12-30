@@ -288,6 +288,7 @@ impl TestWm {
                 scratchpad: false,
                 urgent: false,
                 lifted: false,
+                passing: false,
                 plan: WindowPlan {
                     size: SizeRule::Exact(Size::new(cw.max(1) as f32, ch.max(1) as f32)),
                     output: Some(self.output),

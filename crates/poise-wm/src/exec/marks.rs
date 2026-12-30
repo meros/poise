@@ -158,11 +158,11 @@ impl WmState {
             return Err(CommandError::failed(why));
         }
         if in_layout {
-            self.lifted = Some(id);
+            self.lift(id);
             return Ok(());
         }
         self.swap_places(id, other);
-        self.lifted = Some(id);
+        self.lift(id);
         // Focus stays on the workspace it was on, and in sight: the other container is in its place
         // now.
         if let Some(focused) = focused

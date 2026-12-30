@@ -234,6 +234,61 @@ fn only_what_is_loose_casts_a_shadow() {
     assert_eq!(r.shadows(b), [60.0, 6.0]);
 }
 
+#[test]
+fn a_tile_casts_a_shadow_only_on_the_way_that_the_user_sent_it() {
+    let mut r = Rig::new(true);
+    let a = r.open("a");
+    let b = r.open("b");
+    r.pass(1500);
+    r.run("move left");
+    r.pass(48);
+    assert_eq!(r.shadows(b).len(), 2, "it is moved");
+    // The layout changes while it is on its way: it is still the user's move.
+    let c = r.open("c");
+    r.pass(48);
+    assert_eq!(r.shadows(b).len(), 2, "still on its way");
+    r.pass(1500);
+    assert!(r.still() && r.shadows(b).is_empty(), "it arrived");
+
+    // From now on only others move it.
+    r.open("d");
+    for frame in 0..60 {
+        r.pass(16);
+        for tile in [a, b, c] {
+            assert!(r.shadows(tile).is_empty(), "{tile:?}, frame {frame}");
+        }
+    }
+    // The same tile is moved once more.
+    r.run("[app_id=b] focus");
+    r.run("move right");
+    r.pass(48);
+    assert_eq!(r.shadows(b).len(), 2, "moved again");
+}
+
+#[test]
+fn an_opening_takes_as_many_frames_beside_a_tile_that_was_moved_once() {
+    let frames = |moves: &[&str]| {
+        let mut r = Rig::new(true);
+        r.open("a");
+        r.open("b");
+        for line in moves {
+            r.pass(1500);
+            r.run(line);
+        }
+        r.pass(1500);
+        assert!(r.still());
+        r.open("c");
+        let mut frames = 0;
+        while !r.still() {
+            r.pass(16);
+            frames += 1;
+        }
+        frames
+    };
+    // There and back, so that the layout is the same.
+    assert_eq!(frames(&["move left", "move right"]), frames(&[]));
+}
+
 /// The edges that the shadows of `window` are cast from, less those of the window as it is drawn.
 /// 0 is a shadow that fits its window.
 fn cast_off(r: &Rig, window: WindowId) -> f32 {
