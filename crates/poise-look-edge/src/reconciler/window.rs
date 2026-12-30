@@ -14,7 +14,7 @@ use poise_types::WindowId;
 
 use super::nodes::{WindowNodes, shadow_part, update_node_if_changed, write_part};
 use super::resize::{ResizeCrossfadeAnim, ResizeKind};
-use super::{Coming, OpenAnim, SceneReconciler, WindowVisualState, started};
+use super::{Coming, OpenAnim, Pop, SceneReconciler, WindowVisualState, started};
 use crate::edge::{EdgeFrame, Place};
 
 /// The content of a window, and what is as large as it.
@@ -99,8 +99,7 @@ struct WindowKinds {
 struct Opened {
     /// It waits for its first picture.
     pending: bool,
-    scale: f32,
-    alpha: f32,
+    pop: Pop,
 }
 
 impl SceneReconciler {
@@ -152,7 +151,15 @@ impl SceneReconciler {
             .flatten()
             .unwrap_or(1.0);
 
-        let opened = self.step_opening(p, &step, entry, (is_new_window, gone), scene, now_ms);
+        let opened = self.step_opening(
+            (desktop, around),
+            p,
+            &step,
+            entry,
+            (is_new_window, gone),
+            scene,
+            now_ms,
+        );
         self.step_resize(&step, entry, scene, now_ms);
         let surface_kind = self.surface_kind(&step, entry, scene, now_ms);
         write_nodes(
@@ -195,8 +202,8 @@ impl SceneReconciler {
                 last_base_z: step.base_z,
                 had_buffer: step.has_buffer,
                 open_pending: opened.pending,
-                last_open_scale: opened.scale,
-                last_open_alpha: opened.alpha,
+                last_open_scale: opened.pop.scale,
+                last_open_alpha: opened.pop.alpha,
                 last_shows: step.shows,
                 last_parts: paint.parts,
                 last_framed: framed,
@@ -546,8 +553,12 @@ impl SceneReconciler {
     /// - So does one between a place of its own and one behind a tab, where it shows.
     /// - A window shows the way it hides, backwards, and either turns round where it is.
     ///   `gone` is how much of the time to hide it has behind it when it shows.
+    /// - One that is put away goes to its mark in the panel, where that says it has one, and
+    ///   comes out of it. That is a longer way and takes half as long again.
+    #[allow(clippy::too_many_arguments)]
     fn step_opening(
         &mut self,
+        (desktop, around): (&Desktop, &Surroundings<'_>),
         p: &Placement,
         step: &WindowStep,
         entry: WindowNodes,
@@ -582,7 +593,9 @@ impl SceneReconciler {
             duration_ms: open_duration_ms,
             fade_only: in_tabbed,
             scale_start: if in_tabbed { 1.0 } else { open_scale_cfg },
+            flight: None,
         };
+        let flight_ms = close_duration_ms * 1.5;
 
         if is_new_window {
             if opens {
@@ -608,10 +621,15 @@ impl SceneReconciler {
                 // sight with its workspace is there already.
                 let was_hidden = pv.space_stayed || pv.space != p.space;
                 if is_floating && was_hidden || unseen == Some(Unseen::Before) {
+                    let flight = (pv.space.is_none() && is_floating && !in_tabbed)
+                        .then(|| self.put_away_mark(desktop, around, win, step.goal.rect()))
+                        .flatten();
+                    let duration_ms = flight.map_or(close_duration_ms, |_| flight_ms);
                     let shows = OpenAnim {
                         how: Coming::Shows,
-                        started_ms: started(now_ms, 1.0 - gone, close_duration_ms),
-                        duration_ms: close_duration_ms,
+                        started_ms: started(now_ms, 1.0 - gone, duration_ms),
+                        duration_ms,
+                        flight,
                         ..open_anim
                     };
                     self.open_anims.insert(win, shows);
@@ -626,6 +644,9 @@ impl SceneReconciler {
                 && (pv.last_floating || unseen == Some(Unseen::After))
             {
                 let prev_open = self.open_anims.remove(&win);
+                let flight = (p.space.is_none() && pv.last_floating && !pv.last_in_tabbed)
+                    .then(|| self.put_away_mark(desktop, around, win, pv.goal.rect()))
+                    .flatten();
                 self.try_spawn_hiding_ghost(
                     scene,
                     win,
@@ -634,7 +655,8 @@ impl SceneReconciler {
                     pv,
                     prev_open,
                     now_ms,
-                    close_duration_ms,
+                    flight.map_or(close_duration_ms, |_| flight_ms),
+                    flight,
                 );
             }
         }
@@ -648,21 +670,20 @@ impl SceneReconciler {
         }
 
         // Evaluate active Open/Show animation (if any).
-        let (open_scale, open_alpha) = match self.open_anims.get(&win).copied() {
+        let pop = match self.open_anims.get(&win).copied() {
             Some(anim) => {
-                let (s, a, done) = anim.eval(now_ms);
+                let (pop, done) = anim.eval(now_ms);
                 // Another size on the way ends nothing: it would jump to its full size.
                 if done {
                     self.open_anims.remove(&win);
                 }
-                (s, a)
+                pop
             }
-            None => (1.0, 1.0),
+            None => Pop::REST,
         };
         Opened {
             pending: next_open_pending,
-            scale: open_scale,
-            alpha: open_alpha,
+            pop,
         }
     }
 
@@ -837,9 +858,9 @@ fn write_nodes(
     let group = entry.group_node;
     // Its transform and its corners are of its geometry.
     let clip = scene.get(group).and_then(|n| n.clip);
-    let alpha = (opened.alpha * shows * frame.shows).clamp(0.0, 1.0);
+    let alpha = (opened.pop.alpha * shows * frame.shows).clamp(0.0, 1.0);
     update_node_if_changed(scene, group, visible, base_z, alpha, clip, kinds.group);
-    scene.pop_frame(group, opened.scale);
+    scene.fly_frame(group, opened.pop.scale, opened.pop.by);
 
     let blurs = visible && blur_shows > 0.0 && has_blur;
     let casts = visible && parts > 0.001 && has_shadow;

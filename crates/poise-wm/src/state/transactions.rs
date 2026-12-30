@@ -179,6 +179,7 @@ impl WmState {
             config_private_layers: self.config_private_layers.clone(),
             overrides: self.overrides.clone(),
             pins: self.pins.clone(),
+            put_away_marks: self.put_away_marks.clone(),
             window_rules: self.window_rules.clone(),
             applied_window_rules: self.applied_window_rules.clone(),
             window_assigns: self.window_assigns.clone(),

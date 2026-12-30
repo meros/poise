@@ -78,12 +78,26 @@ impl Rig {
         see(self, "colours", &|r| {
             r.say("client.focused #00ff00 #00ff00 #000000; poise_style card 'fill #ff0000'");
         });
+        see(self, "a window goes to its mark", &|r| {
+            r.say("workspace 2; floating enable");
+            r.rest();
+            r.say(&r.marks());
+            r.say("move scratchpad");
+        });
+        see(self, "it comes out", &|r| r.say("scratchpad show"));
         see(self, "a window closes", &|r| {
             r.command("workspace 2");
             r.rest();
             r.command("kill");
         });
         found
+    }
+
+    /// What a panel says when it has a mark for the next window that is put away.
+    fn marks(&self) -> String {
+        let outputs = &self.shell.wm.outputs;
+        let output = outputs.values().next().expect("an output");
+        format!("poise_put_away_marks {} 40 1050 24 24", output.name)
     }
 
     fn swipe_by(&mut self, x: f32) {
@@ -105,7 +119,7 @@ fn two() -> Rig {
 #[test]
 fn nothing_glides_with_it_on_and_all_does_again_with_it_off() {
     let usual = two().what_glides();
-    assert_eq!(usual.len(), 18, "the test sees too little: {usual:?}");
+    assert_eq!(usual.len(), 20, "the test sees too little: {usual:?}");
 
     let mut rig = two();
     rig.say("poise_reduced_motion on");

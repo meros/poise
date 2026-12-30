@@ -309,6 +309,7 @@ impl ShellI3 {
         world: &World,
         held: &BTreeSet<WindowId>,
         layer_effects: &BTreeMap<String, LayerEffects>,
+        put_away: &BTreeMap<OutputId, poise_desktop::PutAwayMarks>,
         scene: &mut SceneGraph,
         now_ms: u64,
     ) -> bool {
@@ -324,6 +325,7 @@ impl ShellI3 {
                 held
             },
             layer_effects,
+            put_away,
         };
         let animate = self.animates_layout();
         if last_look.is_some() {
@@ -385,10 +387,11 @@ impl ShellI3 {
         // What the look draws goes by the clock of the scene, as its springs do.
         let scene_ms = scene.now_ms();
         let styles = self.presence.styles(&self.wm);
-        // The desktop and the layer effects are read while the rest of the shell draws; both
-        // are out for the call (moving them allocates nothing).
+        // The desktop, the layer effects and the marks are read while the rest of the shell draws;
+        // they are out for the call (moving them allocates nothing).
         let mut cache = std::mem::take(&mut self.desktop_cache);
         let layer_effects = std::mem::take(&mut self.wm.layer_effects);
+        let put_away = std::mem::take(&mut self.wm.put_away_marks);
         let metrics = self.look.output_metrics(&self.look_scales);
         cache.desktop(&self.wm, metrics, &styles);
         let moved = cache.moved();
@@ -400,10 +403,12 @@ impl ShellI3 {
             world,
             held,
             &layer_effects,
+            &put_away,
             scene,
             scene_ms,
         );
         self.wm.layer_effects = layer_effects;
+        self.wm.put_away_marks = put_away;
         self.desktop_cache = cache;
         self.refresh_hidden_panels(scene);
         drew

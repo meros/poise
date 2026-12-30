@@ -142,6 +142,8 @@ Animations show where a window went. Nothing moves while the desktop is at rest.
   tab, and one that goes behind a tab closes where it was. Only what is seen before and after glides.
 - **What hides comes back the same way**, backwards: as long, and through the same sizes. That goes for a
   tab and for the scratchpad. Called back halfway, a window turns round where it is.
+  Where a panel has a mark for it ([PANELS.md](PANELS.md#put_away_marks)), it goes there from the screen and
+  comes out of it, in half as long again.
 - **A new layout** starts when the apps have drawn their new sizes, or after
   [`settle_hold_ms`](SETTINGS.md#settings-that-only-poise-has). Windows, titles, borders and corners
   then move together. Content is never stretched.

@@ -86,6 +86,7 @@ impl Desk {
         let around = Surroundings {
             held: &self.held,
             layer_effects: &self.wm.layer_effects,
+            put_away: &self.wm.put_away_marks,
         };
         let world = world_of(&self.wm);
         self.fx.look.reconcile_if_changed(

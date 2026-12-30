@@ -185,6 +185,11 @@ impl Bar {
         }
     }
 
+    /// All that is drawn of it. The title and the buttons are in the last one.
+    pub(super) fn nodes(&self) -> impl Iterator<Item = SceneNodeId> {
+        [self.back, self.line, self.strip].into_iter().flatten()
+    }
+
     fn remove_bar(&mut self, scene: &mut SceneGraph) {
         self.drawn = None;
         for slot in [&mut self.back, &mut self.line, &mut self.text] {

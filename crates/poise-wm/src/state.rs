@@ -131,6 +131,8 @@ pub struct WmState {
     pub overrides: crate::Overrides,
     /// `poise_pin`.
     pub pins: crate::pins::Pins,
+    /// `poise_put_away_marks`.
+    pub put_away_marks: BTreeMap<OutputId, poise_desktop::PutAwayMarks>,
     /// `for_window [...]` rules applied on window open & metadata updates.
     pub window_rules: Vec<WindowRule>,
     /// Indices of `window_rules` already executed for each window (Sway `for_window` executes
@@ -256,6 +258,7 @@ impl WmState {
             default_layout: LayoutMode::SplitH,
             active_binding_mode: "default".to_string(),
             layer_effects: BTreeMap::new(),
+            put_away_marks: BTreeMap::new(),
             config_private_layers: BTreeMap::new(),
             overrides: crate::Overrides::default(),
             pins: Default::default(),

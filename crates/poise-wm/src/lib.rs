@@ -22,6 +22,7 @@ pub mod pins;
 pub mod placed;
 pub mod placement;
 pub mod private;
+pub mod put_away;
 pub mod seams;
 pub mod session;
 pub mod snap;

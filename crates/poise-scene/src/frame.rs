@@ -312,8 +312,8 @@ pub(crate) struct Frame {
     pub(crate) through: Option<(SceneNodeId, [f64; N])>,
     /// The exponent of its corners.
     corner: f32,
-    /// How large it is drawn while it opens or closes.
-    pop: f32,
+    /// How large it is drawn while it opens or closes, and how far from its place.
+    pop: (f32, Point),
     /// The part that takes its input where the window goes, not where it is, and that place.
     hits: Option<(SceneNodeId, Geometry)>,
 }
@@ -393,7 +393,7 @@ impl SceneGraph {
                 parts: Vec::new(),
                 through: None,
                 corner,
-                pop: 1.0,
+                pop: (1.0, Point::ZERO),
                 hits: None,
             })
         });
@@ -467,10 +467,15 @@ impl SceneGraph {
     /// Draw the window in group `id` at `scale` of its size, around its middle, while it opens or
     /// closes.
     pub fn pop_frame(&mut self, id: SceneNodeId, scale: f32) {
+        self.fly_frame(id, scale, Point::ZERO);
+    }
+
+    /// [`Self::pop_frame`], and `by` from its place, on the way to or from somewhere else.
+    pub fn fly_frame(&mut self, id: SceneNodeId, scale: f32, by: Point) {
         if let Some(frame) = self.motion.frames.get_mut(&id)
-            && frame.pop != scale
+            && frame.pop != (scale, by)
         {
-            frame.pop = scale;
+            frame.pop = (scale, by);
             self.show_frame(id);
         }
     }
@@ -556,8 +561,12 @@ impl SceneGraph {
         }
         let now = Geometry::of(frame.shape.at(t));
         let whole = frame.part(&now, Part::new(Hold::Outer, Corner::Outer(0.0)));
-        let scale = now.scale as f32 * frame.pop;
-        let transform = if (scale - 1.0).abs() > 1e-6 {
+        let (pop, by) = frame.pop;
+        let scale = now.scale as f32 * pop;
+        let transform = if by != Point::ZERO {
+            Mat4::translation(by.x, by.y, 0.0)
+                * Mat4::scale_around(scale, scale, whole.rect.center())
+        } else if (scale - 1.0).abs() > 1e-6 {
             Mat4::scale_around(scale, scale, whole.rect.center())
         } else {
             Mat4::IDENTITY
