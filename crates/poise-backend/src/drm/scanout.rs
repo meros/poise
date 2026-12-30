@@ -24,7 +24,7 @@ use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
 use poise_buffer::{
-    DrmNode, FormatSet, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Layouts, Slot,
+    DrmNode, Fence, FormatSet, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Layouts, Slot,
     Swapchain,
 };
 use poise_math::{Point, Rect, is_yuv_format};
@@ -177,7 +177,7 @@ impl Frame {
 struct Drawn {
     fb: KmsFramebuffer,
     /// Signals when the GPU has finished it.
-    fence: Option<std::os::fd::OwnedFd>,
+    fence: Option<Fence>,
 }
 
 /// Per-CRTC atomic KMS presenter wiring `poise-render`'s `KmsScanoutPlan` to hardware planes.
@@ -232,7 +232,7 @@ pub struct KmsOutputPresenter {
     /// What decides whether a frame lets another output's go first.
     pub turns: Turns,
     /// The finish fence of the frame that the GPU got right before the one in flight.
-    drawn_before: Option<std::os::fd::OwnedFd>,
+    drawn_before: Option<Fence>,
     /// How evenly animations run here.
     pub evenness: Evenness,
     /// Primary plane / scene content needs a render or scanout update.
@@ -258,9 +258,9 @@ pub struct KmsOutputPresenter {
     pub frame_done_at: Instant,
     /// The fence of the frame in flight (render finish, or a direct-scanout client's acquire
     /// point): when it signaled is when the frame was ready, which judges a missed flip.
-    ready_fence: Option<std::os::fd::OwnedFd>,
+    ready_fence: Option<Fence>,
     /// The render finish fence of the last frame drawn into the swapchain.
-    last_render_fence: Option<std::os::fd::OwnedFd>,
+    last_render_fence: Option<Fence>,
     pub last_direct_scanout: bool,
     pub last_hardware_cursor: bool,
     pub last_overlay_count: usize,
@@ -327,6 +327,11 @@ impl HeldCheck {
         let hit = poise_input::hit_test(&state.scene, state.pointer_pos);
         self.seen(hit.map(|h| (h.surface_id, h.local_pos)), scale);
     }
+}
+
+/// The same fence once more. `None` too when there are no more files to have.
+fn copy_of(fence: Option<&Fence>) -> Option<Fence> {
+    fence.and_then(|fence| fence.try_clone().ok())
 }
 
 impl KmsOutputPresenter {
@@ -590,10 +595,7 @@ impl KmsOutputPresenter {
     /// miss is judged by when the screen changed, not by when the event loop got to the event.
     pub fn on_vblank(&mut self, kernel_flip: Option<Duration>) -> bool {
         self.frame_done_at = Instant::now();
-        let gpu_done = self
-            .ready_fence
-            .take()
-            .and_then(|f| crate::drm::fence_time::signaled_at(f.as_fd()));
+        let gpu_done = self.ready_fence.take().and_then(|f| f.signaled_at());
         if let Some(presented) = self.pending_frame.take() {
             // Dropping the old `active_frame` releases its `WlBuffer` + signals its
             // `linux-drm-syncobj-v1` release point (or returns its swapchain slot).
@@ -618,10 +620,7 @@ impl KmsOutputPresenter {
         if let Some(flip) = kernel_flip {
             let period = refresh_period(mode_refresh_mhz(&self.mode));
             self.late_draw.flipped(flip, period);
-            let gpu_free = self
-                .drawn_before
-                .take()
-                .and_then(|f| crate::drm::fence_time::signaled_at(f.as_fd()));
+            let gpu_free = self.drawn_before.take().and_then(|f| f.signaled_at());
             self.turns.came(Came {
                 flip,
                 period,
@@ -672,8 +671,8 @@ impl KmsOutputPresenter {
     }
 
     /// A frame of this output went to the GPU, right after the one that `last` is the fence of.
-    pub fn drawn_after(&mut self, last: &mut Option<std::os::fd::OwnedFd>) {
-        let fence = self.ready_fence.as_ref().and_then(|f| f.try_clone().ok());
+    pub fn drawn_after(&mut self, last: &mut Option<Fence>) {
+        let fence = copy_of(self.ready_fence.as_ref());
         self.drawn_before = std::mem::replace(last, fence);
     }
 
@@ -682,7 +681,7 @@ impl KmsOutputPresenter {
     pub fn drawing(&self) -> bool {
         self.ready_fence
             .as_ref()
-            .is_some_and(|f| crate::drm::fence_time::signaled_at(f.as_fd()).is_none())
+            .is_some_and(|fence| !fence.is_signaled())
     }
 
     /// JSON snapshot for `poisectl debug dump`.
@@ -984,10 +983,7 @@ impl KmsOutputPresenter {
                 return Err(ScanoutDemotionReason::FramebufferRefused);
             }
         };
-        let acquire_fence = rec
-            .acquire_point
-            .as_ref()
-            .and_then(|pt| pt.export_sync_file().ok());
+        let acquire_fence = rec.acquire_point.as_ref().and_then(|pt| pt.fence().ok());
 
         let primary_src = Rectangle::<f64, BufferCoords>::new(
             (f64::from(src_rect.x), f64::from(src_rect.y)).into(),
@@ -1042,7 +1038,7 @@ impl KmsOutputPresenter {
             async_flip,
             "atomic KMS direct scanout submitted"
         );
-        self.ready_fence = acquire_fence.as_ref().and_then(|f| f.try_clone().ok());
+        self.ready_fence = copy_of(acquire_fence.as_ref());
         self.last_async_flip = async_flip;
         self.frame_submitted(
             PresentedFrame {

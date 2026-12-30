@@ -40,11 +40,10 @@ use crate::backend::egl::{
     Error as EglError,
 };
 
-use poise_buffer::{Dmabuf, Format, FormatSet, Fourcc};
+use poise_buffer::{Dmabuf, Fence, Format, FormatSet, Fourcc};
 
 pub mod utils;
 
-pub mod sync;
 
 /// Identifies a renderer context for a specific texture type.
 ///
@@ -323,9 +322,6 @@ pub trait Frame {
     /// Output transformation that is applied to this frame
     fn transformation(&self) -> Transform;
 
-    /// Wait for a [`SyncPoint`](sync::SyncPoint) to be signaled
-    fn wait(&mut self, sync: &sync::SyncPoint) -> Result<(), Self::Error>;
-
     /// Finish this [`Frame`] returning any error that may happen during any cleanup.
     ///
     /// Dropping the frame instead may result in any of the following and is implementation dependent:
@@ -336,7 +332,9 @@ pub trait Frame {
     /// Leaking the frame instead will leak resources and can cause any of the previous effects.
     /// Leaking might make the renderer return Errors and force it's recreation.
     /// Leaking may not cause otherwise undefined behavior and program execution will always continue normally.
-    fn finish(self) -> Result<sync::SyncPoint, Self::Error>;
+    ///
+    /// The fence signals when the frame is drawn; `None` when it is already.
+    fn finish(self) -> Result<Option<Fence>, Self::Error>;
 }
 
 bitflags::bitflags! {
@@ -400,8 +398,8 @@ pub trait Renderer: RendererSuper {
     where
         'buffer: 'frame;
 
-    /// Wait for a [`SyncPoint`](sync::SyncPoint) to be signaled
-    fn wait(&mut self, sync: &sync::SyncPoint) -> Result<(), Self::Error>;
+    /// What is drawn from now on waits for `fence`
+    fn wait(&mut self, fence: &Fence) -> Result<(), Self::Error>;
 
     /// Forcibly clean up the renderer internal texture cache
     ///

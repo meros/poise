@@ -2,15 +2,17 @@
 
 use std::time::Instant;
 
+use poise_buffer::Fence;
 use poise_math::LinearRgba;
 use poise_render::gles::DEFAULT_CLEAR_LINEAR;
 use poise_render::{CursorPlanePlan, RenderGraph};
 use smithay::backend::renderer::Bind;
+use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::utils::{Physical, Size, Transform};
 
-use super::KmsOutputPresenter;
 use super::cursor::software_pointer;
 use super::mode::is_10bit;
+use super::{KmsOutputPresenter, copy_of};
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::renderer::{ScreenFrame, ScreenRenderer, VulkanScene};
 use crate::state::PoiseState;
@@ -27,7 +29,7 @@ impl KmsOutputPresenter {
         graph: &RenderGraph,
         physical_size: Size<i32, Physical>,
         buffer_age: u8,
-    ) -> Result<Option<std::os::fd::OwnedFd>, String> {
+    ) -> Result<Option<Fence>, String> {
         let (renderer, gles_backend) = match screen {
             ScreenRenderer::Gles { renderer, backend } => (&mut **renderer, &mut **backend),
             ScreenRenderer::Vulkan(scene) => {
@@ -69,7 +71,7 @@ impl KmsOutputPresenter {
 
         let is_10bit_target = is_10bit(self.swapchain.fourcc());
 
-        let (frame_stats, sync_point) = gles_backend
+        let (frame_stats, done) = gles_backend
             .render_output_frame_with_options(
                 renderer,
                 &mut target,
@@ -90,17 +92,7 @@ impl KmsOutputPresenter {
         self.copies_wait_at = frame_stats.copies_wait_at;
         drop(target);
 
-        // Export explicit GLES render finish fence and retain sampled client `RendererBuffer`s
-        // until GPU sampling finishes (preventing premature syncobj release signaling).
-        let render_fence = sync_point.export();
-        self.last_render_fence = render_fence.as_ref().and_then(|f| f.try_clone().ok());
-        if render_fence.is_some() {
-            let _retained = state.retain_buffers_until_fence(sampled_buffers, &sync_point);
-        } else {
-            let _ = sync_point.wait();
-            drop(sampled_buffers);
-        }
-        Ok(render_fence)
+        Ok(self.drawn_until(state, sampled_buffers, done))
     }
 
     /// The same with Vulkan.
@@ -111,7 +103,7 @@ impl KmsOutputPresenter {
         buffer: &poise_buffer::Dmabuf,
         graph: &RenderGraph,
         age: u8,
-    ) -> Result<Option<std::os::fd::OwnedFd>, String> {
+    ) -> Result<Option<Fence>, String> {
         let started = Instant::now();
         self.frame_steps.slowest_import = scene.import_and_time(state, graph);
         let sampled = collect_graph_buffers(graph, state);
@@ -146,13 +138,20 @@ impl KmsOutputPresenter {
         self.copies_wait_at = stats.copies_wait_at;
         self.unfinished_buffers = stats.unfinished_buffers;
 
-        // The clients get their buffers back when Vulkan has read them. No fence means that it has.
-        let fence = done.export();
-        self.last_render_fence = fence.as_ref().and_then(|f| f.try_clone().ok());
-        if fence.is_some() {
-            let _retained = state.retain_buffers_until_fence(sampled, &done);
-        }
-        Ok(fence)
+        Ok(self.drawn_until(state, sampled, done))
+    }
+
+    /// The frame just drawn is ready when `done` signals. Until then the apps do not get the buffers
+    /// in it back. Gives `done` for the screen.
+    fn drawn_until(
+        &mut self,
+        state: &PoiseState,
+        sampled: Vec<RendererBuffer>,
+        done: Option<Fence>,
+    ) -> Option<Fence> {
+        self.last_render_fence = copy_of(done.as_ref());
+        state.retain_buffers_until_fence(sampled, done.as_ref());
+        done
     }
 }
 

@@ -8,11 +8,11 @@
 //! Vulkan is used only after it has drawn a frame. Otherwise GLES draws, and the log and the debug
 //! dump say why ([`start_vulkan`]).
 
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use poise_buffer::{Dmabuf, Format as DrmFormat, FormatSet, Fourcc, Modifier};
+use poise_buffer::{Dmabuf, Fence, Format as DrmFormat, FormatSet, Fourcc, Modifier};
 use poise_math::{LinearRgba, Rect, YuvCoding};
 use poise_render::gles::{
     CaptureParams, DEFAULT_CLEAR_LINEAR, GlesRenderBackend, OffscreenGlesRenderer,
@@ -25,7 +25,6 @@ use poise_render::{
 };
 use poise_scene::SceneGraph;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
-use smithay::backend::renderer::sync::{Fence, Interrupted, SyncPoint};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::backend::renderer::{Bind, Offscreen as _};
 use smithay::reexports::wayland_server::protocol::wl_shm;
@@ -74,13 +73,13 @@ pub trait CaptureRenderer {
     /// Makes the client DMA-BUFs in `graph` ready to be drawn.
     fn import_dmabufs(&mut self, state: &mut PoiseState, graph: &RenderGraph);
 
-    /// Draws `shot`. The picture is there once the answer has signalled.
+    /// Draws `shot`. The picture is there once the answer has signalled, or already for `None`.
     fn capture(
         &mut self,
         state: &PoiseState,
         shot: &Shot<'_>,
         target: ShotTarget<'_>,
-    ) -> Result<SyncPoint, String>;
+    ) -> Result<Option<Fence>, String>;
 }
 
 /// The GLES renderer and the textures it draws with.
@@ -102,7 +101,7 @@ impl CaptureRenderer for GlesScene<'_> {
         state: &PoiseState,
         shot: &Shot<'_>,
         target: ShotTarget<'_>,
-    ) -> Result<SyncPoint, String> {
+    ) -> Result<Option<Fence>, String> {
         let textures = match &self.textures {
             CaptureTextures::State => &state.gles_textures,
             CaptureTextures::External(map) => *map,
@@ -137,7 +136,7 @@ impl CaptureRenderer for GlesScene<'_> {
                         Some(rgba),
                     )
                     .map_err(|e| format!("capture render failed: {e}"))?;
-                Ok(SyncPoint::signaled())
+                Ok(None)
             }
             ShotTarget::Dmabuf(mut dmabuf) => {
                 let mut target = self
@@ -153,53 +152,11 @@ impl CaptureRenderer for GlesScene<'_> {
                         params(Transform::Normal),
                         None,
                     )
-                    .map(|(_, sync)| sync)
+                    .map(|(_, done)| done)
                     .map_err(|e| format!("dmabuf capture render failed: {e}"))
             }
         }
     }
-}
-
-/// A sync_file.
-#[derive(Debug)]
-struct FileFence(OwnedFd);
-
-impl FileFence {
-    fn poll(&self, timeout_ms: libc::c_int) -> Result<bool, Interrupted> {
-        let mut poll = libc::pollfd {
-            fd: self.0.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one valid pollfd.
-        match unsafe { libc::poll(&raw mut poll, 1, timeout_ms) } {
-            n if n < 0 => Err(Interrupted),
-            n => Ok(n > 0),
-        }
-    }
-}
-
-impl Fence for FileFence {
-    fn is_signaled(&self) -> bool {
-        self.poll(0).unwrap_or(false)
-    }
-
-    fn wait(&self) -> Result<(), Interrupted> {
-        self.poll(-1).map(|_| ())
-    }
-
-    fn is_exportable(&self) -> bool {
-        true
-    }
-
-    fn export(&self) -> Option<OwnedFd> {
-        self.0.try_clone().ok()
-    }
-}
-
-/// What `render_to_dmabuf` and its like return, for Smithay.
-pub(crate) fn sync_point(fence: Option<OwnedFd>) -> SyncPoint {
-    fence.map_or_else(SyncPoint::signaled, |fd| FileFence(fd).into())
 }
 
 /// Calls `f` with `dmabuf` as the Vulkan renderer wants it. `coding` is for video buffers.
@@ -306,18 +263,18 @@ impl VulkanScene {
             self.vk.render_to_dmabuf(&graph, desc, 0, Vec::new())
         })
         .map_err(|e| format!("the first frame into a screen's buffer failed: {e}"))?;
-        let _ = sync_point(fence).wait();
+        let _ = fence.map(|fence| fence.wait());
         self.vk.release_rebuildable();
         Ok(())
     }
 
-    /// Draws `graph` into a screen's buffer. The answer signals when the picture is there. After an
+    /// Draws `graph` into a screen's buffer. The fence signals when the picture is there; `None` when it is already. After an
     /// error [`Self::failed`] says why, and the caller goes on without this renderer.
     pub(crate) fn draw_screen(
         &mut self,
         graph: &RenderGraph,
         frame: &ScreenFrame<'_>,
-    ) -> Result<(FrameStats, SyncPoint), String> {
+    ) -> Result<(FrameStats, Option<Fence>), String> {
         self.vk.clear_color = frame.clear;
         let lost = match &mut self.until_lost {
             Some(0) => true,
@@ -335,7 +292,7 @@ impl VulkanScene {
             })
         };
         match drawn {
-            Ok((stats, fence)) => Ok((stats, sync_point(fence))),
+            Ok(drawn) => Ok(drawn),
             Err(err) => {
                 let why = err.to_string();
                 self.failed = Some(why.clone());
@@ -616,7 +573,7 @@ impl CaptureRenderer for VulkanScene {
         _state: &PoiseState,
         shot: &Shot<'_>,
         target: ShotTarget<'_>,
-    ) -> Result<SyncPoint, String> {
+    ) -> Result<Option<Fence>, String> {
         let look = CaptureLook {
             clear_color: shot.clear,
             wallpaper: shot.wallpaper,
@@ -626,14 +583,14 @@ impl CaptureRenderer for VulkanScene {
             ShotTarget::Pixels(rgba) => {
                 let drawn = self.vk.capture_rgba(shot.graph, look);
                 *rgba = drawn.map_err(|e| format!("capture failed: {e}"))?.1.data;
-                Ok(SyncPoint::signaled())
+                Ok(None)
             }
             ShotTarget::Dmabuf(dmabuf) => {
                 let drawn = with_desc(&dmabuf, YuvCoding::default(), |desc| {
                     self.vk.capture_to_dmabuf(shot.graph, look, desc)
                 });
                 let (_, fence) = drawn.map_err(|e| format!("dmabuf capture failed: {e}"))?;
-                Ok(sync_point(fence))
+                Ok(fence)
             }
         }
     }

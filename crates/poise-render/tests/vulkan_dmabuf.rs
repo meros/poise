@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use mirror::Mirror;
 use poise_buffer::dmabuf::{DmabufFlags, Plane};
 use poise_buffer::{
-    Allocator, Dmabuf, Format, Fourcc, GbmAllocator, GbmBufferFlags, GbmDevice, Modifier,
+    Allocator, Dmabuf, Fence, Format, Fourcc, GbmAllocator, GbmBufferFlags, GbmDevice, Modifier,
 };
 use poise_math::{
     ColorDescription, LinearRgba, Mat4, Rect, RenderingIntent, Squircle, YuvCoding, YuvMatrix,
@@ -376,15 +376,8 @@ fn vulkan() -> VulkanRenderBackend {
     VulkanRenderBackend::new_validated(VulkanDevicePreference::Software).expect("Lavapipe")
 }
 
-fn wait(fence: Option<OwnedFd>) {
-    let Some(fence) = fence else { return };
-    let mut poll = libc::pollfd {
-        fd: fence.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: one valid pollfd.
-    assert_eq!(unsafe { libc::poll(&raw mut poll, 1, 10_000) }, 1);
+fn wait(fence: Option<Fence>) {
+    assert!(fence.is_none_or(|f| f.wait_for(Duration::from_secs(10)).expect("a wait")));
 }
 
 /// The buffer holds `want` to within two steps. Each has noise of up to 0.75 of a step before it is

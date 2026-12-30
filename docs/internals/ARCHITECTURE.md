@@ -50,7 +50,7 @@ crates/
 │  the engine
 ├── poise-math          geometry, matrices, springs, colours; depends on nothing
 ├── poise-types         ids, output settings, materials
-├── poise-buffer        pixels in GPU memory: formats, buffers, the swapchain, the open card; depends on no other crate here
+├── poise-buffer        pixels in GPU memory: formats, buffers, the swapchain, fences, the open card; depends on no other crate here
 ├── poise-scene         the scene graph: nodes, damage, motion, clones
 ├── poise-shell         contract 1: World, Event, Effect, Plan, trait Shell
 ├── poise-input         keymap matching, gestures, hit-testing through transforms

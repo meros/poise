@@ -3,11 +3,12 @@
 
 use crate::support::mirror;
 
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsFd;
+use std::time::Duration;
 
 use mirror::Mirror;
 use poise_buffer::{
-    Allocator, Fourcc, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Modifier,
+    Allocator, Fence, Fourcc, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Modifier,
 };
 use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Rect, RenderingIntent, SDR_DISPLAY_GAMMA,
@@ -135,6 +136,10 @@ fn check_every_layout(name: &str, draw: impl Fn(&mut Mirror, &RenderGraph, &GbmB
     assert!(seen > 0, "no layout was tried");
 }
 
+fn wait(fence: Option<Fence>) {
+    assert!(fence.is_none_or(|f| f.wait_for(Duration::from_secs(10)).expect("a wait")));
+}
+
 #[test]
 #[ignore = "draws on the GPU"]
 fn gles_leaves_a_pq_picture_in_a_ten_bit_screen_buffer() {
@@ -159,7 +164,7 @@ fn gles_leaves_a_pq_picture_in_a_ten_bit_screen_buffer() {
             )
             .expect("drawn");
         drop(target);
-        let _ = done.wait();
+        wait(done);
     });
 }
 
@@ -190,14 +195,6 @@ fn vulkan_leaves_a_pq_picture_in_a_ten_bit_screen_buffer() {
             .vulkan()
             .render_to_dmabuf(graph, &desc, 0, Vec::new())
             .expect("drawn");
-        if let Some(fence) = fence {
-            let mut poll = libc::pollfd {
-                fd: fence.as_fd().as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: one valid pollfd.
-            assert_eq!(unsafe { libc::poll(&raw mut poll, 1, 10_000) }, 1);
-        }
+        wait(fence);
     });
 }

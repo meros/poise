@@ -4,9 +4,9 @@
 //! explicit sync.
 //!
 //! Currently, the implementation here assumes acquire fences are already signalled
-//! when the surface transaction is ready. Use [`DrmSyncPointBlocker`].
+//! when the surface transaction is ready. Use [`wait_until_reached`].
 //!
-//! The server should only expose the protocol if [`supports_syncobj_eventfd`] returns
+//! The server should only expose the protocol if [`Timeline::works_on`] returns
 //! `true`. Or it won't be possible to create the blocker. This is similar to other
 //! implementations.
 //!
@@ -30,7 +30,7 @@
 //! # let mut display = wayland_server::Display::<State>::new().unwrap();
 //! # let display_handle = display.handle();
 //! # let import_device = todo!();
-//! let syncobj_state = if supports_syncobj_eventfd(&import_device) {
+//! let syncobj_state = if poise_buffer::Timeline::works_on(&import_device) {
 //!     Some(DrmSyncobjState::new::<State>(&display_handle, import_device))
 //! } else {
 //!     None
@@ -39,11 +39,7 @@
 //! delegate_drm_syncobj!(State);
 //! ```
 
-use std::{
-    cell::RefCell,
-    os::unix::io::AsFd,
-    sync::{Arc, Weak},
-};
+use std::cell::RefCell;
 use tracing::warn;
 use wayland_protocols::wp::linux_drm_syncobj::v1::server::{
     wp_linux_drm_syncobj_manager_v1::{self, WpLinuxDrmSyncobjManagerV1},
@@ -51,7 +47,7 @@ use wayland_protocols::wp::linux_drm_syncobj::v1::server::{
     wp_linux_drm_syncobj_timeline_v1::{self, WpLinuxDrmSyncobjTimelineV1},
 };
 use wayland_server::{
-    backend::GlobalId, protocol::wl_surface::WlSurface, Client, DataInit, Dispatch, DisplayHandle,
+    protocol::wl_surface::WlSurface, Client, DataInit, Dispatch, DisplayHandle,
     GlobalDispatch, New, Resource, Weak as WlWeak,
 };
 
@@ -59,21 +55,10 @@ use super::{
     compositor::{self, with_states, BufferAssignment, Cacheable, HookId, SurfaceAttributes},
     dmabuf::get_dmabuf,
 };
-use poise_buffer::CardFile;
+use poise_buffer::{CardFile, Timeline, TimelinePoint};
 
-mod sync_point;
-pub use sync_point::*;
-
-/// Test if DRM device supports `syncobj_eventfd`.
-// Similar to test used in Mutter
-pub fn supports_syncobj_eventfd(device: &CardFile) -> bool {
-    // Pass device as palceholder for eventfd as well, since `drm_ffi` requires
-    // a valid fd.
-    match drm_ffi::syncobj::eventfd(device.as_fd(), 0, 0, device.as_fd(), false) {
-        Ok(_) => unreachable!(),
-        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
-    }
-}
+mod blocker;
+pub use blocker::{wait_until_reached, TimelineBlocker, TimelineSource};
 
 /// Handler trait for DRM syncobj protocol.
 pub trait DrmSyncobjHandler {
@@ -91,9 +76,9 @@ pub struct DrmSyncobjGlobalData {
 #[derive(Debug, Default)]
 pub struct DrmSyncobjCachedState {
     /// Timeline point signaled when buffer is ready to read
-    pub acquire_point: Option<DrmSyncPoint>,
+    pub acquire_point: Option<TimelinePoint>,
     /// Timeline point to be signaled when server is done with buffer
-    pub release_point: Option<DrmSyncPoint>,
+    pub release_point: Option<TimelinePoint>,
 }
 
 impl Cacheable for DrmSyncobjCachedState {
@@ -107,7 +92,7 @@ impl Cacheable for DrmSyncobjCachedState {
     fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
         if self.acquire_point.is_some() && self.release_point.is_some() {
             if let Some(release_point) = &into.release_point {
-                if let Err(err) = release_point.signal() {
+                if let Err(err) = release_point.reach() {
                     tracing::error!("Failed to signal syncobj release point: {}", err);
                 }
             }
@@ -120,9 +105,8 @@ impl Cacheable for DrmSyncobjCachedState {
 /// Delegate type for a `wp_linux_drm_syncobj_manager_v1` global
 #[derive(Debug)]
 pub struct DrmSyncobjState {
-    global: GlobalId,
     import_device: CardFile,
-    known_timelines: Vec<Weak<DrmTimelineInner>>,
+    known_timelines: Vec<Timeline>,
 }
 
 impl DrmSyncobjState {
@@ -146,7 +130,7 @@ impl DrmSyncobjState {
         D: 'static,
         F: for<'c> Fn(&'c Client) -> bool + Send + Sync + 'static,
     {
-        let global = display.create_global::<D, WpLinuxDrmSyncobjManagerV1, DrmSyncobjGlobalData>(
+        display.create_global::<D, WpLinuxDrmSyncobjManagerV1, DrmSyncobjGlobalData>(
             1,
             DrmSyncobjGlobalData {
                 filter: Box::new(filter),
@@ -154,34 +138,20 @@ impl DrmSyncobjState {
         );
 
         Self {
-            global,
             import_device,
             known_timelines: Vec::new(),
         }
     }
 
-    /// Sets a new `import_device` to import the syncobj fds and wait on them.
-    ///
-    /// Note: This will not update already existing timeline objects,
-    /// which will continue to use the previous device.
+    /// Sets a new `import_device` to import the syncobj fds and wait on them. The timelines that
+    /// apps have move to it.
     pub fn update_device(&mut self, import_device: CardFile) {
-        for timeline in self.known_timelines.iter().filter_map(Weak::upgrade) {
-            if let Err(err) = timeline.update_device(&import_device) {
+        for timeline in &self.known_timelines {
+            if let Err(err) = timeline.move_to(&import_device) {
                 warn!(?err, "Failed to update existing timeline");
             }
         }
         self.import_device = import_device;
-    }
-
-    /// Destroys the state and returns the `GlobalId` for compositors to disable/destroy.
-    ///
-    /// Note: This will cause any future timeline import to raise a protocol error for
-    /// clients that have bound this protocol until [`DrmSyncobjHandler::drm_syncobj_state`] returns `Some` again.
-    pub fn into_global(self) -> GlobalId {
-        for timeline in self.known_timelines.iter().filter_map(Weak::upgrade) {
-            timeline.invalidate();
-        }
-        self.global
     }
 }
 
@@ -238,12 +208,13 @@ fn commit_hook<D: DrmSyncobjHandler>(_data: &mut D, _dh: &DisplayHandle, surface
                 } else if let (Some(acquire), Some(release)) =
                     (pending.acquire_point.as_ref(), pending.release_point.as_ref())
                 {
-                    if acquire.timeline == release.timeline && release.point <= acquire.point {
+                    if acquire.timeline() == release.timeline() && release.value() <= acquire.value() {
                         syncobj_surface.post_error(
                             wp_linux_drm_syncobj_surface_v1::Error::ConflictingPoints as u32,
                             format!(
                                 "release point {} is not greater than acquire point {}",
-                                release.point, acquire.point
+                                release.value(),
+                                acquire.value()
                             ),
                         );
                     }
@@ -265,12 +236,12 @@ fn destruction_hook<D: DrmSyncobjHandler>(_data: &mut D, surface: &WlSurface) {
     compositor::with_states(surface, |states| {
         let mut cached = states.cached_state.get::<DrmSyncobjCachedState>();
         if let Some(release_point) = &cached.pending().release_point {
-            if let Err(err) = release_point.signal() {
+            if let Err(err) = release_point.reach() {
                 tracing::error!("Failed to signal syncobj release point: {}", err);
             }
         }
         if let Some(release_point) = &cached.current().release_point {
-            if let Err(err) = release_point.signal() {
+            if let Err(err) = release_point.reach() {
                 tracing::error!("Failed to signal syncobj release point: {}", err);
             }
         }
@@ -327,9 +298,9 @@ where
             }
             wp_linux_drm_syncobj_manager_v1::Request::ImportTimeline { id, fd } => {
                 if let Some(state) = state.drm_syncobj_state() {
-                    match DrmTimeline::new(&state.import_device, fd) {
+                    match Timeline::import(&state.import_device, fd) {
                         Ok(timeline) => {
-                            state.known_timelines.push(Arc::downgrade(&timeline.0));
+                            state.known_timelines.push(timeline.clone());
                             data_init.init::<_, _>(id, DrmSyncobjTimelineData { timeline });
                         }
                         Err(err) => {
@@ -389,7 +360,7 @@ where
                         let mut cached = states.cached_state.get::<DrmSyncobjCachedState>();
                         cached.pending().acquire_point = None;
                         if let Some(release_point) = cached.pending().release_point.take() {
-                            if let Err(err) = release_point.signal() {
+                            if let Err(err) = release_point.reach() {
                                 tracing::error!("Failed to signal syncobj release point: {}", err);
                             }
                         }
@@ -409,14 +380,9 @@ where
                     return;
                 };
 
-                let sync_point = DrmSyncPoint {
-                    timeline: timeline
-                        .data::<DrmSyncobjTimelineData>()
-                        .unwrap()
-                        .timeline
-                        .clone(),
-                    point: ((point_hi as u64) << 32) + (point_lo as u64),
-                };
+                let point = ((point_hi as u64) << 32) + (point_lo as u64);
+                let data = timeline.data::<DrmSyncobjTimelineData>().unwrap();
+                let sync_point = data.timeline.point(point);
                 with_states(&surface, |states| {
                     let mut cached = states.cached_state.get::<DrmSyncobjCachedState>();
                     let cached_state = cached.pending();
@@ -436,14 +402,9 @@ where
                     return;
                 };
 
-                let sync_point = DrmSyncPoint {
-                    timeline: timeline
-                        .data::<DrmSyncobjTimelineData>()
-                        .unwrap()
-                        .timeline
-                        .clone(),
-                    point: ((point_hi as u64) << 32) + (point_lo as u64),
-                };
+                let point = ((point_hi as u64) << 32) + (point_lo as u64);
+                let data = timeline.data::<DrmSyncobjTimelineData>().unwrap();
+                let sync_point = data.timeline.point(point);
                 with_states(&surface, |states| {
                     let mut cached = states.cached_state.get::<DrmSyncobjCachedState>();
                     let cached_state = cached.pending();
@@ -458,7 +419,7 @@ where
 /// Data attached to wp_linux_drm_syncobj_timeline_v1 objects
 #[derive(Debug)]
 pub struct DrmSyncobjTimelineData {
-    timeline: DrmTimeline,
+    timeline: Timeline,
 }
 
 impl<D: DrmSyncobjHandler> Dispatch<WpLinuxDrmSyncobjTimelineV1, DrmSyncobjTimelineData, D>
@@ -486,9 +447,7 @@ impl<D: DrmSyncobjHandler> Dispatch<WpLinuxDrmSyncobjTimelineV1, DrmSyncobjTimel
         data: &DrmSyncobjTimelineData,
     ) {
         if let Some(state) = state.drm_syncobj_state() {
-            state
-                .known_timelines
-                .retain(|t| t.upgrade().is_some_and(|t| !Arc::ptr_eq(&t, &data.timeline.0)))
+            state.known_timelines.retain(|t| *t != data.timeline)
         }
     }
 }

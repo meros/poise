@@ -8,7 +8,6 @@ poise-backend: backend::input
 poise-backend: backend::libinput
 poise-backend: backend::renderer
 poise-backend: backend::renderer::gles
-poise-backend: backend::renderer::sync
 poise-backend: backend::renderer::utils
 poise-backend: backend::session
 poise-backend: backend::session::libseat
@@ -65,12 +64,10 @@ poise-backend: wayland::xdg_activation
 poise-bench: input::keyboard
 poise-harness: input::keyboard
 poise-harness: reexports::drm
-poise-harness: wayland::drm_syncobj
 poise-render: backend::egl
 poise-render: backend::egl::display
 poise-render: backend::egl::ffi
 poise-render: backend::egl::native
 poise-render: backend::renderer
 poise-render: backend::renderer::gles
-poise-render: backend::renderer::sync
 poise-render: utils

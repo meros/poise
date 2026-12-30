@@ -2,6 +2,7 @@
 
 use std::os::fd::{AsFd, AsRawFd};
 
+use poise_buffer::Fence;
 use poise_math::Rect;
 use poise_render::OverlayPlanePlan;
 use poise_types::OutputTransform;
@@ -24,7 +25,7 @@ pub(super) struct PreparedOverlay {
     pub(super) src: Rectangle<f64, BufferCoords>,
     pub(super) dst: Rectangle<i32, Physical>,
     pub(super) alpha: f32,
-    pub(super) acquire_fence: Option<std::os::fd::OwnedFd>,
+    pub(super) acquire_fence: Option<Fence>,
     pub(super) buffer: RendererBuffer,
 }
 
@@ -110,10 +111,7 @@ impl KmsOutputPresenter {
                     plan.buffer.opaque,
                 )
                 .ok()??;
-            let acquire_fence = rec
-                .acquire_point
-                .as_ref()
-                .and_then(|pt| pt.export_sync_file().ok());
+            let acquire_fence = rec.acquire_point.as_ref().and_then(|pt| pt.fence().ok());
             let (plane_handle, _) = self.overlay_planes[idx];
             let src = Rectangle::<f64, BufferCoords>::new(
                 (f64::from(plan.src_rect.x), f64::from(plan.src_rect.y)).into(),
