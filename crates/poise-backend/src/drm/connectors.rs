@@ -21,6 +21,7 @@ use crate::drm::output::{
 };
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan, Reread, TestRefusal};
+use crate::quirks::CardQuirks;
 use crate::state::PoiseState;
 
 pub(super) struct ConnectorMeta {
@@ -411,7 +412,7 @@ impl DrmRuntime {
             .get(&presenter.connector)
             .and_then(|m| m.backlight.as_ref());
         configure_hdr(presenter, state, p, backlight);
-        configure_overlays(presenter, p);
+        configure_overlays(presenter, p, gpu.quirks);
         presenter.test_refusal = refusal;
         let meta = gpu.connectors.get(&presenter.connector);
         let modes = meta.map_or(&[][..], |m| &m.modes);
@@ -545,7 +546,7 @@ impl DrmRuntime {
             p,
             meta.and_then(|m| m.backlight.as_ref()),
         );
-        configure_overlays(&mut presenter, p);
+        configure_overlays(&mut presenter, p, gpu.quirks);
         if p.hdr == Some(true) && !presenter.hdr.supported() {
             info!(output = %p.name, "`hdr on`, but the screen does not take HDR10; it stays SDR");
         }
@@ -641,20 +642,11 @@ fn configure_hdr(
 }
 
 /// Take the `overlays` setting over; the next frame acts on it.
-fn configure_overlays(presenter: &mut KmsOutputPresenter, p: &HeadPlan) {
-    use smithay::reexports::drm::Device as _;
-    let driver = presenter.surface.device_fd().get_driver().ok();
-    let driver = driver.map(|d| d.name().to_string_lossy().into_owned());
-    let on = overlays_wanted(p.overlays, driver.as_deref().unwrap_or_default());
+fn configure_overlays(presenter: &mut KmsOutputPresenter, p: &HeadPlan, card: CardQuirks) {
+    let on = p.overlays.unwrap_or(card.overlays);
     if std::mem::replace(&mut presenter.overlays_enabled, on) != on {
-        info!(output = %p.name, on, driver, "hardware overlays");
+        info!(output = %p.name, on, "hardware overlays");
     }
-}
-
-/// `overlays on|off`, else on. With NVIDIA's own driver flips that used overlays never came
-/// ([QUIRKS.md](../../../../docs/internals/QUIRKS.md)), so there it has to be asked for.
-fn overlays_wanted(setting: Option<bool>, driver: &str) -> bool {
-    setting.unwrap_or(driver != "nvidia-drm")
 }
 
 /// Read a KMS object property's raw value by name.
@@ -830,18 +822,5 @@ fn describe_connector(
         refused: Vec::new(),
         link_failed: false,
         choose_mode: false,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::overlays_wanted;
-
-    #[test]
-    fn overlays_follow_the_setting_and_then_the_driver() {
-        assert!(overlays_wanted(None, "xe") && overlays_wanted(None, ""));
-        assert!(!overlays_wanted(None, "nvidia-drm"));
-        assert!(overlays_wanted(Some(true), "nvidia-drm"));
-        assert!(!overlays_wanted(Some(false), "xe"));
     }
 }

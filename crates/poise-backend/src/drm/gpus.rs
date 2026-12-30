@@ -32,6 +32,7 @@ use super::{DrmRuntime, card_retry};
 use crate::auto_renderer::Guard;
 use crate::drm::card_retry::Tried;
 use crate::drm::scanout::KmsOutputPresenter;
+use crate::quirks::{CardQuirks, driver_of, is_software_gl};
 use crate::renderer::{VulkanScene, report_gles, start_vulkan};
 use crate::safety;
 use crate::state::PoiseState;
@@ -44,6 +45,7 @@ pub(super) struct GpuDevice {
     pub(super) node: DrmNode,
     pub(super) render_node: Option<DrmNode>,
     pub(super) drm: DrmDevice,
+    pub(super) quirks: CardQuirks,
     /// Allocates and renders: on the KMS file, or under `poise-host` on Poise's own render file.
     pub(super) gbm: GbmDevice,
     /// Under `poise-host`: `gbm` is on Poise's own file, and nothing but framebuffers goes on the
@@ -294,8 +296,10 @@ impl DrmRuntime {
                 }
             };
 
+        let driver = driver_of(&drm_fd);
         info!(
             path = %path.display(),
+            driver,
             atomic = drm.is_atomic(),
             cursor_w = drm.cursor_size().w,
             cursor_h = drm.cursor_size().h,
@@ -323,6 +327,7 @@ impl DrmRuntime {
             node,
             render_node,
             drm,
+            quirks: CardQuirks::of(&driver),
             gbm,
             split: hosted,
             renderer,
@@ -603,10 +608,6 @@ fn gl_name(renderer: &mut GlesRenderer) -> String {
         .ok()
         .flatten()
         .unwrap_or_default()
-}
-
-fn is_software_gl(name: &str) -> bool {
-    ["llvmpipe", "softpipe"].iter().any(|s| name.contains(s))
 }
 
 /// Resolve `--drm-device` paths (by-path symlinks included) to their device nodes.
