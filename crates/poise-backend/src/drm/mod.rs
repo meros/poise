@@ -35,6 +35,7 @@ pub mod power;
 mod power_and_gamma;
 mod priority;
 pub mod scanout;
+pub mod screen;
 mod sleep;
 mod stall_watch;
 mod takeover;

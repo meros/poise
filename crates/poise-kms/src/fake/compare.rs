@@ -21,7 +21,7 @@ use super::{FakeCard, Model};
 use crate::kernel::{Flip, Kernel};
 use crate::properties::{Objects, Property, named};
 use crate::request::{Request, mode_bytes};
-use crate::{Card, Crop, DrmCard, End, Layer, Lit, OutputState, Place, Way};
+use crate::{Card, Crop, DrmCard, End, Gamma, Layer, Lit, OutputState, Place, Way};
 
 /// What differs between the card at `path` and [`Model::Vkms`], a line for each.
 ///
@@ -499,7 +499,7 @@ pub(super) fn whole_screen(
         mode: mode(),
         connector,
         vrr: false,
-        gamma: None,
+        gamma: Gamma::Off,
         signal: Default::default(),
         layers: vec![Layer {
             plane,

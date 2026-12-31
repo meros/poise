@@ -3,8 +3,9 @@
 use std::io;
 use std::time::Duration;
 
-use drm::control::{AtomicCommitFlags as Flags, connector, crtc};
+use drm::control::{AtomicCommitFlags as Flags, connector, crtc, plane};
 use poise_buffer::{Dmabuf, WeakDmabuf, format};
+use poise_math::YuvCoding;
 use rustix::io::Errno;
 use rustix::time::{ClockId, clock_gettime};
 
@@ -105,6 +106,24 @@ impl Card {
             Known::As(state) => Some(state),
             Known::Left { .. } => None,
         }
+    }
+
+    /// Whether something is on `screen`, or will be once the commit on its way is done. Another
+    /// program may have put it there.
+    #[must_use]
+    pub fn is_lit(&self, screen: crtc::Handle) -> bool {
+        let known = self.now.iter().find(|s| s.0 == screen);
+        known.is_some_and(|(_, known)| match known {
+            Known::As(state) => state.lit().is_some(),
+            Known::Left { dark, .. } => !dark,
+        })
+    }
+
+    /// Whether `plane` can be told to read YUV like this.
+    #[must_use]
+    pub fn reads(&self, plane: plane::Handle, coding: YuvCoding) -> bool {
+        let has = self.has.plane(plane);
+        has.is_some_and(|p| p.matrix(coding.matrix).is_some() && p.range(coding.range).is_some())
     }
 
     /// `buffer` for a [`crate::Layer`]: the same one each time, for as long as the buffer is there.
@@ -214,6 +233,22 @@ impl Card {
         }
         self.sweep();
         Ok(id)
+    }
+
+    /// Turns off every screen of which nothing is known, but for those in `keep`. The call waits.
+    ///
+    /// # Errors
+    ///
+    /// Everything is as before.
+    pub fn clear_unknown(&mut self, keep: &[crtc::Handle]) -> Result<(), Refusal> {
+        let unknown = self.now.iter().filter(|(screen, known)| {
+            matches!(known, Known::Left { .. }) && !keep.contains(screen)
+        });
+        let off: Vec<_> = unknown.map(|s| (s.0, &OutputState::Off)).collect();
+        if off.is_empty() {
+            return Ok(());
+        }
+        self.commit(&off, &[], Way::Modeset).map(|_| ())
     }
 
     /// The kernel refuses to tell of a commit in which a dark screen stays dark. One that another

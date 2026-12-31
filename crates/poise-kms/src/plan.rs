@@ -10,7 +10,7 @@ use poise_types::OutputTransform;
 
 use crate::properties::{Id, Objects, PlaneProperties, Properties, named};
 use crate::request::Request;
-use crate::state::{Layer, Lit, OutputState, Signal};
+use crate::state::{Gamma, Layer, Lit, OutputState, Signal};
 
 /// How a commit may go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,14 +272,16 @@ impl Plan<'_> {
         }
         if old.is_none_or(|o| o.gamma != new.gamma) {
             match (has.gamma, &new.gamma) {
-                (None, Some(_)) => return Err(Refusal::Lacks("GAMMA_LUT")),
-                (None, None) => {}
+                (_, Gamma::Left) | (None, Gamma::Off) => {}
+                (None, Gamma::Ramp(_)) => return Err(Refusal::Lacks("GAMMA_LUT")),
                 (Some(id), new) => {
                     self.lasting()?;
                     match new {
-                        _ if self.test => {}
-                        Some(gamma) => self.request.set_gamma(crtc, id, gamma),
-                        None => self.request.set(crtc, id, 0),
+                        Gamma::Ramp(steps) if !self.test => {
+                            self.request.set_gamma(crtc, id, steps);
+                        }
+                        Gamma::Off if !self.test => self.request.set(crtc, id, 0),
+                        _ => {}
                     }
                 }
             }

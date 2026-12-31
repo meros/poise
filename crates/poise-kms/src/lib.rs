@@ -28,5 +28,6 @@ pub use plan::{Refusal, Update, Wanted, Way};
 pub use properties::{Kind, Objects, Plane, Property};
 pub use request::Request;
 pub use state::{
-    Crop, Framebuffer, GammaStep, HdrMetadata, Layer, Lit, OutputState, Place, Signal, SignalColors,
+    Crop, Framebuffer, Gamma, GammaStep, HdrMetadata, Layer, Lit, OutputState, Place, Signal,
+    SignalColors,
 };

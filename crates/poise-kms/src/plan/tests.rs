@@ -11,7 +11,7 @@ use super::*;
 use crate::fake::Model;
 use crate::fake::models::object;
 use crate::request::{hdr_bytes, mode_bytes};
-use crate::state::{Crop, Framebuffer, Place, SignalColors};
+use crate::state::{Crop, Framebuffer, Gamma, Place, SignalColors};
 use crate::testing::{Draft, HDR, allocations, draft, mode};
 
 /// The properties of a card's objects as numbers, changed by requests as the kernel would.
@@ -138,11 +138,15 @@ fn expected(before: &Paper, wanted: &[Wanted<'_>]) -> HashMap<(u32, String), Val
         set(screen, "VRR_ENABLED", Is(lit.vrr.into()));
         set(screen, "DEGAMMA_LUT", Is(0));
         set(screen, "CTM", Is(0));
-        let gamma = lit.gamma.as_ref().map_or(Is(0), |steps| {
-            let numbers = steps.iter().flat_map(|s| [s.red, s.green, s.blue, 0]);
-            Data(numbers.flat_map(u16::to_ne_bytes).collect())
-        });
-        set(screen, "GAMMA_LUT", gamma);
+        match &lit.gamma {
+            Gamma::Left => {}
+            Gamma::Off => set(screen, "GAMMA_LUT", Is(0)),
+            Gamma::Ramp(steps) => {
+                let numbers = steps.iter().flat_map(|s| [s.red, s.green, s.blue, 0]);
+                let bytes = numbers.flat_map(u16::to_ne_bytes).collect();
+                set(screen, "GAMMA_LUT", Data(bytes));
+            }
+        }
 
         let connector = u32::from(lit.connector);
         set(connector, "CRTC_ID", Is(screen.into()));
@@ -426,7 +430,7 @@ fn desk(model: Model) -> Desk {
         mode: mode(0),
         connector: objects.connectors[0].0,
         vrr: false,
-        gamma: None,
+        gamma: Gamma::Off,
         signal: Signal::default(),
         layers: vec![layer(0, 210), layer(1, 211)],
     };
@@ -535,7 +539,7 @@ fn only_pictures_tear() {
     );
     let changes: [fn(&mut Lit); 9] = [
         |lit| lit.vrr = true,
-        |lit| lit.gamma = Some(vec![].into()),
+        |lit| lit.gamma = Gamma::Ramp(vec![].into()),
         |lit| lit.signal.hdr = Some(HDR),
         |lit| lit.signal.colors = SignalColors::Bt2020Rgb,
         |lit| lit.layers[0].crop.x = 1,
