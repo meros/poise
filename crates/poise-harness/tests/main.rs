@@ -24,6 +24,7 @@ mod color_representation;
 mod config_errors;
 mod dark_screen;
 mod desktop_compat;
+mod dialog_size;
 mod disconnect_log;
 mod dmabuf_feedback;
 mod dmabuf_release;

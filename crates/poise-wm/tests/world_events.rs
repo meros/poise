@@ -96,6 +96,10 @@ fn hints_from_the_world_place_a_new_window() {
         pid: Some(77),
         ..window("dialog")
     });
+    let mut before_it_draws = wm.clone();
+    before_it_draws.event(&world, &Event::WindowOpened { window: dialog });
+    assert!(before_it_draws.app_chooses_size(&world, dialog));
+    world.update_window(dialog, |w| w.size = (320, 160));
     wm.event(&world, &Event::WindowOpened { window: dialog });
     let fixed = world.open_window(WindowInfo {
         min_size: (300, 200),
@@ -113,6 +117,8 @@ fn hints_from_the_world_place_a_new_window() {
     assert_eq!(meta(&wm, dialog).pid, Some(77));
     assert!(floats(&wm, fixed));
     assert_eq!(meta(&wm, fixed).shell, WindowShell::Xwayland);
+    let rect = wm.window_rect(dialog).expect("placed");
+    assert_eq!((rect.w, rect.h), (324.0, 164.0), "as large as it drew");
     let rect = wm.window_rect(fixed).expect("placed");
     // The client draws 300 x 200, in a border of 2.
     assert_eq!((rect.w, rect.h), (304.0, 204.0));
