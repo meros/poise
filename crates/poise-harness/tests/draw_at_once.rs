@@ -71,3 +71,30 @@ fn a_window_that_has_drawn_its_size_waits_for_the_screen() {
     let frames = heard(&app).iter().filter(|t| **t == Told::Frame).count();
     assert_eq!(frames, 0, "{:?}", heard(&app));
 }
+
+/// Each early callback comes on top of those of the screen, so a held key must not bring one with
+/// every size. The clock stands still between the ticks.
+#[test]
+fn only_the_first_of_a_run_of_sizes_brings_a_callback() {
+    let (comp, mut app) = dark_desk();
+    let let_draw = |app: &mut WaylandTestClient, command: &str| {
+        app.request_frame();
+        app.state.log.clear();
+        run(&comp, command);
+        app.listen();
+        let sizes = heard(app).iter().filter(|t| **t != Told::Frame).count();
+        assert_eq!(sizes, 1, "{command}: {:?}", heard(app));
+        let let_draw = heard(app).contains(&Told::Frame);
+        // It draws it.
+        app.commit_solid_shm_buffer(RED);
+        app.listen();
+        comp.tick_ms(30.0);
+        let_draw
+    };
+    assert!(let_draw(&mut app, "fullscreen enable"));
+    for command in ["fullscreen disable", "fullscreen enable"] {
+        assert!(!let_draw(&mut app, command), "{command}, 30 ms later");
+    }
+    comp.tick_ms(100.0);
+    assert!(let_draw(&mut app, "fullscreen disable"), "after a rest");
+}
