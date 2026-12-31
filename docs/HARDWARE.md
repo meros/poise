@@ -29,6 +29,9 @@ testing, and how to change the mode, refresh rate, HDR or renderer.
 *Unverified* means that nothing rules it out, but nobody checks it as part of the project. Expect to
 find problems first.
 
+If you have such hardware, you can [try Poise from a USB stick](USB_IMAGE.md) without installing
+anything. A checklist says what to try and makes a report.
+
 Poise needs a driver with OpenGL ES 3. It draws with Vulkan 1.3 where the card can do everything
 Poise asks for, and with OpenGL ES elsewhere.
 
