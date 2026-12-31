@@ -13,6 +13,9 @@ use super::PoiseState;
 use super::toplevels::{plan_size, set_layout_states, set_state};
 use crate::desktop_compat::monotonic_now;
 
+/// New sizes for a window that come sooner after one another than this are a run of them.
+const SIZES_APART_MS: u64 = 100;
+
 impl PoiseState {
     /// Returns whether clients may have something to be told: more than places changed.
     pub(crate) fn refresh_plan_with(&mut self, shell: &mut dyn Shell) -> bool {
@@ -398,9 +401,13 @@ impl PoiseState {
                 self.transactions.send(window, serial);
             }
         }
-        // A drag tells a new size in every frame: there the frames keep the pace.
-        if !plan.dragging {
-            for &(window, ..) in &resizes {
+        // A drag or a held key tells one size after the other: only the first of a run may be drawn
+        // ahead of a frame, and then the frames keep the pace. Each of them comes on top of what
+        // the frames let the app draw.
+        for &(window, ..) in &resizes {
+            let last = self.sized_at.insert(window, now);
+            let first = last.is_none_or(|at| now.saturating_sub(at) >= SIZES_APART_MS);
+            if first && !plan.dragging {
                 self.draws_at_once.insert(window);
                 may_draw.push(window);
             }
