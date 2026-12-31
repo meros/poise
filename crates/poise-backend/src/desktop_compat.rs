@@ -153,7 +153,7 @@ impl PoiseState {
     /// Returns `true` when the surface identified by `sid` has a committed `wp_tearing_control_v1`
     /// `PresentationHint::Async` request.
     #[must_use]
-    pub fn surface_allows_tearing(&self, sid: poise_scene::SurfaceId) -> bool {
+    pub fn surface_allows_tearing(&self, sid: poise_types::SurfaceId) -> bool {
         self.surface_id_to_wl
             .get(&sid)
             .is_some_and(|wl| wl.is_alive() && wl_surface_allows_tearing(wl))

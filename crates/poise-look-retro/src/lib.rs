@@ -26,8 +26,8 @@ use poise_desktop::{
 };
 use poise_input::SceneHit;
 use poise_math::{Point, Rect, Size};
-use poise_scene::{SceneGraph, SurfaceId};
-use poise_types::{OutputId, WindowId};
+use poise_scene::SceneGraph;
+use poise_types::{OutputId, SurfaceId, WindowId};
 
 pub use theme::{Align, Rgb, Theme};
 

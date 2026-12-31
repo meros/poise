@@ -11,10 +11,9 @@ use poise_render::{
 };
 use poise_scene::{
     BufferHandle, EffectShape, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceEffectShapeState,
-    SurfaceId,
 };
-use poise_types::OutputTransform;
 use poise_types::WindowBlur;
+use poise_types::{OutputTransform, SurfaceId};
 use poise_wm::LayerEffects;
 
 const OUT: Rect = Rect::new(0.0, 0.0, 640.0, 400.0);

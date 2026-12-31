@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use poise_math::{ColorDescription, Point, Rect, whole_pixel};
-use poise_scene::{BufferHandle, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
-use poise_types::OutputTransform;
+use poise_scene::{BufferHandle, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind};
+use poise_types::{OutputTransform, SurfaceId};
 
 use super::DrawOp;
 use super::culling::{clip_rect_cuts, node_visible_on_output, opaque_occluder_rect, rect_covers};

@@ -1,7 +1,8 @@
 //! Input methods, and the popups they show at the text cursor.
 
 use poise_math::{Point, Rect};
-use poise_scene::{SceneNodeId, SceneNodeKind, SurfaceId};
+use poise_scene::{SceneNodeId, SceneNodeKind};
+use poise_types::SurfaceId;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Rectangle};

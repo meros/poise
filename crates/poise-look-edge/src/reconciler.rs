@@ -18,9 +18,9 @@ use poise_desktop::{
 };
 use poise_input::SceneHit;
 use poise_math::{Point, Rect, SpringConfig};
-use poise_scene::{Geometry, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId, Transition};
+use poise_scene::{Geometry, SceneGraph, SceneNodeId, SceneNodeKind, Transition};
 use poise_shell::{Edges, World};
-use poise_types::{OutputId, WindowId};
+use poise_types::{OutputId, SurfaceId, WindowId};
 
 use crate::cover::{Covers, DrawnPlace};
 use crate::edge::{self, EdgeState};

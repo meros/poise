@@ -5,12 +5,11 @@
 //! the WM, which the backend still holds. The AI bridge only forgets a closed window's captures.
 
 use poise_math::Rect;
-use poise_scene::SurfaceId;
 use poise_shell::{
     Decoration, DecorationWish, DeviceKind, Effects, Event, InputDevice, OutputInfo,
     Shell, WindowCommit, WindowInfo, WindowStates, X11Properties,
 };
-use poise_types::{OutputId, WindowId};
+use poise_types::{OutputId, SurfaceId, WindowId};
 use smithay::backend::input::{Device, DeviceCapability};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use smithay::reexports::wayland_server::Resource;

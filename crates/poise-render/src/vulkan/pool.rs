@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 
 use ash::vk;
 use poise_math::{ColorPrimaries, LinearRgba, Rect};
-use poise_scene::SurfaceId;
-use poise_types::WindowBlur;
+use poise_types::{SurfaceId, WindowBlur};
 
 use super::device::{Device, Image, ImageKind, ImageState};
 use super::frame;

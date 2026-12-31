@@ -7,9 +7,9 @@ use poise_desktop::{
     Desktop, GroupId, ItemKey, Look, LookMetrics, Panels, Part, PartAt, PickMark, Surroundings,
 };
 use poise_math::Point;
-use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
+use poise_scene::{SceneGraph, SceneNodeId};
 use poise_shell::World;
-use poise_types::{OutputId, PartStyle, StyledPart, WindowId};
+use poise_types::{OutputId, PartStyle, StyledPart, SurfaceId, WindowId};
 
 use crate::SceneReconciler;
 

@@ -6,6 +6,7 @@
 pub mod damage;
 mod fingerprint;
 pub use fingerprint::Fingerprint;
+use poise_types::SurfaceId;
 
 /// A set of surfaces hashed with [`Fingerprint`], not SipHash: the backend and the renderer build
 /// these over the paint order on every frame. Keys are ids Poise made, not input from outside.
@@ -37,6 +38,6 @@ pub use part_surface::{PartNode, part_fill_on, part_line, part_surface};
 pub use poise_types::{FontFamily, TextFont, TextMeasure, TextRender};
 pub use surface::{
     BufferHandle, BufferPlacement, EffectShape, EffectShapeDecodeError, InputRegion, InputRegionOp,
-    MAX_EFFECT_SHAPES, ResizeSnapshot, SurfaceEffectShapeState, SurfaceId, SurfaceSource,
-    SurfaceStore, decode_wl_fixed_shapes, encode_wl_fixed_shapes,
+    MAX_EFFECT_SHAPES, ResizeSnapshot, SurfaceEffectShapeState, SurfaceSource, SurfaceStore,
+    decode_wl_fixed_shapes, encode_wl_fixed_shapes,
 };

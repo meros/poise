@@ -3,8 +3,10 @@
 use std::collections::HashMap;
 
 use poise_math::Rect;
-use poise_scene::{SceneNodeId, SceneNodeKind, SurfaceId};
-use poise_types::{LayerKeyboardInteractivity, LayerPlane, LayerSpec, OutputId, arrange_layers};
+use poise_scene::{SceneNodeId, SceneNodeKind};
+use poise_types::{
+    LayerKeyboardInteractivity, LayerPlane, LayerSpec, OutputId, SurfaceId, arrange_layers,
+};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;

@@ -14,8 +14,8 @@ use poise_math::{
     ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, RenderingIntent, Squircle, Srgba,
     TransferFunction, gamut_conversion_matrix,
 };
-use poise_scene::{HeavySides, SurfaceId};
-use poise_types::OutputTransform;
+use poise_scene::HeavySides;
+use poise_types::{OutputTransform, SurfaceId};
 
 use super::Texture;
 use super::device::{Device, Image, ImageState};

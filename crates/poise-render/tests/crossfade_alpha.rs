@@ -8,11 +8,9 @@
 use poise_math::{ColorDescription, Rect, RenderingIntent, Squircle};
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{RenderGraph, RgbaFrame, VulkanDevicePreference, VulkanRenderBackend};
-use poise_scene::{
-    BufferHandle, CrossfadeParams, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
-};
-use poise_types::OutputTransform;
+use poise_scene::{BufferHandle, CrossfadeParams, SceneGraph, SceneNodeId, SceneNodeKind};
 use poise_types::WindowBlur;
+use poise_types::{OutputTransform, SurfaceId};
 
 const OUT: Rect = Rect::new(0.0, 0.0, 320.0, 240.0);
 const BLENDS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];

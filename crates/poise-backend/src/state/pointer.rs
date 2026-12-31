@@ -4,9 +4,8 @@ use std::sync::atomic::Ordering;
 
 use poise_math::{Point, Rect};
 use poise_render::CursorDescriptor;
-use poise_scene::SurfaceId;
 use poise_shell::{Handled, HitTarget, PointerWarp};
-use poise_types::{OutputId, WindowId};
+use poise_types::{OutputId, SurfaceId, WindowId};
 use smithay::backend::input::AxisSource;
 use smithay::input::pointer::{AxisFrame, ClickGrab, CursorImageStatus, CursorImageSurfaceData};
 use smithay::reexports::wayland_server::Resource;

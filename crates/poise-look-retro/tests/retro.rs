@@ -15,8 +15,8 @@ use poise_desktop::{Desktop, Item, ItemKey, Part, ResizeEdge, Shown};
 use poise_look_retro::{OutputInfo, RetroLook, Target};
 use poise_math::{Point, Rect};
 use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
-use poise_scene::{BufferHandle, SceneGraph, SurfaceId};
-use poise_types::{OutputId, WindowId};
+use poise_scene::{BufferHandle, SceneGraph};
+use poise_types::{OutputId, SurfaceId, WindowId};
 use poise_wm::desktop::DesktopCache;
 use poise_wm::{OpenWindowOptions, WmState};
 

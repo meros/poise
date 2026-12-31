@@ -8,8 +8,8 @@ use poise_render::{
     CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, RenderPass, VulkanDevicePreference,
     VulkanRenderBackend,
 };
-use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SurfaceId};
-use poise_types::OutputTransform;
+use poise_scene::{BufferHandle, SceneGraph, SceneNodeId};
+use poise_types::{OutputTransform, SurfaceId};
 
 const SIDE: u32 = 1024;
 /// What one picture takes.

@@ -14,8 +14,8 @@
 use std::collections::HashMap;
 
 use poise_math::{Mat4, Point, Rect};
-use poise_scene::{SceneNodeId, SceneNodeKind, SurfaceId};
-use poise_types::WindowId;
+use poise_scene::{SceneNodeId, SceneNodeKind};
+use poise_types::{SurfaceId, WindowId};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;

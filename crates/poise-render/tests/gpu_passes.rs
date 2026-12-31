@@ -16,13 +16,11 @@ use poise_math::{ColorDescription, Rect};
 use poise_render::{
     DrawOp, KmsCapabilities, PassKind, RenderGraph, VulkanDevicePreference, VulkanRenderBackend,
 };
-use poise_scene::{
-    BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState, SurfaceId,
-};
+use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
 use poise_shell_i3::OverviewMode;
 use poise_testkit::LookRig;
-use poise_types::OutputTransform;
 use poise_types::WindowBlur;
+use poise_types::{OutputTransform, SurfaceId};
 use poise_wm::{LayerEffects, SplitOrientation, WindowShadow, WmCommand, WmState};
 
 const OUTPUT: Rect = Rect {

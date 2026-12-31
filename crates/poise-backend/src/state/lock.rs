@@ -5,9 +5,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use poise_math::{Point, Rect};
-use poise_scene::SurfaceId;
 use poise_shell::Event;
-use poise_types::OutputId;
+use poise_types::{OutputId, SurfaceId};
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_surface_v1::ExtSessionLockSurfaceV1;
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::{self, ExtSessionLockV1};

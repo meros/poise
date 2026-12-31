@@ -13,9 +13,9 @@ use poise_math::{
 };
 use poise_scene::{
     BufferHandle, Covers, EffectShape, HeavySides, ResolvedNode, RoundedRect, SceneGraph,
-    SceneNodeId, SurfaceId,
+    SceneNodeId,
 };
-use poise_types::{FillKey, LayerEffects, TextFont, WindowBlur};
+use poise_types::{FillKey, LayerEffects, SurfaceId, TextFont, WindowBlur};
 
 use culling::compute_occlusion_culling;
 pub use culling::shown_below;

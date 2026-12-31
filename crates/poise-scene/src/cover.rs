@@ -4,10 +4,10 @@
 use std::collections::HashSet;
 
 use poise_math::{ColorDescription, LinearRgba, RenderingIntent, Squircle, Srgba};
-use poise_types::WindowId;
+use poise_types::{SurfaceId, WindowId};
 
+use crate::SurfaceSet;
 use crate::graph::{About, ResolvedNode, SceneGraph, SceneNodeKind};
-use crate::{SurfaceId, SurfaceSet};
 
 /// What a picture of the screen does not show.
 #[derive(Debug, Clone, Default, PartialEq)]

@@ -274,7 +274,7 @@ pub struct KmsOutputPresenter {
 pub struct HeldCheck {
     /// The first point of this drag.
     #[serde(skip)]
-    first: Option<(poise_scene::SurfaceId, Point)>,
+    first: Option<(poise_types::SurfaceId, Point)>,
     pub frames: u64,
     /// Frames where the cursor was more than a pixel from that point, or over another surface.
     pub apart: u64,
@@ -282,7 +282,7 @@ pub struct HeldCheck {
 
 impl HeldCheck {
     /// A frame went out with the cursor and the scene as they are in `state`.
-    fn seen(&mut self, over: Option<(poise_scene::SurfaceId, Point)>, scale: f32) {
+    fn seen(&mut self, over: Option<(poise_types::SurfaceId, Point)>, scale: f32) {
         self.frames += 1;
         let pixel = 1.0 / scale.max(0.25) + 0.01;
         match (self.first, over) {

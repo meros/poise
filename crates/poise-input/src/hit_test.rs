@@ -1,8 +1,8 @@
 //! What is under a point: the scene is walked from the top, through the transform of each node.
 
 use poise_math::Point;
-use poise_scene::{HitTag, ResolvedClip, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
-use poise_types::WindowId;
+use poise_scene::{HitTag, ResolvedClip, SceneGraph, SceneNodeId, SceneNodeKind};
+use poise_types::{SurfaceId, WindowId};
 
 /// Result of hit-testing a pointer/touch point against a Wayland surface in `poise-scene`.
 #[derive(Debug, Clone, Copy, PartialEq)]

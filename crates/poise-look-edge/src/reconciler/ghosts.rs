@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use poise_desktop::{Desktop, Surroundings};
 use poise_math::{Point, Rect};
-use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId, Transition};
-use poise_types::WindowId;
+use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SceneNodeKind, Transition};
+use poise_types::{SurfaceId, WindowId};
 
 use super::nodes::{WindowNodes, write_part};
 use super::spaces::Z_FULLSCREEN;

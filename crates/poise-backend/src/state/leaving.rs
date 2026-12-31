@@ -12,9 +12,9 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use poise_scene::{Covers, HitTag, SceneNodeId, SurfaceId};
+use poise_scene::{Covers, HitTag, SceneNodeId};
 use poise_shell::Shell;
-use poise_types::{Privacy, WindowId};
+use poise_types::{Privacy, SurfaceId, WindowId};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::Resource;
 

@@ -1,7 +1,8 @@
 //! Subsurfaces: which there are below a surface, where, and in which order.
 
 use poise_math::{Point, Rect};
-use poise_scene::{SceneGraph, SceneNode, SceneNodeId, SceneNodeKind, SurfaceId};
+use poise_scene::{SceneGraph, SceneNode, SceneNodeId, SceneNodeKind};
+use poise_types::SurfaceId;
 use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{

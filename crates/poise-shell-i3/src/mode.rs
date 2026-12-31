@@ -2,7 +2,8 @@
 //! drew, or for a client.
 
 use poise_math::{Mat4, Oklch, Point, Rect, Squircle};
-use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SurfaceId};
+use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride};
+use poise_types::SurfaceId;
 use poise_wm::{WindowId, WmCommand, WmState};
 
 use poise_config::{InputAction, Keymap};

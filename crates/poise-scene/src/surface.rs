@@ -3,13 +3,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use poise_math::{ColorDescription, Point, Rect, RenderingIntent};
-use poise_types::OutputTransform;
+use poise_types::{OutputTransform, SurfaceId};
 use serde::{Deserialize, Serialize};
-
-/// Stable compositor-internal identifier for a Wayland `wl_surface` (or virtual source).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct SurfaceId(pub u64);
 
 /// Backend-agnostic handle to an uploaded GPU texture or shm buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

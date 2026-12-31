@@ -12,7 +12,8 @@
 //! empty, so the surface under the pointer is the drop target and never the icon itself.
 
 use poise_math::{Point, Rect};
-use poise_scene::{InputRegion, SceneNodeId, SceneNodeKind, SurfaceId};
+use poise_scene::{InputRegion, SceneNodeId, SceneNodeKind};
+use poise_types::SurfaceId;
 use serde_json::{Value, json};
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
