@@ -65,6 +65,7 @@ what to do and what should happen, and a function that acts. Start from one that
 
 - `fussy/src/cases/pointer_lock.rs`: something a person does with the mouse.
 - `fussy/src/cases/popup_grab.rs`: two apps, and popups.
+- `fussy/src/cases/cursor_shapes.rs`: something that only an eye can judge.
 - `fussy/src/cases/notify_actions.rs`: D-Bus.
 
 The function gets a `Stage` (`fussy/src/stage.rs`):
@@ -76,6 +77,8 @@ The function gets a `Stage` (`fussy/src/stage.rs`):
   pointer is held".
 - `person` is for what somebody does. It takes the sentence that asks for it, and a function that does the same
   with the pointer of a test session. `by_person` is for what only a person can do.
+- `tiles` puts coloured boxes in a window, to click or to aim at. `judge` asks whether it looks right, with a "Yes"
+  and a "No" in the window. In a test session nobody looks, and that becomes a note.
 
 A case ends at the first thing that is not so, and its connections and windows go with it. What breaks a real
 client library, such as an event for an object that the app never saw, fails every case.

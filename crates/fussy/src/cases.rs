@@ -2,13 +2,39 @@
 
 use crate::case::{Case, Group};
 
+mod cursor_own;
+mod cursor_shapes;
+mod gestures;
+mod idle_inhibit;
 mod notify_actions;
+mod pen;
+mod pointer_confine;
 mod pointer_lock;
+mod pointer_warp;
 mod popup_grab;
+mod scroll;
+mod shortcuts_inhibit;
+mod text_input;
+mod touch;
+mod virtual_keyboard;
+mod virtual_pointer;
 
 /// In the order of the window: by group, the hardest to try first.
 pub static ALL: &[&Case] = &[
     &pointer_lock::CASE,
+    &pointer_confine::CASE,
+    &text_input::CASE,
+    &shortcuts_inhibit::CASE,
+    &idle_inhibit::CASE,
+    &pen::CASE,
+    &touch::CASE,
+    &gestures::CASE,
+    &cursor_shapes::CASE,
+    &cursor_own::CASE,
+    &scroll::CASE,
+    &virtual_keyboard::CASE,
+    &virtual_pointer::CASE,
+    &pointer_warp::CASE,
     &popup_grab::CASE,
     &notify_actions::CASE,
 ];

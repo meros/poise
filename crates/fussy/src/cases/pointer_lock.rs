@@ -57,10 +57,9 @@ fn run(s: &mut Stage) -> Outcome {
 
     let still = s[app].count(pointer, "motion");
     let moved = move |s: &Stage| -> f64 {
-        let fixed = |w: u32| f64::from(w as i32) / 256.0;
         s[app]
             .of(moves, "relative_motion")
-            .map(|e| fixed(e.word(2)).hypot(fixed(e.word(3))))
+            .map(|e| e.fixed(2).hypot(e.fixed(3)))
             .sum()
     };
     s.write(

@@ -53,6 +53,18 @@ impl Event {
         self.args[i].word()
     }
 
+    /// Argument `i` as a `wl_fixed_t`.
+    #[must_use]
+    pub fn fixed(&self, i: usize) -> f64 {
+        f64::from(self.word(i) as i32) / 256.0
+    }
+
+    /// Argument `i` as a signed number.
+    #[must_use]
+    pub fn int(&self, i: usize) -> i32 {
+        self.word(i) as i32
+    }
+
     /// Argument `i` as text.
     #[must_use]
     pub fn text(&self, i: usize) -> String {

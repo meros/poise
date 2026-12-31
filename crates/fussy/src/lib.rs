@@ -10,6 +10,7 @@ pub mod cases;
 pub mod client;
 pub mod compare;
 pub mod hands;
+pub mod keymap;
 pub mod offers;
 pub mod paint;
 pub mod private_bus;

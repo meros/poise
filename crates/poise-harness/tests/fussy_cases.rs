@@ -40,6 +40,51 @@ fn pointer_lock() {
 }
 
 #[test]
+fn pointer_confine() {
+    passes("pointer-confine");
+}
+
+#[test]
+fn text_input() {
+    passes("text-input");
+}
+
+#[test]
+fn shortcuts_inhibit() {
+    passes("shortcuts-inhibit");
+}
+
+#[test]
+fn idle_inhibit() {
+    passes("idle-inhibit");
+}
+
+#[test]
+fn cursor_shapes() {
+    passes("cursor-shapes");
+}
+
+#[test]
+fn cursor_own() {
+    passes("cursor-own");
+}
+
+#[test]
+fn scroll() {
+    passes("scroll");
+}
+
+#[test]
+fn virtual_keyboard() {
+    passes("virtual-keyboard");
+}
+
+#[test]
+fn virtual_pointer() {
+    passes("virtual-pointer");
+}
+
+#[test]
 fn popup_grab() {
     passes("popup-grab");
 }
@@ -60,7 +105,16 @@ fn fussy_speaks_every_protocol_that_poise_does() {
 /// Every case is a test here, or is named with the reason why not.
 #[test]
 fn every_case_is_tested_here() {
-    let elsewhere = ["notify-actions"]; // It needs a person, and a shell.
+    let elsewhere = [
+        // They need a person with the device.
+        "pen",
+        "touch",
+        "gestures",
+        // Poise does not have the protocol yet.
+        "pointer-warp",
+        // It needs a person, and a shell.
+        "notify-actions",
+    ];
     let here = include_str!("fussy_cases.rs");
     for case in cases::ALL {
         let tested = here.contains(&format!("passes(\"{}\")", case.name));
