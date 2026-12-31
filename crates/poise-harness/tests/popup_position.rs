@@ -56,13 +56,17 @@ fn redraw(chrome: &mut WaylandTestClient, scale: i32) {
     chrome.commit_framed_buffer(&surface, &xdg, size, MARGIN, scale, 0xFFFF_FFFF);
 }
 
-/// Open the omnibox dropdown: below the address bar, as wide as it, slid or flipped to fit.
-fn open_dropdown(chrome: &mut WaylandTestClient, scale: i32) -> (WlSurface, XdgPopup) {
+/// Open a menu below `anchor`, at its left edge, slid or flipped to fit.
+fn open_menu(
+    chrome: &mut WaylandTestClient,
+    scale: i32,
+    anchor: (i32, i32, i32, i32),
+) -> (WlSurface, XdgPopup) {
     let qh = chrome.queue.handle();
     let wm_base = chrome.state.wm_base.clone().unwrap();
     let positioner = wm_base.create_positioner(&qh, ());
     positioner.set_size(MENU.0, MENU.1);
-    let (x, y, w, h) = ADDRESS_BAR;
+    let (x, y, w, h) = anchor;
     positioner.set_anchor_rect(x, y, w, h);
     positioner.set_anchor(xdg_positioner::Anchor::BottomLeft);
     positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
@@ -121,7 +125,8 @@ fn chrome_window_rect(comp: &HeadlessCompositor) -> (f64, f64, f64, f64) {
     )
 }
 
-fn check_dropdown(comp: &HeadlessCompositor, scale: i32) {
+/// A menu below `anchor`, which leaves room for it, lands there.
+fn check_menu(comp: &HeadlessCompositor, scale: i32, anchor: (i32, i32, i32, i32)) {
     let mut chrome = open_chrome(comp, scale);
     let parent = chrome.state.surface.clone().unwrap();
     let (rx, ry, rw, rh) = chrome_window_rect(comp);
@@ -137,14 +142,14 @@ fn check_dropdown(comp: &HeadlessCompositor, scale: i32) {
         parent_origin.1 + f64::from(MARGIN),
     );
 
-    let (menu, popup) = open_dropdown(&mut chrome, scale);
+    let (menu, popup) = open_menu(&mut chrome, scale, anchor);
     let (x, y, w, h) = configured(&chrome, &popup);
-    // Unconstrained: right below the address bar, at its left edge, at the size asked for.
-    let (ax, ay, _, ah) = ADDRESS_BAR;
+    // Unconstrained: right below the anchor, at its left edge, at the size asked for.
+    let (ax, ay, _, ah) = anchor;
     assert_eq!(
         (x, y, w, h),
         (ax, ay + ah, MENU.0, MENU.1),
-        "the dropdown fits below the address bar, so the positioner places it there"
+        "the menu fits below its anchor, so the positioner places it there"
     );
 
     // On screen, the menu's window geometry is at the parent's window geometry plus (x, y).
@@ -170,14 +175,24 @@ fn check_dropdown(comp: &HeadlessCompositor, scale: i32) {
 fn omnibox_dropdown_follows_the_positioner_at_scale_2() {
     let comp = desk();
     run(&comp, "focus output HEADLESS-1");
-    check_dropdown(&comp, 2);
+    check_menu(&comp, 2, ADDRESS_BAR);
 }
 
 #[test]
 fn omnibox_dropdown_follows_the_positioner_at_scale_1_25() {
     let comp = desk();
     run(&comp, "focus output DP-1");
-    check_dropdown(&comp, 1);
+    check_menu(&comp, 1, ADDRESS_BAR);
+}
+
+/// A menu at a point, as at the pointer: its anchor has no width, no height, or neither.
+#[test]
+fn a_menu_at_a_point_is_placed_there() {
+    for (w, h) in [(0, 0), (0, 20), (20, 0)] {
+        let comp = desk();
+        run(&comp, "focus output DP-1");
+        check_menu(&comp, 1, (90, 60, w, h));
+    }
 }
 
 /// Chrome draws the omnibox dropdown as a `wl_subsurface` of its window, not as an `xdg_popup`:

@@ -52,7 +52,8 @@ where
                 }
             }
             xdg_positioner::Request::SetAnchorRect { x, y, width, height } => {
-                if width < 1 || height < 1 {
+                // Without a width or a height it is a line or a point, which xdg-shell allows.
+                if width < 0 || height < 0 {
                     positioner.post_error(
                         xdg_positioner::Error::InvalidInput,
                         "Invalid size for positioner's anchor rectangle.",

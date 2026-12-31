@@ -40,6 +40,9 @@ These changes are Poise's own; upstream had none of them on 30 December 2026:
 - The keymap of a virtual keyboard is read and not mapped, so one that is shorter than the app says ends
   nothing (`read_keymap` in `src/wayland/virtual_keyboard`).
 - An app that drags something hears which type the target takes (`src/wayland/selection/data_device/dnd_grab.rs`).
+- A menu may open at a point: an anchor rectangle of width or height 0 is taken, as xdg-shell says, and only
+  a size below zero is an error (`src/wayland/shell/xdg/handlers/positioner.rs`). Upstream's main branch
+  still threw such an app out on 31 December 2026.
 - The numbers that place a menu are limited to about a million, so that their sums fit (`limit` in
   `src/wayland/shell/xdg/handlers/positioner.rs`).
 
