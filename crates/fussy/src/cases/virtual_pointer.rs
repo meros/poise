@@ -20,7 +20,7 @@ const BOX: Rect = Rect::new(120.0, 120.0, 40.0, 30.0);
 fn run(s: &mut Stage) -> Outcome {
     let app = s.app("app")?;
     let window = s.window(app, "Do not touch the mouse", "It clicks by itself.")?;
-    s.tiles(window, vec![Tile::new(BOX, BLUE, "")]);
+    s.tiles(app, window, vec![Tile::new(BOX, BLUE, "")]);
     s.take_pointer()?;
     s.point_at(app, window, (140.0, 135.0))?;
     let at = s.pointer_at(app);

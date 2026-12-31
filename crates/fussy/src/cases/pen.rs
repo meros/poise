@@ -77,7 +77,7 @@ fn run(s: &mut Stage) -> Outcome {
             Tile::new(rect, BLUE, "")
         });
         let tiles = tiles.collect();
-        s.tiles(window, tiles);
+        s.tiles(app, window, tiles);
     }
     s.record.ask(None);
     s.check("Light and hard arrive as different pressures", done)?;

@@ -65,7 +65,7 @@ fn run(s: &mut Stage) -> Outcome {
     let shapes = &SHAPES[..if new { 36 } else { 34 }];
     let device = s[app].call(manager, "get_pointer", vec![A::O(pointer)]);
     let tiles = move |s: &Stage| -> Vec<Tile> {
-        let columns = ((s.size_of(window).0 as f32 - 30.0) / 124.0)
+        let columns = ((s.size_of(app, window).0 as f32 - 30.0) / 124.0)
             .floor()
             .max(1.0) as usize;
         let place = |(i, name): (usize, &&str)| {
@@ -75,7 +75,7 @@ fn run(s: &mut Stage) -> Outcome {
         shapes.iter().enumerate().map(place).collect()
     };
     let all = tiles(s);
-    s.tiles(window, all);
+    s.tiles(app, window, all);
 
     if s.has_hands() {
         // Each one once, as nobody moves over them.

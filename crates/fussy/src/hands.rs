@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::case::{Outcome, Stop};
 use crate::client::{A, RawClient, Window};
@@ -16,6 +16,8 @@ use crate::stage::{App, Stage};
 const STEPS: u32 = 100_000;
 /// `BTN_LEFT` in linux/input-event-codes.h.
 const LEFT: u32 = 0x110;
+/// A window that is at the same place after this long has come to rest.
+const STILL: Duration = Duration::from_millis(50);
 /// Bits of the modifiers in every keymap that xkb makes from a layout.
 const SHIFT: u32 = 1;
 const LOGO: u32 = 1 << 6;
@@ -28,8 +30,20 @@ pub struct Hands {
     start: Instant,
     /// How wide and high the desktop is in points, once known.
     desktop: Option<(f64, f64)>,
+    /// The left button is down.
+    held: bool,
     /// Where on the desktop the corner of a surface was last found, as [`Hands::go`] counts.
     corners: HashMap<(App, u32), (f64, f64)>,
+}
+
+/// A button that nobody lets go of keeps some compositors in the middle of a drag, also when the
+/// mouse is gone.
+impl Drop for Hands {
+    fn drop(&mut self) {
+        if self.held {
+            self.send("button", vec![A::U(LEFT), A::U(0)]);
+        }
+    }
 }
 
 impl Hands {
@@ -55,13 +69,14 @@ impl Hands {
             keyboard,
             start: Instant::now(),
             desktop: None,
+            held: false,
             corners: HashMap::new(),
         })
     }
 
     /// Answer the compositor.
     pub(crate) fn keep_alive(&mut self) {
-        self.client.pump(std::time::Duration::ZERO);
+        self.client.pump(Duration::ZERO);
         self.client.events.clear();
     }
 
@@ -134,25 +149,71 @@ impl Stage {
             let far = |p: &(f64, f64)| (p.0 - 0.5).hypot(p.1 - 0.5);
             far(a).total_cmp(&far(b))
         });
-        for place in places {
-            let Some(at) = self.try_place(app, window, place)? else {
-                continue;
-            };
-            let Some((w, h)) = self.desktop_size(app, window, place, at)? else {
-                continue;
-            };
-            let goal = (place.0 + (x - at.0) / w, place.1 + (y - at.1) / h);
-            if let Some(hands) = &mut self.hands {
-                let corner = (place.0 - at.0 / w, place.1 - at.1 / h);
-                hands.corners.insert((app, window.surface), corner);
-            }
-            if self.try_place(app, window, goal)?.is_some() {
-                return Ok(());
+        // A window can take a while to open.
+        let until = Instant::now() + self.options.answer;
+        while Instant::now() < until {
+            for place in &places {
+                if self.find_from(app, window, *place, (x, y))? {
+                    return Ok(());
+                }
             }
         }
         Err(Stop::Failed(
             "The pointer finds the window nowhere on the screen.".into(),
         ))
+    }
+
+    /// Go to `(x, y)` on a window by way of a place on the desktop. Returns whether that worked.
+    fn find_from(
+        &mut self,
+        app: App,
+        window: Window,
+        place: (f64, f64),
+        (x, y): (f64, f64),
+    ) -> Outcome<bool> {
+        let Some(mut at) = self.try_place(app, window, place)? else {
+            return Ok(false);
+        };
+        // One that opens may still move. One that never rests is looked for again.
+        for _ in 0..40 {
+            self.pump_until(STILL, |_| false)?;
+            match self.try_place(app, window, place)? {
+                Some(now) if now == at => break,
+                Some(now) => at = now,
+                None => return Ok(false),
+            }
+        }
+        let Some((w, h)) = self.desktop_size(app, window, place, at)? else {
+            return Ok(false);
+        };
+        let goal = (place.0 + (x - at.0) / w, place.1 + (y - at.1) / h);
+        if let Some(hands) = &mut self.hands {
+            let corner = (place.0 - at.0 / w, place.1 - at.1 / h);
+            hands.corners.insert((app, window.surface), corner);
+        }
+        let there = self.try_place(app, window, goal)?;
+        if there.is_some_and(|at| (at.0 - x).abs() < 2.0 && (at.1 - y).abs() < 2.0) {
+            return Ok(true);
+        }
+        // It moved while the desktop was measured, or something is on top of the place.
+        if let Some(hands) = &mut self.hands {
+            hands.desktop = None;
+            hands.corners.remove(&(app, window.surface));
+        }
+        Ok(false)
+    }
+
+    /// Where a place on a window is on the desktop, as a part of its width and height. The pointer
+    /// has to have been on the window.
+    pub(crate) fn on_desktop(
+        &self,
+        app: App,
+        window: Window,
+        (x, y): (f64, f64),
+    ) -> Option<(f64, f64)> {
+        let corner = self.corner(app, window)?;
+        let (w, h) = self.hands.as_ref()?.desktop?;
+        Some((corner.0 + x / w, corner.1 + y / h))
     }
 
     /// Where the corner of a window was found, or of a popup from its window.
@@ -300,6 +361,7 @@ impl Stage {
     /// Press or let go the left button.
     pub fn button(&mut self, down: bool) {
         if let Some(hands) = &mut self.hands {
+            hands.held = down;
             hands.send("button", vec![A::U(LEFT), A::U(u32::from(down))]);
         }
     }

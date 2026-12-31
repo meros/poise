@@ -34,6 +34,14 @@ fn passes(name: &str) {
     assert_eq!(report.verdict, Verdict::Passed, "{:#}", report.to_json());
 }
 
+/// The same on a Poise that draws, for a case that looks at the screen.
+fn looks_right(name: &str) {
+    let config = HeadlessCompositor::plain_config();
+    let poise = HeadlessCompositor::start_with_gles(1280, 720, config, false);
+    let report = act(&poise, name);
+    assert_eq!(report.verdict, Verdict::Passed, "{:#}", report.to_json());
+}
+
 #[test]
 fn pointer_lock() {
     passes("pointer-lock");
@@ -199,6 +207,91 @@ fn clipboard_manager() {
     passes("clipboard-manager");
 }
 
+#[test]
+fn fractional_scale() {
+    passes("fractional-scale");
+}
+
+#[test]
+fn viewport() {
+    looks_right("viewport");
+}
+
+#[test]
+fn hidden_frames() {
+    passes("hidden-frames");
+}
+
+#[test]
+fn presentation() {
+    passes("presentation");
+}
+
+#[test]
+fn tearing() {
+    passes("tearing");
+}
+
+#[test]
+fn hdr() {
+    passes("hdr");
+}
+
+#[test]
+fn colour_descriptions() {
+    passes("colour-descriptions");
+}
+
+#[test]
+fn colour_representation() {
+    passes("colour-representation");
+}
+
+#[test]
+fn layer_bar() {
+    passes("layer-bar");
+}
+
+#[test]
+fn layer_overlay() {
+    passes("layer-overlay");
+}
+
+#[test]
+fn layer_wallpaper() {
+    passes("layer-wallpaper");
+}
+
+#[test]
+fn layer_keyboard() {
+    passes("layer-keyboard");
+}
+
+#[test]
+fn lock() {
+    passes("lock");
+}
+
+#[test]
+fn blur() {
+    passes("blur");
+}
+
+#[test]
+fn subsurfaces() {
+    looks_right("subsurfaces");
+}
+
+#[test]
+fn single_pixel() {
+    looks_right("single-pixel");
+}
+
+#[test]
+fn alpha() {
+    looks_right("alpha");
+}
+
 /// The host and the relay know a protocol from Poise's tables; `fussy` has a list of its own.
 #[test]
 fn fussy_speaks_every_protocol_that_poise_does() {
@@ -229,12 +322,14 @@ fn every_case_is_tested_here() {
         "decoration-kde",
         "window-icon",
         "foreign-parent",
+        // Poise draws such a picture the wrong way (#384).
+        "turned-picture",
         // It needs a person, and a shell.
         "notify-actions",
     ];
     let here = include_str!("fussy_cases.rs");
     for case in cases::ALL {
-        let tested = here.contains(&format!("passes(\"{}\")", case.name));
+        let tested = here.contains(&format!("(\"{}\");", case.name));
         assert!(tested != elsewhere.contains(&case.name), "{}", case.name);
     }
 }

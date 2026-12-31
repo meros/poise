@@ -35,7 +35,7 @@ fn run(s: &mut Stage) -> Outcome {
         "The dialog may have the size that it wants",
         s.first_size(app, dialog) == (0, 0),
     )?;
-    s.keep_size(dialog, Some(DIALOG));
+    s.keep_size(app, dialog, Some(DIALOG));
     s.expect("The dialog gets the keyboard", |s| s.has_focus(app, dialog))?;
     s.next_frame(app, window, "The window behind it is still shown")?;
     s.judge(app, dialog, "Is the dialog small, and over its window?")?;

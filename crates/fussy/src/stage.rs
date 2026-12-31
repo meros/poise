@@ -58,6 +58,21 @@ pub struct Place {
     pub adjust: u32,
 }
 
+/// What a panel asks for.
+#[derive(Debug, Clone, Copy)]
+pub struct Panel {
+    /// `zwlr_layer_shell_v1.layer`: the wallpaper, below windows, above them, above everything.
+    pub layer: u32,
+    /// Width and height. 0 where it is anchored to both sides: from one to the other.
+    pub size: (u32, u32),
+    /// The edges it is at: 1 top, 2 bottom, 4 left, 8 right.
+    pub anchor: u32,
+    /// How much room windows leave for it. -1: it leaves none for others either.
+    pub room: i32,
+    /// 0 no keys, 1 all keys, 2 after a click.
+    pub keyboard: u32,
+}
+
 /// A window whose content the stage draws, in the size that the compositor wants.
 struct Drawn {
     app: App,
@@ -327,6 +342,38 @@ impl Stage {
             .map(|(_, _, parent)| *parent)
     }
 
+    /// The objects of a `zwlr_layer_surface_v1`, as panels, wallpapers and launchers have.
+    /// [`Self::show`] brings it to the screen.
+    ///
+    /// # Errors
+    /// The compositor has no such surfaces.
+    pub fn panel(&mut self, app: App, panel: &Panel) -> Outcome<Window> {
+        let shell = self.global(app, "zwlr_layer_shell_v1")?;
+        let client = &mut self[app];
+        let surface = client.surface();
+        let of = vec![A::O(surface), A::O(0), A::U(panel.layer), A::S("fussy")];
+        let role = client.call(shell, "get_layer_surface", of);
+        let size = vec![A::U(panel.size.0), A::U(panel.size.1)];
+        client.call(role, "set_size", size);
+        client.call(role, "set_anchor", vec![A::U(panel.anchor)]);
+        client.call(role, "set_exclusive_zone", vec![A::I(panel.room)]);
+        let keys = vec![A::U(panel.keyboard)];
+        client.call(role, "set_keyboard_interactivity", keys);
+        Ok(Window {
+            surface,
+            xdg: role,
+            role,
+        })
+    }
+
+    /// A picture that the app draws itself, `0xAARRGGBB` and premultiplied. The window keeps the
+    /// size that it has now.
+    pub fn draw_own(&mut self, app: App, window: Window, (w, h): (i32, i32), pixels: &[u32]) {
+        let size = self.size_of(app, window);
+        self.keep_size(app, window, Some(size));
+        self[app].draw_pixels(window.surface, w, h, pixels);
+    }
+
     /// Bring a window or a popup to the screen, and draw it from now on.
     ///
     /// # Errors
@@ -365,8 +412,8 @@ impl Stage {
     }
 
     /// Draw a window in a size of its own, whatever the compositor wants. None: as it wants.
-    pub fn keep_size(&mut self, window: Window, own: Option<(i32, i32)>) {
-        if let Some(d) = self.drawn.iter_mut().find(|d| d.window.xdg == window.xdg) {
+    pub fn keep_size(&mut self, app: App, window: Window, own: Option<(i32, i32)>) {
+        if let Some(d) = self.drawn.iter_mut().find(|d| d.is(app, window)) {
             d.own = own;
         }
         self.follow();
@@ -400,7 +447,7 @@ impl Stage {
     pub fn next_frame(&mut self, app: App, window: Window, what: &str) -> Outcome {
         let frame = self[app].call(window.surface, "frame", vec![]);
         // Some show nothing new when nothing changed.
-        let (w, h) = self.size_of(window);
+        let (w, h) = self.size_of(app, window);
         let all = vec![A::I(0), A::I(0), A::I(w), A::I(h)];
         self[app].call(window.surface, "damage", all);
         self[app].call(window.surface, "commit", vec![]);
@@ -408,8 +455,8 @@ impl Stage {
     }
 
     /// Another text in a window.
-    pub fn write(&mut self, window: Window, text: &str) {
-        if let Some(d) = self.drawn.iter_mut().find(|d| d.window.xdg == window.xdg) {
+    pub fn write(&mut self, app: App, window: Window, text: &str) {
+        if let Some(d) = self.drawn.iter_mut().find(|d| d.is(app, window)) {
             text.clone_into(&mut d.text);
             d.size = (0, 0);
         }
@@ -417,8 +464,8 @@ impl Stage {
     }
 
     /// Coloured boxes in a window, in place of those it has.
-    pub fn tiles(&mut self, window: Window, marks: Vec<Tile>) {
-        if let Some(d) = self.drawn.iter_mut().find(|d| d.window.xdg == window.xdg)
+    pub fn tiles(&mut self, app: App, window: Window, marks: Vec<Tile>) {
+        if let Some(d) = self.drawn.iter_mut().find(|d| d.is(app, window))
             && d.marks != marks
         {
             d.marks = marks;
@@ -432,7 +479,7 @@ impl Stage {
     pub fn clicked(&self, app: App, window: Window, from: usize) -> Option<usize> {
         let presses = self.presses(app);
         let (x, y) = *presses.get(from..)?.last()?;
-        let d = self.drawn.iter().find(|d| d.window.xdg == window.xdg)?;
+        let d = self.drawn.iter().find(|d| d.is(app, window))?;
         d.marks.iter().position(|t| t.rect.contains(x, y))
     }
 
@@ -463,6 +510,31 @@ impl Stage {
         self.judge_with(app, window, question, |_| Ok(()))
     }
 
+    /// [`Self::judge_with`] for a window that the app draws itself, so it has no room for buttons:
+    /// they are in a window of their own.
+    ///
+    /// # Errors
+    /// It does not look right, or nobody said.
+    pub fn judge_beside(
+        &mut self,
+        question: &str,
+        mut meanwhile: impl FnMut(&mut Self) -> Outcome,
+    ) -> Outcome {
+        if self.hands.is_some() {
+            meanwhile(self)?;
+            self.note(format!("Nobody looked: {question}"));
+            return Ok(());
+        }
+        if self.options.person.is_zero() {
+            return Err(Stop::NeedsPerson(question.to_owned()));
+        }
+        let app = self.app("question")?;
+        let window = self.window(app, "Is it right?", question)?;
+        let answer = self.judge_with(app, window, question, meanwhile);
+        self.close(app, window);
+        answer
+    }
+
     /// [`Self::judge`], and `meanwhile` goes on as long as nobody has answered.
     ///
     /// # Errors
@@ -486,24 +558,24 @@ impl Stage {
         let from = self.presses(app).len();
         let ask = format!("{question} Click \"Yes\" or \"No\" in the window.");
         self.record.ask(Some(&ask));
-        let before = self.drawn.iter().find(|d| d.window.xdg == window.xdg);
+        let before = self.drawn.iter().find(|d| d.is(app, window));
         let before = before.map(|d| d.marks.clone()).unwrap_or_default();
         let until = Instant::now() + self.options.person;
         let mut answer = None;
         while answer.is_none() && Instant::now() < until {
-            let bottom = self.size_of(window).1 as f32 - 60.0;
+            let bottom = self.size_of(app, window).1 as f32 - 60.0;
             let mut tiles = vec![
                 Tile::new(Rect::new(20.0, bottom, 120.0, 40.0), GREEN, "Yes"),
                 Tile::new(Rect::new(156.0, bottom, 120.0, 40.0), RED, "No"),
             ];
             tiles.extend(before.iter().cloned());
-            self.tiles(window, tiles);
+            self.tiles(app, window, tiles);
             meanwhile(self)?;
             self.pump()?;
             answer = self.clicked(app, window, from).filter(|i| *i < 2);
         }
         self.record.ask(None);
-        self.tiles(window, before);
+        self.tiles(app, window, before);
         match answer {
             Some(0) => {
                 self.record
@@ -525,13 +597,19 @@ impl Stage {
             .retain(|d| d.app != app || d.window.xdg != window.xdg);
         self.parents
             .retain(|(a, p, _)| *a != app || p.surface != window.surface);
-        self[app].close_window(window);
+        if window.xdg == window.role {
+            // A panel has one object for both.
+            self[app].call(window.role, "destroy", vec![]);
+            self[app].call(window.surface, "destroy", vec![]);
+        } else {
+            self[app].close_window(window);
+        }
     }
 
     /// The size a window has now.
     #[must_use]
-    pub fn size_of(&self, window: Window) -> (i32, i32) {
-        let d = self.drawn.iter().find(|d| d.window.xdg == window.xdg);
+    pub fn size_of(&self, app: App, window: Window) -> (i32, i32) {
+        let d = self.drawn.iter().find(|d| d.is(app, window));
         d.map_or(SIZE, |d| d.size)
     }
 
@@ -540,10 +618,15 @@ impl Stage {
         for i in 0..self.drawn.len() {
             let d = &self.drawn[i];
             let client = &self.apps[d.app.0];
-            let popup = client.of(d.window.role, "configure").last();
-            // A popup is told where it is first: x, y, width, height.
-            let at = usize::from(popup.is_some_and(|e| e.interface == "xdg_popup")) * 2;
-            let wanted = popup.map_or((0, 0), |e| (e.word(at) as i32, e.word(at + 1) as i32));
+            let last = client.of(d.window.role, "configure").last();
+            // What comes before the width: a popup is told where it is, and a panel or a lock a
+            // serial.
+            let at = last.map_or(0, |e| match &*e.interface {
+                "xdg_popup" => 2,
+                "xdg_toplevel" => 0,
+                _ => 1,
+            });
+            let wanted = last.map_or((0, 0), |e| (e.word(at) as i32, e.word(at + 1) as i32));
             let or = |v: i32, own: i32| if v > 0 { v } else { own };
             let wanted = (or(wanted.0, SIZE.0), or(wanted.1, SIZE.1));
             let wanted = d.own.unwrap_or(wanted);
@@ -779,6 +862,34 @@ pub fn positioner(client: &mut RawClient, place: Place) -> u32 {
 fn ended(client: &RawClient) -> Stop {
     let why = client.error.as_deref().unwrap_or("it did not say why");
     Stop::Failed(format!("The compositor ended the connection: {why}."))
+}
+
+impl Drawn {
+    /// Another app may use the same numbers.
+    fn is(&self, app: App, window: Window) -> bool {
+        self.app == app && self.window.xdg == window.xdg
+    }
+}
+
+/// A picture with a title and a text, for a surface that the stage does not draw.
+#[must_use]
+pub fn face(size: (i32, i32), title: &str, text: &str) -> Vec<u32> {
+    let nothing = Window {
+        surface: 0,
+        xdg: 0,
+        role: 0,
+    };
+    let drawn = Drawn {
+        app: App(0),
+        window: nothing,
+        size,
+        own: None,
+        colour: COLOURS[0],
+        title: title.to_owned(),
+        text: text.to_owned(),
+        marks: Vec::new(),
+    };
+    picture(size, &drawn)
 }
 
 /// A plain window: its title, and what to do in it.

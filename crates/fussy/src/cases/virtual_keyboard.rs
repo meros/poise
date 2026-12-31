@@ -49,7 +49,7 @@ fn run(s: &mut Stage) -> Outcome {
     let state = last.and_then(keymap::read);
     let letter = state.map(|s| s.key_get_utf8(xkb::Keycode::new(KEY + 8)));
     let shown = letter.clone().unwrap_or_default();
-    s.write(window, &format!("It is: {shown}"));
+    s.write(app, window, &format!("It is: {shown}"));
     s.check(
         "It means what the other layout says",
         letter.as_deref() == Some(LETTER),

@@ -30,7 +30,7 @@ fn run(s: &mut Stage) -> Outcome {
     })?;
     // The size may come a moment after the state.
     s.next_frame(app, window, "It is shown")?;
-    let (w, h) = s.size_of(window);
+    let (w, h) = s.size_of(app, window);
     let at = (w - 10, h - 10);
 
     let slides = place(s, app, window, at, 3)?;

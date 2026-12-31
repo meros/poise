@@ -31,7 +31,7 @@ fn run(s: &mut Stage) -> Outcome {
         "It is asked for its only size, or for none",
         asked == ONLY || asked == (0, 0),
     )?;
-    s.keep_size(window, Some(ONLY));
+    s.keep_size(app, window, Some(ONLY));
     s.next_frame(app, window, "It is shown")?;
     s.judge(app, window, "Is it small and not stretched?")?;
 

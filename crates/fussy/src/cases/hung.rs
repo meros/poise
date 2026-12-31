@@ -36,6 +36,6 @@ fn run(s: &mut Stage) -> Outcome {
         s[app].call(shell, "pong", vec![A::U(serial)]);
     }
     s.settle(app)?;
-    s.write(window, "It answers again.");
+    s.write(app, window, "It answers again.");
     s.judge(app, window, "Is that gone again?")
 }

@@ -59,12 +59,15 @@ fn fullscreen(s: &mut Stage) -> Outcome {
             w * h > before.0 * before.1
         })?;
         s.next_frame(app, window, "It is shown")?;
+        let full = s.asked_size(app, window);
         s[app].call(window.role, "unset_fullscreen", vec![]);
         s.expect("It is told when that ends", |s| {
             !s.is_in(app, window, IS_FULLSCREEN)
         })?;
         s.expect("It has its old size again", |s| {
-            s.asked_size(app, window) == before
+            let now = s.asked_size(app, window);
+            // Where the app chose its size, or had not been told one yet.
+            now == before || (before == (0, 0) && now != full)
         })?;
     }
     Ok(())

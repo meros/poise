@@ -41,6 +41,9 @@ It is safe to click around. A case that changes something outside of its windows
 it by itself after a limit, and is left out of `all` and of "Run all shown". Nothing goes over the network, and
 nothing needs root.
 
+`lock` locks the screen, so it has three ways out: any key or click, a limit of ten seconds, and another
+process that unlocks when `fussy` dies.
+
 `--test-session` says that nobody uses the session. `fussy` then moves the pointer and types by itself, and
 `all` has every case. Do not use it in your own session.
 
@@ -79,6 +82,9 @@ The function gets a `Stage` (`fussy/src/stage.rs`):
   with the pointer of a test session. `by_person` is for what only a person can do.
 - `tiles` puts coloured boxes in a window, to click or to aim at. `judge` asks whether it looks right, with a "Yes"
   and a "No" in the window. In a test session nobody looks, and that becomes a note.
+- `looks` is for places in a window that have a known colour. In a test session `fussy` takes a picture of the
+  screen and compares them. Otherwise it asks, with the "Yes" and the "No" in a window of their own.
+- `panel` makes a bar, a wallpaper or a launcher, and `draw_own` shows a picture that the case makes.
 
 A case ends at the first thing that is not so, and its connections and windows go with it. What breaks a real
 client library, such as an event for an object that the app never saw, fails every case.

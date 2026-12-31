@@ -53,6 +53,11 @@ fn main() -> ExitCode {
         Some((&"list", rest)) => list(rest),
         Some((&"run", rest)) => run_cases(rest),
         Some((&"compare", rest)) => compare(rest),
+        // For fussy itself: the case `lock` starts it.
+        Some((&"unlock-when-gone", _)) => {
+            cases::unlock_when_gone();
+            Ok(0)
+        }
         Some((other, _)) => Err(format!(
             "There is no command \"{other}\". See fussy --help."
         )),

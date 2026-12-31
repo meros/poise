@@ -51,7 +51,8 @@ cases=("$@")
 export LIBGL_ALWAYS_SOFTWARE=1
 # A shortcut, for the case that takes it away. Sway only marks a window as urgent by default.
 printf 'default_border none\nfocus_on_window_activation smart\nbindsym Mod4+1 workspace 1\nbindsym Mod4+2 workspace 2\n' >"$run/config"
-on poise "$poise" --headless --config "$run/config" --socket wayland-fussy --ipc-socket "$run/poise-ipc"
+# It draws, for the cases that look at the screen.
+on poise "$poise" --offscreen --config "$run/config" --socket wayland-fussy --ipc-socket "$run/poise-ipc"
 on sway env WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
   "$sway" --config "$run/config"
 

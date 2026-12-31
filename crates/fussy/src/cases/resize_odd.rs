@@ -45,8 +45,8 @@ fn resized(s: &mut Stage, title: &str, polite: bool) -> Outcome<[(App, Window); 
     let app = s.app("app")?;
     let window = s.window(app, title, "")?;
     let other = s.app("other app")?;
-    let size = s.size_of(window);
-    s.keep_size(window, Some(size));
+    let size = s.size_of(app, window);
+    s.keep_size(app, window, Some(size));
     s[app].polite = polite;
     let neighbour = s.window(other, "Another window", "")?;
     s.person(
@@ -77,7 +77,7 @@ fn late(s: &mut Stage) -> Outcome {
     s.pump_until(late, |_| false)?;
     s.next_frame(other, neighbour, "The other window still goes on")?;
     catch_up(s, app, window);
-    s.keep_size(window, None);
+    s.keep_size(app, window, None);
     s.next_frame(app, window, "The slow window is shown in its new size")?;
     s.judge(app, window, "Does it fill its place now?")
 }
@@ -97,7 +97,7 @@ fn other_size(s: &mut Stage) -> Outcome {
     let [(app, window), _] = resized(s, "Grid", true)?;
     let asked = s.asked_size(app, window);
     let or = |v: i32| if v > 40 { v - 17 } else { 200 };
-    s.keep_size(window, Some((or(asked.0), or(asked.1))));
+    s.keep_size(app, window, Some((or(asked.0), or(asked.1))));
     s.next_frame(app, window, "The window is shown in a size of its own")?;
     let before = s[app].count(window.role, "configure");
     for _ in 0..5 {
