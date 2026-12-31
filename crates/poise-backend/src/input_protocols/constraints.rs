@@ -164,6 +164,13 @@ impl PoiseState {
         })
     }
 
+    /// After the requests of the apps: one may have ended its lock.
+    pub(crate) fn notice_ended_constraint(&mut self) {
+        if self.input_protocols.constrained_surface.is_some() {
+            self.refresh_pointer_constraint();
+        }
+    }
+
     /// Activate the pointer-focused surface's constraint when it also has keyboard focus and the
     /// pointer is inside its region; deactivate a previously active one when focus moved away.
     pub fn refresh_pointer_constraint(&mut self) {
@@ -191,26 +198,23 @@ impl PoiseState {
                 return;
             }
             self.input_protocols.constrained_surface = None;
-            let origin = self
+            let hint = self.input_protocols.lock_hint.take();
+            let place = self
                 .pointer_focus_geometry()
                 .filter(|(s, ..)| *s == prev)
-                .map(|(.., o)| o);
-            let hint = with_pointer_constraint(&prev, &pointer, |c| {
-                let c = c?;
-                if !c.is_active() {
-                    return None;
+                .zip(hint)
+                .map(|((_, bounds, o), h)| (bounds, o.x + h.x as f32, o.y + h.y as f32));
+            with_pointer_constraint(&prev, &pointer, |c| {
+                if let Some(c) = c.filter(|c| c.is_active()) {
+                    c.deactivate();
                 }
-                let hint = match &*c {
-                    PointerConstraint::Locked(l) => l.cursor_position_hint(),
-                    PointerConstraint::Confined(_) => None,
-                };
-                c.deactivate();
-                hint
             });
-            debug!("pointer constraint deactivated (focus changed)");
-            if let (Some(h), Some(o)) = (hint, origin) {
-                self.pointer_pos = self.on_screens(Point::new(o.x + h.x as f32, o.y + h.y as f32));
-                self.cursor_dirty = true;
+            debug!("pointer constraint ended");
+            // No app puts the pointer outside of its own window.
+            if let Some((bounds, x, y)) = place
+                && bounds.contains(Point::new(x, y))
+            {
+                self.put_pointer(self.on_screens(Point::new(x, y)));
             }
         }
 
@@ -228,20 +232,24 @@ impl PoiseState {
         };
         let pos = self.pointer_pos;
         let activated = with_pointer_constraint(&surface, &pointer, |c| {
-            let Some(c) = c else {
-                return false;
+            let c = c?;
+            // It may have been said before the lock began.
+            let hint = match &*c {
+                PointerConstraint::Locked(l) => l.cursor_position_hint(),
+                PointerConstraint::Confined(_) => None,
             };
             if c.is_active() {
-                return true;
+                return Some(hint);
             }
             let ops = region_ops(c.region(), origin);
             if !region_contains(&ops, bounds, pos) {
-                return false;
+                return None;
             }
             c.activate();
-            true
+            Some(hint)
         });
-        if activated {
+        if let Some(hint) = activated {
+            self.input_protocols.lock_hint = hint;
             debug!("pointer constraint activated");
             self.input_protocols.constrained_surface = Some(surface);
         }
@@ -282,11 +290,14 @@ impl PointerConstraintsHandler for PoiseState {
 
     fn cursor_position_hint(
         &mut self,
-        _surface: &WlSurface,
+        surface: &WlSurface,
         _pointer: &smithay::input::pointer::PointerHandle<Self>,
-        _location: SmithayPoint<f64, Logical>,
+        location: SmithayPoint<f64, Logical>,
     ) {
-        // Applied when the lock is released (see `refresh_pointer_constraint`).
+        // For when the lock ends (see `refresh_pointer_constraint`).
+        if self.input_protocols.constrained_surface.as_ref() == Some(surface) {
+            self.input_protocols.lock_hint = Some(location);
+        }
     }
 }
 
