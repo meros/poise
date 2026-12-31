@@ -104,6 +104,7 @@ impl DesktopCache {
     ) -> &Desktop {
         let first = self.builds == 0;
         let resize_seq = self.inputs.resize_command_seq;
+        let app_sizes_seen = self.inputs.app_size_seq;
         let held = self.inputs.active_floating_drag;
         let moved = self.inputs.follow_drag(wm);
         let changed = self.inputs.update(wm, metrics, styles);
@@ -128,6 +129,7 @@ impl DesktopCache {
                     let context = MotionContext {
                         wm,
                         resized: None,
+                        app_sizes_seen: wm.app_size_seq,
                         released: None,
                         viewports: &self.viewports,
                     };
@@ -155,6 +157,7 @@ impl DesktopCache {
                 wm,
                 resized: (!first && resize_seq != wm.resize_command_seq)
                     .then_some(&wm.last_resized_windows),
+                app_sizes_seen,
                 released: held.filter(|top| {
                     wm.active_floating_drag != Some(*top) && wm.is_floating_toplevel(*top)
                 }),
@@ -254,6 +257,7 @@ struct Inputs {
     lifted: Option<NodeId>,
     passes: bool,
     resize_command_seq: u64,
+    app_size_seq: u64,
     split_command_seq: u64,
     held_edges: Edges,
     seam_grip: Option<SeamGrip>,
@@ -361,6 +365,7 @@ impl Inputs {
         changed |= take(&mut self.snap_preview, &wm.snap.preview);
         changed |= take(&mut self.snapped, &wm.snap.snapped);
         changed |= take(&mut self.resize_command_seq, &wm.resize_command_seq);
+        changed |= take(&mut self.app_size_seq, &wm.app_size_seq);
         changed |= take(&mut self.split_command_seq, &wm.split_command_seq);
         changed |= take(&mut self.held_edges, &wm.held_edges);
         if !WmState::only_seam_pointer_moved(self.seam_grip.as_ref(), wm.seam_grip.as_ref()) {
@@ -378,6 +383,8 @@ struct MotionContext<'a> {
     wm: &'a WmState,
     /// Windows that a resize key has changed since the last desktop.
     resized: Option<&'a BTreeSet<WindowId>>,
+    /// [`WmState::app_size_seq`] in the last desktop.
+    app_sizes_seen: u64,
     /// The floating container that was held until now and still floats: it stays where it was let
     /// go, so it has nowhere to settle to.
     released: Option<NodeId>,
@@ -467,6 +474,10 @@ impl MotionContext<'_> {
                 return Motion::Jump;
             }
             return motion;
+        }
+        // Its app has drawn it there already.
+        if (self.wm.app_sized.get(&node)).is_some_and(|seq| *seq > self.app_sizes_seen) {
+            return Motion::Jump;
         }
         let by_key = self
             .resized

@@ -168,6 +168,9 @@ impl WmState {
             self.set_window_decoration(window, info.decoration);
             self.finish_changes(&mut events);
         }
+        if changes.resized_itself {
+            events.extend(self.follow_app_size(window, info.size));
+        }
         if changes.parent {
             events.extend(self.set_transient_for(window, info.parent));
             if info.has_parent {

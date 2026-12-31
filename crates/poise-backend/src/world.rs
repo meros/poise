@@ -18,6 +18,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData};
 
+use crate::own_size::Asked;
 use crate::state::PoiseState;
 
 /// What a toplevel's client has said about it so far.
@@ -287,7 +288,8 @@ impl PoiseState {
             says.app_id.as_deref(),
         );
         let drawn = self.drawn_size(sid);
-        let changes = self.world.commit_window(
+        let before = self.committed_size(window_id);
+        let mut changes = self.world.commit_window(
             window_id,
             WindowCommit {
                 title: says.title,
@@ -298,6 +300,10 @@ impl PoiseState {
                 has_content: drawn.is_some(),
             },
         );
+        if let Some(asked) = Asked::of(surface) {
+            let (size, now) = (self.committed_size(window_id), self.now_ms());
+            changes.resized_itself = (self.own_sizes).drew(window_id, asked, before, size, now);
+        }
         if changes.any() {
             world_changed = true;
             self.deliver(&Event::WindowChanged {

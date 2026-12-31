@@ -247,6 +247,10 @@ focus takes it along; one that opens fullscreen on another output does not take 
   minimise it into the scratchpad, on every workspace. In sway both requests change nothing, as they
   do here for a tile. `wm_capabilities` says which of them works.
 - Taskbars see a window that is hidden in the scratchpad as minimised.
+- A floating window follows when its app changes its size, and its upper left corner stays, as in sway.
+  A dialog that is still in the middle, where it opened, stays there. An app that answers a size from you
+  or a rule with another size does not change it; in sway the window takes the answer. While the pointer
+  resizes a window, and while it fills the screen or a side of it, it keeps its size.
 - A menu that asks for it (`xdg_positioner.set_reactive`) keeps inside the screen when its window moves. In sway it
   keeps its place at the window.
 - An app that asks to draw its own title bar may do so everywhere. In sway only a floating one may,

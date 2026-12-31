@@ -324,7 +324,17 @@ impl PoiseState {
         );
         let seen =
             self.pointer_rebase.paint == Some(paint) && self.pointer_rebase.pos == self.pointer_pos;
-        if seen || !self.scene_owns_pointer() {
+        if seen {
+            return;
+        }
+        // Over an edge of a window the shell has the pointer. The edge may have gone from under it.
+        if self.shell_cursor_shape.is_some() && self.scene_may_own_pointer() {
+            self.pointer_rebase.paint = Some(paint);
+            self.pointer_rebase.pos = self.pointer_pos;
+            let now = self.now_ms() as u32;
+            let _ = self.deliver_pointer_motion(now, true);
+        }
+        if !self.scene_owns_pointer() {
             return;
         }
         self.pointer_rebase.paint = Some(paint);
@@ -441,6 +451,11 @@ impl PoiseState {
     /// grab, an overlay mode or a pointer constraint each decide themselves where pointer events
     /// go.
     fn scene_owns_pointer(&self) -> bool {
+        self.shell_cursor_shape.is_none() && self.scene_may_own_pointer()
+    }
+
+    /// The same, if the pointer is not over a part of the shell.
+    fn scene_may_own_pointer(&self) -> bool {
         let Some(pointer) = self.seat.get_pointer() else {
             return false;
         };
@@ -448,7 +463,6 @@ impl PoiseState {
             || self.input_held
             || self.screen_input.pointer_away
             || self.shell_pointer_capture
-            || self.shell_cursor_shape.is_some()
             || pointer.is_grabbed()
             || self.shell_drawn().overlay
             || self.active_pointer_constraint().is_some())

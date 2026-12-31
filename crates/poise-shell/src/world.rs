@@ -111,6 +111,8 @@ pub struct WindowChanges {
     pub parent: bool,
     pub size_limits: bool,
     pub size: bool,
+    /// The app chose the new size by itself; it was not asked for another one.
+    pub resized_itself: bool,
     pub has_content: bool,
     pub decoration: bool,
     /// The client made the window a modal dialog or a plain one again (`xdg_dialog_v1`).
@@ -125,6 +127,7 @@ impl WindowChanges {
             || self.parent
             || self.size_limits
             || self.size
+            || self.resized_itself
             || self.has_content
             || self.decoration
             || self.modal
@@ -348,6 +351,7 @@ impl World {
             parent: before.parent != window.parent || before.has_parent != window.has_parent,
             size_limits: before.min_size != window.min_size || before.max_size != window.max_size,
             size: before.size != window.size,
+            resized_itself: false,
             has_content: before.has_content != window.has_content,
             decoration: before.decoration != window.decoration,
             modal: before.modal != window.modal,
