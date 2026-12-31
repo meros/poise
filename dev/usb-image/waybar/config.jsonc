@@ -1,0 +1,16 @@
+{
+  "layer": "top",
+  "height": 32,
+  "modules-left": ["sway/workspaces"],
+  "modules-right": ["custom/checklist", "custom/terminal", "custom/browser", "custom/files", "custom/wifi", "sway/language", "wireplumber", "battery", "clock", "custom/off"],
+  "clock": { "format": "{:%H:%M}" },
+  "custom/checklist": { "format": "Checklist", "on-click": "live-checklist", "tooltip": false },
+  "custom/terminal": { "format": "Terminal", "on-click": "foot", "tooltip": false },
+  "custom/browser": { "format": "Browser", "on-click": "firefox", "tooltip": false },
+  "custom/files": { "format": "Files", "on-click": "thunar", "tooltip": false },
+  "custom/wifi": { "format": "Wi-Fi", "on-click": "foot nmtui", "tooltip": false },
+  "sway/language": { "format": "Keyboard: {short}", "on-click": "live-do keyboard", "tooltip": false },
+  "wireplumber": { "format": "Sound {volume}%", "format-muted": "Sound off", "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle" },
+  "battery": { "format": "Battery {capacity}%" },
+  "custom/off": { "format": "Turn off", "on-click": "systemctl poweroff", "tooltip": false }
+}

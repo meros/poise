@@ -176,6 +176,38 @@ fn a_game_locks_the_pointer_again_after_it_let_go() {
     }
 }
 
+/// The game asks for the place while it has the pointer, and ends the lock by itself. The pointer
+/// has not moved since, and the game hears where it is.
+#[test]
+fn the_pointer_comes_back_where_the_game_asks_for_it() {
+    for (hint, back) in [((40.0, 60.0), true), ((-300.0, 60.0), false)] {
+        let comp = HeadlessCompositor::start(1280, 720);
+        let mut game = Game::new(&comp);
+        let lock = game.lock(PERSISTENT);
+        game.c.expect(lock, "locked");
+        let place = vec![A::F(hint.0), A::F(hint.1)];
+        game.c.call(lock, "set_cursor_position_hint", place);
+        game.c.call(game.surface, "commit", vec![]);
+        game.c.call(lock, "destroy", vec![]);
+        game.c.roundtrip();
+        if back {
+            let pointer = game.pointer;
+            let there = |c: &RawClient| {
+                let last = c.of(pointer, "motion").last();
+                last.is_some_and(|e| (e.fixed(1), e.fixed(2)) == hint)
+            };
+            assert!(game.c.wait(there), "the pointer is not at {hint:?}");
+        } else {
+            let input: serde_json::Value =
+                serde_json::from_str(&comp.inspect("input")).expect("json");
+            assert_eq!(
+                input["pointer"],
+                serde_json::json!({"x": 640.0, "y": 360.0})
+            );
+        }
+    }
+}
+
 #[test]
 fn two_locks_at_once_end_only_their_app() {
     let comp = HeadlessCompositor::start(1280, 720);

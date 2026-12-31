@@ -94,7 +94,8 @@ impl WmState {
     }
 
     /// Whether `window`, which has opened in this copy and has no size yet, is as large as its app
-    /// wants: on a floating desktop and in the hand, unless a rule made it something else.
+    /// wants: a dialog, on a floating desktop and in the hand, unless a rule made it something
+    /// else.
     #[must_use]
     pub fn app_chooses_size(&self, world: &World, window: WindowId) -> bool {
         let Some(info) = world.window(window) else {
@@ -108,7 +109,8 @@ impl WmState {
         let floats = (self.window_workspace(window))
             .and_then(|ws| self.workspaces.get(&ws))
             .is_some_and(|ws| ws.floats);
-        unknown && free && (floats || info.carried.is_some())
+        let dialog = info.has_parent || info.modal;
+        unknown && free && (floats || dialog || info.carried.is_some())
     }
 
     /// The second half of [`Self::window_opened`], for callers that open the window themselves:
@@ -135,7 +137,9 @@ impl WmState {
         };
         let placement = initial_placement(&hints);
         events.extend(self.set_window_shell(window, hints.shell));
-        let size = hints.fixed_size().map(|(w, h)| (w as f32, h as f32));
+        // Only what floats has a size of its own.
+        let own = hints.fixed_size().or(nonzero(info.size));
+        let size = own.map(|(w, h)| (w as f32, h as f32));
         events.extend(self.set_transient_for(window, info.parent));
         events.extend(self.apply_initial_placement(window, placement, size));
         events

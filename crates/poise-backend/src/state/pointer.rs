@@ -510,7 +510,7 @@ impl PoiseState {
 
     /// Move the pointer without a mouse that moved. The next frame gives it to what is under it
     /// ([`Self::rebase_pointer`]), and tells the shell when it holds something.
-    fn put_pointer(&mut self, at: Point) {
+    pub(crate) fn put_pointer(&mut self, at: Point) {
         if at == self.pointer_pos {
             return;
         }

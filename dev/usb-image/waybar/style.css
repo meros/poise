@@ -1,0 +1,8 @@
+* { font-family: Inter; font-size: 14px; border: none; border-radius: 0; min-height: 0; }
+window#waybar { background: #1f1f28; color: #dcd7ba; }
+#workspaces button { color: #a6a69c; padding: 0 10px; }
+#workspaces button.focused { background: #7e9cd8; color: #16161d; }
+.modules-right > widget > *, #custom-checklist, #language { padding: 0 10px; }
+.modules-right > widget > *:hover { background: #2a2a37; }
+#custom-checklist { background: #7e9cd8; color: #16161d; }
+#custom-off { color: #ff8a80; }

@@ -272,6 +272,7 @@
                 python3 tree/dev/test-check-smithay-uses.py
                 python3 tree/dev/check-smithay-uses.py
                 python3 tree/dev/test-upstream-fixes.py
+                python3 ${./dev/usb-image}/test.py
                 cp ${./dev/check-quirks.py} check-quirks.py
                 cp ${./dev/test-check-quirks.py} test-check-quirks.py
                 python3 test-check-quirks.py
