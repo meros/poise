@@ -154,50 +154,88 @@ impl PoiseState {
         window.or_else(|| self.popups.popups.get(&key)?.window)
     }
 
+    /// Where `positioner` puts a popup of `parent` on the output under it. `None` when the parent
+    /// is unknown.
+    fn popup_place(
+        &self,
+        parent: &WlSurface,
+        positioner: &PositionerState,
+    ) -> Option<Rectangle<i32, Logical>> {
+        let (origin, _) = self.popup_parent_origin(parent)?;
+        let parent_geo = window_geometry_offset(parent);
+        // Positioner coordinates are relative to the parent's window geometry.
+        let anchor_origin = Point::new(origin.x + parent_geo.x, origin.y + parent_geo.y);
+        // A window shown at another scale is drawn around its center, its popups with it.
+        let plan = self.popup_window(parent).and_then(|w| self.window_plan(w));
+        let (center, scale) =
+            plan.map_or((Point::ZERO, 1.0), |p| (p.frame.center(), p.shown_scale));
+        let around = |p: Point, by: f32| {
+            Point::new(
+                center.x + (p.x - center.x) * by,
+                center.y + (p.y - center.y) * by,
+            )
+        };
+        let output = self
+            .output_at(around(anchor_origin, scale))
+            // That corner of the window is off the screen.
+            .or_else(|| plan?.output)
+            .and_then(|id| self.output_rect_for(id))
+            .unwrap_or_else(|| self.output_rect());
+        let at = around(output.origin(), 1.0 / scale);
+        let output = Rect::new(at.x, at.y, output.w / scale, output.h / scale);
+        let target = Rectangle::new(
+            (
+                (output.x - anchor_origin.x).round() as i32,
+                (output.y - anchor_origin.y).round() as i32,
+            )
+                .into(),
+            (output.w.round() as i32, output.h.round() as i32).into(),
+        );
+        Some(positioner.get_unconstrained_geometry(target))
+    }
+
     /// Unconstrain a popup against the output under its parent and store the result as the
     /// popup's pending geometry.
     fn place_popup(&self, surface: &PopupSurface, positioner: PositionerState) {
-        let geometry = match surface
+        let geometry = surface
             .get_parent_surface()
-            .and_then(|p| self.popup_parent_origin(&p).map(|o| (p, o)))
-        {
-            Some((parent, (origin, _))) => {
-                let parent_geo = window_geometry_offset(&parent);
-                // Positioner coordinates are relative to the parent's window geometry.
-                let anchor_origin = Point::new(origin.x + parent_geo.x, origin.y + parent_geo.y);
-                // A window shown at another scale is drawn around its center, its popups with it.
-                let (center, scale) = self
-                    .popup_window(&parent)
-                    .and_then(|w| self.window_plan(w))
-                    .map_or((Point::ZERO, 1.0), |p| (p.frame.center(), p.shown_scale));
-                let around = |p: Point, by: f32| {
-                    Point::new(
-                        center.x + (p.x - center.x) * by,
-                        center.y + (p.y - center.y) * by,
-                    )
-                };
-                let output = self
-                    .output_at(around(anchor_origin, scale))
-                    .and_then(|id| self.output_rect_for(id))
-                    .unwrap_or_else(|| self.output_rect());
-                let at = around(output.origin(), 1.0 / scale);
-                let output = Rect::new(at.x, at.y, output.w / scale, output.h / scale);
-                let target = Rectangle::new(
-                    (
-                        (output.x - anchor_origin.x).round() as i32,
-                        (output.y - anchor_origin.y).round() as i32,
-                    )
-                        .into(),
-                    (output.w.round() as i32, output.h.round() as i32).into(),
-                );
-                positioner.get_unconstrained_geometry(target)
-            }
-            None => positioner.get_geometry(),
-        };
+            .and_then(|parent| self.popup_place(&parent, &positioner))
+            .unwrap_or_else(|| positioner.get_geometry());
         surface.with_pending_state(|state| {
             state.geometry = geometry;
             state.positioner = positioner;
         });
+    }
+
+    /// Place a popup in sight anew when it asked for that (`xdg_positioner.set_reactive`) and has
+    /// to fit in something else than before: its window moved, say, or the screen changed.
+    fn replace_reactive_popup(&self, popup: &TrackedPopup) {
+        let surface = &popup.surface;
+        let (positioner, old) = surface.with_pending_state(|s| (s.positioner, s.geometry));
+        // Before its first buffer the client may not have seen the configure that it opens with.
+        if !positioner.reactive || !popup.shown {
+            return;
+        }
+        let Some(parent) = surface.get_parent_surface() else {
+            return;
+        };
+        if !self
+            .popup_parent_origin(&parent)
+            .is_some_and(|(_, visible)| visible)
+        {
+            return;
+        }
+        let Some(new) = self.popup_place(&parent, &positioner) else {
+            return;
+        };
+        if new == old {
+            return;
+        }
+        surface.with_pending_state(|s| s.geometry = new);
+        if surface.send_configure().is_err() {
+            // The client has yet to take the positioner that asks for this. Next time, then.
+            surface.with_pending_state(|s| s.geometry = old);
+        }
     }
 
     /// `XdgShellHandler::new_popup`: place, configure, and add a scene node.
@@ -300,8 +338,8 @@ impl PoiseState {
         token: u32,
     ) {
         self.place_popup(surface, positioner);
+        // With the configure of the new place.
         surface.send_repositioned(token);
-        let _ = surface.send_configure();
         self.sync_popup_rects();
     }
 
@@ -421,7 +459,8 @@ impl PoiseState {
         }
     }
 
-    /// Recompute every popup node's rect and visibility from its parent (parents first).
+    /// Recompute every popup node's rect and visibility from its parent (parents first), and the
+    /// place of those that asked for it.
     pub(crate) fn sync_popup_rects(&mut self) {
         if self.popups.popups.is_empty() {
             return;
@@ -442,6 +481,7 @@ impl PoiseState {
             if !p.surface.alive() {
                 continue;
             }
+            self.replace_reactive_popup(p);
             let wl = p.surface.wl_surface().clone();
             let scene_node = p.scene_node;
             let sid = p.surface_id;

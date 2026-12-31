@@ -19,6 +19,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **Menus stay on the screen:** When a window moves while its menu or list of suggestions is open, the menu moves along
+  and keeps inside the screen, if the app asks for that. Before, a part of it could end up off the screen.
 - **Menus get the keys themselves:** While an app has a menu open, that menu has the keyboard, as in GNOME and KDE, and
   its window has it again when the menu closes. Before, it stayed on the window, and an app could miss keys in its menu.
 - **An app that opens a menu at a point is no longer closed:** Poise took a menu that belongs to a single point, and not
