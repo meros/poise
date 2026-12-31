@@ -25,7 +25,9 @@ MIB = 1024 * 1024
 
 def nix(attribute):
     build = ["nix", "build", "--inputs-from", str(ROOT), "--no-link", "--print-out-paths", f"nixpkgs#{attribute}"]
-    return Path(subprocess.run(build, check=True, stdout=subprocess.PIPE, text=True).stdout.split()[0])
+    paths = subprocess.run(build, check=True, stdout=subprocess.PIPE, text=True).stdout.split()
+    # A package can come with its manual pages, in a place of their own.
+    return next(Path(path) for path in paths if not path.endswith("-man"))
 
 
 class Machine:
