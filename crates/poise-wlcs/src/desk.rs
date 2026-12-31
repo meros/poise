@@ -19,12 +19,14 @@ const TOUCHSCREEN: &str = "1:1:wlcs";
 
 /// WLCS says where each window goes and counts from the window's own corner. So windows are where
 /// they belong at once, and [`Desk::place`] takes their title bars away. They are on a floating desktop,
-/// where each is as large as its app makes it. No change waits for an app to draw (`settle_hold_ms`):
+/// where each is as large as its app makes it. Their corners are square: outside a round one nothing of the
+/// window is there to hit. No change waits for an app to draw (`settle_hold_ms`):
 /// the app is WLCS, which waits for us.
 const CONFIG: &str = "\
 xwayland disable
 animation_duration_ms 0
 floating_snap off
+corner_radius 0
 settle_hold_ms 0
 ";
 
@@ -57,6 +59,8 @@ impl Desk {
         };
         desk.run("poise_engine floating");
         desk.run(&format!("poise_test_screen_device add touch {TOUCHSCREEN}"));
+        // Out of the way of windows that open in the middle: WLCS counts what the pointer enters.
+        desk.run(&format!("poise_motion_abs {} {}", WIDTH - 1, HEIGHT - 1));
         desk
     }
 
@@ -105,11 +109,12 @@ impl Desk {
         app.windows.retain(|_, window| there.contains(window));
         let window = app.windows.get(&surface).copied().or_else(|| {
             there.retain(|window| !app.windows.values().any(|known| known == window));
-            // The newest: WLCS places a window right after it made it.
+            // The oldest: a test that makes some windows before it places them does both in the same
+            // order.
             if there.len() > 1 {
                 eprintln!("poise-wlcs: surface {surface} may be any of the windows {there:?}");
             }
-            there.into_iter().max()
+            there.into_iter().min()
         });
         let Some(window) = window else {
             eprintln!("poise-wlcs: surface {surface} has no window to place");
