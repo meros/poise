@@ -406,6 +406,80 @@ fn client_dmabufs_look_as_with_gles() {
     }
 }
 
+/// The old picture of a window that fades: from the frame that copies it on, the client may draw
+/// into its buffer again.
+#[test]
+fn a_picture_taken_over_no_longer_needs_the_buffer() {
+    let size = (150, 110);
+    let ops = |opaque| {
+        let (old, new) = (handle(1, size, opaque), handle(2, size, opaque));
+        vec![
+            surface(old, Rect::new(10.0, 10.0, 150.0, 110.0)),
+            crossfade(old, new, Rect::new(10.0, 125.0, 150.0, 110.0)),
+        ]
+    };
+    for (fourcc, translucent) in [
+        (Fourcc::Argb8888, true),
+        (Fourcc::Xrgb8888, false),
+        (Fourcc::Abgr8888, true),
+        (Fourcc::Xbgr8888, false),
+    ] {
+        let Some(mut buffer) = Buffer::new(size, fourcc) else {
+            return;
+        };
+        buffer.write_rgb(&pixels(size, translucent));
+        let mut gpu = mirror();
+        gpu.import_dmabuf(1, &buffer.dmabuf(), YuvCoding::default(), !translucent)
+            .unwrap();
+        let other = pixels(size, false);
+        gpu.import_rgba(2, size.0, size.1, &other).unwrap();
+        let g = graph(ops(!translucent), vec![OUTPUT]);
+        let want = gpu.render_uploaded(&g).unwrap();
+        gpu.take_over(1, fourcc);
+        for frame in 0..2 {
+            let shown = gpu.render_uploaded(&g).unwrap();
+            let (diff, _) = shown.diff(&want, 1).unwrap();
+            assert_eq!(diff.differing_pixels, 0, "{fourcc:?}, {frame}: {diff:?}");
+            // The client draws its next picture.
+            buffer.write_rgb(&vec![255; (size.0 * size.1 * 4) as usize]);
+        }
+        assert_eq!(gpu.vulkan().client_texture_memory().uploaded_count, 2);
+    }
+}
+
+/// Vulkan also copies what GLES leaves to the client until the fade is over.
+#[test]
+fn a_picture_taken_over_keeps_its_depth_and_colours() {
+    for fourcc in [Fourcc::Xrgb2101010, Fourcc::Nv12, Fourcc::P010] {
+        let Some(mut buffer) = Buffer::new(VIDEO, fourcc) else {
+            return;
+        };
+        let video = fourcc != Fourcc::Xrgb2101010;
+        if video {
+            buffer.write_yuv();
+        } else {
+            buffer.write_rgb(&pixels(VIDEO, false));
+        }
+        let mut gpu = vulkan();
+        gpu.import_dmabuf(1, &buffer.dmabuf(), YuvCoding::default(), true)
+            .unwrap();
+        gpu.import_rgba8(2, VIDEO.0, VIDEO.1, &pixels(VIDEO, false), true)
+            .unwrap();
+        let (old, new) = (handle(1, VIDEO, true), handle(2, VIDEO, true));
+        let at = Rect::new(10.0, 10.0, 128.0, 96.0);
+        let g = graph(vec![crossfade(old, new, at)], vec![OUTPUT]);
+        let (_, want) = gpu.render_rgba(&g).unwrap();
+        gpu.take_over(1);
+        for frame in 0..2 {
+            let (_, shown) = gpu.render_rgba(&g).unwrap();
+            let (diff, _) = shown.diff(&want, 1).unwrap();
+            assert_eq!(diff.differing_pixels, 0, "{fourcc:?}, {frame}: {diff:?}");
+            buffer.memory.bytes_mut().fill(90);
+        }
+        assert_eq!(gpu.validation_messages(), Some(0));
+    }
+}
+
 const VIDEO: (u32, u32) = (128, 96);
 
 fn compare_linear_yuv(gpu: impl Fn() -> Mirror) {

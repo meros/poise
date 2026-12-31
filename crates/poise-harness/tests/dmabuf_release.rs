@@ -16,6 +16,7 @@ use poise_config::{LookKind, PoiseConfig, XwaylandMode};
 use poise_harness::HeadlessCompositor;
 use poise_harness::common::render_node;
 use poise_harness::raw_client::{A, RawClient};
+use poise_render::{RendererPreference, VulkanDevicePreference, VulkanRenderBackend};
 use wayland_client::protocol::{wl_buffer, wl_compositor, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -164,6 +165,94 @@ fn a_replaced_dmabuf_of_a_surface_without_a_window_is_released() {
         !client.released.contains(&2),
         "the buffer on screen was released"
     );
+}
+
+/// The fade of a resize shows the old picture for half a second. Its buffer goes back long before:
+/// Chrome has none left to draw with when its window changes its size again.
+#[test]
+fn the_old_picture_of_a_resize_comes_back_while_it_fades() {
+    for renderer in [RendererPreference::Gles, RendererPreference::Vulkan] {
+        let Some(device) = render_node() else {
+            eprintln!("skipping: no render node");
+            return;
+        };
+        let Ok(gbm) = GbmDevice::new(device) else {
+            eprintln!("skipping: no GBM on the render node");
+            return;
+        };
+        let mut alloc = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING);
+        let modifiers = if renderer == RendererPreference::Vulkan {
+            // Not every card offers a plain layout there.
+            let Ok(vk) = VulkanRenderBackend::new(VulkanDevicePreference::Auto) else {
+                eprintln!("skipping: no Vulkan");
+                return;
+            };
+            let formats = vk.dmabuf_formats();
+            let argb = formats.iter().filter(|f| f.code == Fourcc::Argb8888);
+            argb.map(|f| f.modifier).collect()
+        } else {
+            vec![Modifier::Linear]
+        };
+        let comp =
+            HeadlessCompositor::start_drawing_on_the_gpu_with_manual_clock(640, 480, renderer);
+        let mut client = RawClient::connect(&comp.wayland_socket);
+        let window = client.window("app");
+        comp.run_command("floating enable, resize set 200 100");
+        client.roundtrip();
+        let mut draw = |client: &mut RawClient, w: u32, h: u32| {
+            let made = alloc.create_buffer((w, h), Fourcc::Argb8888, &modifiers);
+            let dmabuf = made.expect("gbm buffer").export().expect("dmabuf");
+            let buffer = raw_dmabuf(client, &dmabuf);
+            client.call(
+                window.surface,
+                "attach",
+                vec![A::O(buffer), A::I(0), A::I(0)],
+            );
+            let all = vec![A::I(0), A::I(0), A::I(w as i32), A::I(h as i32)];
+            client.call(window.surface, "damage_buffer", all);
+            client.call(window.surface, "commit", vec![]);
+            client.roundtrip();
+            buffer
+        };
+        let old = draw(&mut client, 200, 100);
+        comp.tick_ms(2000.0);
+        client.roundtrip();
+        assert_eq!(client.count(old, "release"), 0, "on the screen");
+        comp.run_command("resize set 400 300");
+        client.roundtrip();
+        let new = draw(&mut client, 400, 300);
+        // The clock stands still while this waits, so the fade is not over.
+        comp.tick_ms(16.0);
+        assert!(
+            client.wait(|c| c.count(old, "release") == 1),
+            "{renderer:?}: the old buffer waits for the end of the fade"
+        );
+        assert_eq!(client.count(new, "release"), 0, "on the screen");
+    }
+}
+
+/// `dmabuf` as a `wl_buffer` of `client`.
+fn raw_dmabuf(client: &mut RawClient, dmabuf: &Dmabuf) -> u32 {
+    let global = client.global("zwp_linux_dmabuf_v1");
+    let params = client.call(global, "create_params", vec![]);
+    let modifier = u64::from(dmabuf.format().modifier);
+    for (n, plane) in dmabuf.planes().iter().enumerate() {
+        let args = vec![
+            A::Fd(plane.fd.try_clone().expect("a copy of the descriptor")),
+            A::U(n as u32),
+            A::U(plane.offset),
+            A::U(plane.stride),
+            A::U((modifier >> 32) as u32),
+            A::U(modifier as u32),
+        ];
+        client.call(params, "add", args);
+    }
+    let (w, h) = dmabuf.size();
+    let format = A::U(dmabuf.format().code as u32);
+    let args = vec![A::I(w as i32), A::I(h as i32), format, A::U(0)];
+    let buffer = client.call(params, "create_immed", args);
+    client.call(params, "destroy", vec![]);
+    buffer
 }
 
 const SIDE: i32 = 64;

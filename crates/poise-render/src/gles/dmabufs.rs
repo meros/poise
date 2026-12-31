@@ -9,13 +9,13 @@ use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use poise_buffer::format::is_yuv;
-use poise_buffer::{Dmabuf, WeakDmabuf};
+use poise_buffer::{Dmabuf, Fourcc, WeakDmabuf};
 use poise_math::{YuvCoding, YuvMatrix, YuvRange};
 use smithay::backend::egl::display::EGLDisplayHandle;
 use smithay::backend::egl::ffi::egl;
 use smithay::backend::egl::ffi::egl::types::EGLImage;
-use smithay::backend::renderer::ImportDma;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture, ffi};
+use smithay::backend::renderer::{ImportDma, Texture as _};
 
 use super::ImportedTexture;
 use crate::backend::RenderError;
@@ -62,6 +62,65 @@ pub fn import_dmabuf(
         .import_dmabuf(dmabuf, None)
         .map_err(|e| RenderError::Backend(format!("import of a dmabuf: {e}")))?;
     Ok(ImportedTexture::from_dmabuf(texture, is_external, opaque))
+}
+
+/// A copy of the picture `of` a client's dmabuf in `format`, so that the client may have its buffer
+/// back when the GPU has made it. `None` where GLES cannot copy it as it is: a video, a format it
+/// cannot draw into, and more than 8 bits.
+pub fn own_copy(
+    renderer: &mut GlesRenderer,
+    of: &ImportedTexture,
+    format: Fourcc,
+) -> Result<Option<ImportedTexture>, RenderError> {
+    const EIGHT_BITS: [Fourcc; 4] = [
+        Fourcc::Argb8888,
+        Fourcc::Xrgb8888,
+        Fourcc::Abgr8888,
+        Fourcc::Xbgr8888,
+    ];
+    if of.is_external || !EIGHT_BITS.contains(&format) {
+        return Ok(None);
+    }
+    let size = of.texture.size();
+    let from = of.texture.tex_id();
+    let copied = renderer
+        // SAFETY: the context is current, and every name is made or alive here.
+        .with_context(|gl| unsafe {
+            let (mut to, mut fbo) = (0, 0);
+            gl.GenTextures(1, &raw mut to);
+            gl.BindTexture(ffi::TEXTURE_2D, to);
+            gl.TexStorage2D(ffi::TEXTURE_2D, 1, ffi::RGBA8, size.w, size.h);
+            gl.GenFramebuffers(1, &raw mut fbo);
+            gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, fbo);
+            gl.FramebufferTexture2D(
+                ffi::READ_FRAMEBUFFER,
+                ffi::COLOR_ATTACHMENT0,
+                ffi::TEXTURE_2D,
+                from,
+                0,
+            );
+            let whole =
+                gl.CheckFramebufferStatus(ffi::READ_FRAMEBUFFER) == ffi::FRAMEBUFFER_COMPLETE;
+            if whole {
+                gl.CopyTexSubImage2D(ffi::TEXTURE_2D, 0, 0, 0, 0, 0, size.w, size.h);
+            } else {
+                gl.DeleteTextures(1, &raw const to);
+            }
+            gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, 0);
+            gl.DeleteFramebuffers(1, &raw const fbo);
+            gl.BindTexture(ffi::TEXTURE_2D, 0);
+            whole.then_some(to)
+        })
+        .map_err(|e| RenderError::Backend(format!("copy of a client's picture: {e}")))?;
+    Ok(copied.map(|id| {
+        // SAFETY: made on this renderer, which nothing else has the name of.
+        let texture = unsafe { GlesTexture::from_raw(renderer, None, of.opaque, id, size) };
+        ImportedTexture {
+            // The rows are copied as they lie.
+            y_inverted: of.y_inverted,
+            ..ImportedTexture::from_2d(texture, of.opaque)
+        }
+    }))
 }
 
 fn import_video(

@@ -327,6 +327,7 @@ impl VulkanScene {
         let mut slowest: Option<(u64, Duration)> = None;
         let mut needed = Vec::new();
         collect_graph_buffer_ids(graph, &mut needed);
+        let fading = state.only_fading(&needed);
         for id in needed {
             if state.vulkan_textures.contains(&id) {
                 continue;
@@ -354,6 +355,12 @@ impl VulkanScene {
                     }
                 }
                 Err(err) => warn!(id, "a client's dmabuf could not be imported: {err}"),
+            }
+        }
+        for id in fading {
+            if state.vulkan_textures.contains(&id) {
+                self.vk.take_over(id);
+                state.copied_buffers.push(id);
             }
         }
         self.forget_unshown(state, graph);

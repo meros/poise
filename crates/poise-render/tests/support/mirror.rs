@@ -159,6 +159,15 @@ impl Mirror {
         self.vulkan().import_dmabuf(id, dmabuf, coding, opaque)
     }
 
+    /// Both draw a copy of the client's dmabuf `id` from the next frame on.
+    pub fn take_over(&mut self, id: u64, format: Fourcc) {
+        let of = &self.gles.textures[&id];
+        let copy = poise_render::gles::own_copy(&mut self.gles.renderer, of, format);
+        let copy = copy.expect("a copy").expect("a format GLES copies");
+        self.gles.textures.insert(id, copy);
+        self.vulkan().take_over(id);
+    }
+
     /// The same wallpaper for both, from an image file or a colour.
     pub fn set_wallpaper(&mut self, wallpaper: &Wallpaper) {
         self.gles.backend.ensure_wallpaper(

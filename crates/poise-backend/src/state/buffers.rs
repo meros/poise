@@ -230,6 +230,43 @@ impl PoiseState {
         }
     }
 
+    /// The clients' dmabufs of `drawn` that only a fade still shows. The renderer copies them, for a
+    /// client may need its buffer before the fade is over: Chrome has too few to draw a window that
+    /// changes its size again, and would answer late.
+    pub(crate) fn only_fading(&self, drawn: &[u64]) -> Vec<u64> {
+        if self.shell.is_out() {
+            return Vec::new();
+        }
+        let mut fading = self.shell.get().retained_buffers();
+        fading.retain(|id| {
+            drawn.contains(id)
+                && (self.committed_buffers.get(id)).is_some_and(|record| record.dmabuf.is_some())
+        });
+        if fading.is_empty() {
+            return fading;
+        }
+        // The change was called back, or the window is held: it is the client's picture again.
+        let current = |id: u64| {
+            self.surface_to_id.values().any(|&sid| {
+                self.scene.surfaces.get(sid).is_some_and(|s| {
+                    [s.live_buffer, s.frozen_snapshot]
+                        .into_iter()
+                        .flatten()
+                        .any(|b| b.id == id)
+                })
+            })
+        };
+        fading.retain(|id| !current(*id));
+        fading
+    }
+
+    /// The frame that copied them was drawn. It holds the buffers itself until the GPU is done.
+    pub(crate) fn give_back_copied(&mut self) {
+        for id in std::mem::take(&mut self.copied_buffers) {
+            self.committed_buffers.remove(&id);
+        }
+    }
+
     /// Whether the renderer that draws has a texture of this client buffer.
     fn has_texture(&self, buffer_id: u64) -> bool {
         self.gles_textures.contains_key(&buffer_id) || self.vulkan_textures.contains(&buffer_id)

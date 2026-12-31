@@ -296,6 +296,28 @@ impl HeadlessCompositor {
         Self::start_drawing_each_frame(width, height, false, RendererPreference::Gles, change)
     }
 
+    /// The same on the GPU with a clock that stands still between ticks, and with animations.
+    pub fn start_drawing_on_the_gpu_with_manual_clock(
+        width: u32,
+        height: u32,
+        renderer: RendererPreference,
+    ) -> Self {
+        let config = PoiseConfig {
+            xwayland: poise_config::XwaylandMode::Disable,
+            ..PoiseConfig::default()
+        };
+        Self::start_cfg(HeadlessConfig {
+            width,
+            height,
+            shell: poise_shell_i3::ShellI3::factory(config, None),
+            render_gles: true,
+            gles_hardware: true,
+            renderer,
+            manual_clock: true,
+            ..HeadlessConfig::default()
+        })
+    }
+
     fn start_drawing_each_frame(
         width: u32,
         height: u32,

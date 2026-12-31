@@ -657,6 +657,7 @@ impl VulkanRenderBackend {
                 if let Some(pool) = self.pool_mut(key) {
                     pool.finish(plan);
                 }
+                self.let_go_of_copied(&shown);
                 Ok((stats, fence))
             }
             Err(e) => {
@@ -682,7 +683,8 @@ impl VulkanRenderBackend {
         out
     }
 
-    /// Makes room for the RGB copies of YUV buffers that this frame needs. Drawing it fills them.
+    /// Makes room for the RGB copies of YUV buffers that this frame needs, and for those that take
+    /// a buffer's place ([`Self::take_over`]). Drawing it fills them.
     fn make_rgb_copies(&mut self, graph: &RenderGraph) -> Result<(), RenderError> {
         let dev = &self.dev;
         let textures = &mut self
@@ -692,11 +694,10 @@ impl VulkanRenderBackend {
             .textures;
         let mut done = Ok(());
         frame::for_each_buffer(graph, |id, needs_rgb| {
-            if needs_rgb
-                && done.is_ok()
+            if done.is_ok()
                 && let Some(t) = textures.get_mut(&id)
                 && t.rgb.is_none()
-                && t.image.chroma.is_some()
+                && (t.takes_over || needs_rgb && t.image.chroma.is_some())
             {
                 let (w, h) = (t.image.width, t.image.height);
                 match dev.create_image(w, h, HALF_FLOAT, ImageKind::Target) {

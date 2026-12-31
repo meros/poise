@@ -395,6 +395,8 @@ pub struct PoiseState {
     pruned_at: (u64, Vec<u64>),
     surface_damage_commits: poise_scene::SurfaceMap<CommitCounter>,
     pub gles_textures: HashMap<u64, ImportedTexture>,
+    /// Clients' buffers whose picture the next frame copies: their clients get them back after it.
+    pub(crate) copied_buffers: Vec<u64>,
     /// The last pictures of windows that went, while the look fades them out.
     pub(crate) leaving: Vec<leaving::Leaving>,
     pub(crate) privacy: crate::privacy::PrivacyState,
@@ -683,6 +685,7 @@ impl PoiseState {
             pruned_at: Default::default(),
             surface_damage_commits: Default::default(),
             gles_textures: HashMap::new(),
+            copied_buffers: Vec::new(),
             leaving: Vec::new(),
             privacy: Default::default(),
             vulkan_textures: HashSet::new(),
@@ -823,6 +826,7 @@ impl PoiseState {
     /// Count a presented frame (the engine's counter) and tell the shell its time.
     pub fn record_frame(&mut self, frame_us: u64, direct_scanout: bool) {
         crate::counters::FRAMES.fetch_add(1, Ordering::Relaxed);
+        self.give_back_copied();
         self.deliver(&poise_shell::Event::Presented {
             frame_us,
             direct_scanout,

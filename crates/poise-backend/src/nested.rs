@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use poise_buffer::Fourcc;
 use poise_math::Point;
 use poise_render::gles::{
-    GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer, import_dmabuf, release_uploads,
-    trim_uploads, update_texture,
+    GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer, import_dmabuf, own_copy,
+    release_uploads, trim_uploads, update_texture,
 };
 use poise_render::{
     CursorPlanePlan, DrawOp, PassKind, RenderGraph, RendererPreference, RgbaFrame,
@@ -226,6 +226,7 @@ pub(crate) fn ensure_graph_dmabufs_imported(
         return;
     }
     let mut imported_any = false;
+    let drawn = needed.clone();
     for buffer_id in needed {
         if state.gles_textures.contains_key(&buffer_id) {
             continue;
@@ -253,6 +254,22 @@ pub(crate) fn ensure_graph_dmabufs_imported(
     }
     if imported_any {
         state.pending_dmabuf_imports.clear();
+    }
+    for buffer_id in state.only_fading(&drawn) {
+        let of = state.gles_textures.get(&buffer_id);
+        let dmabuf = (state.committed_buffers.get(&buffer_id)).and_then(|r| r.dmabuf.as_ref());
+        let (Some(of), Some(dmabuf)) = (of, dmabuf) else {
+            continue;
+        };
+        match own_copy(renderer, of, dmabuf.format().code) {
+            Ok(Some(copy)) => {
+                state.gles_textures.insert(buffer_id, copy);
+                state.copied_buffers.push(buffer_id);
+            }
+            // The client gets it back when the fade is over.
+            Ok(None) => {}
+            Err(err) => warn!(buffer_id, "{err}"),
+        }
     }
 }
 
