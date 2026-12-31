@@ -310,7 +310,8 @@ impl PoiseState {
     /// this a cursor rebase. Without it a window that appears under the cursor gets no
     /// `wl_pointer.enter`, and one that leaves keeps getting scrolls, until the mouse moves.
     ///
-    /// The backends call it once a frame, after [`Self::sync_scene`]. It looks only when the paint
+    /// The backends call it once a frame, after [`Self::sync_scene`], and so does
+    /// [`Self::flush_scene_sync`] after the apps' requests. It looks only when the paint
     /// list or the pointer changed, and sends events only when the surface under the cursor or
     /// the position on it did. It never moves keyboard focus: focus follows the mouse only when
     /// the mouse moves, as in sway.

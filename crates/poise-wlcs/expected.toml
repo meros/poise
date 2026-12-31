@@ -12,13 +12,9 @@
 
 [[group]]
 result = "fails"
-issue = 378
-why = "A subsurface goes to its new place with its own commit, and not with its parent's."
+issue = 399
+why = "A subsurface in a subsurface is below it, and so does not get the pointer."
 tests = [
-    "XdgShellStableSubsurfaces/SubsurfaceTest.desync_subsurface_moves_when_only_parent_committed/0",
-    "XdgShellStableSubsurfaces/SubsurfaceTest.subsurface_does_not_move_when_parent_not_committed/0",
-    "XdgShellStableSubsurfaces/SubsurfaceTest.subsurface_moves_out_from_under_input_device/0",
-    "XdgShellStableSubsurfaces/SubsurfaceTest.subsurface_moves_under_input_device_{once,twice}/0",
     "XdgShellStableSubsurfaces/SubsurfaceMultilevelTest.subsurface_moves_after_both_sync_parent_and_grandparent_commit/0",
     "XdgShellStableSubsurfaces/SubsurfaceMultilevelTest.subsurface_with_desync_parent_moves_when_only_parent_committed/0",
 ]

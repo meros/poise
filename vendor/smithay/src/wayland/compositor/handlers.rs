@@ -12,7 +12,7 @@ use wayland_server::{
         wl_subsurface::{self, WlSubsurface},
         wl_surface::{self, WlSurface},
     },
-    DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
+    DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum, Weak,
 };
 
 use crate::utils::{
@@ -501,6 +501,7 @@ where
                 super::with_states(&surface, |states| {
                     states.data_map.insert_if_missing_threadsafe(SubsurfaceState::new)
                 });
+                SubsurfacePlaces::put(&parent, &surface, Point::default());
 
                 state.new_subsurface(&surface, &parent);
             }
@@ -526,31 +527,78 @@ impl SubsurfaceUserData {
         &self.surface
     }
 }
-/// The cached state associated with a subsurface
-#[derive(Debug)]
+/// The state of a subsurface that belongs to its parent: only `current` counts, and it changes when
+/// a state of the parent is applied (`SubsurfacePlaces`), not with the commits of the subsurface.
+#[derive(Debug, Default)]
 pub struct SubsurfaceCachedState {
     /// Location of the top-left corner of this subsurface
     /// relative to its parent coordinate space
     pub location: Point<i32, Logical>,
-}
-
-impl Default for SubsurfaceCachedState {
-    fn default() -> Self {
-        SubsurfaceCachedState {
-            location: (0, 0).into(),
-        }
-    }
+    /// Whether the parent has committed since it got this subsurface. Before that it does not show.
+    pub added: bool,
 }
 
 impl Cacheable for SubsurfaceCachedState {
     fn commit(&mut self, _dh: &DisplayHandle) -> Self {
-        Self {
-            location: self.location,
+        Self::default()
+    }
+
+    fn merge_into(self, _into: &mut Self, _dh: &DisplayHandle) {}
+}
+
+/// In the state of a surface: the new places of its subsurfaces.
+#[derive(Debug, Default)]
+pub(crate) struct SubsurfacePlaces(Vec<(Weak<WlSurface>, Point<i32, Logical>)>);
+
+impl SubsurfacePlaces {
+    /// `subsurface` goes to `location` with the next commit of `parent`.
+    fn put(parent: &WlSurface, subsurface: &WlSurface, location: Point<i32, Logical>) {
+        PrivateSurfaceData::with_states(parent, |states| {
+            let mut places = states.cached_state.get::<Self>();
+            places.pending().set(subsurface.downgrade(), location);
+        });
+    }
+
+    fn set(&mut self, subsurface: Weak<WlSurface>, location: Point<i32, Logical>) {
+        match self.0.iter_mut().find(|(s, _)| *s == subsurface) {
+            Some(place) => place.1 = location,
+            None => self.0.push((subsurface, location)),
         }
     }
 
+    /// A state of `parent` was applied: its subsurfaces go where it says.
+    pub(super) fn apply(parent: &WlSurface) {
+        let places = PrivateSurfaceData::with_states(parent, |states| {
+            (states.cached_state.has::<Self>())
+                .then(|| std::mem::take(states.cached_state.get::<Self>().current()))
+        });
+        for (subsurface, location) in places.into_iter().flat_map(|places| places.0) {
+            let Ok(subsurface) = subsurface.upgrade() else {
+                continue;
+            };
+            // It may have got another parent since.
+            if PrivateSurfaceData::get_parent(&subsurface).as_ref() != Some(parent) {
+                continue;
+            }
+            PrivateSurfaceData::with_states(&subsurface, |states| {
+                *states.cached_state.get::<SubsurfaceCachedState>().current() = SubsurfaceCachedState {
+                    location,
+                    added: true,
+                };
+            });
+        }
+    }
+}
+
+impl Cacheable for SubsurfacePlaces {
+    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
+        std::mem::take(self)
+    }
+
     fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
-        into.location = self.location;
+        for (subsurface, location) in self.0 {
+            into.set(subsurface, location);
+        }
     }
 }
 
@@ -603,16 +651,13 @@ where
         match request {
             wl_subsurface::Request::SetPosition { x, y } => {
                 let client_scale = state.client_compositor_state(client).client_scale();
-                PrivateSurfaceData::with_states(&data.surface, |state| {
-                    state
-                        .cached_state
-                        .get::<SubsurfaceCachedState>()
-                        .pending()
-                        .location = Point::<i32, Client>::from((x, y))
-                        .to_f64()
-                        .to_logical(client_scale)
-                        .to_i32_round();
-                })
+                let location = Point::<i32, Client>::from((x, y))
+                    .to_f64()
+                    .to_logical(client_scale)
+                    .to_i32_round();
+                if let Some(parent) = PrivateSurfaceData::get_parent(&data.surface) {
+                    SubsurfacePlaces::put(&parent, &data.surface, location);
+                }
             }
             wl_subsurface::Request::PlaceAbove { sibling } => {
                 if let Err(()) = PrivateSurfaceData::reorder(&data.surface, Location::After, &sibling) {
@@ -668,9 +713,7 @@ where
                 .sync
                 .store(true, Ordering::Release);
 
-            let mut guard = state.cached_state.get::<SubsurfaceCachedState>();
-            *guard.pending() = Default::default();
-            *guard.current() = Default::default();
+            *state.cached_state.get::<SubsurfaceCachedState>().current() = Default::default();
         });
     }
 }

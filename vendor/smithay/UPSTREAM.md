@@ -45,6 +45,10 @@ These changes are Poise's own; upstream had none of them on 30 December 2026:
   still threw such an app out on 31 December 2026.
 - Damage that an app counts in its window is where it belongs in a picture that the app has turned by 90 or
   270 degrees (`update_buffer` in `src/backend/renderer/utils/wayland.rs`).
+- The place of a subsurface is in the state of its parent, so it changes when that is applied, and a new
+  subsurface shows from then on (`SubsurfacePlaces` in `src/wayland/compositor/handlers.rs`). A commit no
+  longer takes along what the synchronized subsurfaces have not committed (`take_sync_surface_tree` in
+  `src/wayland/compositor/tree.rs`).
 - The numbers that place a menu are limited to about a million, so that their sums fit (`limit` in
   `src/wayland/shell/xdg/handlers/positioner.rs`).
 

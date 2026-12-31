@@ -98,6 +98,8 @@ impl PoiseState {
     pub fn flush_scene_sync(&mut self) {
         if self.scene_sync_pending {
             self.sync_scene(0.0);
+            // What moved under the pointer hears of it with the answer to its requests.
+            self.rebase_pointer();
         }
     }
 

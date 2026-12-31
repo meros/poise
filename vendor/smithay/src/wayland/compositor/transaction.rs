@@ -48,7 +48,7 @@ use wayland_server::{protocol::wl_surface::WlSurface, DisplayHandle, Resource, W
 
 use crate::utils::Serial;
 
-use super::{tree::PrivateSurfaceData, CompositorHandler};
+use super::{handlers::SubsurfacePlaces, tree::PrivateSurfaceData, CompositorHandler};
 
 /// Types potentially blocking state changes
 pub trait Blocker {
@@ -267,6 +267,7 @@ impl Transaction {
             PrivateSurfaceData::with_states(&surface, |states| {
                 states.cached_state.apply_state(id, dh);
             });
+            SubsurfacePlaces::apply(&surface);
 
             PrivateSurfaceData::invoke_post_commit_hooks::<C>(state, dh, &surface);
 
