@@ -46,6 +46,8 @@ pub(crate) struct DragHome {
     maximised: bool,
     /// The last such rect it had that no fullscreen window covers.
     in_reach: Rect,
+    /// The size that its app gave it by itself since.
+    app_size: Option<(i32, i32)>,
 }
 
 impl WmState {
@@ -97,6 +99,7 @@ impl WmState {
             rect,
             maximised,
             in_reach: rect,
+            app_size: None,
         });
         self.held_edges = Edges::NONE;
         self.snap_begin(outer);
@@ -269,6 +272,9 @@ impl WmState {
         });
         let mut before: Vec<(crate::id::WindowId, Rect)> = Vec::new();
         if !moves {
+            if let Some(home) = &mut self.floating_drag_home {
+                home.app_size = None;
+            }
             before.extend(self.subtree(top).into_iter().filter_map(|nid| {
                 let c = self.containers.get(&nid)?;
                 let meta = c.as_leaf()?;
@@ -339,7 +345,7 @@ impl WmState {
     pub fn end_floating_drag(&mut self, window: crate::id::WindowId) -> Vec<WmEvent> {
         let mut events = Vec::new();
         let active_top = self.active_floating_drag.take();
-        self.floating_drag_home = None;
+        let app_size = self.floating_drag_home.take().and_then(|h| h.app_size);
         self.held_edges = Edges::NONE;
         let top = self
             .window_to_node
@@ -411,6 +417,9 @@ impl WmState {
         events.push(WmEvent::LayoutChanged {
             workspace: final_ws,
         });
+        if let Some(size) = app_size {
+            events.extend(self.follow_app_size(window, size));
+        }
         events
     }
 
@@ -447,6 +456,9 @@ impl WmState {
         self.mark_dirty(from);
         self.mark_dirty(home.workspace);
         self.finish_changes(&mut events);
+        if let Some(size) = home.app_size {
+            events.extend(self.follow_app_size(window, size));
+        }
         events
     }
 
@@ -462,6 +474,63 @@ impl WmState {
             (area.w * 0.5).clamp(min.0, max.0),
             (area.h * 0.75).clamp(min.1, max.1),
         )
+    }
+
+    /// The app of `window` drew it in another size by itself. As in sway, a floating window takes
+    /// that size and its upper left corner stays; a dialog that is in the middle, where it opened,
+    /// stays there. One that has its size from a place (a tile, a side of the screen, all of it) or
+    /// from the pointer keeps it.
+    pub(crate) fn follow_app_size(
+        &mut self,
+        window: crate::id::WindowId,
+        size: (i32, i32),
+    ) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        let Some(&id) = self.window_to_node.get(&window) else {
+            return events;
+        };
+        let Some(c) = self.containers.get(&id).filter(|c| !c.maximised) else {
+            return events;
+        };
+        if !self.is_floating_toplevel(id)
+            || size.0 <= 0
+            || size.1 <= 0
+            || self.has_fullscreen(id)
+            || self.is_snapped(id)
+        {
+            return events;
+        }
+        if self.active_floating_drag == Some(id) {
+            // The drag knows the size it began with: once the window is let go.
+            if self.held_edges == Edges::NONE
+                && let Some(home) = &mut self.floating_drag_home
+            {
+                home.app_size = Some(size);
+            }
+            return events;
+        }
+        let (ws, dialog) = (c.workspace, c.as_leaf().and_then(|m| m.transient_for));
+        let before = self.floating_outer(id);
+        let (_, (max_w, max_h)) = self.floating_limits();
+        let size = self.framed_size(id, Size::new(size.0 as f32, size.1 as f32));
+        let size = Size::new(size.w.min(max_w), size.h.min(max_h));
+        let middle = self.centred(id, ws, before.size());
+        let in_middle = (middle.x - before.x).abs() < 1.0 && (middle.y - before.y).abs() < 1.0;
+        let after = if dialog.is_some() && in_middle {
+            self.centred(id, ws, size)
+        } else {
+            Rect::from_origin_size(Point::new(before.x, before.y), size)
+        };
+        self.set_floating_outer(id, after);
+        let containers = &self.containers;
+        self.app_sized.retain(|id, _| containers.contains_key(id));
+        self.app_size_seq += 1;
+        self.app_sized.insert(id, self.app_size_seq);
+        if !self.is_scratchpad_hidden(id) {
+            self.mark_dirty(ws);
+        }
+        self.finish_changes(&mut events);
+        events
     }
 
     /// Move a floating container, its title bar included, to `rect`. It goes to the workspace of

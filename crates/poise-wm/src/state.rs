@@ -200,6 +200,10 @@ pub struct WmState {
     pub last_resized_windows: BTreeSet<WindowId>,
     /// The container that the latest resize command changed, and the edges it moved.
     pub(crate) last_resize: Option<(NodeId, Edges)>,
+    /// Counts the times an app changed the size of its floating window by itself, and which of them
+    /// was the last of each container.
+    pub(crate) app_size_seq: u64,
+    pub(crate) app_sized: BTreeMap<NodeId, u64>,
     /// The edges the pointer holds of `active_floating_drag`; none while it moves it.
     pub(crate) held_edges: Edges,
     /// The edges between tiles that the pointer is on or holds ([`crate::seams`]).
@@ -296,6 +300,8 @@ impl WmState {
             split_command_seq: 0,
             last_resized_windows: BTreeSet::new(),
             last_resize: None,
+            app_size_seq: 0,
+            app_sized: BTreeMap::new(),
             held_edges: Edges::NONE,
             seam_grip: None,
             seam_before: None,

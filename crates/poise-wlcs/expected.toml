@@ -12,20 +12,6 @@
 
 [[group]]
 result = "fails"
-issue = 382
-why = "A floating window keeps its size when its app draws another."
-tests = [
-    "ClientSurfaceEventsTest.surface_resizes_under_pointer",
-    "WpViewporterTest.all_minus_one_destination_unsets_destination_viewport",
-    "WpViewporterTest.all_minus_one_source_unsets_source_rect",
-    "WpViewporterTest.committing_new_destination_without_new_buffer_still_changes_size",
-    "WpViewporterTest.set_destination_sets_output_size",
-    "WpViewporterTest.when_buffer_is_scaled_{destination,source}_is_in_scaled_coordinates",
-    "WpViewporterTest.when_source_but_no_destination_set_window_has_src_size",
-]
-
-[[group]]
-result = "fails"
 issue = 383
 why = "The app makes a mistake that the protocol calls an error, and Poise does not say so, or names another object."
 tests = [

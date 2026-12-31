@@ -137,6 +137,13 @@ impl WmState {
         self.snap.unsnap = None;
     }
 
+    /// Whether the floating container `top` still fills the place it was snapped to.
+    pub(crate) fn is_snapped(&self, top: NodeId) -> bool {
+        let now = self.floating_outer(top);
+        let snapped = self.snap.before.get(&top).map(|(_, snapped)| snapped);
+        snapped.is_some_and(|s| (s.w - now.w).abs() < 0.5 && (s.h - now.h).abs() < 0.5)
+    }
+
     /// Adjust the rect of a dragged floating container `top` and update the preview. Only moves
     /// snap; a drag that changes the size is a resize.
     pub(crate) fn snap_update(&mut self, top: NodeId, rect: Rect) -> Rect {

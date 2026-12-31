@@ -210,6 +210,8 @@ impl WmState {
             split_command_seq: self.split_command_seq,
             last_resized_windows: self.last_resized_windows.clone(),
             last_resize: self.last_resize,
+            app_size_seq: self.app_size_seq,
+            app_sized: self.app_sized.clone(),
             held_edges: self.held_edges,
             seam_grip: None,
             seam_before: None,

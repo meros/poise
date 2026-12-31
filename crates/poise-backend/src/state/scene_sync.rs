@@ -320,11 +320,18 @@ impl PoiseState {
             if wp.serial == last {
                 continue;
             }
+            told = true;
+            let size = Some(SmithaySize::from(plan_size(wp)));
+            // The app chose this size: it has it already, so nothing waits for its answer.
+            if toplevel.with_pending_state(|state| state.size != size)
+                && self.own_sizes.has_already(window, plan_size(wp))
+            {
+                let _ = Self::configure_toplevel(toplevel, plan_size(wp), &wp.states);
+                continue;
+            }
             if let Some(&sid) = self.surface_to_id.get(&toplevel.wl_surface().id()) {
                 self.scene.surfaces.freeze_current_frame(sid);
             }
-            told = true;
-            let size = Some(SmithaySize::from(plan_size(wp)));
             if !wp.live && toplevel.with_pending_state(|state| state.size != size) {
                 may_draw.push(window);
             }

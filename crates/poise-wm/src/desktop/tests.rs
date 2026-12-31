@@ -636,3 +636,19 @@ fn a_zoomed_out_tile_fills_its_place() {
     let back = of(cache.desktop(&wm, &m, &styles), b);
     assert_eq!((back.outer, back.plan.size), (old.outer, old.plan.size));
 }
+
+/// It has drawn it already. What moves the window later glides as ever, also back to that place.
+#[test]
+fn a_size_that_the_app_chose_shows_at_once() {
+    let mut wm = wm();
+    let (a, _) = wm.open_window("a", "foot");
+    wm.run_commands("floating enable");
+    let mut cache = DesktopCache::default();
+    motion_of(&mut cache, &wm, a);
+    wm.follow_app_size(a, (300, 200));
+    assert_eq!(motion_of(&mut cache, &wm, a), Motion::Jump);
+    wm.run_commands("fullscreen enable");
+    assert_eq!(motion_of(&mut cache, &wm, a), Motion::Settle);
+    wm.run_commands("fullscreen disable");
+    assert_eq!(motion_of(&mut cache, &wm, a), Motion::Settle);
+}

@@ -81,6 +81,41 @@ fn a_still_cursor_sends_no_events_while_nothing_moves() {
     assert!(win.state.pointer_inside);
 }
 
+/// On an edge that it could drag, Poise looks again when the picture changes, and then rests.
+#[test]
+fn a_still_cursor_on_an_edge_lets_poise_rest() {
+    use poise_backend::counters::SCENE_SYNCS;
+    use std::sync::atomic::Ordering::Relaxed;
+    let shell_cursor = |comp: &HeadlessCompositor| {
+        let input = comp.inspect("input");
+        let input: serde_json::Value = serde_json::from_str(&input).expect("JSON");
+        input.to_string().contains("Resize")
+    };
+    let comp = HeadlessCompositor::start(1280, 720);
+    let (mut one, mut two) = (client(&comp), client(&comp));
+    one.open_toplevel("one");
+    two.open_toplevel("two");
+    let rests = |one: &mut InputTestClient| {
+        assert!(shell_cursor(&comp));
+        ok(&comp, "opacity 0.8");
+        one.pump_for(std::time::Duration::from_millis(600));
+        assert!(shell_cursor(&comp));
+        let before = SCENE_SYNCS.load(Relaxed);
+        one.pump_for(std::time::Duration::from_millis(300));
+        assert_eq!(SCENE_SYNCS.load(Relaxed), before);
+    };
+    one.pump_for(std::time::Duration::from_millis(400));
+    ok(&comp, "poise_motion_abs 600 300");
+    ok(&comp, "poise_motion_abs 640 360");
+    rests(&mut one);
+    ok(&comp, "floating enable, resize set 300 px 200 px");
+    ok(&comp, "move absolute position 100 px 100 px");
+    one.pump_for(std::time::Duration::from_millis(400));
+    ok(&comp, "poise_motion_abs 420 200");
+    ok(&comp, "poise_motion_abs 402 200");
+    rests(&mut one);
+}
+
 /// What made `held_input_never_reaches_clients_or_sticks` flaky once the pointer followed the
 /// scene: the window got pointer focus before its client asked for a `wl_pointer`, and smithay
 /// never told the new pointer.

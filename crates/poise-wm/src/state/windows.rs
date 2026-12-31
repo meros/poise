@@ -282,33 +282,40 @@ impl WmState {
         self.set_floating(node_id, true, &mut events);
         self.focus_uncovered(node_id, covered, &mut events);
         let desktop = self.workspaces.get(&ws_id).is_some_and(|ws| ws.floats);
-        let own = (self.containers.get(&node_id).filter(|_| desktop)).map(|c| {
-            let parent = c.as_leaf().and_then(|m| m.transient_for);
-            (c.floating_rect.size(), parent)
-        });
+        let own =
+            (self.containers.get(&node_id).filter(|_| desktop)).map(|c| c.floating_rect.size());
         let size = size
             .filter(|(w, h)| *w > 0.0 && *h > 0.0)
             .map(|(w, h)| Size::new(w, h))
-            .or(own.map(|(size, _)| size));
+            .or(own);
         if let Some(size) = size {
-            let area = self.workspace_area(ws_id);
-            let over = own
-                .and_then(|(_, parent)| self.window_rect(parent?))
-                .map_or(area, |r| r.intersection(area).unwrap_or(area));
-            let size = self.framed_size(node_id, size);
-            let (w, h) = (size.w.min(area.w), size.h.min(area.h));
-            let x = over.x + (over.w - w) * 0.5;
-            let y = over.y + (over.h - h) * 0.5;
-            let rect = Rect::new(
-                x.clamp(area.x, area.right() - w),
-                y.clamp(area.y, area.bottom() - h),
-                w,
-                h,
-            );
+            let rect = self.centred(node_id, ws_id, self.framed_size(node_id, size));
             self.place_floating(node_id, rect, &mut events);
         }
         self.finish_changes(&mut events);
         events
+    }
+
+    /// Where the floating container `id` of `size`, its frame included, opens on `ws`: in the middle,
+    /// on a floating desktop of its parent.
+    pub(crate) fn centred(&self, id: NodeId, ws: WorkspaceId, size: Size) -> Rect {
+        let area = self.workspace_area(ws);
+        let desktop = self.workspaces.get(&ws).is_some_and(|ws| ws.floats);
+        let leaf = self.containers.get(&id).and_then(Container::as_leaf);
+        let over = leaf
+            .and_then(|meta| meta.transient_for)
+            .filter(|_| desktop)
+            .and_then(|parent| self.window_rect(parent))
+            .map_or(area, |r| r.intersection(area).unwrap_or(area));
+        let (w, h) = (size.w.min(area.w), size.h.min(area.h));
+        let x = over.x + (over.w - w) * 0.5;
+        let y = over.y + (over.h - h) * 0.5;
+        Rect::new(
+            x.clamp(area.x, area.right() - w),
+            y.clamp(area.y, area.bottom() - h),
+            w,
+            h,
+        )
     }
 
     /// Move `window` to `workspace_name` without switching the user's active workspace or

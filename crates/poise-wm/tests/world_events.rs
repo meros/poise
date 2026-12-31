@@ -145,9 +145,10 @@ fn changes_and_requests_reach_the_tree() {
     assert!(floats(&wm, b));
     assert_eq!(meta(&wm, b).transient_for, Some(a));
 
-    // Size and content are the engine's business; the WM does nothing with them.
+    // Content is the engine's business, and so is the size of a tile, whoever chose it.
     let changes = WindowChanges {
         size: true,
+        resized_itself: true,
         has_content: true,
         ..WindowChanges::default()
     };
@@ -258,4 +259,65 @@ fn a_window_opens_where_its_app_was_started() {
     wm.event(&world, &Event::WindowOpened { window: mine });
     assert_eq!(name(&wm, mine).0, "7");
     assert!(wm.find_workspace_by_name("5:mail").is_none());
+}
+
+/// A floating window whose content is 300 x 200, and a way to say that its app drew another size.
+fn floating() -> (World, WmState, WindowId) {
+    let (mut world, mut wm) = desk();
+    let a = world.open_window(window("a"));
+    wm.event(&world, &Event::WindowOpened { window: a });
+    wm.apply(poise_wm::WmCommand::SetFloating(true));
+    draws(&mut world, &mut wm, a, (300, 200));
+    (world, wm, a)
+}
+
+fn draws(world: &mut World, wm: &mut WmState, window: WindowId, size: (i32, i32)) {
+    let mut changes = world.update_window(window, |w| w.size = size);
+    changes.resized_itself = true;
+    wm.event(world, &Event::WindowChanged { window, changes });
+}
+
+fn rect(wm: &WmState, window: WindowId) -> Rect {
+    wm.floating_place(wm.window_to_node[&window])
+}
+
+#[test]
+fn what_the_pointer_moves_follows_its_app_once_it_is_let_go() {
+    let (mut world, mut wm, a) = floating();
+    let start = wm.begin_floating_drag(a).expect("a drag");
+    wm.update_floating_drag(a, Rect::new(20.0, 30.0, start.w, start.h));
+    draws(&mut world, &mut wm, a, (400, 250));
+    wm.update_floating_drag(a, Rect::new(40.0, 50.0, start.w, start.h));
+    assert_eq!(rect(&wm, a), Rect::new(40.0, 50.0, start.w, start.h));
+    wm.end_floating_drag(a);
+    let more = (start.w + 100.0, start.h + 50.0);
+    assert_eq!(rect(&wm, a), Rect::new(40.0, 50.0, more.0, more.1));
+}
+
+#[test]
+fn the_size_that_the_pointer_gives_wins() {
+    let (mut world, mut wm, a) = floating();
+    let start = wm.begin_floating_drag(a).expect("a drag");
+    wm.hold_edges(poise_shell::Edges::ALL);
+    let larger = Rect::new(start.x, start.y, start.w + 60.0, start.h);
+    wm.update_floating_drag(a, larger);
+    draws(&mut world, &mut wm, a, (400, 250));
+    assert_eq!(rect(&wm, a), larger);
+    wm.end_floating_drag(a);
+    assert_eq!(rect(&wm, a), larger);
+}
+
+#[test]
+fn a_maximised_window_stays_so() {
+    let (mut world, mut wm, a) = floating();
+    let shown = |wm: &WmState| wm.containers[&wm.window_to_node[&a]].rect;
+    let own = shown(&wm);
+    let maximise = |wm: &mut WmState, request| {
+        wm.event(&world, &Event::Request { window: a, request });
+    };
+    maximise(&mut wm, Request::Maximise { before_open: false });
+    let all = shown(&wm);
+    assert_ne!(all, own);
+    draws(&mut world, &mut wm, a, (400, 250));
+    assert_eq!(shown(&wm), all);
 }
