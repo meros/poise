@@ -91,6 +91,7 @@ mod overview_put_away;
 mod part_styles;
 mod per_output_scale;
 mod pins;
+mod pointer_during_drag;
 mod pointer_follows_focus;
 mod pointer_hides;
 mod pointer_on_screens;

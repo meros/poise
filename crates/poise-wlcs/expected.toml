@@ -12,12 +12,6 @@
 
 [[group]]
 result = "fails"
-issue = 372
-why = "The app does not hear that the pointer left it when a move or a resize of its window starts."
-tests = ["XdgToplevelStableTest.pointer_leaves_surface_during_interactive_{move,resize}"]
-
-[[group]]
-result = "fails"
 issue = 378
 why = "A subsurface goes to its new place with its own commit, and not with its parent's."
 tests = [
