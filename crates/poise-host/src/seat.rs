@@ -621,6 +621,27 @@ impl Seat {
         Ok(())
     }
 
+    /// What logind does to the devices at a console switch, without a word of it: when the session is
+    /// in front again before logind looks, nobody hears of the switch. Only with the noop backend.
+    ///
+    /// # Errors
+    /// The seat is a real one, or the kernel refused.
+    pub fn simulate_untold(&mut self, active: bool) -> Result<(), String> {
+        if !self.test {
+            return Err("only with LIBSEAT_BACKEND=noop".into());
+        }
+        for (path, device) in &self.devices {
+            match device.kind {
+                Kind::Drm => crate::kms::set_master(device.fd.as_fd(), active),
+                // Back: a revoked one stays so, only a new one works.
+                Kind::Input if active => Ok(()),
+                Kind::Input => crate::sys::revoke_input(device.fd.as_fd()),
+            }
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        Ok(())
+    }
+
     fn close_inputs(&mut self) {
         let coming: Vec<PathBuf> = self
             .opening

@@ -89,6 +89,7 @@ code for screens, graphics, devices or a protocol.
 | What goes wrong | Where it was seen | What holds it |
 | --- | --- | --- |
 | Devices that are there at the start or after sleep are not known until the first key or movement | [Smithay](https://github.com/Smithay/smithay/commit/76118ad7796e3edc46875f44c437485996a8e39d) | libinput 1.33 wakes Poise itself. For older ones its queue is looked at before each wait. Tried by hand, no test |
+| No keyboard or mouse after a console switch that was over quickly. logind takes the devices away at the switch, but says that the session is inactive only when it looks at the console later. If the session is in front again by then, it says nothing | [logind](https://github.com/systemd/systemd/blob/main/src/login/logind-seat.c): "Active session remains unchanged, resuming session devices". libseat waits for the word "inactive" | `drm/untold.rs`: a device that libinput lost, that the kernel still has and that the seat gives out again means that the session was away. Poise then does what it does after any pause. `dev/run-vkms-hosted.sh` |
 | Fixes that users write as libinput plugins do nothing | [aquamarine](https://github.com/hyprwm/aquamarine/commit/726a228aa66ee39373d92093b1e2a07af6aeeb1c) loads them | [#280](https://github.com/meros/poise/issues/280) |
 | A certain mouse or touchpad behaves oddly | [libinput's list](https://gitlab.freedesktop.org/libinput/libinput/-/tree/main/quirks) | Rule: it is fixed there, and not in Poise |
 

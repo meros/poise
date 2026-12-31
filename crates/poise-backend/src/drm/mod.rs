@@ -40,7 +40,8 @@ mod sleep;
 mod stall_watch;
 mod takeover;
 mod turns;
-pub mod vrr;
+pub mod untold;
+mod vrr;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -207,6 +208,8 @@ struct DrmRuntime {
     /// `poise_test_session` may pause and resume the session.
     test_session_switches: bool,
     sleep_watch: sleep::SleepWatch,
+    /// Input devices that were revoked although the session seems to be here.
+    untold: untold::Untold,
     /// By port: monitors that only seem to be there (`poise_test_monitor`).
     test_monitors: HashMap<String, TestMonitor>,
     /// `poise_test_bad_link`, until the next look at the connectors.
@@ -463,6 +466,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         test_session_switches: hosted
             || std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
         sleep_watch: sleep::SleepWatch::new(),
+        untold: untold::Untold::default(),
         test_monitors: HashMap::new(),
         test_bad_links: Vec::new(),
         takeover,
@@ -717,6 +721,7 @@ impl DrmRuntime {
         if let Some(active) = state.test_session_switch.take() {
             self.test_session_switch(state, active);
         }
+        self.notice_untold_return(state);
         self.notice_sleep(state);
         if !self.session_active {
             self.try_confirm_lock(state);
@@ -877,6 +882,7 @@ impl DrmRuntime {
             .into_iter()
             .chain(self.hidden_release.next_wakeup(now))
             .chain(self.dark_release.next_wakeup(now))
+            .chain(self.untold.next_look(now))
             .min();
         // A failed power-on, and clients waiting for a frame on an output with no flip coming.
         for p in self.presenters() {

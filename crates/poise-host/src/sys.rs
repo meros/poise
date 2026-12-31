@@ -1,7 +1,7 @@
 //! Small wrappers around system calls that the standard library does not have.
 
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
@@ -312,6 +312,20 @@ pub fn poll(fds: &mut [libc::pollfd], timeout: Option<Duration>) {
             p.revents = 0;
         }
     }
+}
+
+/// Take an input device away from everybody who has this open file, for good, as logind does.
+///
+/// # Errors
+/// It is no input device, or it is gone.
+pub fn revoke_input(fd: BorrowedFd<'_>) -> io::Result<()> {
+    /// `_IOW('E', 0x91, int)`
+    const EVIOCREVOKE: libc::c_ulong = 0x4004_4591;
+    // SAFETY: the call takes a number, 0, and touches no memory of ours.
+    if unsafe { libc::ioctl(fd.as_raw_fd(), EVIOCREVOKE, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Take an exclusive lock on a file without waiting.

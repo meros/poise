@@ -19,6 +19,7 @@ use crate::state::PoiseState;
 impl DrmRuntime {
     pub(super) fn on_pause_session(&mut self, state: &mut PoiseState) {
         info!("libseat paused session (VT switched away or suspending); dropping DRM master");
+        self.untold.told();
         self.session_active = false;
         self.session_pauses += 1;
         // The first frame on return is the lock.
@@ -46,6 +47,7 @@ impl DrmRuntime {
             ?paused_for_ms,
             "libseat activated session (VT switched back / resumed); regaining DRM master"
         );
+        self.untold.told();
         self.session_active = true;
         self.emergency.reset();
         let started = Instant::now();
