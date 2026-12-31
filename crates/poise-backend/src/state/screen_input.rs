@@ -719,6 +719,10 @@ mod tests {
             (OutputTransform::Rotate180, (0.75, 0.9)),
             (OutputTransform::Rotate270, (0.1, 0.75)),
             (OutputTransform::Flipped, (0.75, 0.1)),
+            // The way back from what the card shows: mirrored first, then turned (`turn_bits`).
+            (OutputTransform::Flipped90, (0.1, 0.25)),
+            (OutputTransform::Flipped180, (0.25, 0.9)),
+            (OutputTransform::Flipped270, (0.9, 0.75)),
         ] {
             let got = at(transform);
             assert!(

@@ -219,6 +219,14 @@ check() { # check <description> <jq expression on the dump that must be true>
     fi
 }
 outputs='[.backend.gpus[].outputs[]]'
+expect() { # expect <description> <wanted> <got>
+    if [[ "$2" == "$3" ]]; then
+        say "ok   $1"
+    else
+        say "FAIL $1: wanted '$2', got '$3'"
+        FAILS=$((FAILS + 1))
+    fi
+}
 # No flip timeouts, and no present errors but the one that POISE_TEST_LIGHT_FAILURES asks for. It
 # comes with the first light after 10 s in the dark, and on a slow machine that is any `power on`.
 check_errors() { # check_errors <description> [<jq expression that must be true too>]
@@ -381,6 +389,26 @@ else
     say "skip the drag check: foot or alacritty not on PATH"
 fi
 
+# A turned or mirrored screen: what the kernel is told, and that it takes it. The numbers are its
+# DRM_MODE_ROTATE_* (against the clock, sway's are with it) and DRM_MODE_REFLECT_X, which comes first.
+turned="$(jq -r "[$outputs[].name][0]" "$OUT/dump.json")"
+rotation() {
+    dump >"$OUT/dump.json"
+    jq -c --arg n "$turned" '.backend.gpus[0] | (.outputs[] | select(.name == $n)) as $o
+        | [(.planes[] | select(.plane == $o.primary_plane and .bound_crtc == $o.crtc) | .rotation)] | unique' "$OUT/dump.json"
+}
+for turn in 90=8 180=4 270=2 flipped=17 flipped-90=24 flipped-180=20 flipped-270=18 normal=1; do
+    ipc output "$turned" transform "${turn%=*}" || true
+    for _ in $(seq 1 20); do
+        now="$(rotation)"
+        [[ "$now" == "[${turn#*=}]" ]] && break
+        sleep 0.25
+    done
+    expect "$turned with transform ${turn%=*}" "[${turn#*=}]" "$now"
+done
+rest
+check_errors "no errors on a turned screen"
+
 # Output power: `power off` must disable the CRTC in the kernel (bare-metal bug: the screen stayed
 # lit with its last frame while IPC said it was off), keep the layout, and come back on request.
 NAMES=($(jq -r "$outputs[].name" "$OUT/dump.json"))
@@ -396,14 +424,6 @@ planes_on() { # planes_on <output>: planes the kernel shows on its CRTC
 frames() { dump | jq -r --arg n "$1" '.backend.gpus[0].outputs[] | select(.name == $n) | .stats.frames_presented'; }
 layout() { timeout 5 "$CTL" -s "$IPC_SOCK" -r -t get_outputs | jq -cS '[.[] | {name, rect, scale, current_mode, current_workspace}]'; }
 ipc_power() { timeout 5 "$CTL" -s "$IPC_SOCK" -r -t get_outputs | jq -r --arg n "$1" '.[] | select(.name == $n) | "\(.power) \(.dpms)"'; }
-expect() { # expect <description> <wanted> <got>
-    if [[ "$2" == "$3" ]]; then
-        say "ok   $1"
-    else
-        say "FAIL $1: wanted '$2', got '$3'"
-        FAILS=$((FAILS + 1))
-    fi
-}
 is_off() { expect "$2" "Off false 0 false false" "$(dpms "$1") $(active "$1") $(planes_on "$1") $(ipc_power "$1")"; }
 is_on() { expect "$2" "On true true true" "$(dpms "$1") $(active "$1") $(ipc_power "$1")"; }
 cpu_ticks() { awk '{print $14 + $15}' "/proc/$(pgrep -P "$POISE_PID" -x poise || echo "$POISE_PID")/stat"; }

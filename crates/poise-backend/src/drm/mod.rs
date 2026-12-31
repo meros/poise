@@ -81,6 +81,7 @@ use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
 use crate::spring_clock::SpringClock;
 use crate::state::{PoiseState, ScreenInputKind};
 
+use connectors::object_property;
 use gpus::{GpuDevice, canonical_device_list, no_card};
 use takeover::Takeover;
 
@@ -656,6 +657,8 @@ fn drm_debug_snapshot(
                         "possible_for_crtc": u32::from(crtc),
                         "bound_crtc": info.as_ref().and_then(|i| i.crtc()).map(u32::from),
                         "fb": info.as_ref().and_then(|i| i.framebuffer()).map(u32::from),
+                        // The kernel's `DRM_MODE_ROTATE_*` and `_REFLECT_*`.
+                        "rotation": object_property(&gpu.file, plane.id, "rotation"),
                     }));
                 }
             }
