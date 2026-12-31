@@ -111,7 +111,9 @@ when HDR came first. Poise's log then has `the computer slept; setting up the sc
 - Take `hdr on` out of the config.
 
 The cause is not known. If you [report](TROUBLESHOOTING.md#report-a-problem) it, say whether turning
-HDR off and on once more helped. Poise's log has a `connector switched` line for each change, where
+HDR off and on once more helped, and save `poisectl debug dump` while the screen is black, over SSH or
+with another screen. It has what the kernel says: the link, colours and HDR of each screen under
+`outputs[].kernel`, and the colour tables under `crtcs[]`. A table with `highest` 0 makes all black. Poise's log has a `connector switched` line for each change, where
 `link_was` is the kernel's view of the link to the screen until then, `good` or `bad`.
 
 ## Choose the renderer

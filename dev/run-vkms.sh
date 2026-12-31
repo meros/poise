@@ -257,6 +257,10 @@ check "every output's primary plane scans out a framebuffer" \
     ".backend.gpus[0].planes as \$planes | $outputs | all(.crtc as \$c
      | any(\$planes[]; .type == \"primary\" and .bound_crtc == \$c and .fb != null))"
 
+check "the dump has what the kernel says of each screen: its link, its colours and its tables" \
+    "($outputs | all(.kernel | .link_status == \"Good\" and .dpms == \"On\" and .hdr_metadata != \"unknown\"))
+     and ([.backend.gpus[].crtcs[] | select(.active)] | length > 0 and all(has(\"degamma\") and has(\"ctm\") and .gamma.highest != 0))"
+
 # Idle: no client, no animation. Then pointer motion alone must produce new frames (bare-metal
 # bug: motion marked the output dirty but nothing rendered an idle output; the screen froze).
 sleep 1.5

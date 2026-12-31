@@ -15,6 +15,7 @@
 mod away;
 pub mod backlight;
 mod card_retry;
+mod card_state;
 mod connectors;
 pub mod edid;
 mod evenness;
@@ -80,7 +81,6 @@ use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
 use crate::spring_clock::SpringClock;
 use crate::state::{PoiseState, ScreenInputKind};
 
-use connectors::object_property;
 use gpus::{GpuDevice, canonical_device_list};
 use takeover::Takeover;
 
@@ -658,19 +658,18 @@ fn drm_debug_snapshot(
                     }));
                 }
             }
-            let outputs: Vec<serde_json::Value> =
-                gpu.outputs.values().map(|p| p.debug_json()).collect();
+            let outputs = gpu.outputs.values().map(|p| {
+                let mut output = p.debug_json();
+                output["kernel"] = card_state::connector_json(&gpu.drm, p.connector);
+                output
+            });
+            let outputs: Vec<serde_json::Value> = outputs.collect();
             // Read from the kernel, so a dump shows a screen that is lit against our own state.
             let crtcs: Vec<serde_json::Value> = gpu
                 .drm
                 .crtcs()
                 .iter()
-                .map(|&c| {
-                    json!({
-                        "crtc": u32::from(c),
-                        "active": object_property(&gpu.drm, c, "ACTIVE").map(|v| v == 1),
-                    })
-                })
+                .map(|&c| card_state::crtc_json(&gpu.drm, c))
                 .collect();
             json!({
                 "dev_id": dev_id,
