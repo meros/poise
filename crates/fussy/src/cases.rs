@@ -5,6 +5,7 @@ use crate::case::{Case, Group};
 mod activation;
 mod asks;
 mod blur;
+mod captures;
 mod clipboard;
 mod clipboard_manager;
 mod colours;
@@ -21,6 +22,7 @@ mod frames;
 mod gestures;
 mod hung;
 mod idle_inhibit;
+mod lists;
 mod lock;
 mod notify_actions;
 mod panels;
@@ -29,10 +31,13 @@ mod pen;
 mod pointer_confine;
 mod pointer_lock;
 mod pointer_warp;
+mod poise_own;
 mod popup_edge;
 mod popup_grab;
 mod popup_moves;
 mod resize_odd;
+mod sandbox;
+mod screens;
 mod scroll;
 mod shortcuts_inhibit;
 mod size_limits;
@@ -42,8 +47,6 @@ mod virtual_keyboard;
 mod virtual_pointer;
 mod window_icon;
 mod window_returns;
-
-pub use lock::unlock_when_gone;
 
 /// In the order of the window: by group, the hardest to try first.
 pub static ALL: &[&Case] = &[
@@ -108,6 +111,17 @@ pub static ALL: &[&Case] = &[
     &parts::PIXEL,
     &parts::ALPHA,
     &parts::TURNED,
+    &captures::SCREEN,
+    &captures::WINDOW,
+    &captures::COPY,
+    &lists::WINDOWS,
+    &lists::WORKSPACES,
+    &sandbox::CASE,
+    &screens::TEST,
+    &screens::POWER,
+    &screens::NIGHT,
+    &poise_own::VIEW,
+    &poise_own::SHORTCUTS,
     &notify_actions::CASE,
 ];
 

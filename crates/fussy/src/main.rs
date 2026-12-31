@@ -10,6 +10,7 @@ use fussy::case::Case;
 use fussy::cases;
 use fussy::client::Way;
 use fussy::compare::differences;
+use fussy::guard;
 use fussy::offers::Offers;
 use fussy::record::{Mark, Record};
 use fussy::run::{Report, exit_code, run};
@@ -53,11 +54,8 @@ fn main() -> ExitCode {
         Some((&"list", rest)) => list(rest),
         Some((&"run", rest)) => run_cases(rest),
         Some((&"compare", rest)) => compare(rest),
-        // For fussy itself: the case `lock` starts it.
-        Some((&"unlock-when-gone", _)) => {
-            cases::unlock_when_gone();
-            Ok(0)
-        }
+        // For fussy itself: a case that locks the screen or makes it dark starts it.
+        Some((&guard::COMMAND, [what])) if guard::wait_and_undo(what) => Ok(0),
         Some((other, _)) => Err(format!(
             "There is no command \"{other}\". See fussy --help."
         )),

@@ -173,6 +173,14 @@ impl Stage {
         let display = display.ok_or_else(|| missing("WAYLAND_DISPLAY is not set".into()))?;
         let socket = UnixStream::connect(display)
             .map_err(|e| missing(format!("{}: {e}", display.display())))?;
+        self.app_on(who, socket)
+    }
+
+    /// The same on a connection that is there already.
+    ///
+    /// # Errors
+    /// The compositor does not take it.
+    pub fn app_on(&mut self, who: &'static str, socket: UnixStream) -> Outcome<App> {
         let record = self.record.clone();
         let listener = move |way, what: &str, args: &str| record.line(way, who, what, args);
         let mut client = RawClient::heard_by(socket, Some(Box::new(listener)));
