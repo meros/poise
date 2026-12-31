@@ -221,27 +221,29 @@ impl PoiseState {
         // Where a surface's (0, 0) lies in the root surface: its parent's offset plus its own
         // `wl_subsurface.set_position`. Smithay hands the filter and the processor the value the
         // parent passed down, so both add the surface's own location to it.
+        // `None` until the parent's next commit puts a new subsurface there.
         let own_offset = |surf: &WlSurface, states: &SurfaceData, parent_off: &Point| {
             if surf == root_surface {
-                return *parent_off;
+                return Some(*parent_off);
             }
-            let loc = states
-                .cached_state
-                .get::<SubsurfaceCachedState>()
-                .current()
-                .location;
-            Point::new(parent_off.x + loc.x as f32, parent_off.y + loc.y as f32)
+            let mut state = states.cached_state.get::<SubsurfaceCachedState>();
+            let state = state.current();
+            let (x, y) = (state.location.x as f32, state.location.y as f32);
+            (state.added).then(|| Point::new(parent_off.x + x, parent_off.y + y))
         };
         let mut collected: Vec<(WlSurface, Point)> = Vec::new();
         with_surface_tree_downward(
             root_surface,
             Point::ZERO,
             |surf, states, parent_off| {
-                TraversalAction::DoChildren(own_offset(surf, states, parent_off))
+                own_offset(surf, states, parent_off)
+                    .map_or(TraversalAction::SkipChildren, TraversalAction::DoChildren)
             },
             |surf, states, parent_off| {
-                if surf != root_surface {
-                    collected.push((surf.clone(), own_offset(surf, states, parent_off)));
+                if surf != root_surface
+                    && let Some(offset) = own_offset(surf, states, parent_off)
+                {
+                    collected.push((surf.clone(), offset));
                 }
             },
             |_, _, _| true,
@@ -265,8 +267,12 @@ impl PoiseState {
             if let Some(p_node) = parent_scene_node {
                 let z_order = (idx as i32) + 1;
                 if let Some(existing) = self.subsurfaces.get_mut(&child_sid) {
-                    existing.offset = offset;
-                    existing.z_order = z_order;
+                    // Its parent may have moved it without a new picture.
+                    if existing.offset != offset || existing.z_order != z_order {
+                        existing.offset = offset;
+                        existing.z_order = z_order;
+                        self.scene_sync_pending = true;
+                    }
                 } else {
                     let node_id = self.scene.add_node(
                         p_node,

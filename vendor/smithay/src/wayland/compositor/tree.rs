@@ -255,27 +255,15 @@ impl PrivateSurfaceData {
         }
     }
 
-    fn commit_sync_surface_tree(
-        surface: &WlSurface,
-        parent_transaction: &PendingTransaction,
-        dh: &DisplayHandle,
-    ) {
+    /// What `surface` and the subsurfaces below it have committed takes effect with their parent. What
+    /// the client has sent since then waits for a commit of their own.
+    fn take_sync_surface_tree(surface: &WlSurface, parent_transaction: &PendingTransaction) {
         let children = PrivateSurfaceData::get_children(surface);
         let mut my_data = Self::lock_user_data(surface);
-
         for child in children {
-            Self::commit_sync_surface_tree(&child, &my_data.pending_transaction, dh);
+            Self::take_sync_surface_tree(&child, &my_data.pending_transaction);
         }
-
-        let current_txid = my_data.current_txid;
-        my_data.public_data.cached_state.commit(Some(current_txid), dh);
-        my_data
-            .pending_transaction
-            .insert_state(surface.clone(), current_txid);
-
-        let child_tx = std::mem::take(&mut my_data.pending_transaction);
-        child_tx.merge_into(parent_transaction);
-        my_data.current_txid.0 = my_data.current_txid.0.wrapping_add(1);
+        std::mem::take(&mut my_data.pending_transaction).merge_into(parent_transaction);
     }
 
     pub fn commit<C: CompositorHandler + 'static>(surface: &WlSurface, dh: &DisplayHandle, state: &mut C) {
@@ -297,10 +285,10 @@ impl PrivateSurfaceData {
                 .map(|s| s.sync.load(Ordering::Acquire))
                 .unwrap_or(false);
 
-            // if we are not sync, but the child is we also have to commit the complete child surface tree
+            // if we are not sync, but the child is we also have to take the complete child surface tree
             if !is_sync && is_child_sync {
                 std::mem::drop(child_data);
-                Self::commit_sync_surface_tree(&child, &my_data.pending_transaction, dh);
+                Self::take_sync_surface_tree(&child, &my_data.pending_transaction);
             } else if is_sync || is_child_sync {
                 let child_tx = std::mem::take(&mut child_data.pending_transaction);
                 child_tx.merge_into(&my_data.pending_transaction);
