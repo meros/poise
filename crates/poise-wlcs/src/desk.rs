@@ -109,12 +109,12 @@ impl Desk {
         app.windows.retain(|_, window| there.contains(window));
         let window = app.windows.get(&surface).copied().or_else(|| {
             there.retain(|window| !app.windows.values().any(|known| known == window));
-            // The oldest: a test that makes some windows before it places them does both in the same
-            // order.
+            // The newest: most tests place a window right after they made it. Which window has which
+            // surface is not in the IPC, so for a test that makes several first this is a guess.
             if there.len() > 1 {
                 eprintln!("poise-wlcs: surface {surface} may be any of the windows {there:?}");
             }
-            there.into_iter().min()
+            there.into_iter().max()
         });
         let Some(window) = window else {
             eprintln!("poise-wlcs: surface {surface} has no window to place");

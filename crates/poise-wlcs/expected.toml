@@ -198,6 +198,12 @@ tests = [
 
 [[group]]
 result = "fails"
+why = """
+The test makes two windows and then places them. Poise's IPC does not say which surface a window has, so our library takes the newest first, and here that is the wrong one."""
+tests = ["ClientSurfaceEventsTest.surface_moves_over_surface_under_pointer"]
+
+[[group]]
+result = "fails"
 why = "The file behind a picture is too short. Poise notices when it reads the picture, and a headless one never does."
 tests = ["BadBufferTest.test_truncated_shm_file"]
 
