@@ -1,0 +1,22 @@
+[package]
+name = "poise-wlcs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Lets WLCS, the Wayland conformance suite, drive a headless Poise. For tests only."
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+# Without WLCS around it there is nothing to run.
+test = false
+doctest = false
+
+[dependencies]
+libc = { workspace = true }
+poise-config = { workspace = true }
+poise-harness = { workspace = true }
+poise-ipc = { workspace = true }

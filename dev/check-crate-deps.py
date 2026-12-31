@@ -58,6 +58,8 @@ OTHER = {
     "poise-bench",
     "poise-testkit",
     "fussy",
+    # What WLCS loads to test Poise (dev/run-wlcs.sh). Not in the package.
+    "poise-wlcs",
 }
 KNOWN = ENGINE | WM | LOOK | OTHER
 
