@@ -561,14 +561,12 @@ where
     let mut data = data.offer_data.lock().unwrap();
     match request {
         Request::Accept { mime_type, .. } => {
-            if let Some(mtype) = mime_type {
-                if let Err(crate::utils::UnmanagedResource) = with_source_metadata(source, |meta| {
-                    data.accepted = meta.mime_types.contains(&mtype);
-                }) {
-                    data.accepted = false;
-                }
-            } else {
-                data.accepted = false;
+            let accepted = mime_type.filter(|mtype| {
+                with_source_metadata(source, |meta| meta.mime_types.contains(mtype)).unwrap_or(false)
+            });
+            data.accepted = accepted.is_some();
+            if data.active {
+                source.target(accepted);
             }
         }
         Request::Receive { mime_type, fd } => {

@@ -177,6 +177,11 @@ impl Dispatch<WlDataDevice, DataDeviceUserData> for PoiseState {
             if !state.toplevel_drag.use_otherwise(source) {
                 return;
             }
+            if let wl_data_device::Request::StartDrag { serial, .. } = &request {
+                let serial = (*serial).into();
+                let begins = (state.seat.get_pointer()).is_some_and(|p| p.has_grab(serial));
+                state.plain_drag = begins.then(|| (source.clone(), serial));
+            }
         }
         if let wl_data_device::Request::SetSelection { source, .. } = &request
             && state.is_returning(client)

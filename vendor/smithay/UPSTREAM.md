@@ -39,6 +39,7 @@ These changes are Poise's own; upstream had none of them on 30 December 2026:
   (`src/wayland/dmabuf/mod.rs`).
 - The keymap of a virtual keyboard is read and not mapped, so one that is shorter than the app says ends
   nothing (`read_keymap` in `src/wayland/virtual_keyboard`).
+- An app that drags something hears which type the target takes (`src/wayland/selection/data_device/dnd_grab.rs`).
 - The numbers that place a menu are limited to about a million, so that their sums fit (`limit` in
   `src/wayland/shell/xdg/handlers/positioner.rs`).
 

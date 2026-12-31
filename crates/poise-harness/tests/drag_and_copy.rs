@@ -62,6 +62,31 @@ impl App {
     }
 }
 
+/// Drag from the left window over the right one, with the `version` of the left app.
+fn drag(comp: &HeadlessCompositor, left: &mut App, right: &mut App, version: u32) -> u32 {
+    run(comp, "poise_motion_abs 300 360");
+    run(comp, "poise_button 272 1");
+    let serial = left.c.expect(left.pointer, "button").word(0);
+    let source = left.source();
+    if version >= 3 {
+        left.c.call(source, "set_actions", vec![A::U(COPY)]);
+    }
+    let origin = left.window.surface;
+    let args = vec![A::O(source), A::O(origin), A::O(0), A::U(serial)];
+    left.c.call(left.device, "start_drag", args);
+    left.c.roundtrip();
+    // The window may still be on its way to its place.
+    for x in 900..1100 {
+        run(comp, &format!("poise_motion_abs {x} 360"));
+        right.c.roundtrip();
+        if right.c.count(right.device, "enter") > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    source
+}
+
 /// Before version 3 an app names no action, and a drop is what it is.
 #[test]
 fn a_drop_works_between_old_and_new_apps() {
@@ -71,31 +96,16 @@ fn a_drop_works_between_old_and_new_apps() {
         // Side by side.
         let mut source_app = App::new(&comp, "left", from);
         let mut target = App::new(&comp, "right", to);
-        run(&comp, "poise_motion_abs 300 360");
-        run(&comp, "poise_button 272 1");
-        let serial = source_app.c.expect(source_app.pointer, "button").word(0);
-        let source = source_app.source();
-        if from >= 3 {
-            source_app.c.call(source, "set_actions", vec![A::U(COPY)]);
-        }
-        let origin = source_app.window.surface;
-        let args = vec![A::O(source), A::O(origin), A::O(0), A::U(serial)];
-        source_app.c.call(source_app.device, "start_drag", args);
-        source_app.c.roundtrip();
-        // The window may still be on its way to its place.
-        for x in 900..1100 {
-            run(&comp, &format!("poise_motion_abs {x} 360"));
-            target.c.roundtrip();
-            if target.c.count(target.device, "enter") > 0 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let source = drag(&comp, &mut source_app, &mut target, from);
 
         let enter = target.c.expect(target.device, "enter");
         let offer = enter.word(4);
         let args = vec![A::U(enter.word(0)), A::S(TEXT)];
         target.c.call(offer, "accept", args);
+        target.c.roundtrip();
+        source_app.c.roundtrip();
+        let wanted = source_app.c.expect(source, "target").text(0);
+        assert_eq!(wanted, TEXT, "{versions}");
         if to >= 3 {
             let args = vec![A::U(COPY), A::U(COPY)];
             target.c.call(offer, "set_actions", args);
@@ -120,6 +130,31 @@ fn a_drop_works_between_old_and_new_apps() {
         source_app.c.roundtrip();
         let finished = source_app.c.count(source, "dnd_finished");
         assert_eq!(finished, usize::from(from >= 3), "{versions}");
+    }
+}
+
+/// An app calls its drag off by taking the source away, or it ends in the middle of the drag.
+#[test]
+fn a_drag_ends_with_its_source() {
+    for dies in [false, true] {
+        let comp = HeadlessCompositor::start(1280, 720);
+        let mut left = App::new(&comp, "left", 3);
+        let mut right = App::new(&comp, "right", 3);
+        let source = drag(&comp, &mut left, &mut right, 3);
+        right.c.expect(right.device, "enter");
+        if dies {
+            drop(left);
+        } else {
+            left.c.call(source, "destroy", vec![]);
+            left.c.roundtrip();
+        }
+        right.c.expect(right.device, "leave");
+        assert_eq!(right.c.count(right.device, "drop"), 0);
+        // The mouse is the apps' again.
+        right.c.expect(right.pointer, "enter");
+        run(&comp, "poise_button 272 0");
+        run(&comp, "poise_button 272 1");
+        right.c.expect(right.pointer, "button");
     }
 }
 
