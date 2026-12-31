@@ -22,6 +22,8 @@ pub struct Options {
     pub display: Option<PathBuf>,
     /// The session bus. None: that of the environment.
     pub bus: Option<String>,
+    /// A system bus that `fussy session` made. The real one is never used.
+    pub system: Option<String>,
     /// Nobody uses this session: move the pointer and type.
     pub test_session: bool,
     /// How long to wait for a person. Zero: do not.
@@ -37,6 +39,7 @@ impl Options {
         Self {
             display: crate::offers::display(),
             bus: None,
+            system: crate::offers::system(),
             test_session: false,
             person: Duration::from_secs(60),
             answer: Duration::from_secs(5),
@@ -751,6 +754,20 @@ impl Stage {
         self.check(what, came)
     }
 
+    /// Something has to come forward before the case can start. Without it the case is not offered.
+    ///
+    /// # Errors
+    /// `missing` says what is not here.
+    pub fn need(&mut self, missing: &str, done: impl FnMut(&Self) -> bool) -> Outcome {
+        if self.pump_until(self.options.answer, done)? {
+            return Ok(());
+        }
+        Err(Stop::NotOffered(format!(
+            "{missing} The program that does it may have to be started while this case waits: \
+             --limit says how long."
+        )))
+    }
+
     /// This must not happen, as far as a wait of `limit` can tell. `what` says what is so instead.
     ///
     /// # Errors
@@ -861,6 +878,18 @@ impl Stage {
             self.options.bus.as_deref(),
             self.record.clone(),
             self.options.answer,
+        )
+    }
+
+    /// The system bus of `fussy session`. An answer may wait for a person.
+    ///
+    /// # Errors
+    /// There is none.
+    pub fn system_bus(&self) -> Outcome<Bus> {
+        Bus::system(
+            self.options.system.as_deref(),
+            self.record.clone(),
+            self.options.answer + self.options.person,
         )
     }
 

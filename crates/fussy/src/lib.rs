@@ -16,6 +16,7 @@ pub mod look;
 pub mod offers;
 pub mod paint;
 pub mod private_bus;
+pub mod private_session;
 pub mod protocols;
 pub mod record;
 pub mod run;

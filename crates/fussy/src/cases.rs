@@ -24,6 +24,7 @@ mod hung;
 mod idle_inhibit;
 mod lists;
 mod lock;
+mod machine;
 mod notice;
 mod notify_actions;
 mod notify_odd;
@@ -38,10 +39,12 @@ mod poise_own;
 mod popup_edge;
 mod popup_grab;
 mod popup_moves;
+mod portals;
 mod resize_odd;
 mod sandbox;
 mod screens;
 mod scroll;
+mod secrets;
 mod shortcuts_inhibit;
 mod size_limits;
 mod text_input;
@@ -138,6 +141,22 @@ pub static ALL: &[&Case] = &[
     &tray::CHANGES,
     &players::ODD,
     &players::SEVERAL,
+    &portals::FILES,
+    &portals::SCREENSHOT,
+    &portals::SCREENCAST,
+    &portals::SHORTCUTS,
+    &portals::SETTINGS,
+    &portals::INHIBIT,
+    &portals::BACKGROUND,
+    &portals::OPEN,
+    &portals::IDLE,
+    &secrets::WIFI,
+    &secrets::VPN,
+    &secrets::ADMIN,
+    &machine::BLUETOOTH,
+    &machine::BATTERY,
+    &machine::PROFILES,
+    &machine::SLEEP,
 ];
 
 /// The cases that `wanted` names: a case, a group, or `all`.

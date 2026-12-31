@@ -84,6 +84,8 @@ pub enum Need {
     Global(&'static str, u32),
     /// A name on the session bus, which is running or can be started.
     Service(&'static str),
+    /// The system bus of `fussy session`, where the services are made up.
+    MadeUpSystem,
 }
 
 impl Need {
@@ -92,6 +94,7 @@ impl Need {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Global(name, _) | Self::Service(name) => name,
+            Self::MadeUpSystem => "a session of `fussy session`",
         }
     }
 }

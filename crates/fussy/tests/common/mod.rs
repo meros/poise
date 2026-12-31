@@ -19,6 +19,7 @@ pub fn options(bus: &PrivateBus, person: Duration, answer: Duration) -> Options 
     Options {
         display: None,
         bus: Some(bus.address.clone()),
+        system: None,
         test_session: false,
         person,
         answer,
@@ -28,6 +29,7 @@ pub fn options(bus: &PrivateBus, person: Duration, answer: Duration) -> Options 
 pub fn act(name: &str, options: &Options) -> Report {
     let case = cases::named(name).expect("a case")[0];
     let offers = Offers::look(None, options.bus.as_deref());
+    let offers = offers.and_system(options.system.as_deref());
     let cancel = Arc::new(AtomicBool::new(false));
     run(case, &offers, options, Record::default(), cancel)
 }

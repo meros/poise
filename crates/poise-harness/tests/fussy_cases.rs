@@ -18,6 +18,7 @@ fn act(poise: &HeadlessCompositor, name: &str) -> Report {
         display: Some(poise.wayland_socket.clone()),
         // The bus of whoever runs the tests is not theirs to use.
         bus: Some("unix:path=/nonexistent".into()),
+        system: None,
         test_session: true,
         person: Duration::ZERO,
         answer: Duration::from_secs(30),
@@ -381,6 +382,22 @@ fn every_case_is_tested_here() {
         "tray-changes",
         "player-odd",
         "player-several",
+        "portal-files",
+        "portal-screenshot",
+        "portal-screencast",
+        "portal-shortcuts",
+        "portal-settings",
+        "portal-inhibit",
+        "portal-background",
+        "portal-open",
+        "inhibit-idle",
+        "wifi-password",
+        "vpn-secrets",
+        "admin-password",
+        "bluetooth-pair",
+        "battery",
+        "power-profiles",
+        "sleep-and-lock",
     ];
     let here = include_str!("fussy_cases.rs");
     for case in cases::ALL {

@@ -19,6 +19,14 @@ pub fn display() -> Option<PathBuf> {
     Some(Path::new(&std::env::var_os("XDG_RUNTIME_DIR")?).join(name))
 }
 
+/// The system bus that the environment names. `fussy session` sets it.
+#[must_use]
+pub fn system() -> Option<String> {
+    std::env::var("DBUS_SYSTEM_BUS_ADDRESS")
+        .ok()
+        .filter(|a| !a.is_empty())
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Offers {
     /// The program on the other end of the socket.
@@ -26,6 +34,8 @@ pub struct Offers {
     /// Interface to version.
     pub globals: BTreeMap<String, u32>,
     pub services: BTreeSet<String>,
+    /// The system bus is that of `fussy session`.
+    pub made_up_system: bool,
 }
 
 /// What a case needs, and what of it is here.
@@ -41,7 +51,7 @@ impl Found {
     pub fn enough(&self) -> bool {
         match self.need {
             Need::Global(_, oldest) => self.version.is_some_and(|v| v >= oldest),
-            Need::Service(_) => self.version.is_some(),
+            Need::Service(_) | Need::MadeUpSystem => self.version.is_some(),
         }
     }
 
@@ -82,6 +92,14 @@ impl Offers {
         offers
     }
 
+    /// The same, and whether the system bus at `address` is that of `fussy session`.
+    #[must_use]
+    pub fn and_system(mut self, address: Option<&str>) -> Self {
+        let names = address.map(|a| crate::bus::names(Some(a)));
+        self.made_up_system = names.is_some_and(|n| n.iter().any(|n| n == crate::bus::PRIVATE));
+        self
+    }
+
     #[must_use]
     pub fn of(&self, case: &Case) -> Vec<Found> {
         let found = |need: &Need| Found {
@@ -89,6 +107,7 @@ impl Offers {
             version: match need {
                 Need::Global(name, _) => self.globals.get(*name).copied(),
                 Need::Service(name) => self.services.contains(*name).then_some(1),
+                Need::MadeUpSystem => self.made_up_system.then_some(1),
             },
         };
         case.needs.iter().map(found).collect()
@@ -106,6 +125,11 @@ impl Offers {
             }
             Need::Global(..) => "This compositor does not offer it",
             Need::Service(_) => "Nothing on the session bus offers it",
+            Need::MadeUpSystem => {
+                return Some(
+                    "This case only runs in a session that `fussy session` started.".into(),
+                );
+            }
         };
         let names: Vec<_> = missing.iter().map(|f| f.need.name()).collect();
         Some(format!("{who}: {}.", names.join(", ")))
