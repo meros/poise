@@ -586,6 +586,7 @@ impl WmState {
             })
             .expect("a window has a container in the tree");
         self.window_to_node.remove(&window);
+        self.recent.forget(window);
         self.applied_window_rules.remove(&window);
         self.applied_window_assigns.remove(&window);
         let parent = self.parent(id);

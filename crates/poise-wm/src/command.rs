@@ -452,6 +452,11 @@ pub enum WmCommand {
     StepSwitcher {
         back: bool,
     },
+    /// `poise_window_switcher next|prev`: go to the window used before (`back` false), or to the one
+    /// used after, when the modifier is let go.
+    StepWindowSwitcher {
+        back: bool,
+    },
     /// `poise_workspace_title <workspace> <text>`: what the overview calls it. `None` (no text)
     /// goes back to its name.
     SetWorkspaceTitle {

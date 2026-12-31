@@ -190,6 +190,8 @@ pub struct Seat {
     /// A layer surface has the keyboard (a launcher, a panel the user clicked): focus does not
     /// follow the mouse away from it.
     pub layer_focus: bool,
+    /// Keys go to a layer surface, also to one that takes the keyboard without a click.
+    pub layer_keys: bool,
     /// A client has the pointer to itself: a button went down in it, a menu is open, something
     /// is dragged and dropped, or it locked or confined the pointer (a game, a virtual machine).
     pub pointer_grabbed: bool,
@@ -484,6 +486,10 @@ impl World {
 
     pub fn set_layer_focus(&mut self, on: bool) {
         self.seat.layer_focus = on;
+    }
+
+    pub fn set_layer_keys(&mut self, on: bool) {
+        self.seat.layer_keys = on;
     }
 
     pub fn set_pointer_grabbed(&mut self, on: bool) {

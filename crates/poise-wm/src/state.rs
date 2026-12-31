@@ -207,6 +207,8 @@ pub struct WmState {
     /// What was there when the pointer took hold of them.
     pub(crate) seam_before: Option<Box<crate::history::WmSnapshot>>,
     pub(crate) clock_ms: u64,
+    /// The windows in the order they were used.
+    pub(crate) recent: crate::recent::Recent,
 }
 
 impl Default for WmState {
@@ -298,6 +300,7 @@ impl WmState {
             seam_grip: None,
             seam_before: None,
             clock_ms: 0,
+            recent: Default::default(),
         }
     }
 

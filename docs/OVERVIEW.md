@@ -1,8 +1,8 @@
-# Overview and workspace switcher
+# Overview and switchers
 
 The overview shows every workspace of a screen at once, as live pictures. Use it to find a window,
 move windows between workspaces, or see what is open. The workspace switcher is the quick way
-between the few workspaces you used last.
+between the few workspaces you used last, and the window switcher goes back to the last window.
 
 ![Swiping up shrinks the workspace into a grid of all workspaces](assets/overview.webp)
 
@@ -131,6 +131,20 @@ bindsym $mod+Shift+Tab poise_workspace_switcher prev
 A tap goes back to the workspace you came from, and another tap returns. Hold the modifier and press
 again to go further back, then let go to arrive. [SETTINGS.md](SETTINGS.md#the-workspace-switcher)
 has the rest.
+
+## The window switcher
+
+`Alt+Tab` as on other desktops: a tap goes to the window you used before this one, and another tap
+returns. It has no key until you bind it in your sway config, `~/.config/sway/config` or the one that
+[Poise reads instead](SETTINGS.md#the-config-file):
+
+```
+bindsym Mod1+Tab poise_window_switcher next
+bindsym Mod1+Shift+Tab poise_window_switcher prev
+```
+
+It finds windows on other workspaces and screens, behind tabs and below a fullscreen window. Nothing
+is drawn for it yet. [SETTINGS.md](SETTINGS.md#the-window-switcher) has the rest.
 
 ## For panels and scripts
 

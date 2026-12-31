@@ -43,6 +43,7 @@ pub mod stage;
 pub mod swipe;
 pub mod switcher;
 pub mod system_menu;
+pub mod window_switcher;
 
 pub use bindings::{KeyContext, KeyDecision, KeyId, KeyReadings, KeySource, resolve_keymap};
 pub use gesture::GestureRoute;
@@ -481,6 +482,7 @@ impl ShellI3 {
         self.desktop_cache.desktop(&self.wm, metrics, &styles);
         let moved = self.desktop_cache.moved();
         let (desktop, builds) = self.desktop_cache.kept();
+        let focus = desktop.focus;
         let key = (builds, self.serial_rev);
         let last = self.plan_key.replace(key);
         if last == Some(key) {
@@ -511,6 +513,11 @@ impl ShellI3 {
             wp.states.resizing = Some(*window) == resizing;
         }
         self.plan.focused_output = self.wm.focused_output;
+        // Until the user lets go, no window has the keyboard ([`window_switcher`]).
+        self.plan.focus = match self.stage.window_switcher() {
+            Some(_) => poise_shell::Focus::None,
+            None => focus,
+        };
         self.plan.dragging = self.owner.captures() || self.owner.is_app_drag();
         self.plan.resize_serial = self.wm.resize_command_seq;
         let private_layers = self.wm.private_layers();

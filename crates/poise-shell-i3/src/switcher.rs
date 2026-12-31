@@ -45,7 +45,7 @@ pub struct Held {
 
 impl Held {
     /// What is down on `source`. Shift turns the direction round, so it counts only alone.
-    fn now(eng: &dyn Engine, source: KeySource) -> Self {
+    pub(crate) fn now(eng: &dyn Engine, source: KeySource) -> Self {
         let all = eng.world().modifiers(source);
         let others = Modifiers {
             shift: false,
@@ -59,7 +59,7 @@ impl Held {
         Self { source, modifiers }
     }
 
-    fn is_down(self, eng: &dyn Engine) -> bool {
+    pub(crate) fn is_down(self, eng: &dyn Engine) -> bool {
         self.modifiers != Modifiers::NONE && eng.world().modifiers(self.source).has(self.modifiers)
     }
 }
@@ -387,9 +387,13 @@ fn names_of<'a>(app_ids: impl Iterator<Item = &'a str>) -> String {
     }
 }
 
-/// Whether a binding steps the switcher.
-fn steps(action: &InputAction) -> bool {
-    let is_step = |c: &WmCommand| matches!(c, WmCommand::StepSwitcher { .. });
+/// Whether a binding steps the switcher that is up: that of the `windows`, or this one.
+fn steps(action: &InputAction, windows: bool) -> bool {
+    let is_step = |c: &WmCommand| match c {
+        WmCommand::StepSwitcher { .. } => !windows,
+        WmCommand::StepWindowSwitcher { .. } => windows,
+        _ => false,
+    };
     match action {
         InputAction::Wm(command) => is_step(command),
         InputAction::WmSequence { commands, .. } => commands.iter().any(is_step),
@@ -422,7 +426,7 @@ impl ShellI3 {
         }
     }
 
-    /// A key while the switcher is up: they are all its own. `false` when it is not up, or the key
+    /// A key while this switcher or that of the windows is up: they are all its own. `false` when it is not up, or the key
     /// comes up.
     pub(crate) fn switcher_key(
         &mut self,
@@ -430,7 +434,8 @@ impl ShellI3 {
         key: &KeyEvent<'_>,
         fx: &mut Effects,
     ) -> bool {
-        if !self.stage.shows_row() || !key.pressed || key.held {
+        let windows = self.stage.window_switcher().is_some();
+        if !(self.stage.shows_row() || windows) || !key.pressed || key.held {
             return false;
         }
         // No tap, no repeat and no binding of a release.
@@ -440,9 +445,10 @@ impl ShellI3 {
         fx.push(Effect::Redraw);
         if is("escape") {
             self.stage.end_switcher(false, &self.wm);
+            self.stage.end_window_switcher(false, &self.wm);
             return true;
         }
-        if is("p") {
+        if is("p") && !windows {
             let commands = self.stage.pin_picked(&self.wm);
             self.go(eng, commands, fx);
             return true;
@@ -451,7 +457,7 @@ impl ShellI3 {
         let bound = (self.keymap).bound_reading(mode, &key.readings.binding, true, false);
         // The keys of the machine, such as those for the volume, work as always.
         let action = bound
-            .filter(|(r, b)| steps(&b.action) || r.key.starts_with("xf86"))
+            .filter(|(r, b)| steps(&b.action, windows) || r.key.starts_with("xf86"))
             .map(|(_, b)| b.action.clone());
         if let Some(action) = action {
             self.run_binding(eng, key.id.source, action, fx);

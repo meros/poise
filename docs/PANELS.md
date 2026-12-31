@@ -230,6 +230,11 @@ does not draw them, and can have a mark, a list or a key for them.
 switcher](SETTINGS.md#the-workspace-switcher). Bind it to a key with a modifier. There is no event:
 a panel has nothing to do for it.
 
+### `window_switcher`
+
+`poise_window_switcher next|prev` goes to the [window used
+last](SETTINGS.md#the-window-switcher). Bind it to a key with a modifier. There is no event.
+
 ### `news_event`
 
 Subscribe to `poise_news` to say for a moment what a command did, where the screen may not say it by

@@ -25,8 +25,8 @@ use tracing::info;
 
 use crate::ShellI3;
 use crate::bindings::KeyEvent;
-pub(crate) use keys::held;
 use keys::{ConfigKeys, Keys};
+pub(crate) use keys::{held, is_modifier};
 use question::{Answer, Holder, Question, Questions, Row};
 pub use store::FILE;
 use store::Store;
@@ -322,7 +322,7 @@ impl ShellI3 {
         let name = &key.readings.text.key;
         let keys = Keys::pressed(&key.readings.binding);
         let bound = keys.is_some() && self.config_binds(&key.readings.binding);
-        if keys::is_modifier(name) || bound {
+        if is_modifier(name) || bound {
             return false;
         }
         let config = self.config_keys();

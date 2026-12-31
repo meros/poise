@@ -849,6 +849,7 @@ impl WmState {
 impl WmState {
     /// Audit all structural and geometric invariants of the WM tree.
     pub fn check_invariants(&self) -> Result<(), String> {
+        self.audit_recent()?;
         let mut reachable = BTreeSet::new();
         for (ws_id, ws) in &self.workspaces {
             let root = self

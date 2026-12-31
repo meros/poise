@@ -381,6 +381,7 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_overview [toggle\|open\|close]` | Opens or closes the [overview](OVERVIEW.md) (`overview` works too) |
 | `poise_pin ...` | Keeps a workspace or a part of a window in sight as a small live picture: see [Pins](PINS.md#commands) |
 | `poise_workspace_switcher next\|prev` | Shows the workspaces of the screen in a row, the last used first, for as long as you hold the modifier: see [the switcher](#the-workspace-switcher) |
+| `poise_window_switcher next\|prev` | Goes to the window used last, on any workspace or screen, when you let go of the modifier: see [the window switcher](#the-window-switcher) |
 | `poise_workspace_title <workspace> <text>` | What the overview and the switcher call that workspace. Without a text: its own name again |
 | `poise_engine manual\|dwindle\|master-stack\|scrolling\|floating` | Layout of the focused workspace; with `floating`, windows open floating there: see [LAYOUTS.md](LAYOUTS.md) |
 | `poise_maximize [enable\|disable\|toggle]` | A floating window fills the space that the panels leave, and goes back to its place. Fails for a tile |
@@ -416,6 +417,32 @@ bindsym $mod+Shift+Tab poise_workspace_switcher prev
 - The switcher and the overview exclude each other: while one is up, the other does not open.
 - It shows the focused screen. Below the middle are the workspace's key, its name and its apps.
 - Without a modifier, as from a gesture or `swaymsg`, `next` is a tap.
+
+### The window switcher
+
+```
+bindsym Mod1+Tab poise_window_switcher next
+bindsym Mod1+Shift+Tab poise_window_switcher prev
+```
+
+- **A tap goes back** to the window you used before this one. Another tap returns.
+- **Hold the modifier and press again** to go further back. `prev` goes the other way. Nothing gets the
+  focus until you let go of the modifier; then you are there. It works with any modifier.
+- **Escape** goes nowhere, and so does letting go where you started. A click gives it up too, and does what
+  a click does.
+- **A window counts as used** after three quarters of a second with the focus, or at once when you type or
+  click in it. Windows that the mouse only passes over with `focus_follows_mouse` do not count.
+- It goes to windows on other workspaces and screens and behind tabs. A fullscreen window that covers the
+  one you go to stops being fullscreen.
+- Windows that are put away in the scratchpad are left out. One that `scratchpad show` has brought out is a
+  window like any other.
+- While you hold the modifier, no window has the keyboard, all other keys but those for the volume and the
+  like (`XF86...`) do nothing, and the mouse moves no focus.
+- Nothing is drawn for it. It does not start while the overview or the workspace switcher is up, and they do
+  not open while it is.
+- An app that takes the keyboard shortcuts for itself, such as a remote desktop, gets the keys instead.
+- Without a modifier, as from a gesture or `swaymsg`, `next` is a tap.
+- The order stays over a [live switch](LIVE_SWITCH.md).
 
 ### Settings that are commands too
 
