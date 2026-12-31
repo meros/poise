@@ -149,8 +149,8 @@ impl PoiseState {
                 }
             }
             Effect::ToggleShortcutsInhibitor => self.toggle_focused_inhibitor(),
-            Effect::CapturePointer => self.shell_pointer_capture = true,
-            Effect::ReleasePointer => self.shell_pointer_capture = false,
+            Effect::CapturePointer => self.capture_pointer(),
+            Effect::ReleasePointer => self.release_pointer(),
             Effect::Timer { token, after_ms } => {
                 let due = self.now_ms() + after_ms;
                 self.shell_timers.insert(token, due);

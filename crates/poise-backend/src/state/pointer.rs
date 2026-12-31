@@ -6,9 +6,9 @@ use poise_math::{Point, Rect};
 use poise_render::CursorDescriptor;
 use poise_scene::SurfaceId;
 use poise_shell::{Handled, HitTarget, PointerWarp};
-use poise_types::OutputId;
+use poise_types::{OutputId, WindowId};
 use smithay::backend::input::AxisSource;
-use smithay::input::pointer::{AxisFrame, CursorImageStatus, CursorImageSurfaceData};
+use smithay::input::pointer::{AxisFrame, ClickGrab, CursorImageStatus, CursorImageSurfaceData};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point as SmithayPoint, SERIAL_COUNTER};
@@ -367,6 +367,62 @@ impl PoiseState {
         }
     }
 
+    /// The shell holds the pointer from now on, and the client that had it hears that it left, as in
+    /// sway. One where a button is down keeps it until that comes up ([`Self::drag_for_client`]).
+    pub(crate) fn capture_pointer(&mut self) {
+        self.shell_pointer_capture = true;
+        // Whatever is below it when the drag ends gets it, also when nothing moved.
+        self.pointer_rebase.paint = None;
+        self.leave_for_capture();
+    }
+
+    /// A client asks for `request`, a drag of its `window`. It gives the button that is down away
+    /// with it: it hears that the pointer left, and not of the button any more.
+    pub(super) fn drag_for_client(&mut self, window: WindowId, request: poise_shell::Request) {
+        let held = self.shell_pointer_capture;
+        self.deliver(&poise_shell::Event::Request { window, request });
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if held || !self.shell_pointer_capture {
+            return;
+        }
+        // Not what an app drags out of its window.
+        let pressed = pointer.with_grab(|_, grab| grab.is::<ClickGrab<Self>>());
+        if pressed == Some(true) {
+            let (serial, time) = (SERIAL_COUNTER.next_serial(), self.now_ms() as u32);
+            pointer.unset_grab(self, serial, time);
+        }
+        self.leave_for_capture();
+    }
+
+    /// The client that has the pointer hears that it left, unless something of its own holds it.
+    fn leave_for_capture(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if pointer.is_grabbed() || pointer.current_focus().is_none() {
+            return;
+        }
+        self.forget_pointer_target();
+        // It looks as before until the drag ends, for example as an arrow for the corner.
+        let image = self.cursor_image_in_use().clone();
+        self.send_pointer_focus(&pointer, None);
+        self.set_cursor_image(image);
+        self.refresh_pointer_constraint();
+    }
+
+    /// The shell lets go of the pointer. The next frame gives it to what is under it
+    /// ([`Self::rebase_pointer`]).
+    pub(crate) fn release_pointer(&mut self) {
+        let held = std::mem::replace(&mut self.shell_pointer_capture, false);
+        let on_client = (self.seat.get_pointer()).is_some_and(|p| p.current_focus().is_some());
+        if held && !on_client && self.shell_cursor_shape.is_none() {
+            // Not that of a client which may not be there any more.
+            self.set_cursor_image(CursorImageStatus::default_named());
+        }
+    }
+
     /// No surface has the pointer now.
     pub(super) fn forget_pointer_target(&mut self) {
         self.pointer_rebase.target = None;
@@ -536,14 +592,15 @@ impl PoiseState {
 
         // The shell holds the pointer (a drag): the button is its, and the last one up ends it.
         if self.shell_pointer_capture {
-            let _ = self.deliver_pointer_button(button_code, pressed, time_msec);
-            if !pressed && self.buttons_down.is_empty() {
-                self.shell_pointer_capture = false;
-            }
-            // One that went down in a client before comes up there too. Else the client has the
-            // pointer from then on.
+            // One that went down in a client before comes up there too, unless the client gave it
+            // away for this drag. Before the shell hears it, after which the client may enter again.
             if !pressed && self.buttons_to_client.remove(&button_code) {
                 self.send_pointer_button(button_code, false, time_msec);
+                self.leave_for_capture();
+            }
+            let _ = self.deliver_pointer_button(button_code, pressed, time_msec);
+            if !pressed && self.buttons_down.is_empty() {
+                self.release_pointer();
             }
             return;
         }

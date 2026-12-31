@@ -256,10 +256,7 @@ impl XdgShellHandler for PoiseState {
         let Some(&window) = self.surface_to_window.get(&surface.wl_surface().id()) else {
             return;
         };
-        self.deliver(&poise_shell::Event::Request {
-            window,
-            request: poise_shell::Request::Move,
-        });
+        self.drag_for_client(window, poise_shell::Request::Move);
     }
 
     fn resize_request(
@@ -279,10 +276,7 @@ impl XdgShellHandler for PoiseState {
         let Some(&window) = self.surface_to_window.get(&surface.wl_surface().id()) else {
             return;
         };
-        self.deliver(&poise_shell::Event::Request {
-            window,
-            request: poise_shell::Request::Resize { edges },
-        });
+        self.drag_for_client(window, poise_shell::Request::Resize { edges });
     }
 
     // The shell does it for some windows. The answer is what the window has then.

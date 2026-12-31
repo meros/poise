@@ -561,6 +561,11 @@ impl PoiseState {
         self.cursor_dirty = true;
     }
 
+    /// How the pointer looks, or will when it is shown again.
+    pub(super) fn cursor_image_in_use(&self) -> &CursorImageStatus {
+        (self.screen_input.hidden_cursor.as_ref()).unwrap_or(&self.cursor_status)
+    }
+
     /// A cursor surface is gone.
     pub(super) fn forget_hidden_cursor(
         &mut self,

@@ -21,6 +21,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 - **An app that opens a menu at a point is no longer closed:** Poise took a menu that belongs to a single point, and not
   to a button or a line, for a mistake, and closed the app with all its windows. Now the menu opens at that point.
+- **An app knows that you drag its window:** While you move or resize a floating window, its app is told that the pointer
+  left it, as in sway, and that it is back when you let go. Before, the app heard nothing until the drag was over.
 - **Keyboard and mouse no longer stay dead after a quick console switch:** When you went to a text console and back within
   a moment, mostly right after a sleep, Poise could lose every keyboard, mouse and touchpad until it was started again.
   Now it notices and opens them again by itself. It needs no new login.
