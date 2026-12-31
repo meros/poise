@@ -27,6 +27,7 @@ ENGINE = {
     "poise-math",
     "poise-types",
     "poise-buffer",
+    "poise-kms",
     "poise-scene",
     "poise-shell",
     "poise-input",

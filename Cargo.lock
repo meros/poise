@@ -1845,6 +1845,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-kms"
+version = "0.10.0"
+dependencies = [
+ "drm",
+ "drm-ffi",
+ "poise-buffer",
+ "poise-math",
+ "poise-types",
+ "proptest",
+]
+
+[[package]]
 name = "poise-look-edge"
 version = "0.10.0"
 dependencies = [
