@@ -11,6 +11,7 @@ use poise_render::{RenderGraph, RgbaFrame, VulkanDevicePreference, VulkanRenderB
 use poise_scene::{
     BufferHandle, CrossfadeParams, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
+use poise_types::OutputTransform;
 use poise_types::WindowBlur;
 
 const OUT: Rect = Rect::new(0.0, 0.0, 320.0, 240.0);
@@ -92,6 +93,7 @@ fn buffer(id: u64, (width, height): (u32, u32), opaque: bool) -> BufferHandle {
         height,
         opaque,
         generation: id,
+        turn: OutputTransform::Normal,
     }
 }
 

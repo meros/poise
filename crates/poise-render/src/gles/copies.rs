@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use poise_math::{ColorPrimaries, Mat4};
+use poise_types::OutputTransform;
 use smithay::backend::renderer::Texture;
 use smithay::backend::renderer::gles::ffi;
 use tracing::warn;
@@ -134,7 +135,8 @@ impl GlesPipeline {
             (cur_w as f32, cur_h as f32),
             imported,
             opaque,
-            None,
+            // As it is stored: it is turned when it is drawn.
+            (None, OutputTransform::Normal),
             1.0,
             QuadShape::whole((cur_w as f32, cur_h as f32), None),
             None,

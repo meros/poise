@@ -510,10 +510,15 @@ impl CompositorHandler for PoiseState {
                 cached.current().acquire_point.clone()
             };
             let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-            let buffer = &attrs.current().buffer;
+            let attrs = attrs.current();
+            // Sizes are those of the picture as it shows, however it is stored.
+            let turn = attrs.buffer_transform.into();
+            let buffer = &attrs.buffer;
             let removed = matches!(buffer, Some(BufferAssignment::Removed));
             let new = match buffer {
-                Some(BufferAssignment::NewBuffer(buffer)) => Some(buffer_dimensions(buffer)),
+                Some(BufferAssignment::NewBuffer(buffer)) => {
+                    Some(buffer_dimensions(buffer).map(|size| size.to_logical(1, turn)))
+                }
                 _ => None,
             };
             (acquire, removed, new)
@@ -588,6 +593,7 @@ impl CompositorHandler for PoiseState {
             }
         } else {
             self.recode_shown_video(surface, sid);
+            world_changed |= self.turn_shown_picture(surface, sid);
         }
 
         // Resolve root surface if this commit came from a subsurface and sync subsurface tree.

@@ -33,8 +33,10 @@ use std::collections::HashMap;
 use std::ptr;
 use std::time::{Duration, Instant};
 
+use crate::geometry::Sampling;
 use poise_buffer::{Fence, Fourcc};
 use poise_math::{LinearRgba, Rect};
+use poise_types::OutputTransform;
 use poise_types::Wallpaper;
 use smithay::backend::renderer::gles::ffi::types::GLint;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ffi};
@@ -93,16 +95,10 @@ impl ImportedTexture {
         }
     }
 
-    /// `(u0, v0, u_span, v_span)` of a source crop in buffer pixels, the whole buffer for `None`.
-    fn source_uv(&self, src_rect: Option<Rect>) -> [f32; 4] {
-        let w = self.texture.width().max(1) as f32;
-        let h = self.texture.height().max(1) as f32;
-        match src_rect {
-            Some(sr) if sr.w > 0.0 && sr.h > 0.0 => {
-                [sr.x / w, sr.y / h, sr.w / w, sr.h / h].map(|v| v.clamp(0.0, 1.0))
-            }
-            _ => [0.0, 0.0, 1.0, 1.0],
-        }
+    /// Where a quad reads that shows `src`, or all of it, of a picture stored with `turn`.
+    fn sampling(&self, src: Option<Rect>, turn: OutputTransform) -> Sampling {
+        let stored = (self.texture.width(), self.texture.height());
+        Sampling::of(src, stored, turn, self.y_inverted)
     }
 }
 

@@ -2,6 +2,7 @@
 
 use poise_math::{Mat4, Rect, Squircle};
 use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
+use poise_types::OutputTransform;
 use poise_types::{GlassSurfaceKind, LayerEffects, WindowBlur};
 
 use super::{Canvas, FrameContext, Limits, missing_target, quad_params};
@@ -177,7 +178,7 @@ impl FrameContext<'_> {
         shapes: &[EffectShape],
         material: &LayerEffects,
         effective_alpha: f32,
-        surface: Option<&Texture>,
+        surface: Option<(&Texture, OutputTransform)>,
         surface_src: Option<Rect>,
         limits: Limits,
     ) -> Result<(), RenderError> {
@@ -251,15 +252,19 @@ impl FrameContext<'_> {
         let (has_fill_color, fill) = parse_hex_linear_rgb(&material.fill_color);
         let (taps, spectrum) = spectral_taps(material);
         let sample = limits.clip.unwrap_or(Rect::new(0.0, 0.0, out_w, out_h));
+        let surface = surface.map(|(texture, turn)| {
+            let (image, bottom_up) = texture.rgb();
+            (image, texture.sampling(surface_src, turn, bottom_up))
+        });
         let params = shaders::liquid_glass::Params {
             u_output_size: [out_w, out_h],
             u_sample_box: [sample.x, sample.y, sample.right(), sample.bottom()],
             u_sharp_uv: sharp.win.uv_map(),
             u_frost_uv: frost.win.uv_map(),
             u_surface_rect: [origin.x, origin.y, origin.w, origin.h],
-            u_surface_src_uv: surface.map_or([0.0; 4], |t| t.source_uv(surface_src)),
+            u_surface_src_uv: surface.map_or([0.0; 4], |(_, src)| src.uv),
             u_has_surface_tex: i32::from(surface.is_some()),
-            u_surface_y_inverted: surface.map_or(0, |t| t.rgb().1),
+            u_surface_swapped: surface.map_or(0, |(_, src)| src.swapped),
             u_shape_count: count as i32,
             u_shape_rects: rects,
             u_shape_radii: radii,
@@ -307,7 +312,7 @@ impl FrameContext<'_> {
                 &effects.frost,
                 wide_target,
                 // Every sampler of the shader needs an image, also one it does not read.
-                surface.map_or(&effects.sharp, |t| t.rgb().0),
+                surface.map_or(&effects.sharp, |(image, _)| image),
             ],
             Vertices::Quad,
         )

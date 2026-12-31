@@ -219,6 +219,11 @@ fn viewport() {
 }
 
 #[test]
+fn turned_picture() {
+    looks_right("turned-picture");
+}
+
+#[test]
 fn hidden_frames() {
     passes("hidden-frames");
 }
@@ -365,8 +370,6 @@ fn every_case_is_tested_here() {
         "foreign-parent",
         "workspace-list",
         "output-power",
-        // Poise draws such a picture the wrong way (#384).
-        "turned-picture",
         // Somebody has to allow it.
         "global-shortcuts",
         // They need a shell, and most of them a person: `fussy/tests/`.

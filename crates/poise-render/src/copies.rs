@@ -51,7 +51,7 @@ pub struct Wanted {
     /// One copy for each window, so that a new picture replaces the copy of the last.
     pub of: SurfaceId,
     pub picture: Picture,
-    /// How many pixels the full picture has, across and down.
+    /// How many pixels the full picture has, across and down as it is stored: so is its copy.
     pub size: (u32, u32),
     pub opaque: bool,
     /// Where it is drawn.
@@ -93,7 +93,7 @@ pub fn wanted(graph: &RenderGraph) -> Vec<Wanted> {
         PassKind::MipmapDownscale { source, buffer, at } => Some(Wanted {
             of: *source,
             picture: (buffer.id, buffer.generation),
-            size: (buffer.width, buffer.height),
+            size: buffer.stored_size(),
             opaque: buffer.opaque,
             at: *at,
         }),

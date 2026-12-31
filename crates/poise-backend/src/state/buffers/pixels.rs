@@ -1,7 +1,10 @@
 //! The pixels of a client's buffer, read on the CPU.
 
 use poise_buffer::Fourcc;
+use poise_math::Rect;
 use poise_render::RgbaFrame;
+use poise_scene::BufferHandle;
+use poise_types::OutputTransform;
 use smithay::backend::renderer::utils::{Buffer as RendererBuffer, RendererSurfaceStateUserData};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -10,8 +13,11 @@ use smithay::wayland::shm::with_buffer_contents;
 use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 
 /// Lazily decode a surface's current `wl_shm` (or `wp_single_pixel_buffer_v1`) buffer into a
-/// top-down `RgbaFrame` on demand (used by `capture_window_rgba` and software offscreen capture).
-pub(super) fn decode_surface_shm_rgba(surface: &WlSurface) -> Option<RgbaFrame> {
+/// top-down `RgbaFrame` on demand, as it shows (used by `capture_window_rgba`).
+pub(super) fn decode_surface_shm_rgba(
+    surface: &WlSurface,
+    turn: OutputTransform,
+) -> Option<RgbaFrame> {
     let buffer = surface_buffer(surface)?;
     if let Ok(spb) = get_single_pixel_buffer(&buffer) {
         let rgba = vec![
@@ -22,7 +28,38 @@ pub(super) fn decode_surface_shm_rgba(surface: &WlSurface) -> Option<RgbaFrame> 
         ];
         return RgbaFrame::from_rgba(1, 1, rgba).ok();
     }
-    decode_shm_buffer_rgba(&buffer)
+    let stored = decode_shm_buffer_rgba(&buffer)?;
+    let ((width, height), data) = as_shown(turn, (stored.width, stored.height), stored.data);
+    RgbaFrame::from_rgba(width, height, data).ok()
+}
+
+/// The pixels, of 4 bytes, of a picture that is stored with `turn` in the order in which they show,
+/// and its size then.
+pub(crate) fn as_shown(
+    turn: OutputTransform,
+    (width, height): (u32, u32),
+    pixels: Vec<u8>,
+) -> ((u32, u32), Vec<u8>) {
+    if turn == OutputTransform::Normal {
+        return ((width, height), pixels);
+    }
+    let shown = turn.transformed_size(width, height);
+    let picture = BufferHandle {
+        id: 0,
+        width: shown.0,
+        height: shown.1,
+        opaque: false,
+        generation: 0,
+        turn,
+    };
+    let mut out = vec![0; pixels.len()];
+    for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+        let (x, y) = (i as u32 % width, i as u32 / width);
+        let to = picture.shown_rect(Rect::new(x as f32, y as f32, 1.0, 1.0));
+        let at = (to.y as usize * shown.0 as usize + to.x as usize) * 4;
+        out[at..at + 4].copy_from_slice(pixel);
+    }
+    (shown, out)
 }
 
 /// Decode a `wl_shm` `WlBuffer` into a top-down RGBA8 [`RgbaFrame`].

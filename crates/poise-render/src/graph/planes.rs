@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use poise_math::{ColorDescription, Point, Rect, whole_pixel};
 use poise_scene::{BufferHandle, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
+use poise_types::OutputTransform;
 
 use super::DrawOp;
 use super::culling::{clip_rect_cuts, node_visible_on_output};
@@ -121,6 +122,8 @@ pub enum ScanoutDemotionReason {
     FramebufferRefused,
     /// The plane cannot read YUV with the matrix and range of the client's buffer.
     VideoCoding,
+    /// The client hands its picture over turned, which its plane would show as it is stored.
+    TurnedBuffer,
     /// The output is rotated.
     OutputRotated,
     /// Poise applies the gamma ramp (night light) itself, on an HDR output.
@@ -153,6 +156,7 @@ impl ScanoutDemotionReason {
             Self::NotADmabuf => "shm",
             Self::FramebufferRefused => "framebuffer",
             Self::VideoCoding => "video_coding",
+            Self::TurnedBuffer => "turned_buffer",
             Self::OutputRotated => "rotated",
             Self::RampInHdr => "ramp_in_hdr",
         }
@@ -374,6 +378,9 @@ pub(crate) fn analyze_direct_scanout(
     let buffer = candidate
         .buffer
         .ok_or(ScanoutDemotionReason::NoBufferAttached)?;
+    if buffer.turn != OutputTransform::Normal {
+        return Err(ScanoutDemotionReason::TurnedBuffer);
+    }
     if !candidate.opaque {
         return Err(ScanoutDemotionReason::NonOpaqueBuffer);
     }
@@ -454,6 +461,7 @@ pub(crate) fn plan_overlay_planes(
             && let SceneNodeKind::SurfaceInstance { surface, .. } = node.kind
             && let Some(buffer) = node.buffer
             && buffer.opaque
+            && buffer.turn == OutputTransform::Normal
             && !node.surface_bounds.is_empty()
         {
             let src_rect = node

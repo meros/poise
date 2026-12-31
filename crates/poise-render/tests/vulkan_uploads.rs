@@ -9,6 +9,7 @@ use poise_render::{
     VulkanRenderBackend,
 };
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SurfaceId};
+use poise_types::OutputTransform;
 
 const SIDE: u32 = 1024;
 /// What one picture takes.
@@ -67,6 +68,7 @@ impl Uploader {
                         height: side,
                         opaque: true,
                         generation: 1,
+                        turn: OutputTransform::Normal,
                     },
                     src_rect: None,
                     local_rect: OUTPUT,

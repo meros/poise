@@ -8,6 +8,7 @@ use poise_math::Rect;
 use poise_scene::{BufferHandle, ResolvedNode, SceneGraph, SceneNodeKind};
 use poise_shell_i3::ShellI3;
 use poise_testkit::world_of;
+use poise_types::OutputTransform;
 use poise_types::WindowId;
 use proptest::prelude::*;
 
@@ -60,6 +61,7 @@ impl Rig {
             height: 300,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         };
         (self.scene.surfaces).commit_buffer(surface, Some(buffer), vec![]);
         self.pass(0.0);

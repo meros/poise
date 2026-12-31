@@ -482,8 +482,8 @@ in vec2 v_screen_uv;
 uniform "#,
             $sampler,
             r#" u_tex;
-uniform vec4 u_src_uv;        // (u0, v0, u_span, v_span)
-uniform int u_y_inverted;
+uniform vec4 u_src_uv;        // (u0, v0, u_span, v_span), a span below 0 runs back
+uniform int u_swapped;        // not 0: across the quad is down in the texture (`Sampling`)
 uniform int u_opaque;
 // 1: a translucent sRGB client blends as in sRGB. 2: so does its small copy (`copies.rs`), which
 // is already working-space light; `u_gamut_mat` and `u_decode_scale` are those it was made with.
@@ -541,9 +541,6 @@ vec4 read_source(vec2 uv) {
 
 // One source pixel in the working space, premultiplied.
 vec4 halve_sample(vec2 uv) {
-    if (u_y_inverted != 0) {
-        uv.y = 1.0 - uv.y;
-    }
     vec4 s = read_source(uv);
     float a = (u_opaque != 0) ? 1.0 : clamp(s.a, 0.0, 1.0);
     vec3 straight = (a > 0.001) ? clamp(s.rgb / a, 0.0, 1.0) : vec3(0.0);
@@ -552,8 +549,8 @@ vec4 halve_sample(vec2 uv) {
 }
 
 void main() {
+    vec2 uv = u_src_uv.xy + (u_swapped != 0 ? v_uv.yx : v_uv) * u_src_uv.zw;
     if (u_halve.x > 0.0) {
-        vec2 uv = u_src_uv.xy + v_uv * u_src_uv.zw;
         vec2 across = vec2(u_halve.x, -u_halve.y);
         emit(0.25 * (halve_sample(uv - u_halve) + halve_sample(uv + u_halve)
             + halve_sample(uv - across) + halve_sample(uv + across)));
@@ -572,11 +569,6 @@ void main() {
         if (mask <= 0.0005) {
             discard;
         }
-    }
-
-    vec2 uv = u_src_uv.xy + v_uv * u_src_uv.zw;
-    if (u_y_inverted != 0) {
-        uv.y = 1.0 - uv.y;
     }
 
     vec4 s = read_source(uv);
@@ -696,7 +688,7 @@ uniform "#,
             $old_sampler,
             r#" u_tex_old;
 uniform vec4 u_old_src_uv;
-uniform int u_old_y_inverted;
+uniform int u_old_swapped;
 uniform int u_old_opaque;
 uniform vec2 u_old_size_px;
 uniform vec2 u_old_texels; // The size of the whole buffer
@@ -705,7 +697,7 @@ uniform "#,
             $new_sampler,
             r#" u_tex_new;
 uniform vec4 u_new_src_uv;
-uniform int u_new_y_inverted;
+uniform int u_new_swapped;
 uniform int u_new_opaque;
 uniform vec2 u_new_size_px;
 uniform vec2 u_new_texels;
@@ -798,24 +790,20 @@ vec4 over_encoded(vec4 src, vec4 dst) {
 // Where in `src` of a texture of `texels` a point of the frame lies. Beyond the frame it is the
 // middle of its last row or column, which so repeats: what lies past it in the buffer (a client's
 // own shadow) never shows.
-vec2 frame_uv(vec2 norm_uv, vec4 src, vec2 texels) {
-    vec2 inset = min(0.5 / max(texels, vec2(1.0)), src.zw * 0.5);
-    return clamp(src.xy + norm_uv * src.zw, src.xy + inset, src.xy + src.zw - inset);
+vec2 frame_uv(vec2 norm_uv, vec4 src, int swapped, vec2 texels) {
+    vec2 inset = min(0.5 / max(texels, vec2(1.0)), abs(src.zw) * 0.5);
+    vec2 end = src.xy + src.zw;
+    vec2 uv = src.xy + (swapped != 0 ? norm_uv.yx : norm_uv) * src.zw;
+    return clamp(uv, min(src.xy, end) + inset, max(src.xy, end) - inset);
 }
 
 vec4 sample_old_at(vec2 norm_uv) {
-    vec2 uv = frame_uv(norm_uv, u_old_src_uv, u_old_texels);
-    if (u_old_y_inverted != 0) {
-        uv.y = 1.0 - uv.y;
-    }
+    vec2 uv = frame_uv(norm_uv, u_old_src_uv, u_old_swapped, u_old_texels);
     return decode_sample(texture(u_tex_old, uv), u_old_opaque);
 }
 
 vec4 sample_new_at(vec2 norm_uv) {
-    vec2 uv = frame_uv(norm_uv, u_new_src_uv, u_new_texels);
-    if (u_new_y_inverted != 0) {
-        uv.y = 1.0 - uv.y;
-    }
+    vec2 uv = frame_uv(norm_uv, u_new_src_uv, u_new_swapped, u_new_texels);
     return decode_sample(texture(u_tex_new, uv), u_new_opaque);
 }
 
@@ -1159,7 +1147,7 @@ uniform vec4 u_frost_uv;            // the same for both frost copies
 uniform vec4 u_surface_rect;        // (x, y, w, h) of the owning surface in top-left pixels
 uniform vec4 u_surface_src_uv;      // (u0, v0, u_span, v_span)
 uniform int u_has_surface_tex;
-uniform int u_surface_y_inverted;
+uniform int u_surface_swapped;
 
 uniform int u_shape_count;
 uniform vec4 u_shape_rects[16];     // (x1, y1, x2, y2) in top-left physical pixels
@@ -1395,8 +1383,8 @@ vec4 client_at(vec2 p) {
     if (suv.x < 0.0 || suv.y < 0.0 || suv.x > 1.0 || suv.y > 1.0) {
         return vec4(0.0);
     }
-    suv = u_surface_src_uv.xy + suv * u_surface_src_uv.zw;
-    return texture(u_surface_tex, vec2(suv.x, u_surface_y_inverted != 0 ? 1.0 - suv.y : suv.y));
+    suv = u_surface_src_uv.xy + (u_surface_swapped != 0 ? suv.yx : suv) * u_surface_src_uv.zw;
+    return texture(u_surface_tex, suv);
 }
 
 // The client alpha from which a blur shows in full (`blur_ignore_transparent`). Below it the blur

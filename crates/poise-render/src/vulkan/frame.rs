@@ -9,11 +9,13 @@ mod text;
 use std::collections::HashMap;
 use std::time::Instant;
 
+use crate::geometry::Sampling;
 use poise_math::{
     ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, RenderingIntent, Squircle, Srgba,
     TransferFunction, gamut_conversion_matrix,
 };
 use poise_scene::{HeavySides, SurfaceId};
+use poise_types::OutputTransform;
 
 use super::Texture;
 use super::device::{Device, Image, ImageState};
@@ -208,6 +210,7 @@ struct Sampled<'a> {
     texture: &'a Texture,
     opaque: bool,
     src: Option<Rect>,
+    turn: OutputTransform,
     /// Size on the output, for a crossfade.
     size: (f32, f32),
 }
@@ -719,7 +722,7 @@ impl FrameContext<'_> {
                     m,
                     size,
                     group,
-                    [0.0, 0.0, 1.0, 1.0],
+                    Sampling::TARGET,
                     *opacity,
                     QuadShape::whole(size, quad_clip(Some(*clip), world_transform)),
                     None,
@@ -799,7 +802,7 @@ impl FrameContext<'_> {
                     shapes,
                     material,
                     *effective_alpha,
-                    surface_buffer.and_then(|b| self.textures.get(&b.id)),
+                    surface_buffer.and_then(|b| Some((self.textures.get(&b.id)?, b.turn))),
                     *surface_src_rect,
                     limits,
                 )

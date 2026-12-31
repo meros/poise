@@ -21,6 +21,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 - **Menus get the keys themselves:** While an app has a menu open, that menu has the keyboard, as in GNOME and KDE, and
   its window has it again when the menu closes. Before, it stayed on the window, and an app could miss keys in its menu.
+- **Pictures that an app turns itself are upright:** Some games and video players hand over their picture turned or
+  mirrored, mostly on a turned screen. Poise now shows it the right way round, also in screenshots and shared windows.
 - **An app that opens a menu at a point is no longer closed:** Poise took a menu that belongs to a single point, and not
   to a button or a line, for a mistake, and closed the app with all its windows. Now the menu opens at that point.
 - **An app knows that you drag its window:** While you move or resize a floating window, its app is told that the pointer

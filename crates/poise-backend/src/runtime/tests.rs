@@ -771,6 +771,7 @@ fn per_output_visibility_isolates_outputs_and_excludes_hidden_workspaces() {
                 height: 360,
                 opaque: true,
                 generation: 1,
+                turn: poise_types::OutputTransform::Normal,
             }),
             Vec::new(),
         );
@@ -884,6 +885,7 @@ fn forget_surface_purges_surface_maps_and_pending_uploads() {
             height: 32,
             opaque: false,
             generation: 1,
+            turn: poise_types::OutputTransform::Normal,
         }),
         Vec::new(),
     );

@@ -7,6 +7,7 @@
 use poise_math::{LinearRgba, Mat4, Rect, Squircle, Srgba};
 use poise_render::{KeptGraph, KmsCapabilities, RenderGraph};
 use poise_scene::{BufferHandle, HeavySides, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
+use poise_types::OutputTransform;
 use poise_types::{WindowBlur, WindowId};
 
 const OUTPUT: Rect = Rect {
@@ -101,6 +102,7 @@ impl Pair {
                     height: outer.h as u32,
                     opaque,
                     generation: 1,
+                    turn: OutputTransform::Normal,
                 }),
                 vec![],
             );
@@ -436,6 +438,7 @@ fn random_changes_patch_or_walk_and_always_match_the_full_walk() {
                                     height: w.outer.h as u32,
                                     opaque,
                                     generation: 1,
+                                    turn: OutputTransform::Normal,
                                 }),
                                 vec![Rect::new(0.0, 0.0, 10.0, 10.0)],
                             );

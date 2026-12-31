@@ -17,6 +17,7 @@ use poise_render::{
     ScanoutDemotionReason, VulkanRenderBackend,
 };
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
+use poise_types::OutputTransform;
 use poise_wm::LayerEffects;
 
 fn make_solid_rgba(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
@@ -107,6 +108,7 @@ fn lavapipe_vulkan_f16_oklch_halos_and_squircle_clipping() {
             height: 112,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -198,6 +200,7 @@ fn lavapipe_vulkan_liquid_glass_frost_refraction_and_v2_feather() {
             height,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -242,6 +245,7 @@ fn lavapipe_vulkan_liquid_glass_frost_refraction_and_v2_feather() {
             height: 120,
             opaque: false,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -341,6 +345,7 @@ fn lavapipe_vulkan_hdr10_bt2020_pq_scanout_and_oklch_preservation() {
             height: 128,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -363,6 +368,7 @@ fn lavapipe_vulkan_hdr10_bt2020_pq_scanout_and_oklch_preservation() {
             height: 128,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -470,6 +476,7 @@ fn lavapipe_vulkan_mixed_hdr10_and_scrgb_tonemapped_to_sdr() {
             height: 128,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -497,6 +504,7 @@ fn lavapipe_vulkan_mixed_hdr10_and_scrgb_tonemapped_to_sdr() {
             height: 128,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -554,6 +562,7 @@ fn direct_scanout_demotes_on_color_space_mismatch_and_promotes_on_hdr10_match() 
             height: 1080,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -625,6 +634,7 @@ fn lavapipe_vulkan_crossfade_surface_overlap_and_repeated_edges() {
             height: 100,
             opaque: true,
             generation: 2,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -640,6 +650,7 @@ fn lavapipe_vulkan_crossfade_surface_overlap_and_repeated_edges() {
                     height: 100,
                     opaque: true,
                     generation: 1,
+                    turn: OutputTransform::Normal,
                 },
                 old_src_rect: None,
                 old_logical_size: (100.0, 100.0),
@@ -823,6 +834,7 @@ fn lavapipe_vulkan_clip_rect_cuts_and_bounds_blur_sampling() {
                 width: 30,
                 height: 30,
                 opaque: false,
+                turn: OutputTransform::Normal,
             }),
             vec![],
         );

@@ -128,6 +128,7 @@ impl Stage {
                     height: 64,
                     opaque: true,
                     generation: 1,
+                    turn: poise_types::OutputTransform::Normal,
                 };
                 self.scene
                     .surfaces

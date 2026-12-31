@@ -10,6 +10,7 @@ use mirror::Mirror;
 use poise_math::{LinearRgba, Rect, Squircle};
 use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SceneNodeKind};
+use poise_types::OutputTransform;
 use poise_types::WindowBlur;
 use worst_delta::worst_delta;
 
@@ -133,6 +134,7 @@ fn buffer(id: u64, w: f32, h: f32, opaque: bool) -> BufferHandle {
         height: h as u32,
         opaque,
         generation: id,
+        turn: OutputTransform::Normal,
     }
 }
 

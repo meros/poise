@@ -13,6 +13,7 @@ use mirror::Mirror;
 use poise_math::Rect;
 use poise_render::{KmsCapabilities, RenderGraph, RgbaFrame};
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
+use poise_types::OutputTransform;
 use poise_wm::{LayerEffects, WindowBlur};
 
 const ITEM_H: f32 = 28.0;
@@ -150,6 +151,7 @@ fn build(glass: Glass, scale: f32) -> Scene {
             height: oh,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -172,6 +174,7 @@ fn build(glass: Glass, scale: f32) -> Scene {
             height: ph,
             opaque: false,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -287,6 +290,7 @@ fn hover(s: &mut Scene, scale: f32, item: usize) {
             height: ph,
             opaque: false,
             generation: 2 + item as u64,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );

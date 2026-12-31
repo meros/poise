@@ -69,6 +69,7 @@ fn comparing_first_places_subsurfaces_as_before() {
                     height: h,
                     opaque: true,
                     generation: 1,
+                    turn: poise_types::OutputTransform::Normal,
                 }),
                 vec![],
             );

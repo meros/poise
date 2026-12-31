@@ -14,6 +14,7 @@ use poise_math::{
 use poise_render::gles::TargetFormat;
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeKind};
+use poise_types::OutputTransform;
 use smithay::backend::renderer::Bind;
 use smithay::utils::Transform;
 
@@ -41,6 +42,7 @@ fn scene(gpu: &mut Mirror) -> RenderGraph {
         width: W,
         height: H,
         opaque: true,
+        turn: OutputTransform::Normal,
     };
     scene.surfaces.commit_buffer(surface, Some(buffer), vec![]);
     scene

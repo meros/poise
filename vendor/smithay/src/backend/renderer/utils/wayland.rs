@@ -202,9 +202,10 @@ impl RendererSurfaceState {
             let buffer_damage = attrs.damage.drain(..).flat_map(|dmg| {
                 match dmg {
                     Damage::Buffer(rect) => rect,
+                    // The client has turned the picture against the clock, and `Transform` turns with it.
                     Damage::Surface(rect) => surface_view.rect_to_local(rect).to_i32_up().to_buffer(
                         self.buffer_scale,
-                        self.buffer_transform,
+                        self.buffer_transform.invert(),
                         &surface_size,
                     ),
                 }

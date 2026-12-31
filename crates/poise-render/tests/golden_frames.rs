@@ -20,6 +20,7 @@ use poise_render::{DrawOp, KmsCapabilities, PassKind, RenderGraph, RgbaFrame};
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
 use poise_shell_i3::OverviewMode;
 use poise_testkit::LookRig;
+use poise_types::OutputTransform;
 use poise_types::{TitleBars, TitleColors};
 use poise_wm::{
     AgentAnnotation, LayerEffects, SplitOrientation, WindowBlur, WindowShadow, WmCommand, WmState,
@@ -297,6 +298,7 @@ fn attach_window_buffer(
             height: h,
             opaque: true,
             generation: buf_id,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -818,6 +820,7 @@ fn golden_wlrfx_liquid_glass_cards() {
         height: H,
         opaque: false,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     // Empty transparent buffer for bar_surf so only its glass pass draws before hud_surf.
     let transparent = vec![0u8; (W * H * 4) as usize];
@@ -830,6 +833,7 @@ fn golden_wlrfx_liquid_glass_cards() {
             height: H,
             opaque: false,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -1244,6 +1248,7 @@ fn golden_window_blur_and_shadows() {
             height: H,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );

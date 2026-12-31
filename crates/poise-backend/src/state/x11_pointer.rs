@@ -18,6 +18,7 @@ use smithay::wayland::shm::with_buffer_contents;
 use tracing::{debug, warn};
 
 use super::PoiseState;
+use super::buffers::{as_shown, stored_turn};
 use crate::xcursor::{
     LoadedCursor, PictureSize, ThemePicture, ThemePictures, ThemedPointer, scaled_size,
     theme_to_read,
@@ -100,6 +101,7 @@ impl PoiseState {
             data.and_then(|d| d.lock().ok()).map(|d| d.hotspot)
         })
         .unwrap_or_default();
+        let turn = with_states(surface, stored_turn);
         with_buffer_contents(&buffer, |ptr, len, spec| {
             let width = usize::try_from(spec.width).ok().filter(|w| *w > 0)?;
             let height = usize::try_from(spec.height).ok().filter(|h| *h > 0)?;
@@ -112,16 +114,15 @@ impl PoiseState {
             }
             // SAFETY: `ptr` is valid for `len` bytes, and `offset + size` is within them.
             let bytes = unsafe { std::slice::from_raw_parts(ptr.add(offset), size) };
+            let rows = bytes.chunks(stride).flat_map(|r| &r[..row]);
+            let stored = (width as u32, height as u32);
+            let ((width, height), argb8888) = as_shown(turn, stored, rows.copied().collect());
             Some(LoadedCursor {
-                width: width as u32,
-                height: height as u32,
+                width,
+                height,
                 hotspot_x: hotspot.x,
                 hotspot_y: hotspot.y,
-                argb8888: bytes
-                    .chunks(stride)
-                    .flat_map(|r| &r[..row])
-                    .copied()
-                    .collect(),
+                argb8888,
             })
         })
         .ok()

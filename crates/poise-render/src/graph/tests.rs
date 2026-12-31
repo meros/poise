@@ -3,6 +3,7 @@
 use poise_look_edge::ReconcilerConfig;
 use poise_scene::SceneNodeKind;
 use poise_testkit::LookRig;
+use poise_types::OutputTransform;
 use poise_wm::WmState;
 
 use super::*;
@@ -68,6 +69,7 @@ fn clip_rect_emits_clip_ops_and_gates_direct_scanout() {
             height: 360,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -157,6 +159,7 @@ fn a_moved_workspace_is_clipped_to_its_own_output() {
             width: 1280,
             height: 720,
             opaque: true,
+            turn: OutputTransform::Normal,
         }),
         Vec::new(),
     );
@@ -168,6 +171,7 @@ fn a_moved_workspace_is_clipped_to_its_own_output() {
             width: 1280,
             height: 720,
             opaque: true,
+            turn: OutputTransform::Normal,
         }),
         Vec::new(),
     );
@@ -205,6 +209,7 @@ fn a_view_on_another_screen_leaves_a_window_its_direct_scanout() {
         width: 1280,
         height: 720,
         opaque: true,
+        turn: OutputTransform::Normal,
     };
     let commit = |scene: &mut SceneGraph, generation| {
         let buffer = BufferHandle {
@@ -257,6 +262,7 @@ fn what_is_too_faint_to_see_is_made_ready_only() {
         width: 1280,
         height: 720,
         opaque: true,
+        turn: OutputTransform::Normal,
     };
     (scene.surfaces).commit_buffer(source, Some(buffer), Vec::new());
     let group = SceneNodeKind::Group {
@@ -311,6 +317,7 @@ fn front_to_back_occlusion_culling_skips_covered_nodes_and_preserves_blur_backdr
             width: 300,
             height: 200,
             opaque: true,
+            turn: OutputTransform::Normal,
         }),
         Vec::new(),
     );
@@ -334,6 +341,7 @@ fn front_to_back_occlusion_culling_skips_covered_nodes_and_preserves_blur_backdr
             width: 640,
             height: 360,
             opaque: true,
+            turn: OutputTransform::Normal,
         }),
         Vec::new(),
     );
@@ -404,6 +412,7 @@ fn front_to_back_occlusion_culling_skips_covered_nodes_and_preserves_blur_backdr
             width: 300,
             height: 200,
             opaque: false,
+            turn: OutputTransform::Normal,
         }),
         Vec::new(),
     );
@@ -444,6 +453,7 @@ fn a_fade_between_opaque_pictures_hides_what_is_below() {
         width,
         height,
         opaque,
+        turn: OutputTransform::Normal,
     };
     for (old, new, says_opaque, hidden) in [
         (true, true, false, 1),
@@ -549,6 +559,7 @@ fn many_overlapping_blur_nodes_keep_damage_bounded() {
                 width: w as u32,
                 height: h as u32,
                 opaque: false,
+                turn: OutputTransform::Normal,
             }),
             Vec::new(),
         );
@@ -634,6 +645,7 @@ fn overlay_plane_plan_and_tearing_async_flip_negotiation() {
             width: 1280,
             height: 720,
             opaque: true,
+            turn: OutputTransform::Normal,
         }),
         Vec::new(),
     );
@@ -657,6 +669,7 @@ fn overlay_plane_plan_and_tearing_async_flip_negotiation() {
             width: 640,
             height: 360,
             opaque: true,
+            turn: OutputTransform::Normal,
         }),
         Vec::new(),
     );
@@ -678,7 +691,7 @@ fn overlay_plane_plan_and_tearing_async_flip_negotiation() {
         tearing_requested: true,
         ..KmsCapabilities::default()
     };
-    let graph = RenderGraph::compile_for_output(&scene, output, vec![output], caps, None);
+    let graph = RenderGraph::compile_for_output(&scene, output, vec![output], caps.clone(), None);
     assert!(
         !graph.direct_scanout,
         "two stacked surfaces cannot direct-scanout"
@@ -703,6 +716,15 @@ fn overlay_plane_plan_and_tearing_async_flip_negotiation() {
         "async flip only activates on fullscreen direct scanout"
     );
 
+    // A plane would show a picture as its client stores it.
+    let turned = BufferHandle {
+        turn: OutputTransform::Rotate180,
+        ..graph.kms_plan.overlays[0].buffer
+    };
+    (scene.surfaces).commit_buffer(video_surf, Some(turned), Vec::new());
+    let graph = RenderGraph::compile_for_output(&scene, output, vec![output], caps, None);
+    assert_eq!(graph.kms_plan.overlays.len(), 0);
+
     // Fullscreen single-surface scanout + tearing_requested + async_flip_supported => async_flip!
     let mut fs_scene = SceneGraph::new();
     let game_surf = fs_scene.surfaces.create_surface();
@@ -714,6 +736,7 @@ fn overlay_plane_plan_and_tearing_async_flip_negotiation() {
             width: 1280,
             height: 720,
             opaque: true,
+            turn: OutputTransform::Normal,
         }),
         Vec::new(),
     );
@@ -773,6 +796,7 @@ fn a_refusal_tells_subsurfaces_from_layer_surfaces() {
             width: 1280,
             height: 720,
             opaque: true,
+            turn: OutputTransform::Normal,
         };
         scene
             .surfaces
@@ -815,6 +839,7 @@ fn an_opaque_region_is_enough_for_direct_scanout() {
         width: 2880,
         height: 1800,
         opaque: false,
+        turn: OutputTransform::Normal,
     };
     scene
         .surfaces
@@ -909,6 +934,7 @@ mod moving_wallpaper {
             width: rect.w as u32,
             height: rect.h as u32,
             opaque,
+            turn: OutputTransform::Normal,
         };
         (scene.surfaces).commit_buffer(surface, Some(buffer), Vec::new());
         let kind = SceneNodeKind::SurfaceInstance {
@@ -983,6 +1009,7 @@ mod moving_wallpaper {
                 width: 200,
                 height: 200,
                 opaque: false,
+                turn: OutputTransform::Normal,
             };
             (scene.surfaces).commit_buffer(surface, Some(handle), Vec::new());
             let kind = SceneNodeKind::BackdropBlur {

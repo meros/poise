@@ -9,6 +9,7 @@ use poise_look_edge::{ReconcilerConfig, Surroundings};
 use poise_math::Rect;
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId};
 use poise_testkit::{LookRig, world_of};
+use poise_types::OutputTransform;
 use poise_types::WindowId;
 use poise_wm::WmState;
 use proptest::prelude::*;
@@ -147,6 +148,7 @@ impl Desk {
             height: size.h as u32,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         };
         (self.scene.surfaces).commit_buffer(surface, Some(buffer), vec![]);
     }

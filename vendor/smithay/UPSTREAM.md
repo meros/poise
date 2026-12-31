@@ -43,6 +43,8 @@ These changes are Poise's own; upstream had none of them on 30 December 2026:
 - A menu may open at a point: an anchor rectangle of width or height 0 is taken, as xdg-shell says, and only
   a size below zero is an error (`src/wayland/shell/xdg/handlers/positioner.rs`). Upstream's main branch
   still threw such an app out on 31 December 2026.
+- Damage that an app counts in its window is where it belongs in a picture that the app has turned by 90 or
+  270 degrees (`update_buffer` in `src/backend/renderer/utils/wayland.rs`).
 - The numbers that place a menu are limited to about a million, so that their sums fit (`limit` in
   `src/wayland/shell/xdg/handlers/positioner.rs`).
 

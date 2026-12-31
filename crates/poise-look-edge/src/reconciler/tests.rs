@@ -8,6 +8,7 @@ use poise_desktop::{Panels, PreviewKind};
 use poise_math::{Mat4, Point, Srgba};
 use poise_presence::Presence;
 use poise_scene::{BufferHandle, TextFont};
+use poise_types::OutputTransform;
 use poise_types::{FontDescription, TextMeasure, TitleBars, WindowBlur};
 use poise_wm::desktop::DesktopCache;
 use poise_wm::{AgentAnnotation, SplitOrientation, WmCommand, WmState};
@@ -933,6 +934,7 @@ fn tiled_open_waits_for_buffer_and_scales_while_tabbed_fades_only() {
         height: 720,
         opaque: true,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     scene.surfaces.commit_buffer(sid1, Some(buf1), vec![]);
 
@@ -974,6 +976,7 @@ fn tiled_open_waits_for_buffer_and_scales_while_tabbed_fades_only() {
         height: tab_rect.h as u32,
         opaque: true,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     scene.surfaces.commit_buffer(sid2, Some(buf2), vec![]);
     reconciler.reconcile(&wm, &mut scene, 720);
@@ -1040,6 +1043,7 @@ fn resize_crossfade_shrink_grow_mixed_keyboard_and_interactive() {
         height: 720,
         opaque: true,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     scene.surfaces.commit_buffer(sid1, Some(buf_full), vec![]);
     // Settle open animation.
@@ -1068,6 +1072,7 @@ fn resize_crossfade_shrink_grow_mixed_keyboard_and_interactive() {
         height: 720,
         opaque: true,
         generation: 2,
+        turn: OutputTransform::Normal,
     };
     scene.surfaces.commit_buffer(sid1, Some(buf_half), vec![]);
     for step in 1..=60 {
@@ -1102,6 +1107,7 @@ fn resize_crossfade_shrink_grow_mixed_keyboard_and_interactive() {
             height: 720,
             opaque: true,
             generation: 3,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -1187,6 +1193,7 @@ fn resize_crossfade_holds_the_old_snapshot_until_the_new_buffer_arrives() {
         height,
         opaque: true,
         generation: id,
+        turn: OutputTransform::Normal,
     };
     let (w1, _) = wm.open_window("a", "a");
     reconciler.reconcile(&wm, &mut scene, 0);
@@ -1523,6 +1530,7 @@ fn open_and_close_draw_every_frame_as_a_full_pass_does() {
                         height: content.h.max(1.0) as u32,
                         opaque: false,
                         generation: 1,
+                        turn: OutputTransform::Normal,
                     };
                     scene.surfaces.commit_buffer(sid, Some(buffer), vec![]);
                 }
@@ -1617,6 +1625,7 @@ fn a_held_layout_applies_in_one_frame_and_damages_old_and_new_rects() {
                         height: 400,
                         opaque: false,
                         generation: 1,
+                        turn: OutputTransform::Normal,
                     };
                     scene.surfaces.commit_buffer(sid, Some(buffer), vec![]);
                 }
@@ -1698,6 +1707,7 @@ fn a_held_window_keeps_the_zoom_of_its_rect() {
                 height: content.h as u32,
                 opaque: false,
                 generation: now,
+                turn: OutputTransform::Normal,
             };
             if !held.contains(&w) {
                 scene.surfaces.commit_buffer(sid, Some(buffer), vec![]);
@@ -1859,6 +1869,7 @@ fn a_switcher_fade_draws_every_frame_as_a_full_pass_does() {
                         height: content.h.max(1.0) as u32,
                         opaque: false,
                         generation: 1,
+                        turn: OutputTransform::Normal,
                     };
                     scene.surfaces.commit_buffer(sid, Some(buffer), vec![]);
                 }
@@ -1977,6 +1988,7 @@ fn commit(scene: &mut SceneGraph, reconciler: &LookRig, window: WindowId, id: u6
         height: 720,
         opaque: true,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     scene.surfaces.commit_buffer(sid, Some(buf), vec![]);
 }
@@ -2684,6 +2696,7 @@ fn kept_surface_facts_follow_every_surface_change() {
                         height: 10,
                         opaque: true,
                         generation: 1,
+                        turn: OutputTransform::Normal,
                     }),
                     vec![],
                 );

@@ -2,6 +2,7 @@
 
 use poise_math::{LinearRgba, Mat4, Rect, Squircle};
 use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
+use poise_types::OutputTransform;
 use poise_types::{GlassSurfaceKind, LayerEffects, WindowBlur};
 use smithay::backend::renderer::gles::ffi;
 use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLsizei, GLuint};
@@ -481,7 +482,7 @@ impl GlesPipeline {
         material: &LayerEffects,
         effective_alpha: f32,
         surface_tex: Option<&ImportedTexture>,
-        surface_src_rect: Option<Rect>,
+        (surface_src_rect, surface_turn): (Option<Rect>, OutputTransform),
         out_w: i32,
         out_h: i32,
         sample_box: Option<Rect>,
@@ -629,16 +630,17 @@ impl GlesPipeline {
                 gl.TexParameteri(target, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as GLint);
                 gl.TexParameteri(target, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as GLint);
                 gl.Uniform1i(p.u_surface_tex, 3);
-                let [u0, v0, du, dv] = stex.source_uv(surface_src_rect);
+                let src = stex.sampling(surface_src_rect, surface_turn);
+                let [u0, v0, du, dv] = src.uv;
                 gl.Uniform4f(p.u_surface_src_uv, u0, v0, du, dv);
                 gl.Uniform1i(p.u_has_surface_tex, 1);
-                gl.Uniform1i(p.u_surface_y_inverted, i32::from(stex.y_inverted));
+                gl.Uniform1i(p.u_surface_swapped, src.swapped);
                 gl.Uniform4f(p.u_surface_rect, origin.x, origin.y, origin.w, origin.h);
             } else {
                 // Samplers on different targets must never share a texture unit; use unit 3 cleanly.
                 gl.Uniform1i(p.u_surface_tex, if surface_is_ext { 3 } else { 0 });
                 gl.Uniform1i(p.u_has_surface_tex, 0);
-                gl.Uniform1i(p.u_surface_y_inverted, 0);
+                gl.Uniform1i(p.u_surface_swapped, 0);
                 gl.Uniform4f(p.u_surface_rect, origin.x, origin.y, origin.w, origin.h);
             }
 
