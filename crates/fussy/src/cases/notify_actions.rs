@@ -1,15 +1,8 @@
 //! A notification with buttons, as from a chat or a calendar.
 
-use std::collections::HashMap;
-
-use zbus::zvariant::Value;
-
-use crate::bus::{Bus, Place};
 use crate::case::{Case, Group, Need, Outcome, Stop};
+use crate::cases::notice::{BY_THE_APP, NOTIFICATIONS, Notice, SERVICE, can};
 use crate::stage::Stage;
-
-const SERVICE: &str = "org.freedesktop.Notifications";
-const NOTIFICATIONS: Place<'_> = Place(SERVICE, "/org/freedesktop/Notifications", SERVICE);
 
 pub static CASE: Case = Case {
     name: "notify-actions",
@@ -22,14 +15,10 @@ pub static CASE: Case = Case {
     run,
 };
 
-/// The app took its notification back.
-const BY_THE_APP: u32 = 3;
-
 fn run(s: &mut Stage) -> Outcome {
     let bus = s.bus()?;
     let heard = bus.listen(SERVICE, SERVICE)?;
-    let answer = bus.call(NOTIFICATIONS, "GetCapabilities", &())?;
-    let can: Vec<String> = answer.body().deserialize().unwrap_or_default();
+    let can = can(&bus)?;
     s.note(format!("The desktop says it can do: {}", can.join(", ")));
     if !can.iter().any(|c| c == "actions") {
         return Err(Stop::NotOffered(
@@ -37,7 +26,7 @@ fn run(s: &mut Stage) -> Outcome {
         ));
     }
 
-    let gone = notify(&bus, "One that goes by itself", &[], 0)?;
+    let gone = Notice::new("One that goes by itself").send(&bus)?;
     s.check("A notification gets a number", gone != 0)?;
     bus.call(NOTIFICATIONS, "CloseNotification", &gone)?;
     let news = heard.clone();
@@ -50,7 +39,11 @@ fn run(s: &mut Stage) -> Outcome {
     )?;
 
     let buttons = ["default", "Open", "later", "Later", "never", "Never"];
-    let id = notify(&bus, "Lunch in ten minutes", &buttons, 0)?;
+    let id = Notice {
+        buttons: &buttons,
+        ..Notice::new("Lunch in ten minutes")
+    }
+    .send(&bus)?;
     s.check("The next one gets another number", id != 0 && id != gone)?;
     let pressed = |news: &crate::bus::Signals| -> Vec<String> {
         let all: Vec<(u32, String)> = news.all("ActionInvoked");
@@ -74,20 +67,5 @@ fn run(s: &mut Stage) -> Outcome {
     s.expect("The notification goes", |_| {
         let closed: Vec<(u32, u32)> = heard.all("NotificationClosed");
         closed.iter().any(|(of, _)| *of == id)
-    })
-}
-
-/// Shows a notification and returns its number. `buttons` has the key and the text of each.
-fn notify(bus: &Bus, title: &str, buttons: &[&str], replaces: u32) -> Outcome<u32> {
-    let hints: HashMap<&str, Value<'_>> = HashMap::from([("urgency", Value::U8(1))]);
-    let text = "Sent by fussy, a test client.";
-    let stay = 0_i32;
-    let body = ("fussy", replaces, "", title, text, buttons, hints, stay);
-    let answer = bus.call(NOTIFICATIONS, "Notify", &body)?;
-    let number = answer.body().deserialize();
-    number.map_err(|e| {
-        Stop::Failed(format!(
-            "Notify answered something else than a number: {e}."
-        ))
     })
 }

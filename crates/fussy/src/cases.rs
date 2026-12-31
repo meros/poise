@@ -24,10 +24,13 @@ mod hung;
 mod idle_inhibit;
 mod lists;
 mod lock;
+mod notice;
 mod notify_actions;
+mod notify_odd;
 mod panels;
 mod parts;
 mod pen;
+mod players;
 mod pointer_confine;
 mod pointer_lock;
 mod pointer_warp;
@@ -43,6 +46,7 @@ mod shortcuts_inhibit;
 mod size_limits;
 mod text_input;
 mod touch;
+mod tray;
 mod virtual_keyboard;
 mod virtual_pointer;
 mod window_icon;
@@ -123,6 +127,17 @@ pub static ALL: &[&Case] = &[
     &poise_own::VIEW,
     &poise_own::SHORTCUTS,
     &notify_actions::CASE,
+    &notify_odd::REPLY,
+    &notify_odd::REPLACE,
+    &notify_odd::IMAGE,
+    &notify_odd::URGENCY,
+    &notify_odd::LONG,
+    &notify_odd::FLOOD,
+    &notify_odd::SOUND,
+    &tray::MENU,
+    &tray::CHANGES,
+    &players::ODD,
+    &players::SEVERAL,
 ];
 
 /// The cases that `wanted` names: a case, a group, or `all`.

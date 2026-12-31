@@ -543,6 +543,22 @@ impl Stage {
         answer
     }
 
+    /// Ask whether the desktop looks right, for a case without a window. `meanwhile` goes on as long
+    /// as nobody has answered.
+    ///
+    /// # Errors
+    /// It does not look right, or nobody said.
+    pub fn judge_desktop(
+        &mut self,
+        question: &str,
+        meanwhile: impl FnMut(&mut Self) -> Outcome,
+    ) -> Outcome {
+        if self.options.display.is_none() {
+            return Err(Stop::NeedsPerson(question.to_owned()));
+        }
+        self.judge_beside(question, meanwhile)
+    }
+
     /// [`Self::judge`], and `meanwhile` goes on as long as nobody has answered.
     ///
     /// # Errors
@@ -800,11 +816,34 @@ impl Stage {
     /// # Errors
     /// Nobody did it.
     pub fn by_person(&mut self, ask: &str, what: &str, done: impl FnMut(&Self) -> bool) -> Outcome {
+        self.by_person_with(ask, what, done, |_| Ok(()))
+    }
+
+    /// [`Self::by_person`], and `meanwhile` goes on until it is done.
+    ///
+    /// # Errors
+    /// Nobody did it.
+    pub fn by_person_with(
+        &mut self,
+        ask: &str,
+        what: &str,
+        mut done: impl FnMut(&Self) -> bool,
+        mut meanwhile: impl FnMut(&mut Self) -> Outcome,
+    ) -> Outcome {
         if self.options.person.is_zero() {
             return Err(Stop::NeedsPerson(ask.to_owned()));
         }
         self.record.ask(Some(ask));
-        let came = self.pump_until(self.options.person, done);
+        let until = Instant::now() + self.options.person;
+        let came = loop {
+            match self.pump_until(Duration::from_millis(100), &mut done) {
+                Ok(false) if Instant::now() < until => {}
+                other => break other,
+            }
+            if let Err(stop) = meanwhile(self) {
+                break Err(stop);
+            }
+        };
         self.record.ask(None);
         if came? {
             self.check(what, true)
