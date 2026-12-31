@@ -23,6 +23,7 @@ use super::programs::{
 };
 use super::state_cache::CachedGl;
 use crate::backend::RenderError;
+use crate::copies::Wanted;
 use crate::font::GlyphAtlas;
 use crate::graph::{SceneSpace, ramp_texels};
 use crate::shaders::{
@@ -86,6 +87,8 @@ pub(super) struct GlesPipeline {
     /// Cached Lanczos-2 downscale mipmap pyramids keyed by `BufferHandle::id`.
     pub(super) mipmap_cache: HashMap<SurfaceId, MipmapPyramid>,
     pub(super) spare: SpareTargets,
+    /// The copies whose textures are made after this frame.
+    pub(super) next_copies: Vec<Wanted>,
 
     /// Tiny 32x32 scratch FBO for one-shot DMA-BUF edge-color sampling on grow animations.
     /// Cached dominant linear edge color per `BufferHandle::id` for DMA-BUF grow animations.
@@ -355,7 +358,8 @@ impl GlesPipeline {
                 id: lanczos_id,
                 u_tex: uniform_loc(gl, lanczos_id, "u_tex"),
                 u_texel_step: uniform_loc(gl, lanczos_id, "u_texel_step"),
-                u_support: uniform_loc(gl, lanczos_id, "u_support"),
+                u_middle: uniform_loc(gl, lanczos_id, "u_middle"),
+                u_taps: uniform_loc(gl, lanczos_id, "u_taps"),
             },
             kawase_down_prog: KawaseProgram {
                 id: kawase_down_id,
@@ -444,6 +448,7 @@ impl GlesPipeline {
             offscreen_group_used: Vec::new(),
             mipmap_cache: HashMap::new(),
             spare: SpareTargets::default(),
+            next_copies: Vec::new(),
             scene_format: TargetFormat::default(),
             scene_formats: SceneFormats::default(),
             blur_need_missed: Cell::new((0, 0)),

@@ -74,7 +74,8 @@ pub(super) struct LanczosProgram {
     pub id: GLuint,
     pub u_tex: GLint,
     pub u_texel_step: GLint,
-    pub u_support: GLint,
+    pub u_middle: GLint,
+    pub u_taps: GLint,
 }
 
 pub(super) struct BackdropBlurProgram {

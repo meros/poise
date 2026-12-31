@@ -170,7 +170,7 @@ impl Desk {
 
     fn shows(&self) -> bool {
         let row = &self.look()["window_row"];
-        !row.is_null() && row["leaves"] == false
+        row["shows"] == true && row["leaves"] == false
     }
 
     /// The pictures from the left.
@@ -257,9 +257,12 @@ fn it_shows_after_a_moment_and_never_for_a_tap() {
     let before = desk.shot("before");
     desk.key(ALT, true);
     desk.press(TAB);
-    desk.comp.tick_ms(160.0);
-    assert!(!desk.shows());
-    assert_eq!(desk.comp.capture().data, before.data, "nothing is drawn");
+    desk.comp.tick_ms(100.0);
+    assert!(desk.look()["window_row"].is_null(), "a tap costs nothing");
+    desk.comp.tick_ms(60.0);
+    assert!(!desk.shows() && !desk.cards().is_empty(), "it is ready");
+    let same = desk.comp.capture().data == before.data;
+    assert!(same, "nobody sees it");
     desk.comp.tick_ms(16.0);
     assert!(desk.shows());
     desk.rest();

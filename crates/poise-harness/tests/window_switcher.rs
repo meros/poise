@@ -142,7 +142,7 @@ fn nothing_is_focused_or_drawn_until_the_modifier_comes_up() {
     let before = desk.look();
     desk.key(ALT, true);
     desk.press(TAB);
-    desk.comp.tick_ms(150.0);
+    desk.comp.tick_ms(100.0);
     let state = desk.look();
     assert!(desk.is_up());
     assert_eq!(desk.here(), "app3");

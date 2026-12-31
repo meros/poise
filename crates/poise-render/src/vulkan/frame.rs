@@ -26,8 +26,9 @@ use crate::backend::{FrameStats, RenderError};
 use crate::copies::Picture;
 use crate::damage::band_strips;
 use crate::geometry::{
-    Outline, QuadShape, Scissor, clipped_scissor, compute_scene_peak_ref, op_physical_bounds,
-    quad_local_units, quad_transform, rect_to_gl_scissor, snap_to_pixels, texture_quad_transform,
+    Outline, QuadShape, Scissor, both_scissors, clipped_scissor, compute_scene_peak_ref,
+    op_physical_bounds, quad_local_units, quad_transform, rect_to_gl_scissor, snap_to_pixels,
+    texture_quad_transform,
 };
 use crate::graph::{CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, SceneSpace};
 use hidden::{Shown, within};
@@ -637,17 +638,36 @@ impl FrameContext<'_> {
                     color: colors.ui(heavy.color),
                     ..heavy
                 });
-                self.draw_solid(
-                    rec,
-                    canvas,
-                    m,
-                    size,
-                    colors.ui(*color),
-                    *opacity,
-                    quad_clip(*clip, world_transform),
-                    *rim_highlight,
-                    Outline::of(*thickness, heavy, scale, world_transform),
-                )
+                let clip = quad_clip(*clip, world_transform);
+                let outline = Outline::of(*thickness, heavy, scale, world_transform);
+                let draw = |rec: &mut Recorder| {
+                    self.draw_solid(
+                        rec,
+                        canvas,
+                        m,
+                        size,
+                        colors.ui(*color),
+                        *opacity,
+                        clip,
+                        *rim_highlight,
+                        outline,
+                    )
+                };
+                let Some(parts) = outline.around(&m, size, clip) else {
+                    return draw(rec);
+                };
+                let scissor = limits.scissor(canvas.size);
+                let (w, h) = (canvas.size.0 as i32, canvas.size.1 as i32);
+                for part in parts {
+                    let part = rect_to_gl_scissor(part, w, h, false)
+                        .and_then(|part| both_scissors(part, scissor));
+                    if part.is_some() {
+                        rec.scissor(self.dev, part);
+                        draw(rec)?;
+                    }
+                }
+                rec.scissor(self.dev, scissor);
+                Ok(())
             }
             DrawOp::Text {
                 rect,

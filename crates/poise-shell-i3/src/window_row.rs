@@ -58,6 +58,9 @@ const KEY_GAP: f32 = 10.0;
 const DIM: f32 = 0.55;
 /// It comes and goes in this time, also with reduced motion: nothing moves in a fade.
 const FADE_MS: f32 = 120.0;
+/// As opaque as it is before it shows, while it is made ready: the scene counts it as there, so its
+/// apps wake up, and of so little the renderer makes only the small copies (`graph/emit.rs`).
+const UNSEEN: f32 = 0.0011;
 
 fn window_of_tag(tag: u64) -> Option<WindowId> {
     (tag >> 60 == 1 && tag != TAG).then_some(WindowId(tag & !TAG))
@@ -140,6 +143,8 @@ struct Drawn {
     spots: BTreeMap<WindowId, Spot>,
     keys: Vec<(BoundWorkspace, String)>,
     hint: Option<(PartStyle, Vec<SceneNodeId>)>,
+    /// It fades in, or has.
+    shows: bool,
     leaves: bool,
 }
 
@@ -234,6 +239,7 @@ impl RowBoard {
         serde_json::json!({
             "cards": cards.collect::<Vec<_>>(),
             "hint": drawn.hint.is_some(),
+            "shows": drawn.shows,
             "leaves": drawn.leaves,
         })
     }
@@ -271,8 +277,8 @@ impl ShellI3 {
     /// Bring the row on the screen up to date, before a frame. Returns whether there was something
     /// to do.
     pub(crate) fn draw_window_row(&mut self, world: &World, scene: &mut SceneGraph) -> bool {
-        let shows = self.stage.shows_windows();
-        if !shows && self.window_row.drawn.is_none() {
+        let switcher = self.stage.window_switcher().filter(|s| s.draws());
+        if switcher.is_none() && self.window_row.drawn.is_none() {
             return false;
         }
         if world.locked() {
@@ -280,7 +286,7 @@ impl ShellI3 {
         }
         let pace = self.row_pace();
         let mut board = std::mem::take(&mut self.window_row);
-        let changed = match self.stage.window_switcher().filter(|_| shows) {
+        let changed = match switcher {
             Some(switcher) => self.show_window_row(&mut board, switcher, pace, scene),
             None => board.leave(scene, pace),
         };
@@ -396,11 +402,13 @@ impl ShellI3 {
             });
         }
         drawn.spots = row.into_iter().zip(spots).collect();
-        if fresh {
+        let begins = switcher.shows() && !std::mem::replace(&mut drawn.shows, switcher.shows());
+        if begins {
+            scene.set_hit_place(drawn.front, None);
             let now = scene.now_ms();
             scene.move_view(drawn.front, NodeView::REST, Point::ZERO, pace.fade, now);
         }
-        changed | fresh
+        changed | fresh | begins
     }
 
     /// The windows of `row` and how each looks.
@@ -534,6 +542,9 @@ impl RowBoard {
         let Some(drawn) = &mut self.drawn else {
             return false;
         };
+        if !drawn.shows {
+            return self.clear(scene);
+        }
         if !drawn.leaves {
             drawn.leaves = true;
             let gone = NodeView {
@@ -607,9 +618,10 @@ impl Drawn {
             n.only_output = Some(screen);
         }
         let gone = NodeView {
-            opacity: 0.0,
+            opacity: UNSEEN,
             ..NodeView::REST
         };
+        scene.set_hit_place(front, Some(Rect::ZERO));
         let now = scene.now_ms();
         scene.move_view(front, gone, Point::ZERO, Transition::Jump, now);
         let dim = PartNode {
@@ -628,6 +640,7 @@ impl Drawn {
             spots: BTreeMap::new(),
             keys: workspace_keys(keymap),
             hint: None,
+            shows: false,
             leaves: false,
         }
     }

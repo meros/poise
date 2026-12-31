@@ -47,6 +47,8 @@ pub(super) struct GlesFrame<'a> {
     pub flip_y_on_present: bool,
     pub buffer_age: u8,
     pub is_10bit_target: bool,
+    /// Pixels that apps had uploaded since the last frame.
+    pub uploaded: u64,
 }
 
 /// The parts of the scene that this frame draws again, in pixels.
@@ -126,7 +128,15 @@ impl GlesRenderBackend {
             primaries: &primaries,
             from_srgb: &from_srgb,
         };
-        pipe.make_copies(gl, graph, frame.textures, &primaries, stats);
+        // A buffer of age 0 is that of a capture, or a new one.
+        let once = frame.buffer_age == 0 || readback_out.is_some();
+        pipe.make_copies(
+            gl,
+            (graph, pool_key, once, frame.uploaded),
+            frame.textures,
+            &primaries,
+            stats,
+        );
         let groups = pipe.draw_groups(gl, graph, &output, now, stats)?;
         output.groups = &groups;
         stats.cpu.prepasses = lap_time(&mut lap);

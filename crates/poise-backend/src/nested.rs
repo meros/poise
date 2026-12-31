@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use poise_buffer::Fourcc;
 use poise_math::Point;
 use poise_render::gles::{
-    GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer, import_dmabuf, own_copy,
-    release_uploads, trim_uploads, update_texture,
+    GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer, import_dmabuf, new_texture,
+    own_copy, release_uploads, trim_uploads, update_texture,
 };
 use poise_render::{
     CursorPlanePlan, DrawOp, PassKind, RenderGraph, RendererPreference, RgbaFrame,
@@ -182,8 +182,7 @@ fn upload_shm_buffer_to_gles(
                     Err(err) => debug!("a new texture, as the old one takes no pixels: {err}"),
                 }
             }
-            if let Ok(tex) =
-                renderer.import_memory(slice, fourcc, Size::from((w as i32, h as i32)), false)
+            if let Ok(tex) = new_texture(renderer, slice, fourcc, Size::from((w as i32, h as i32)))
             {
                 state
                     .gles_textures
@@ -195,11 +194,11 @@ fn upload_shm_buffer_to_gles(
 
     // Fallback for padded strides or drivers lacking `GL_BGRA_EXT`: pack to RGBA8 once.
     if !uploaded && let Some(frame) = decode_shm_buffer_rgba(buffer) {
-        match renderer.import_memory(
+        match new_texture(
+            renderer,
             &frame.data,
             Fourcc::Abgr8888,
             Size::from((frame.width as i32, frame.height as i32)),
-            false,
         ) {
             Ok(tex) => {
                 state

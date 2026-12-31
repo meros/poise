@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use ash::vk;
 use poise_math::{ColorPrimaries, LinearRgba, Rect};
+use poise_scene::SurfaceId;
 use poise_types::WindowBlur;
 
 use super::device::{Device, Image, ImageKind, ImageState};
@@ -237,6 +238,12 @@ pub(super) struct OutputPool {
     /// `None`: the scene holds nothing a partial frame could build on.
     drawn: Option<Drawn>,
     history: DamageHistory,
+    /// The windows that the last frame drew from their small copies.
+    pub copies_shown: Vec<SurfaceId>,
+    /// Those for whose copies it made the images.
+    pub copies_next: Vec<SurfaceId>,
+    /// Whether copies waited for uploads (`copies::hold_back`).
+    pub copies_held: bool,
     pub last_used: Instant,
     pub last_used_frame: u64,
     blur_used: Option<Instant>,
@@ -267,6 +274,9 @@ impl OutputPool {
             xray_key: None,
             drawn: None,
             history: DamageHistory::default(),
+            copies_shown: Vec::new(),
+            copies_next: Vec::new(),
+            copies_held: false,
             last_used: now,
             last_used_frame: frame,
             blur_used: None,

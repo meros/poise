@@ -42,6 +42,7 @@ use smithay::backend::renderer::{Frame, ImportMem, Renderer, Texture};
 use smithay::utils::{Physical, Size, Transform};
 use tracing::warn;
 
+use self::programs::SavedGlState;
 use self::state_cache::{CachedGl, GlStateCache};
 use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
 use crate::graph::RenderGraph;
@@ -51,7 +52,7 @@ use pipeline::GlesPipeline;
 
 pub use self::dmabufs::{import_dmabuf, own_copy};
 pub use self::pool::target_allocations;
-pub use self::uploads::{release_uploads, trim_uploads, update_texture};
+pub use self::uploads::{new_texture, release_uploads, trim_uploads, update_texture};
 pub use crate::memory::{ClientTextureMemory, GpuMemory};
 pub use crate::offscreen::OffscreenGlesRenderer;
 pub use crate::targets::{FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for};
@@ -561,6 +562,7 @@ impl GlesRenderBackend {
         // GL NDC +1 as top.
         let flip_y_on_present = matches!(output_transform, Transform::Normal);
 
+        let uploaded = uploads::take_uploaded(renderer);
         let mut lap = Instant::now();
         let mut frame = renderer
             .render(target, out_size, Transform::Normal)
@@ -590,6 +592,7 @@ impl GlesRenderBackend {
             flip_y_on_present,
             buffer_age,
             is_10bit_target,
+            uploaded,
         };
         let mut render_res: Result<(), RenderError> = Ok(());
         frame
@@ -611,6 +614,21 @@ impl GlesRenderBackend {
         stats.cpu.finish = lap_time(&mut lap);
 
         render_res?;
+        if let Some(pipe) = self.pipeline.as_mut()
+            && !pipe.next_copies.is_empty()
+        {
+            let cache = self.gl_cache.clone();
+            renderer
+                .with_context(|gl| {
+                    let gl = CachedGl::new(gl, &cache);
+                    // SAFETY: the renderer has made its context current.
+                    let saved = unsafe { SavedGlState::capture(&gl) };
+                    pipe.make_room_for_copies(&gl);
+                    // SAFETY: the same.
+                    unsafe { saved.restore(&gl) };
+                })
+                .map_err(|e| RenderError::Backend(format!("gles with_context failed: {e}")))?;
+        }
         Ok((stats, done))
     }
 }

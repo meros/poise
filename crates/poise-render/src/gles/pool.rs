@@ -6,6 +6,7 @@ use std::ptr;
 use std::time::{Duration, Instant};
 
 use poise_math::{ColorPrimaries, LinearRgba, Rect};
+use poise_scene::SurfaceId;
 use poise_types::WindowBlur;
 use smithay::backend::renderer::gles::ffi;
 use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLuint};
@@ -31,6 +32,10 @@ impl FboTarget {
     /// Bytes on the GPU.
     pub(super) fn bytes(&self) -> u64 {
         self.width.max(0) as u64 * self.height.max(0) as u64 * self.format.bytes_per_pixel()
+    }
+
+    fn size(&self) -> (u32, u32) {
+        (self.width.max(0) as u32, self.height.max(0) as u32)
     }
 
     pub(super) fn destroy(self, gl: &ffi::Gles2) {
@@ -141,6 +146,12 @@ pub(super) struct OutputFboPool {
     pub last_direct_scanout: bool,
     pub prev_sw_cursor_rect: Option<Rect>,
     pub damage_history: DamageHistory,
+    /// The windows that the last frame drew from their small copies.
+    pub copies_shown: Vec<SurfaceId>,
+    /// Those for whose copies it made the textures.
+    pub copies_next: Vec<SurfaceId>,
+    /// Whether copies waited for uploads (`copies::hold_back`).
+    pub copies_held: bool,
     pub last_used_frame: u64,
     /// When a frame last drew into this pool.
     pub last_used: Instant,
@@ -188,6 +199,9 @@ impl OutputFboPool {
             last_direct_scanout: false,
             prev_sw_cursor_rect: None,
             damage_history: DamageHistory::default(),
+            copies_shown: Vec::new(),
+            copies_next: Vec::new(),
+            copies_held: false,
             last_used_frame: frame_seq,
             last_used: now,
             blur_used: None,
@@ -404,6 +418,29 @@ impl SpareTargets {
         self.kept.extend(targets.into_iter().map(|t| (t, now)));
     }
 
+    /// Have textures of all these `sizes`.
+    pub(super) fn make_room(
+        &mut self,
+        gl: &ffi::Gles2,
+        (sizes, format): (impl Iterator<Item = (u32, u32)>, TargetFormat),
+        now: Instant,
+    ) -> Result<(), RenderError> {
+        // All of them at once, as two can have the same size.
+        let mut taken = Vec::new();
+        let mut done = Ok(());
+        for (w, h) in sizes {
+            match self.take(gl, (w as i32, h as i32), format) {
+                Ok(target) => taken.push(target),
+                Err(e) => {
+                    done = Err(e);
+                    break;
+                }
+            }
+        }
+        self.give(taken, now);
+        done
+    }
+
     /// Free those that nobody took for `after`.
     pub(super) fn release_idle(&mut self, gl: &ffi::Gles2, now: Instant, after: Duration) {
         for (target, used) in std::mem::take(&mut self.kept) {
@@ -432,6 +469,10 @@ pub(super) struct MipmapPyramid {
 impl MipmapPyramid {
     pub(super) fn bytes(&self) -> u64 {
         self.levels.iter().map(FboTarget::bytes).sum()
+    }
+
+    pub(super) fn sizes(&self) -> Vec<(u32, u32)> {
+        self.levels.iter().map(FboTarget::size).collect()
     }
 }
 

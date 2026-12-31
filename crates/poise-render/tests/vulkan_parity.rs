@@ -1257,3 +1257,57 @@ fn freeing_an_idle_read_back_target_leaves_the_others_alone() {
     vulkan.render_unread(&g).unwrap();
     assert_eq!(vulkan.validation_messages(), Some(0));
 }
+
+/// A large outline is drawn as four strips around its empty inside, and a slightly smaller one in one
+/// piece. Where the two have the same edge, they have the same pixels.
+#[test]
+fn a_large_outline_in_strips_is_the_outline() {
+    let output = Rect::new(0.0, 0.0, 1500.0, 1100.0);
+    let mut gpu = Mirror::new_software().expect("renderers");
+    let heavy = HeavySides {
+        by: [2.0, 9.0, 2.0, 2.0],
+        color: LinearRgba::new(0.1, 0.8, 0.2, 1.0),
+    };
+    let mut outline = |x: f32, w: f32, radius: f32, heavy, opacity| {
+        let rect = Rect::new(x, 40.4, w, 1000.0);
+        let op = DrawOp::HaloOutline {
+            rect,
+            local_rect: rect,
+            world_transform: Mat4::IDENTITY,
+            color: LinearRgba::new(0.9, 0.4, 0.1, 0.8),
+            thickness: 2.0,
+            heavy,
+            opacity,
+            clip: Some(Squircle::smooth(radius)),
+            rim_highlight: 0.3,
+        };
+        let graph = graph_of(output, 1.0, vec![PassKind::MainComposite { ops: vec![op] }]);
+        draw(&mut gpu, &graph)
+    };
+    let columns = |frame: &RgbaFrame, from: usize| -> Vec<u8> {
+        let row = frame.width as usize * 4;
+        let rows = frame.data.chunks_exact(row);
+        rows.flat_map(|r| r[from * 4..(from + 500) * 4].to_vec())
+            .collect()
+    };
+    for (radius, heavy, opacity) in [
+        (0.0, None, 1.0),
+        (24.0, None, 1.0),
+        (24.0, None, 0.5),
+        (12.0, Some(heavy), 1.0),
+    ] {
+        // The left edges are the same, and then the right ones.
+        let large = outline(50.6, 1400.0, radius, heavy, opacity);
+        let left = outline(50.6, 960.0, radius, heavy, opacity);
+        let right = outline(490.6, 960.0, radius, heavy, opacity);
+        assert!(large.data.chunks_exact(4).any(|p| p[0] > 100), "it shows");
+        for (side, from, small) in [("left", 0, left), ("right", 1000, right)] {
+            let (large, small) = (columns(&large, from), columns(&small, from));
+            let pairs = large.iter().zip(&small).enumerate();
+            let (worst, at) = pairs.map(|(i, (a, b))| (a.abs_diff(*b), i)).max().unwrap();
+            let at = (from + at % 2000 / 4, at / 2000);
+            // The widths differ, so where the shader is on the edge is rounded differently.
+            assert!(worst <= 1, "{side}, {radius}: {worst} of 255 at {at:?}");
+        }
+    }
+}

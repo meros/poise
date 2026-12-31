@@ -21,6 +21,7 @@ struct Work {
     clock: u64,
 }
 
+#[derive(Clone)]
 pub struct Gpu {
     at: Instant,
     engines: BTreeMap<Engine, Work>,

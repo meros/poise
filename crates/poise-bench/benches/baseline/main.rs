@@ -66,6 +66,7 @@ bindsym Mod4+s resize shrink width 10 px
 bindsym Mod4+Left focus left
 bindsym Mod4+Right focus right
 bindsym Mod4+o poise_overview
+bindsym Mod1+Tab poise_window_switcher next
 "#;
 
 // evdev key codes
@@ -1553,6 +1554,15 @@ fn main() -> ExitCode {
     let broken = bench_save::failures(&results);
     let failed = report(&results, &measured, gate, machine["gl_renderer"].as_str());
     compare(&results);
+    let of_row = results.iter().map(|(name, &(ms, _))| (name.clone(), ms));
+    let too_long = row::too_long(of_row);
+    if !too_long.is_empty() {
+        println!(
+            "\nFrames that miss a refresh at 120 Hz:\n{}",
+            too_long.join("\n")
+        );
+        return ExitCode::FAILURE;
+    }
 
     if !broken.is_empty() {
         // Before the save: what is left of a run with a failed scene is no standard.

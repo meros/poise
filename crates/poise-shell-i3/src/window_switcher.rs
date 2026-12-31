@@ -4,7 +4,7 @@
 //! user let go ([`Held`]): a step focuses nothing, letting go of the modifier goes to the picked
 //! window, and Escape goes nowhere.
 //!
-//! A tap draws nothing. The row ([`crate::window_row`]) shows after [`SHOWS_AFTER_MS`], or with the
+//! A tap shows nothing. The row ([`crate::window_row`]) shows after [`SHOWS_AFTER_MS`], or with the
 //! second step. Until then the pointer works as always, but it moves no focus, and a press of a
 //! button gives the switcher up. Once the row shows, the pointer is the row's.
 //!
@@ -24,7 +24,10 @@ use crate::switcher::Held;
 
 /// Longer than a tap.
 pub const SHOWS_AFTER_MS: u64 = 170;
-/// The token of the timer that shows the row.
+/// The row is made ready, and nothing of it can be seen: the first copies of large windows need new
+/// memory, which can take longer than a frame has, and apps that wake up draw. Most taps end sooner.
+pub const READY_AFTER_MS: u64 = 110;
+/// The token of the timers that make the row ready and show it.
 pub(crate) const ROW_TIMER: u64 = 4;
 
 /// What opens it, and how.
@@ -49,6 +52,8 @@ pub struct WindowSwitcher {
     output: OutputId,
     /// Only windows on this one.
     workspace: Option<WorkspaceId>,
+    /// Whether the row is made ready.
+    ready: bool,
     /// Whether the row shows.
     shows: bool,
     /// The window it started in. None on an empty workspace.
@@ -72,6 +77,7 @@ impl WindowSwitcher {
             opening,
             output: wm.focused_output?,
             workspace,
+            ready: false,
             shows: opening.row.stay,
             start,
             back,
@@ -95,10 +101,19 @@ impl WindowSwitcher {
         self.shows
     }
 
-    /// Show the row when it is time. Returns whether it shows since now.
+    /// The row is drawn: it shows, or is made ready to.
+    #[must_use]
+    pub const fn draws(&self) -> bool {
+        self.ready || self.shows
+    }
+
+    /// Make the row ready, or show it, when it is time. Returns whether one of them is new.
     pub fn show_when_due(&mut self, now_ms: u64) -> bool {
-        let due = now_ms >= self.opening.now_ms + SHOWS_AFTER_MS;
-        due && !std::mem::replace(&mut self.shows, true)
+        let before = (self.draws(), self.shows);
+        let due = |after| now_ms >= self.opening.now_ms + after;
+        self.ready |= due(READY_AFTER_MS);
+        self.shows |= due(SHOWS_AFTER_MS);
+        before != (self.draws(), self.shows)
     }
 
     /// Tells one opening from the next.
@@ -249,7 +264,7 @@ impl ShellI3 {
             if !self.stage.shows_windows() {
                 fx.push(Effect::Timer {
                     token: ROW_TIMER,
-                    after_ms: SHOWS_AFTER_MS,
+                    after_ms: READY_AFTER_MS,
                 });
             }
         }
@@ -259,6 +274,13 @@ impl ShellI3 {
     pub(crate) fn window_row_due(&mut self, now_ms: u64, fx: &mut Effects) {
         if self.stage.show_window_row(now_ms) {
             fx.push(Effect::Redraw);
+            if let Some(windows) = self.stage.window_switcher().filter(|w| !w.shows()) {
+                let shows_at = windows.opened_ms() + SHOWS_AFTER_MS;
+                fx.push(Effect::Timer {
+                    token: ROW_TIMER,
+                    after_ms: shows_at.saturating_sub(now_ms),
+                });
+            }
         }
     }
 
@@ -416,6 +438,8 @@ mod tests {
     fn it_shows_when_it_is_time_or_with_the_second_step() {
         let (wm, _) = desk(3);
         let mut s = WindowSwitcher::open(&wm, HELD).unwrap();
+        assert!(!s.show_when_due(READY_AFTER_MS - 1) && !s.draws());
+        assert!(s.show_when_due(READY_AFTER_MS) && s.draws() && !s.shows());
         assert!(!s.show_when_due(SHOWS_AFTER_MS - 1) && !s.shows());
         assert!(s.show_when_due(SHOWS_AFTER_MS) && s.shows());
         assert!(!s.show_when_due(SHOWS_AFTER_MS + 1), "once");

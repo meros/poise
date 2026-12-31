@@ -4,33 +4,42 @@ use std::time::Instant;
 
 use ash::vk;
 use poise_math::ColorPrimaries;
+use tracing::warn;
 
 use super::device::{Device, Image, ImageKind};
 use super::frame::Pyramid;
 use super::pipelines::{Pipelines, Program};
-use super::pool::vk_format;
+use super::pool::{PoolKey, vk_format};
 use super::recorder::Recorder;
 use super::textures::{SpareImages, Texture};
 use super::{VulkanRenderBackend, frame, shaders};
 use crate::backend::{FrameStats, RenderError};
-use crate::copies;
+use crate::copies::{self, Wanted};
 use crate::graph::RenderGraph;
 use crate::targets::TargetFormat;
 
 impl VulkanRenderBackend {
     /// Makes the small copies `graph` draws from and lacks, as `copies.rs` says. They stay for the
-    /// next frames; [`Self::release_idle`] keeps them within a budget.
+    /// next frames; [`Self::release_idle`] keeps them within a budget. With `once` no frame comes
+    /// after this one, so none waits for its images.
     pub(super) fn build_pyramids(
         &mut self,
         graph: &RenderGraph,
-        format: TargetFormat,
+        (key, once): (PoolKey, bool),
         now: Instant,
         stats: &mut FrameStats,
     ) -> Result<(), RenderError> {
+        let format = key.output.format;
         let primaries = graph.working_primaries();
         let frame_seq = self.frame_seq;
         let res = self.res.as_mut().expect("resources live until drop");
         let mut missing = copies::wanted(graph);
+        let shown = missing.iter().map(|w| w.of).collect();
+        let pool = (res.pools.iter_mut().find(|p| p.key == key)).expect("made by ensure_pool");
+        let shown = std::mem::replace(&mut pool.copies_shown, shown);
+        let has_room = std::mem::take(&mut pool.copies_next);
+        let uploaded = std::mem::take(&mut self.uploaded);
+        let held = copies::hold_back(uploaded, &mut pool.copies_held);
         missing.retain(|w| {
             let Some(pyramid) = res.pyramids.get_mut(&w.of) else {
                 return true;
@@ -42,10 +51,14 @@ impl VulkanRenderBackend {
         if missing.is_empty() {
             return Ok(());
         }
-        let has_one = |of| res.pyramids.contains_key(&of);
-        let (make, wait) = copies::choose(missing, graph.output_rect, has_one);
-        stats.copies_wait_at = wait.iter().map(|w| w.at).collect();
-        for want in make {
+        let was_shown = |of| shown.contains(&of) && res.pyramids.contains_key(&of);
+        let has_room = |of| once || (!held && has_room.contains(&of));
+        let chosen = copies::choose(missing, graph.output_rect, was_shown, has_room);
+        stats.copies_wait_at = chosen.wait.iter().map(|w| w.at).collect();
+        pool.copies_next = chosen.next().iter().map(|w| w.of).collect();
+        pool.copies_shown.retain(|of| !chosen.waits(*of));
+        res.next_copies = chosen.next().to_vec();
+        for want in chosen.make {
             let res = self.res.as_mut().expect("resources live until drop");
             let Some(texture) = res.textures.get(&want.picture.0) else {
                 continue;
@@ -88,6 +101,29 @@ impl VulkanRenderBackend {
         }
         Ok(())
     }
+
+    /// Makes the images of the next frame's copies. After a frame, while the GPU draws it.
+    pub(super) fn make_room_for_copies(&mut self, format: TargetFormat, now: Instant) {
+        let res = self.res.as_mut().expect("resources live until drop");
+        let next = std::mem::take(&mut res.next_copies);
+        let of = |want: &Wanted| {
+            let last = res.pyramids.get(&want.of).map(|p| p.levels.iter());
+            let last = last.into_iter().flatten().map(|i| (i.width, i.height));
+            copies::own_sizes(want.size, last.collect())
+        };
+        let mut sizes: Vec<_> = next.iter().flat_map(of).collect();
+        sizes.extend(copies::between_sizes(&next));
+        // All of them at once, as two can have the same size.
+        let make = |size| {
+            let kind = ImageKind::Target;
+            res.spare.take(&self.dev, size, vk_format(format), kind)
+        };
+        let made: Result<Vec<_>, _> = sizes.into_iter().map(make).collect();
+        match made {
+            Ok(images) => res.spare.give(images, now),
+            Err(err) => warn!("no images for small copies: {err}"),
+        }
+    }
 }
 
 /// Halves `texture` again and again with a Lanczos-2 filter in linear light, as GLES does.
@@ -109,13 +145,22 @@ fn build_pyramid(
         return Ok(());
     }
     rec.begin(dev)?;
-    (w, h) = ((w / 2).max(1), (h / 2).max(1));
-    levels.push(spare.take(dev, (w, h), format, ImageKind::Target)?);
+    let (first, more) = copies::steps((w, h));
+    (w, h) = first;
+    levels.push(spare.take(dev, first, format, ImageKind::Target)?);
     frame::decode_texture(
         dev, pipelines, rec, texture, opaque, None, working, true, &levels[0],
     )?;
-    while (w > 32 || h > 32) && levels.len() < 6 {
-        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+    let params = |from, to, u_texel_step| {
+        let (u_middle, u_taps) = copies::lanczos2(from, to);
+        shaders::lanczos::Params {
+            u_texel_step,
+            u_middle,
+            u_taps,
+        }
+    };
+    for step in more {
+        let (nw, nh) = step.size;
         scratch.push(spare.take(dev, (nw, h), format, ImageKind::Target)?);
         levels.push(spare.take(dev, (nw, nh), format, ImageKind::Target)?);
         let n = levels.len();
@@ -126,10 +171,7 @@ fn build_pyramid(
             pipelines,
             rec,
             Program::Lanczos,
-            &shaders::lanczos::Params {
-                u_texel_step: [1.0 / w as f32, 0.0],
-                u_support: (w as f32 / nw as f32).max(1.0),
-            },
+            &params(w, nw, [1.0 / w as f32, 0.0]),
             from,
             across,
         )?;
@@ -138,10 +180,7 @@ fn build_pyramid(
             pipelines,
             rec,
             Program::Lanczos,
-            &shaders::lanczos::Params {
-                u_texel_step: [0.0, 1.0 / h as f32],
-                u_support: (h as f32 / nh as f32).max(1.0),
-            },
+            &params(h, nh, [0.0, 1.0 / h as f32]),
             across,
             &levels[n - 1],
         )?;
