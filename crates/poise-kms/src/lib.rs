@@ -3,15 +3,27 @@
 //! Nothing here knows an app, a scene or who draws, or when it is time to: it is told an
 //! [`OutputState`] for a screen, and answers how that went.
 //!
-//! - [`state`]: what a screen shows, as a value
-//! - [`plan`]: from what is shown and what is to be shown to the kernel's request; pure
-#![expect(dead_code, reason = "what sends the request comes next")]
+//! - `state`: what a screen shows, as a value
+//! - `plan`: from what is shown and what is to be shown to the kernel's request; pure
+//! - `card`: what the screens show, what is on its way, and the framebuffers
+//! - `kernel`: what is asked of the kernel. `fake` is a card for tests
 
+mod card;
 #[cfg(test)]
 mod fake;
-pub mod plan;
-pub mod properties;
-pub mod request;
-pub mod state;
+mod kernel;
+mod plan;
+mod properties;
+mod request;
+mod state;
 #[cfg(test)]
 mod testing;
+
+pub use card::{Card, CommitId, End, Outcome};
+pub use kernel::{Flip, Kernel};
+pub use plan::{Refusal, Update, Wanted, Way};
+pub use properties::{Kind, Objects, Plane, Property};
+pub use request::Request;
+pub use state::{
+    Crop, Framebuffer, GammaStep, HdrMetadata, Layer, Lit, OutputState, Place, Signal, SignalColors,
+};

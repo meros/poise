@@ -1,0 +1,41 @@
+//! What Poise asks of the kernel for its screens. The real card and [`crate::fake`] answer it.
+
+use std::io;
+use std::time::Duration;
+
+use drm::control::{AtomicCommitFlags, crtc, framebuffer};
+use poise_buffer::Dmabuf;
+
+use crate::properties::Objects;
+use crate::request::Request;
+
+/// A graphics card's screens. It keeps nothing of its own: [`crate::Card`] does.
+pub trait Kernel {
+    /// What the card has now, and what its properties are set to.
+    fn objects(&self) -> io::Result<Objects>;
+
+    fn create_blob(&self, data: &[u8]) -> io::Result<u64>;
+    fn destroy_blob(&self, id: u64) -> io::Result<()>;
+
+    /// `opaque`: its alpha is not looked at.
+    fn add_framebuffer(&self, buffer: &Dmabuf, opaque: bool) -> io::Result<framebuffer::Handle>;
+    /// It leaves the screen too, if it is shown.
+    fn remove_framebuffer(&self, id: framebuffer::Handle) -> io::Result<()>;
+
+    /// `number` comes back with the event of each screen that the request names.
+    fn commit(&self, request: &Request, flags: AtomicCommitFlags, number: u64) -> io::Result<()>;
+
+    /// Adds the flips that were done since the last call. It does not wait.
+    fn flips(&self, out: &mut Vec<Flip>) -> io::Result<()>;
+}
+
+/// The kernel says that a screen shows a commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Flip {
+    pub number: u64,
+    pub crtc: crtc::Handle,
+    /// On `CLOCK_MONOTONIC`.
+    pub at: Duration,
+    /// Counts the refreshes.
+    pub sequence: u32,
+}
