@@ -1,21 +1,15 @@
 //! What a screen is set to: its mode, its rotation, its colours, and the format of its buffers.
 
-use poise_buffer::{Allocator, CardFile, Fourcc, GbmAllocator, GbmBufferFlags};
+use poise_buffer::{Allocator, Fourcc, GbmAllocator, GbmBufferFlags};
+use poise_kms::{Card, HdrMetadata, Signal, SignalColors};
 use poise_types::OutputTransform;
-use smithay::backend::drm::exporter::ExportBuffer;
-use smithay::backend::drm::exporter::ExportFramebuffer;
-use smithay::backend::drm::{DrmSurface, PlaneConfig, PlaneState};
-use smithay::reexports::drm::control::atomic::AtomicModeReq;
-use smithay::reexports::drm::control::{
-    AtomicCommitFlags, Device as ControlDevice, Mode, plane, property,
-};
-use smithay::utils::Rectangle;
+use smithay::reexports::drm::control::Mode;
 use tracing::warn;
 
 use super::KmsOutputPresenter;
-use crate::drm::health::is_away_error;
-use crate::drm::{connectors, link};
-use crate::outputs::TestRefusal;
+use crate::drm::connectors::{mode_info, object_property};
+use crate::drm::hdr::HdrOutputMetadata;
+use crate::drm::health::{FrameError, is_away_error};
 use crate::state::PoiseState;
 
 pub(super) const fn is_10bit(code: Fourcc) -> bool {
@@ -25,27 +19,24 @@ pub(super) const fn is_10bit(code: Fourcc) -> bool {
     )
 }
 
-/// Whether the kernel has a connector on the surface's CRTC (as of its last `reset_state`).
-pub(super) fn crtc_is_lit(surface: &DrmSurface) -> bool {
-    surface.current_connectors().into_iter().next().is_some()
-}
-
-/// Ask KMS whether `surface` can show `mode`, and have the next frame set it. The screen may
-/// already show it, after a takeover: then there is nothing to ask.
-pub fn test_mode(
-    surface: &DrmSurface,
-    mode: Mode,
-    pretend: Option<TestRefusal>,
-) -> Result<(), String> {
-    if pretend.is_some_and(|r| !r.late && r.refuses(&crate::drm::connectors::mode_info(&mode))) {
-        return Err("poise_test_refuse_modes".to_string());
-    }
-    if crtc_is_lit(surface) && surface.current_mode() == mode && surface.pending_mode() == mode {
-        return Ok(());
-    }
-    surface
-        .use_mode(mode)
-        .map_err(|e| format!("drm use_mode failed: {e}"))
+/// What `hdr.rs` put on the connector, so that a frame says the same.
+fn signal(applied: Option<HdrOutputMetadata>) -> Signal {
+    applied.map_or_else(Signal::default, |all| {
+        let of = all.hdmi_metadata_type1;
+        Signal {
+            hdr: Some(HdrMetadata {
+                eotf: of.eotf,
+                primaries: of.display_primaries,
+                white: of.white_point,
+                max_luminance: of.max_display_mastering_luminance,
+                min_luminance: of.min_display_mastering_luminance,
+                max_cll: of.max_cll,
+                max_fall: of.max_fall,
+            }),
+            colors: SignalColors::Bt2020Rgb,
+            max_bpc: None,
+        }
+    })
 }
 
 impl KmsOutputPresenter {
@@ -72,32 +63,37 @@ impl KmsOutputPresenter {
     /// The connector is only switched while the CRTC is dark, and the kernel is asked before the
     /// screen goes dark: a screen that cannot do it never blinks. If the switch or the first frame
     /// fails, the output goes on in SDR. While the session is away nothing is known: it asks again.
-    pub(super) fn sync_color(&mut self, state: &mut PoiseState) -> Result<(), String> {
+    pub(super) fn sync_color(
+        &mut self,
+        card: &mut Card,
+        state: &mut PoiseState,
+    ) -> Result<(), FrameError> {
         if !self.hdr.take_dirty() {
             return Ok(());
         }
         let mut target = self.hdr.target();
         if self.hdr.must_switch(target.as_ref()) {
             if target.is_some()
-                && let Err(err) =
-                    self.hdr
-                        .test(self.surface.device_fd(), self.connector, target.as_ref())
+                && let Err(err) = self
+                    .hdr
+                    .test(&self.file, self.screen.connector, target.as_ref())
             {
                 if is_away_error(&err) {
                     self.hdr.mark_dirty();
-                    return Err(err);
+                    return Err(FrameError::of_hdr(err));
                 }
                 self.refuse_hdr(&err);
                 target = None;
             }
             if self.hdr.must_switch(target.as_ref()) {
-                self.switch_connector(&mut target).inspect_err(|_| {
+                self.switch_connector(card, &mut target).inspect_err(|_| {
                     // The caller tries again.
                     self.hdr.mark_dirty();
                 })?;
             }
         }
         let _ = self.hdr.take_dirty();
+        self.screen.signal = signal(self.hdr.applied());
         let ten_bit = target.is_some();
         let was_hdr = state.output_color_description_for(self.output_id).is_hdr();
         let hdr_layouts = self.hdr_layouts.as_ref().filter(|_| ten_bit);
@@ -139,37 +135,38 @@ impl KmsOutputPresenter {
 
     fn switch_connector(
         &mut self,
+        card: &mut Card,
         target: &mut Option<poise_math::ColorDescription>,
-    ) -> Result<(), String> {
+    ) -> Result<(), FrameError> {
         // Read before the screen goes dark: after a black picture, the kernel's word on its link.
-        let link = crate::drm::connectors::object_property(
-            self.surface.device_fd(),
-            self.connector,
-            "link-status",
-        );
+        let link = object_property(&self.file, self.screen.connector, "link-status");
         let link_was = match link {
             Some(0) => "good",
             Some(_) => "bad",
             None => "unknown",
         };
         if self.power.lit() {
-            self.surface
-                .clear()
-                .map_err(|err| format!("dark for the HDR switch: {err}"))?;
+            self.screen
+                .turn_off(card)
+                .map_err(|refusal| FrameError::Refused {
+                    refusal,
+                    sets_mode: false,
+                })?;
             self.went_dark();
         }
         if let Err(err) = self
             .hdr
-            .switch(self.surface.device_fd(), self.connector, target.as_ref())
+            .switch(&self.file, self.screen.connector, target.as_ref())
         {
             if target.is_none() || is_away_error(&err) {
-                return Err(err);
+                return Err(FrameError::of_hdr(err));
             }
             self.refuse_hdr(&err);
             *target = None;
             return self
                 .hdr
-                .switch(self.surface.device_fd(), self.connector, None);
+                .switch(&self.file, self.screen.connector, None)
+                .map_err(FrameError::of_hdr);
         }
         tracing::info!(
             output = %self.name,
@@ -179,30 +176,6 @@ impl KmsOutputPresenter {
             link_was,
             "connector switched"
         );
-        Ok(())
-    }
-
-    /// After a bad link: turn this screen off and tell the kernel that the link counts as good again.
-    /// The frame that is drawn next then sets the mode, for which the driver trains the link anew.
-    /// Called with no flip in flight.
-    pub(super) fn renew_link(&mut self) -> Result<(), String> {
-        if self.power.lit() {
-            self.surface
-                .clear()
-                .map_err(|err| format!("dark for a bad link: {err}"))?;
-            self.went_dark();
-        }
-        self.link.mode_set(std::time::Instant::now());
-        let fd = self.surface.device_fd();
-        let status = connectors::object_property_handle(fd, self.connector, "link-status");
-        if let Some((status, _)) = status {
-            let mut request = AtomicModeReq::new();
-            request.add_property(self.connector, status, property::Value::Unknown(link::GOOD));
-            // The screen is off, so this changes no picture. If it fails, a mode set may still help.
-            if let Err(err) = fd.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request) {
-                warn!(output = %self.name, "the link status cannot be set: {err}");
-            }
-        }
         Ok(())
     }
 
@@ -226,57 +199,68 @@ impl KmsOutputPresenter {
         self.needs_redraw = true;
     }
 
-    /// Ask KMS (atomic test-only commit) whether the primary plane can scan out with `transform`.
-    pub fn test_transform(&mut self, transform: OutputTransform) -> Result<(), String> {
+    /// Whether the primary plane can turn the picture by `transform`.
+    pub fn test_transform(
+        &self,
+        card: &mut Card,
+        transform: OutputTransform,
+    ) -> Result<(), String> {
         if transform == OutputTransform::Normal {
             return Ok(());
         }
-        if self.surface.is_legacy() {
-            return Err("legacy KMS cannot rotate planes".to_string());
-        }
-        let (mw, mh) = self.mode.size();
-        let (fw, fh) = transform.transformed_size(u32::from(mw).max(1), u32::from(mh).max(1));
-        let probe = GbmAllocator::new(
-            self.gbm.clone(),
-            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-        )
-        .create_buffer(
-            (fw, fh),
-            self.swapchain.fourcc(),
-            self.swapchain.modifiers(),
-        )
-        .map_err(|e| format!("probe buffer: {e}"))?;
-        let fb = self
-            .exporter
-            .add_framebuffer(
-                self.surface.device_fd(),
-                ExportBuffer::Allocator(&probe),
-                true,
-            )
-            .map_err(|e| format!("probe fb: {e}"))?
-            .ok_or_else(|| "probe fb export returned None".to_string())?;
-        let plane = PlaneState {
-            handle: self.surface.plane(),
-            config: Some(PlaneConfig {
-                src: Rectangle::from_size((f64::from(fw), f64::from(fh)).into()),
-                dst: Rectangle::from_size((i32::from(mw), i32::from(mh)).into()),
-                transform: crate::outputs::to_smithay_transform(transform),
-                alpha: 1.0,
-                damage_clips: None,
-                fb: *fb.as_ref(),
-                fence: None,
-            }),
-        };
-        self.surface
-            .test_state([plane], true)
+        self.ask(card, self.screen.mode, transform)
             .map_err(|e| format!("KMS rejected transform {}: {e}", transform.sway_name()))
     }
 
-    /// Resize the primary swapchain when switching DRM modes. A mode that is refused changes
+    /// Asks the kernel with buffers as the frames will have: with the best layout, and where it
+    /// refuses that, with the plainest. Nothing changes on the screen.
+    fn ask(&self, card: &mut Card, mode: Mode, transform: OutputTransform) -> Result<(), String> {
+        let (width, height) = mode.size();
+        let size = transform.transformed_size(u32::from(width).max(1), u32::from(height).max(1));
+        let hdr = self.hdr_layouts.as_ref().filter(|_| self.hdr.on());
+        let layouts = hdr.unwrap_or(&self.sdr_layouts);
+        let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
+        let mut allocator = GbmAllocator::new(self.gbm.clone(), flags);
+        let mut ask = |modifiers: &[_]| {
+            let buffer = allocator
+                .create_buffer(size, layouts.fourcc(), modifiers)
+                .and_then(|buffer| buffer.export())
+                .map_err(|e| format!("test buffer: {e}"))?;
+            let picture = card
+                .framebuffer(&buffer, true)
+                .map_err(|e| format!("test framebuffer: {e}"))?;
+            self.screen
+                .test(card, mode, transform, picture, size)
+                .map_err(|e| e.to_string())
+        };
+        let steps = layouts.steps();
+        ask(&steps[0]).or_else(|refused| match steps {
+            [_, .., plainest] => ask(plainest),
+            _ => Err(refused),
+        })
+    }
+
+    /// Asks the kernel for `mode`, and has the next frame set it. A mode that is refused changes
     /// nothing.
-    pub fn update_mode(&mut self, mode: Mode, scale: f32) -> Result<(), String> {
-        test_mode(&self.surface, mode, self.test_refusal)?;
-        self.mode = mode;
+    pub fn update_mode(&mut self, card: &mut Card, mode: Mode, scale: f32) -> Result<(), String> {
+        if let Some(refusal) = self.test_refusal
+            && !refusal.late
+            && refusal.refuses(&mode_info(&mode))
+        {
+            return Err("poise_test_refuse_modes".to_string());
+        }
+        // What the last Poise left may be this very mode. The first frame finds out.
+        if card.state(self.screen.crtc).is_some() || !card.is_lit(self.screen.crtc) {
+            self.ask(card, mode, self.transform)
+                .map_err(|e| format!("the card refuses the mode: {e}"))?;
+        }
+        self.take_mode(mode, scale);
+        Ok(())
+    }
+
+    /// Has the next frame set `mode`, whatever the kernel says.
+    pub fn take_mode(&mut self, mode: Mode, scale: f32) {
+        self.screen.mode = mode;
         self.swapchain.start_with_the_best();
         self.scale = scale.clamp(0.25, 8.0);
         self.power.try_now();
@@ -284,41 +268,14 @@ impl KmsOutputPresenter {
         self.swapchain.resize(self.framebuffer_size());
         self.pending_damage.mark_full();
         self.needs_redraw = true;
-        Ok(())
     }
 
-    /// `poise_test_refuse_modes ... late` and `... layouts`.
+    /// `poise_test_refuse_modes ... late` and `... layouts`, for a frame that sets a mode.
     pub(super) fn pretend_late_refusal(&self) -> bool {
         self.test_refusal.is_some_and(|r| {
             r.late
-                && r.refuses(&crate::drm::connectors::mode_info(&self.mode))
+                && r.refuses(&mode_info(&self.screen.mode))
                 && !(r.takes_plain && self.swapchain.is_plainer())
-        }) && self.surface.commit_pending()
+        })
     }
-}
-
-/// Look up `"FB_ID"`, `"IN_FENCE_FD"`, and `"FB_DAMAGE_CLIPS"` on `plane` once so per-frame
-/// submission incurs zero property-lookup ioctls.
-pub(super) fn probe_primary_plane_props(
-    fd: &CardFile,
-    handle: plane::Handle,
-) -> (Option<property::Handle>, Option<property::Handle>, bool) {
-    let Ok(props) = fd.get_properties(handle) else {
-        return (None, None, false);
-    };
-    let mut fb_id = None;
-    let mut in_fence = None;
-    let mut has_damage_clips = false;
-    for &prop in props.as_props_and_values().0 {
-        let Ok(info) = fd.get_property(prop) else {
-            continue;
-        };
-        match info.name().to_string_lossy().as_ref() {
-            "FB_ID" => fb_id = Some(prop),
-            "IN_FENCE_FD" => in_fence = Some(prop),
-            "FB_DAMAGE_CLIPS" => has_damage_clips = true,
-            _ => {}
-        }
-    }
-    (fb_id, in_fence, has_damage_clips)
 }

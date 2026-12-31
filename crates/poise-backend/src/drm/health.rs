@@ -1,11 +1,15 @@
 //! Pure per-output frame health accounting and the hard-wired emergency exit chord.
 //!
-//! Kept free of DRM/Smithay types so it is unit-testable without hardware.
+//! It knows of the kernel only `Refusal`, so all of it is tested without a card.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::time::{Duration, Instant};
 
+use poise_kms::Refusal;
 use serde::Serialize;
+
+use super::screen::wants_less;
 
 /// A page flip that has not produced a VBlank after this long is treated as lost (GPU hang,
 /// reset, suspend/resume race). The presenter is reset so the output keeps rendering.
@@ -292,10 +296,73 @@ impl OutputStats {
     }
 }
 
-/// Whether a failed commit was refused with `EBUSY` (a commit before it is not done).
-#[must_use]
-pub fn is_busy_error(err: &str) -> bool {
-    err.contains("(os error 16)")
+/// Why a frame is not on its way to the screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FrameError {
+    /// `sets_mode`: the frame was to set a mode, so that may be what was refused.
+    Refused { refusal: Refusal, sets_mode: bool },
+    /// It could not be drawn.
+    Other(String),
+}
+
+impl fmt::Display for FrameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused {
+                refusal,
+                sets_mode: false,
+            } => write!(f, "commit refused: {refusal}"),
+            Self::Refused {
+                refusal,
+                sets_mode: true,
+            } => write!(f, "commit with a mode refused: {refusal}"),
+            Self::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<String> for FrameError {
+    fn from(why: String) -> Self {
+        Self::Other(why)
+    }
+}
+
+impl FrameError {
+    /// `hdr.rs` asks the kernel by itself, and says in words how that went.
+    #[must_use]
+    pub fn of_hdr(why: String) -> Self {
+        if is_away_error(&why) {
+            return Self::Refused {
+                refusal: Refusal::Away,
+                sets_mode: false,
+            };
+        }
+        Self::Other(why)
+    }
+
+    /// The commit before is not done.
+    #[must_use]
+    pub const fn is_busy(&self) -> bool {
+        let Self::Refused { refusal, .. } = self else {
+            return false;
+        };
+        matches!(refusal, Refusal::Busy)
+    }
+
+    /// Whether this tells nothing of the frame: the same one may be shown later.
+    #[must_use]
+    pub const fn says_nothing(&self) -> bool {
+        let Self::Refused { refusal, .. } = self else {
+            return false;
+        };
+        matches!(refusal, Refusal::Busy | Refusal::Away | Refusal::Gone)
+    }
+
+    /// Whether the card refused a frame that sets a mode, and may take a simpler one.
+    #[must_use]
+    pub const fn refuses_mode(&self) -> bool {
+        matches!(self, Self::Refused { refusal, sets_mode: true } if wants_less(*refusal))
+    }
 }
 
 /// Whether the kernel refused because the session is away or has not got the card back (`EACCES`):
@@ -303,16 +370,6 @@ pub fn is_busy_error(err: &str) -> bool {
 #[must_use]
 pub fn is_away_error(err: &str) -> bool {
     err.contains("(os error 13)")
-}
-
-/// Whether the kernel refused the state of a frame that sets a mode (`EINVAL`, `ENOSPC`, `ERANGE`:
-/// no bandwidth, no clock, no link for it). Not when the device was busy or belongs to another.
-#[must_use]
-pub fn is_refused_modeset(err: &str) -> bool {
-    err.starts_with("drm commit failed")
-        && [22, 28, 34]
-            .iter()
-            .any(|errno| err.contains(&format!("(os error {errno})")))
 }
 
 /// Refresh period for a refresh rate in mHz (defaults to 60 Hz when unknown).
@@ -331,37 +388,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_ebusy_is_a_busy_commit() {
-        assert!(is_busy_error(
-            "drm page_flip failed: DRM access error: Page flip commit failed on device \
-             `Some(\"/dev/dri/card0\")` (Device or resource busy (os error 16))"
-        ));
-        assert!(!is_busy_error(
-            "drm page_flip failed: Invalid argument (os error 22)"
-        ));
-        assert!(!is_busy_error("render failed: (os error 160)"));
+    fn only_a_refused_state_asks_for_another_mode() {
+        let refused = |refusal, sets_mode| FrameError::Refused { refusal, sets_mode };
+        for errno in [22, 28, 34] {
+            assert!(refused(Refusal::Kernel(errno), true).refuses_mode());
+            assert!(!refused(Refusal::Kernel(errno), false).refuses_mode());
+        }
+        assert!(
+            !refused(Refusal::Kernel(12), true).refuses_mode(),
+            "no memory"
+        );
+        for later in [Refusal::Busy, Refusal::Away, Refusal::Gone] {
+            let err = refused(later, true);
+            assert!(err.says_nothing() && !err.refuses_mode());
+            assert_eq!(err.is_busy(), later == Refusal::Busy);
+        }
+        let drawing = FrameError::Other("gles bind failed: (os error 22)".to_string());
+        assert!(!drawing.refuses_mode() && !drawing.says_nothing());
     }
 
     #[test]
-    fn only_a_refused_state_asks_for_another_mode() {
-        let refused = |errno| {
-            is_refused_modeset(&format!(
-                "drm commit failed: DRM access error: Error setting state on device \
-                 `Some(\"/dev/dri/card0\")` (os error {errno})"
-            ))
-        };
-        assert!(refused(22) && refused(28));
-        // Refused by Smithay's test, which `scanout/commit.rs` asks the number of.
-        assert!(is_refused_modeset(
-            "drm commit failed: Atomic Test failed for new properties on crtc (crtc::Handle(62)): \
-             DRM access error: Error testing state on device `Some(\"/dev/dri/card0\")` \
-             (Invalid argument (os error 22))"
-        ));
-        // Busy, and a device that belongs to another session now.
-        assert!(!refused(16) && !refused(13));
-        assert!(!is_refused_modeset(
-            "gles bind swapchain dmabuf failed: (os error 22)"
-        ));
+    fn hdr_tells_that_the_session_is_away() {
+        let of = |why: &str| FrameError::of_hdr(why.to_string());
+        assert!(of("HDR connector commit: Permission denied (os error 13)").says_nothing());
+        assert!(!of("HDR connector commit: Invalid argument (os error 22)").says_nothing());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use super::{
 };
 
 #[cfg(feature = "backend_drm")]
-use crate::backend::drm::{DrmNode, NodeType};
+use drm::node::{DrmNode, NodeType};
 
 /// safe EGLDevice wrapper
 #[derive(Debug, Clone)]

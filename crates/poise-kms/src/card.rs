@@ -152,9 +152,10 @@ impl Card {
         Ok(shown)
     }
 
-    /// Lets go of the framebuffers whose buffer is gone, and that no state names any more. What a
-    /// screen shows is in its state, as removing that one would make it go black.
-    fn sweep(&mut self) {
+    /// Lets go of the framebuffers whose buffer is gone, and that no state names any more: the kernel
+    /// keeps the memory until then. Each frame does it too.
+    pub fn sweep(&mut self) {
+        // What a screen shows is in its state, as removing that one would make it go black.
         let kernel = &self.kernel;
         self.framebuffers.retain(|kept| {
             let used = !kept.of.is_gone() || !kept.shown.is_only_one();

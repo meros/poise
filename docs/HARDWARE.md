@@ -32,6 +32,11 @@ find problems first.
 If you have such hardware, you can [try Poise from a USB stick](USB_IMAGE.md) without installing
 anything. A checklist says what to try and makes a report.
 
+Poise needs a driver that takes a whole screen's change at once ("atomic commits"). Intel's, AMD's `amdgpu`
+and NVIDIA's `nvidia-drm` with `modeset=1` do; the `radeon` driver for old AMD cards does not. Such a card is
+passed over. If no other card works, Poise ends, says why on the console and in the log, and the login
+screen comes back. To check yours: `nix run nixpkgs#drm_info | grep ATOMIC`.
+
 Poise needs a driver with OpenGL ES 3. It draws with Vulkan 1.3 where the card can do everything
 Poise asks for, and with OpenGL ES elsewhere.
 

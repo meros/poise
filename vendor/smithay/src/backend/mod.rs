@@ -46,11 +46,6 @@
 //!   rendering using those buffers, as well as an implementation of this
 //!   capability using GLes2 (see its module-level docs for details).
 //!
-//! Alongside this backbone capability, Smithay also provides the [`drm`] module, which handles
-//! direct interaction with the graphical physical devices to setup the display pipeline and
-//! submit rendered buffers to the monitors for display. This module is gated by the
-//! `backend_drm` cargo feature.
-//!
 //! The [`egl`] module provides the logic to setup an OpenGL context. It is used by the Gles2
 //! renderer (which is based on OpenGL), and also provides the capability for clients to use
 //! the `wl_drm`-based hardware-acceleration provided by Mesa, a precursor to the
@@ -82,8 +77,6 @@
 pub mod input;
 pub mod renderer;
 
-#[cfg(feature = "backend_drm")]
-pub mod drm;
 #[cfg(feature = "backend_egl")]
 pub mod egl;
 #[cfg(feature = "backend_libinput")]

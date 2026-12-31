@@ -4,7 +4,7 @@ This is the way into Poise's code: what the parts are, how a key press becomes a
 file to open for a given change. It is written for somebody who wants to read or change Poise.
 
 Poise is built on [Smithay](https://github.com/Smithay/smithay), which provides the Wayland
-protocols, KMS, libinput and libseat. The part of it that Poise uses is a copy in
+protocols, libinput and libseat. The part of it that Poise uses is a copy in
 [`vendor/smithay`](../../vendor/smithay/UPSTREAM.md). The window tree, the scene graph, the renderers' frame and the
 look are Poise's own code.
 
@@ -51,7 +51,7 @@ crates/
 ├── poise-math          geometry, matrices, springs, colours; depends on nothing
 ├── poise-types         ids, output settings, materials
 ├── poise-buffer        pixels in GPU memory: formats, buffers, the swapchain, fences, the open card; depends on no other crate here
-├── poise-kms           what a screen shows as a value, and what the kernel is told for it; not in use yet (#271)
+├── poise-kms           what a screen shows as a value, and what the kernel is told for it
 ├── poise-scene         the scene graph: nodes, damage, motion, clones
 ├── poise-shell         contract 1: World, Event, Effect, Plan, trait Shell
 ├── poise-input         keymap matching, gestures, hit-testing through transforms

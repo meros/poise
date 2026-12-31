@@ -354,6 +354,12 @@ impl ConnectorHdrState {
         self.display.is_some()
     }
 
+    /// The metadata that the connector carries. `None`: SDR, or nobody knows.
+    #[must_use]
+    pub fn applied(&self) -> Option<HdrOutputMetadata> {
+        self.applied.flatten().filter(|_| self.pretend.is_none())
+    }
+
     /// Whether the connector carries HDR10 now.
     #[must_use]
     pub const fn on(&self) -> bool {

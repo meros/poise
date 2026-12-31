@@ -91,16 +91,12 @@ impl DrmRuntime {
         let Some(name) = self.untold.due(Instant::now(), Path::exists) else {
             return;
         };
-        if !self
-            .gpus
-            .values()
-            .all(|gpu| gpu.drm.device_fd().is_master())
-        {
+        if !self.gpus.values().all(|gpu| gpu.file.is_master()) {
             debug!(device = name, "revoked, and the card is not ours: away");
             return;
         }
         // logind does one thing at a time: its answer comes after all of a switch that has begun.
-        if !self.opens_alive(&name) || !self.gpus.values().all(|g| g.drm.device_fd().is_master()) {
+        if !self.opens_alive(&name) || !self.gpus.values().all(|g| g.file.is_master()) {
             return;
         }
         warn!(

@@ -5,7 +5,8 @@
 //!
 //! - [`gpus`]: the graphics cards, and what draws on them
 //! - [`connectors`]: the monitors on their ports, and the output plan (mode, scale, HDR)
-//! - [`frames`]: when each screen draws; [`scanout`] draws one frame and shows it
+//! - [`frames`]: when each screen draws; [`scanout`] draws one frame, and [`screen`] shows it
+//!   through `poise-kms`
 //! - [`input`]: keyboards, pointers, touch and pens
 //! - [`power_and_gamma`]: screens off and on, and colour ramps
 //! - [`away`]: a VT switch or sleep, and the GPU memory that is freed meanwhile
@@ -31,7 +32,6 @@ mod late_draw;
 mod libinput_config;
 mod link;
 pub mod output;
-mod plane_color;
 pub mod power;
 mod power_and_gamma;
 mod priority;
@@ -60,7 +60,7 @@ use smithay::backend::session::Event as SessionEvent;
 use smithay::backend::session::Session;
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
-use smithay::reexports::drm::control::Device as ControlDevice;
+use smithay::reexports::drm::control::{Device as ControlDevice, PlaneType};
 use smithay::reexports::input::{self as libinput_rs, Libinput};
 use tracing::{debug, info, warn};
 
@@ -81,7 +81,8 @@ use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
 use crate::spring_clock::SpringClock;
 use crate::state::{PoiseState, ScreenInputKind};
 
-use gpus::{GpuDevice, canonical_device_list};
+use connectors::object_property;
+use gpus::{GpuDevice, canonical_device_list, no_card};
 use takeover::Takeover;
 
 /// Animation tick pacing interval when springs are actively moving and no VBlank is pending.
@@ -146,6 +147,8 @@ struct DrmRuntime {
     gpus: HashMap<libc::dev_t, GpuDevice>,
     /// Every card that was opened, also one that could not be used.
     opened_cards: HashMap<libc::dev_t, PathBuf>,
+    /// Why each card is passed over that Poise cannot use.
+    unusable_cards: Vec<String>,
     /// Cards that could not be opened when they were announced, and the timers of the next try.
     cards_to_retry: HashMap<libc::dev_t, RegistrationToken>,
     primary_gpu_id: Option<libc::dev_t>,
@@ -319,7 +322,7 @@ impl BackendLoopHooks for DrmHooks {
     }
 }
 
-/// Launch Poise on bare-metal hardware using Smithay DRM/KMS + `udev` + `libinput` + `libseat`.
+/// Launch Poise on bare-metal hardware using `poise-kms`, `udev` + `libinput` + `libseat`.
 pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     let own_socket = || match &cfg.wayland_socket {
         Some(name) => WaylandSocketSpec::Named(name.clone()),
@@ -417,6 +420,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         libinput,
         gpus: HashMap::new(),
         opened_cards: HashMap::new(),
+        unusable_cards: Vec::new(),
         cards_to_retry: HashMap::new(),
         primary_gpu_id: None,
         loop_handle: loop_handle.clone(),
@@ -543,6 +547,9 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let rt_ref = drm_rt.borrow();
+        if let Some(why) = no_card(rt_ref.gpus.len(), &rt_ref.unusable_cards) {
+            return Err(why.into());
+        }
         if rt_ref.gpus.is_empty() {
             if !rt_ref.device_allowlist.is_empty() {
                 return Err(format!(
@@ -600,7 +607,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     loop_handle.remove(udev_token);
     {
         let mut rt = drm_rt.borrow_mut();
-        let tokens: Vec<RegistrationToken> = rt.gpus.values().map(|g| g.notifier_token).collect();
+        let tokens: Vec<RegistrationToken> = rt.gpus.values().map(|g| g.events_token).collect();
         for tok in tokens {
             loop_handle.remove(tok);
         }
@@ -614,10 +621,9 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         if rt.session.host().is_some() {
-            // The host keeps the cards open for the next Poise. Dropping the DRM objects would
-            // turn the CRTCs off, restore the state from before this Poise and drop DRM master
-            // on the shared file: a dark screen and a broken next Poise. Leave the screen as it
-            // is, as a crash would; the kernel frees what was this process's own.
+            // The host keeps the cards open for the next Poise. Dropping them would give DRM master
+            // back on the shared file, which breaks the next Poise. Leave the screen as it is, as
+            // a crash would; the kernel frees what was this process's own.
             std::mem::forget(std::mem::take(&mut rt.gpus));
         }
         rt.gpus.clear();
@@ -637,39 +643,36 @@ fn drm_debug_snapshot(
         .iter()
         .map(|(dev_id, gpu)| {
             let mut planes = Vec::new();
-            for &crtc_handle in gpu.drm.crtcs() {
-                let Ok(set) = gpu.drm.planes(&crtc_handle) else {
-                    continue;
-                };
-                let kinds = set
-                    .primary
-                    .iter()
-                    .map(|p| ("primary", p.handle))
-                    .chain(set.cursor.iter().map(|p| ("cursor", p.handle)))
-                    .chain(set.overlay.iter().map(|p| ("overlay", p.handle)));
-                for (kind, handle) in kinds {
-                    let info = gpu.drm.get_plane(handle).ok();
+            for crtc in gpu.card.screens() {
+                for plane in gpu.card.planes().filter(|p| p.crtcs.contains(&crtc)) {
+                    let kind = match plane.kind {
+                        PlaneType::Primary => "primary",
+                        PlaneType::Cursor => "cursor",
+                        PlaneType::Overlay => "overlay",
+                    };
+                    let info = gpu.file.get_plane(plane.id).ok();
                     planes.push(json!({
-                        "plane": u32::from(handle),
+                        "plane": u32::from(plane.id),
                         "type": kind,
-                        "possible_for_crtc": u32::from(crtc_handle),
+                        "possible_for_crtc": u32::from(crtc),
                         "bound_crtc": info.as_ref().and_then(|i| i.crtc()).map(u32::from),
                         "fb": info.as_ref().and_then(|i| i.framebuffer()).map(u32::from),
+                        // The kernel's `DRM_MODE_ROTATE_*` and `_REFLECT_*`.
+                        "rotation": object_property(&gpu.file, plane.id, "rotation"),
                     }));
                 }
             }
             let outputs = gpu.outputs.values().map(|p| {
-                let mut output = p.debug_json();
-                output["kernel"] = card_state::connector_json(&gpu.drm, p.connector);
+                let mut output = p.debug_json(&gpu.card);
+                output["kernel"] = card_state::connector_json(&gpu.file, p.screen.connector);
                 output
             });
             let outputs: Vec<serde_json::Value> = outputs.collect();
             // Read from the kernel, so a dump shows a screen that is lit against our own state.
             let crtcs: Vec<serde_json::Value> = gpu
-                .drm
-                .crtcs()
-                .iter()
-                .map(|&c| card_state::crtc_json(&gpu.drm, c))
+                .card
+                .screens()
+                .map(|c| card_state::crtc_json(&gpu.file, c))
                 .collect();
             json!({
                 "dev_id": dev_id,
@@ -679,8 +682,7 @@ fn drm_debug_snapshot(
                     .and_then(|n| n.dev_path())
                     .map(|p| p.display().to_string()),
                 "primary": primary == Some(*dev_id),
-                "atomic": gpu.drm.is_atomic(),
-                "cursor_size": [gpu.drm.cursor_size().w, gpu.drm.cursor_size().h],
+                "cursor_size": gpu.cursor_size,
                 "renderer_dmabuf_formats": gpu.reads.len(),
                 "outputs": outputs,
                 "crtcs": crtcs,

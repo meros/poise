@@ -147,7 +147,7 @@ cannot move them. That is why a second look, or another layout, needs no change 
 A layout is a function from windows to places, and it is tested with randomly made desktops.
 Animations are computed from time and not frame by frame, so they look the same at 60 Hz and at 240.
 
-Protocols, KMS and input come from Smithay; the part that Poise uses is in
+Protocols and input come from Smithay; the part that Poise uses is in
 [`vendor/smithay`](vendor/smithay/UPSTREAM.md), so everything but released crates is in this
 repository. Vulkan draws where
 the graphics card supports it and OpenGL ES elsewhere, from one set of shaders. X11 apps run through

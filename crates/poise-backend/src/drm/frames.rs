@@ -4,8 +4,8 @@
 
 use std::time::{Duration, Instant};
 
+use poise_kms::{End, Outcome};
 use poise_math::{Point, Rect};
-use smithay::backend::drm::{DrmEvent, DrmEventMetadata, DrmEventTime};
 use smithay::reexports::drm::control::crtc;
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
 use tracing::{debug, error, info, warn};
@@ -48,147 +48,146 @@ fn client_name(state: &PoiseState, buffer: u64) -> String {
 }
 
 impl DrmRuntime {
-    pub(super) fn handle_drm_event(
-        &mut self,
-        state: &mut PoiseState,
-        dev_id: libc::dev_t,
-        event: DrmEvent,
-        metadata: Option<DrmEventMetadata>,
-    ) {
-        match event {
-            DrmEvent::VBlank(crtc_handle) => {
-                // Whatever made another output's commit busy on this device may be done now.
-                if let Some(gpu) = self.gpus.get_mut(&dev_id) {
-                    for presenter in gpu.outputs.values_mut() {
-                        presenter.stats.vblank_on_device();
-                    }
-                }
-                // Real kernel VBlank timestamp + accurate per-output presentation flags.
-                let (timestamp, hw_seq, has_hw_clock) = match metadata {
-                    Some(meta) => match meta.time {
-                        DrmEventTime::Monotonic(ts) => (ts, Some(u64::from(meta.sequence)), true),
-                        DrmEventTime::Realtime(_) => (
-                            crate::desktop_compat::monotonic_now(),
-                            Some(u64::from(meta.sequence)),
-                            false,
-                        ),
-                    },
-                    None => (crate::desktop_compat::monotonic_now(), None, false),
-                };
-                let kernel_flip = has_hw_clock.then_some(timestamp);
-                let info = self
-                    .gpus
-                    .get_mut(&dev_id)
-                    .and_then(|gpu| gpu.outputs.get_mut(&crtc_handle))
-                    .map(|presenter| {
-                        let was_direct = presenter.on_vblank(kernel_flip);
-                        let frame = health::refresh_period(mode_refresh_mhz(&presenter.mode));
-                        (
-                            presenter.output_id,
-                            was_direct,
-                            presenter.needs_work(),
-                            frame,
-                        )
-                    });
-                let Some((output_id, was_direct_scanout, mut should_render, frame)) = info else {
-                    return;
-                };
-
-                (state.resize_times.borrow_mut()).shown(Some(output_id), timestamp);
-                self.try_confirm_lock(state);
-
-                let mut flags = wp_presentation_feedback::Kind::Vsync
-                    | wp_presentation_feedback::Kind::HwCompletion;
-                if has_hw_clock {
-                    flags |= wp_presentation_feedback::Kind::HwClock;
-                }
-                if was_direct_scanout {
-                    flags |= wp_presentation_feedback::Kind::ZeroCopy;
-                }
-                let frame_time_ms = if has_hw_clock {
-                    timestamp.as_millis() as u32
-                } else {
-                    state.now_ms() as u32
-                };
-
-                state.send_frame_callbacks_for_output(output_id, frame_time_ms);
-                state.send_presentation_feedback_for_output(output_id, timestamp, hw_seq, flags);
-
-                // Drive active animations directly from VBlank so springs run smoothly at exact
-                // monitor refresh rate with zero perpetual timer wakeups.
-                // While the pointer holds a window too: motion handled since the last pass moved the
-                // cursor, and the frame below must show the window at that same position.
-                let animating = state.scene.has_active_animations();
-                let held = state.plan.dragging
-                    && self.session_active
-                    && self.pointer_presenter(state) == Some((dev_id, crtc_handle));
-                if held && self.draw_later(dev_id, crtc_handle, kernel_flip) {
-                    // Drawn by `post_dispatch` when it is due, with where the pointer is then.
-                    return;
-                }
-                if (should_render || animating || state.look_animating())
-                    && self.session_active
-                    && !state.plan.dragging
-                    && !state.is_session_locked()
-                    && self.give_way(dev_id, crtc_handle, kernel_flip)
-                {
-                    return;
-                }
-                let started = held.then(crate::desktop_compat::monotonic_now);
-                // The look's own effects too: what a pass between two refreshes made of them is
-                // older than this frame.
-                if self.session_active
-                    && (animating || state.plan.dragging || state.look_animating())
-                {
-                    let dt = if state.motion_runs() {
-                        let follows = self.refresh_to_follow(dev_id, crtc_handle, timestamp);
-                        self.springs.to_refresh(follows, frame)
-                    } else {
-                        0.0
-                    };
-                    state.sync_scene(dt);
-                    self.springs.ran(state.motion_runs());
-                    state.rebase_pointer();
-                    self.distribute_scene_damage(state);
-                    should_render = self
-                        .gpus
-                        .get(&dev_id)
-                        .and_then(|g| g.outputs.get(&crtc_handle))
-                        .is_some_and(KmsOutputPresenter::needs_work);
-                }
-
-                if let Some(p) = self
-                    .gpus
-                    .get_mut(&dev_id)
-                    .and_then(|g| g.outputs.get_mut(&crtc_handle))
-                    .filter(|p| !p.has_changes())
-                {
-                    p.evenness.nothing_to_show();
-                }
-
-                if should_render && self.session_active {
-                    self.render_single_output(state, dev_id, crtc_handle);
-                    if let Some(read) = started {
-                        self.drew_held(dev_id, crtc_handle, read);
-                    }
-                }
-                self.end_waits(dev_id);
-            }
-            DrmEvent::Error(err) => {
-                self.drm_errors += 1;
-                error!(
-                    ?dev_id,
-                    total_errors = self.drm_errors,
-                    "DRM device event error (GPU reset or device lost?): {err}"
-                );
-                if let Some(gpu) = self.gpus.get_mut(&dev_id) {
-                    for presenter in gpu.outputs.values_mut() {
-                        presenter.pending_damage.mark_full();
-                        presenter.needs_redraw = true;
-                    }
-                }
+    /// The card's file can be read: screens show their frames.
+    pub(super) fn handle_kms_events(&mut self, state: &mut PoiseState, dev_id: libc::dev_t) {
+        let Some(gpu) = self.gpus.get_mut(&dev_id) else {
+            return;
+        };
+        let mut ended = Vec::new();
+        if let Err(err) = gpu.card.results(&mut ended) {
+            self.drm_errors += 1;
+            error!(
+                ?dev_id,
+                total_errors = self.drm_errors,
+                "DRM device event error (GPU reset or device lost?): {err}"
+            );
+            for presenter in gpu.outputs.values_mut() {
+                presenter.pending_damage.mark_full();
+                presenter.needs_redraw = true;
             }
         }
+        for outcome in ended {
+            self.commit_ended(state, dev_id, outcome);
+        }
+    }
+
+    fn commit_ended(&mut self, state: &mut PoiseState, dev_id: libc::dev_t, shown: Outcome) {
+        // One that is lost was given up here, or its card is gone.
+        let End::Shown {
+            at: kernel_flip,
+            sequence,
+        } = shown.end
+        else {
+            return;
+        };
+        let crtc_handle = shown.screen;
+        // Whatever made another output's commit busy on this device may be done now.
+        if let Some(gpu) = self.gpus.get_mut(&dev_id) {
+            for presenter in gpu.outputs.values_mut() {
+                presenter.stats.vblank_on_device();
+            }
+        }
+        // The kernel's time of the refresh, and what clients are told of it.
+        let has_hw_clock = kernel_flip.is_some();
+        let timestamp = kernel_flip.unwrap_or_else(crate::desktop_compat::monotonic_now);
+        let hw_seq = sequence.map(u64::from);
+        let info = self
+            .gpus
+            .get_mut(&dev_id)
+            .and_then(|gpu| gpu.outputs.get_mut(&crtc_handle))
+            // Not of a screen that was given up, or that went away meanwhile.
+            .filter(|presenter| presenter.flip == Some(shown.commit))
+            .map(|presenter| {
+                let was_direct = presenter.on_vblank(kernel_flip);
+                let frame = health::refresh_period(mode_refresh_mhz(&presenter.screen.mode));
+                (
+                    presenter.output_id,
+                    was_direct,
+                    presenter.needs_work(),
+                    frame,
+                )
+            });
+        let Some((output_id, was_direct_scanout, mut should_render, frame)) = info else {
+            return;
+        };
+
+        (state.resize_times.borrow_mut()).shown(Some(output_id), timestamp);
+        self.try_confirm_lock(state);
+
+        let mut flags =
+            wp_presentation_feedback::Kind::Vsync | wp_presentation_feedback::Kind::HwCompletion;
+        if has_hw_clock {
+            flags |= wp_presentation_feedback::Kind::HwClock;
+        }
+        if was_direct_scanout {
+            flags |= wp_presentation_feedback::Kind::ZeroCopy;
+        }
+        let frame_time_ms = if has_hw_clock {
+            timestamp.as_millis() as u32
+        } else {
+            state.now_ms() as u32
+        };
+
+        state.send_frame_callbacks_for_output(output_id, frame_time_ms);
+        state.send_presentation_feedback_for_output(output_id, timestamp, hw_seq, flags);
+
+        // Drive active animations directly from VBlank so springs run smoothly at exact
+        // monitor refresh rate with zero perpetual timer wakeups.
+        // While the pointer holds a window too: motion handled since the last pass moved the
+        // cursor, and the frame below must show the window at that same position.
+        let animating = state.scene.has_active_animations();
+        let held = state.plan.dragging
+            && self.session_active
+            && self.pointer_presenter(state) == Some((dev_id, crtc_handle));
+        if held && self.draw_later(dev_id, crtc_handle, kernel_flip) {
+            // Drawn by `post_dispatch` when it is due, with where the pointer is then.
+            return;
+        }
+        if (should_render || animating || state.look_animating())
+            && self.session_active
+            && !state.plan.dragging
+            && !state.is_session_locked()
+            && self.give_way(dev_id, crtc_handle, kernel_flip)
+        {
+            return;
+        }
+        let started = held.then(crate::desktop_compat::monotonic_now);
+        // The look's own effects too: what a pass between two refreshes made of them is
+        // older than this frame.
+        if self.session_active && (animating || state.plan.dragging || state.look_animating()) {
+            let dt = if state.motion_runs() {
+                let follows = self.refresh_to_follow(dev_id, crtc_handle, timestamp);
+                self.springs.to_refresh(follows, frame)
+            } else {
+                0.0
+            };
+            state.sync_scene(dt);
+            self.springs.ran(state.motion_runs());
+            state.rebase_pointer();
+            self.distribute_scene_damage(state);
+            should_render = self
+                .gpus
+                .get(&dev_id)
+                .and_then(|g| g.outputs.get(&crtc_handle))
+                .is_some_and(KmsOutputPresenter::needs_work);
+        }
+
+        if let Some(p) = self
+            .gpus
+            .get_mut(&dev_id)
+            .and_then(|g| g.outputs.get_mut(&crtc_handle))
+            .filter(|p| !p.has_changes())
+        {
+            p.evenness.nothing_to_show();
+        }
+
+        if should_render && self.session_active {
+            self.render_single_output(state, dev_id, crtc_handle);
+            if let Some(read) = started {
+                self.drew_held(dev_id, crtc_handle, read);
+            }
+        }
+        self.end_waits(dev_id);
     }
 
     /// The lit output that the pointer is on.
@@ -220,13 +219,13 @@ impl DrmRuntime {
             return false;
         };
         // With variable refresh the screen waits for the frame, not the frame for the screen.
-        if p.vrr.active() || p.vblank_pending {
+        if p.vrr.active() || p.vblank_pending() {
             return false;
         }
         p.last_refresh = Some(flip);
         let wait = p
             .late_draw
-            .wait(health::refresh_period(mode_refresh_mhz(&p.mode)));
+            .wait(health::refresh_period(mode_refresh_mhz(&p.screen.mode)));
         let since = crate::desktop_compat::monotonic_now().saturating_sub(flip);
         let left = wait.saturating_sub(since);
         if left.is_zero() {
@@ -252,13 +251,13 @@ impl DrmRuntime {
         let others: Vec<_> = gpu
             .outputs
             .iter()
-            .filter(|(c, p)| **c != crtc && p.vblank_pending && !p.vrr.active())
+            .filter(|(c, p)| **c != crtc && p.vblank_pending() && !p.vrr.active())
             .filter_map(|(_, p)| {
                 let other = Other {
                     commit: p.stats.submitted_at()?,
                     drawing: p.drawing(),
-                    period: health::refresh_period(mode_refresh_mhz(&p.mode)),
-                    blank: mode_vblank(&p.mode),
+                    period: health::refresh_period(mode_refresh_mhz(&p.screen.mode)),
+                    blank: mode_vblank(&p.screen.mode),
                 };
                 Some((p.turns.clone(), other))
             })
@@ -266,14 +265,14 @@ impl DrmRuntime {
         let Some(p) = gpu.outputs.get_mut(&crtc) else {
             return false;
         };
-        if others.is_empty() || p.vrr.active() || p.vblank_pending {
+        if others.is_empty() || p.vrr.active() || p.vblank_pending() {
             return false;
         }
         let now = crate::desktop_compat::monotonic_now();
-        let period = health::refresh_period(mode_refresh_mhz(&p.mode));
+        let period = health::refresh_period(mode_refresh_mhz(&p.screen.mode));
         let mine = Mine {
             now,
-            deadline: (flip + period).saturating_sub(mode_vblank(&p.mode)),
+            deadline: (flip + period).saturating_sub(mode_vblank(&p.screen.mode)),
         };
         let others = others.iter().map(|(turns, other)| (turns, *other));
         let until = if self.test_give_way {
@@ -332,15 +331,15 @@ impl DrmRuntime {
         if p.turns.go() {
             // It waited for another output, not for the pointer.
             p.last_refresh = None;
-            if !p.vblank_pending && !p.has_changes() {
+            if !p.vblank_pending() && !p.has_changes() {
                 p.evenness.nothing_to_show();
             }
             return;
         }
-        if !p.vblank_pending {
+        if !p.vblank_pending() {
             return;
         }
-        let period = health::refresh_period(mode_refresh_mhz(&p.mode));
+        let period = health::refresh_period(mode_refresh_mhz(&p.screen.mode));
         let took = crate::desktop_compat::monotonic_now().saturating_sub(read);
         p.late_draw.drew(took);
         // Only right after a refresh is it known when the next one is.
@@ -359,7 +358,7 @@ impl DrmRuntime {
             && self
                 .pointer_presenter(state)
                 .and_then(|(dev, crtc)| self.gpus.get(&dev)?.outputs.get(&crtc))
-                .is_some_and(|p| p.vblank_pending || p.draw_at.is_some())
+                .is_some_and(|p| p.vblank_pending() || p.draw_at.is_some())
     }
 
     pub(super) fn mark_all_outputs_full_redraw(&mut self) {
@@ -532,8 +531,8 @@ impl DrmRuntime {
         }
         refresh_before(
             flip,
-            crate::desktop_compat::monotonic_now() + mode_vblank(&p.mode),
-            health::refresh_period(mode_refresh_mhz(&p.mode)),
+            crate::desktop_compat::monotonic_now() + mode_vblank(&p.screen.mode),
+            health::refresh_period(mode_refresh_mhz(&p.screen.mode)),
         )
     }
 
@@ -552,7 +551,7 @@ impl DrmRuntime {
         // until then.
         if self
             .presenters()
-            .any(|p| p.vblank_pending || p.draw_at.is_some())
+            .any(|p| p.vblank_pending() || p.draw_at.is_some())
         {
             return 0.0;
         }
@@ -565,7 +564,7 @@ impl DrmRuntime {
         self.gpus
             .values()
             .flat_map(|gpu| gpu.outputs.values())
-            .map(|p| health::refresh_period(mode_refresh_mhz(&p.mode)))
+            .map(|p| health::refresh_period(mode_refresh_mhz(&p.screen.mode)))
             .min()
             .unwrap_or_else(|| health::refresh_period(0))
     }
@@ -573,7 +572,7 @@ impl DrmRuntime {
     pub(super) fn any_output_vblank_pending(&self) -> bool {
         self.gpus
             .values()
-            .any(|gpu| gpu.outputs.values().any(|p| p.vblank_pending))
+            .any(|gpu| gpu.outputs.values().any(|p| p.vblank_pending()))
     }
 
     pub(super) fn any_output_needs_work(&self) -> bool {
@@ -625,7 +624,7 @@ impl DrmRuntime {
         if !presenter.needs_work() {
             return;
         }
-        let on_its_way = presenter.vblank_pending;
+        let on_its_way = presenter.vblank_pending();
         let was_lit = presenter.power.lit();
         let watch = self
             .stall_watch
@@ -639,9 +638,11 @@ impl DrmRuntime {
         let fails = !was_lit && self.dark_release.released() && self.test_light_failures > 0;
         let mut result = if fails {
             self.test_light_failures -= 1;
-            Err("POISE_TEST_LIGHT_FAILURES".to_string())
+            Err(health::FrameError::Other(
+                "POISE_TEST_LIGHT_FAILURES".to_string(),
+            ))
         } else {
-            presenter.render_and_present(state, &mut screen)
+            presenter.render_and_present(&mut gpu.card, state, &mut screen)
         };
         if screen.failed() {
             drop(watched);
@@ -653,49 +654,47 @@ impl DrmRuntime {
         // Before HDR is blamed for its first frame, the same frame goes without VRR: that comes back
         // with the next fullscreen window, a refused HDR only with its setting.
         if let Err(err) = &result
-            && !health::is_busy_error(err)
-            && !health::is_away_error(err)
+            && !err.says_nothing()
             && presenter.hdr.unproven()
             && presenter
                 .vrr
-                .commit_failed(&presenter.surface, &presenter.name)
+                .commit_failed(&mut presenter.screen, &mut gpu.card, &presenter.name)
         {
             state.set_vrr_active(presenter.output_id, false);
-            result = presenter.render_and_present(state, &mut screen);
+            result = presenter.render_and_present(&mut gpu.card, state, &mut screen);
         }
         if let Err(err) = &result
-            && !health::is_busy_error(err)
-            && !health::is_away_error(err)
+            && !err.says_nothing()
             && presenter.hdr.frame_failed()
         {
             // Never a dark screen because of HDR: the same frame again, in SDR.
-            presenter.refuse_hdr(err);
-            result = presenter.render_and_present(state, &mut screen);
+            presenter.refuse_hdr(&err.to_string());
+            result = presenter.render_and_present(&mut gpu.card, state, &mut screen);
         }
-        // The mode was taken with a plain buffer, and the frame with a better one was not. Each turn
+        // The card took the mode in a test, and the frame it did not. Each turn
         // leaves something out, so this ends; after the plainest buffer a lower mode is tried below.
-        let mut refusal: Option<String> = None;
+        let mut refusal: Option<health::FrameError> = None;
         while let Err(err) = &result
             && !screen.failed()
-            && presenter.surface.commit_pending()
-            && (health::is_refused_modeset(err)
+            && presenter.sets_mode(&gpu.card)
+            && (err.refuses_mode()
                 // A plainer buffer that cannot be made or drawn counts as refused too.
-                || (refusal.is_some() && !health::is_busy_error(err) && !health::is_away_error(err)))
+                || (refusal.is_some() && !err.says_nothing()))
         {
             let first = refusal.get_or_insert_with(|| err.clone());
             if presenter
                 .vrr
-                .commit_failed(&presenter.surface, &presenter.name)
+                .commit_failed(&mut presenter.screen, &mut gpu.card, &presenter.name)
             {
                 state.set_vrr_active(presenter.output_id, false);
-            } else if !presenter.try_plainer_layouts(err) {
+            } else if !presenter.try_plainer_layouts(&err.to_string()) {
                 if !presenter.hdr.frame_failed() {
-                    result = Err(std::mem::take(first));
+                    result = Err(first.clone());
                     break;
                 }
-                presenter.refuse_hdr(err);
+                presenter.refuse_hdr(&err.to_string());
             }
-            result = presenter.render_and_present(state, &mut screen);
+            result = presenter.render_and_present(&mut gpu.card, state, &mut screen);
         }
         if screen.failed() {
             drop(watched);
@@ -711,7 +710,7 @@ impl DrmRuntime {
             presenter.turns.drew(elapsed);
         }
         // Not again while that frame is on its way: it still shows the springs as they were.
-        if presenter.vblank_pending && !on_its_way {
+        if presenter.vblank_pending() && !on_its_way {
             // A frame that only fades moves nothing.
             let moves = state.scene.has_active_animations();
             (presenter.evenness).drew(self.springs.shows().filter(|_| moves));
@@ -823,8 +822,8 @@ impl DrmRuntime {
                 state.record_frame(frame_us, false);
             }
             Ok(scanout::PresentOutcome::CursorOnly | scanout::PresentOutcome::WaitingVBlank) => {}
-            Err(err) if health::is_busy_error(&err) => {
-                let period = health::refresh_period(mode_refresh_mhz(&presenter.mode));
+            Err(err) if err.is_busy() => {
+                let period = health::refresh_period(mode_refresh_mhz(&presenter.screen.mode));
                 let log = presenter.stats.held_busy(Instant::now(), period);
                 let (name, total) = (presenter.name.clone(), presenter.stats.busy_commits);
                 if log {
@@ -834,7 +833,7 @@ impl DrmRuntime {
                     let in_flight: Vec<&str> = gpu
                         .outputs
                         .iter()
-                        .filter(|(c, p)| **c != crtc && p.vblank_pending)
+                        .filter(|(c, p)| **c != crtc && p.vblank_pending())
                         .map(|(_, p)| p.name.as_str())
                         .collect();
                     info!(
@@ -846,13 +845,14 @@ impl DrmRuntime {
                 }
             }
             Err(err) => {
-                if presenter
-                    .vrr
-                    .commit_failed(&presenter.surface, &presenter.name)
-                {
+                if presenter.vrr.commit_failed(
+                    &mut presenter.screen,
+                    &mut gpu.card,
+                    &presenter.name,
+                ) {
                     state.set_vrr_active(presenter.output_id, false);
-                } else if health::is_refused_modeset(&err) && presenter.surface.commit_pending() {
-                    let mode = mode_info(&presenter.mode);
+                } else if err.refuses_mode() {
+                    let mode = mode_info(&presenter.screen.mode);
                     state.frame_mode_refused(&presenter.name, mode, "the first frame was refused");
                 }
                 if presenter.stats.record_present_error() {
@@ -880,7 +880,7 @@ impl DrmRuntime {
         let now = Instant::now();
         for gpu in self.gpus.values_mut() {
             for presenter in gpu.outputs.values_mut() {
-                if presenter.recover_if_flip_lost(now) {
+                if presenter.recover_if_flip_lost(&mut gpu.card, now) {
                     if presenter.hdr.frame_failed() {
                         presenter.refuse_hdr("the first HDR frame never showed");
                     }
