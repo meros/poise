@@ -197,6 +197,8 @@ These are about `bindsym` and `bindcode` for mouse buttons:
   as it is. In sway it then shows the empty workspace.
 - Moving an unfocused window to the scratchpad leaves the focus where it is, and focus inside a
   container that moves to another workspace stays on the workspace it left.
+- An open menu that asks for it (`xdg_popup.grab`) has the keyboard, as xdg-shell says and as in GNOME and
+  KDE. In sway it stays on the menu's window. The keys go to the same app either way.
 - A new split around existing containers takes over their place in the focus order. In sway it comes
   last until it is focused.
 

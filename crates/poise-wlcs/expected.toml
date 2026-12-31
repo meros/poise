@@ -34,12 +34,6 @@ tests = [
 
 [[group]]
 result = "fails"
-issue = 380
-why = "An open menu does not get the keyboard focus."
-tests = ["XdgPopupStable/XdgPopupTest.grabbed_popup_gets_keyboard_focus/0"]
-
-[[group]]
-result = "fails"
 issue = 381
 why = "A menu that asks to stay on the screen keeps its place when its window moves."
 tests = ["XdgPopupTest.when_parent_surface_is_moved_a_reactive_popup_is_moved"]

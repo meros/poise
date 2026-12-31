@@ -257,9 +257,12 @@ impl PoiseState {
     }
 
     /// Handle OnDemand layer surface keyboard focus on click (and release focus when clicking
-    /// outside of any layer surface).
+    /// outside of any layer surface). A click on its popup is one on the layer surface.
     pub(super) fn layer_focus_on_press(&mut self) {
         let hit_layer_key = poise_input::hit_test(&self.scene, self.pointer_pos).and_then(|hit| {
+            if let Some(root) = self.root_of_popup_drawn_as(hit.surface_id) {
+                return Some(root.id()).filter(|key| self.layer_surfaces.contains_key(key));
+            }
             self.layer_surfaces.iter().find_map(|(key, l)| {
                 let is_direct = l.surface_id == hit.surface_id;
                 let is_child = self

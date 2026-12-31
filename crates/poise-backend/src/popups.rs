@@ -7,6 +7,9 @@
 //! geometry, which is unconstrained against the parent's output when the popup is created or
 //! repositioned. Hit-testing comes for free: the node is a `SurfaceInstance` tagged with the
 //! parent's `WindowId`, so pointer input reaches the popup without moving tree focus.
+//!
+//! The keyboard is different: a popup with a grab has it while its window or panel would
+//! ([`PoiseState::keys_go_to`]).
 
 use std::collections::HashMap;
 
@@ -41,14 +44,19 @@ pub struct TrackedPopup {
     pub depth: i32,
     /// Z index of the chain's first popup less one: above its root's layer.
     pub base_z: i32,
-    /// The client asked for an explicit grab (`xdg_popup.grab`): dismiss on outside clicks.
-    pub grabbed: bool,
+    /// The client asked for an explicit grab (`xdg_popup.grab`): a press outside dismisses the
+    /// popup, and it has the keyboard. The number says which of several grabs is the newest.
+    pub grab: Option<u64>,
+    /// It has had a buffer. Without one after that, the client has hidden it.
+    pub shown: bool,
 }
 
 /// All live popups keyed by their `wl_surface`.
 #[derive(Default)]
 pub struct PopupTracker {
     pub popups: HashMap<ObjectId, TrackedPopup>,
+    /// How many grabs there have been.
+    grabs: u64,
 }
 
 impl PopupTracker {
@@ -222,7 +230,8 @@ impl PoiseState {
                 window,
                 depth,
                 base_z,
-                grabbed: false,
+                grab: None,
+                shown: false,
             },
         );
         self.update_surface_output(&wl_surface);
@@ -269,6 +278,7 @@ impl PoiseState {
         p.depth = depth;
         p.base_z = base_z;
         let scene_node = p.scene_node;
+        let grabbed = p.grab.is_some();
         if let Some(n) = self.scene.get_mut(scene_node) {
             n.z_index = base_z + depth;
         }
@@ -277,6 +287,9 @@ impl PoiseState {
         let _ = surface.send_configure();
         self.update_surface_output(surface.wl_surface());
         self.sync_popup_rects();
+        if grabbed {
+            self.refresh_keyboard_focus();
+        }
     }
 
     /// `XdgShellHandler::reposition_request`.
@@ -298,32 +311,61 @@ impl PoiseState {
         if let Some(p) = self.popups.popups.remove(&key) {
             self.scene.remove_node(p.scene_node);
             self.forget_surface(&key);
+            if p.grab.is_some() {
+                self.refresh_keyboard_focus();
+            }
         }
     }
 
-    /// `XdgShellHandler::grab`: remember the grab so an outside click dismisses the chain.
+    /// `XdgShellHandler::grab`: an outside click dismisses the chain, and the popup gets the
+    /// keyboard.
     pub(crate) fn grab_popup(&mut self, surface: &PopupSurface) {
         if let Some(p) = self.popups.popups.get_mut(&surface.wl_surface().id()) {
-            p.grabbed = true;
+            self.popups.grabs += 1;
+            p.grab = Some(self.popups.grabs);
+            self.refresh_keyboard_focus();
         }
     }
 
-    /// Called on every pointer button press: if the press lands outside every popup, send
-    /// `popup_done` to all grabbing popups (the client then destroys them, top-most first).
+    /// The surface that gets the keys when `root`, a window or a layer surface, has the keyboard:
+    /// the popup of it that took a grab last, as in xdg-shell ("the top most grabbing popup will
+    /// always have keyboard focus"), or itself.
+    pub(crate) fn keys_go_to(&self, root: WlSurface) -> WlSurface {
+        let grabs = self.popups.popups.values().filter_map(|p| {
+            let ours = p.surface.alive() && self.popup_root(&p.surface).as_ref() == Some(&root);
+            Some((p.grab.filter(|_| ours)?, p))
+        });
+        grabs
+            .max_by_key(|(grab, _)| *grab)
+            .map_or(root, |(_, p)| p.surface.wl_surface().clone())
+    }
+
+    /// What has the keyboard when the keys go to `surface`: for a popup what it hangs from.
+    pub(crate) fn keys_owner(&self, surface: &WlSurface) -> WlSurface {
+        let popup = self.popups.popups.get(&surface.id());
+        popup
+            .and_then(|p| self.popup_root(&p.surface))
+            .unwrap_or_else(|| surface.clone())
+    }
+
     /// Dismiss every popup that holds a grab, innermost first: an overlay of the shell (the
     /// overview) took the screen.
     pub(crate) fn dismiss_grabbed_popups(&mut self) {
         let mut grabbed: Vec<(i32, PopupSurface)> = self
             .popups
             .popups
-            .values()
-            .filter(|p| p.grabbed)
-            .map(|p| (p.depth, p.surface.clone()))
+            .values_mut()
+            .filter_map(|p| p.grab.take().map(|_| (p.depth, p.surface.clone())))
             .collect();
+        if grabbed.is_empty() {
+            return;
+        }
         grabbed.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
         for (_, popup) in grabbed {
             popup.send_popup_done();
         }
+        // Not when the client has destroyed them: it may take its time.
+        self.refresh_keyboard_focus();
     }
 
     /// Dismiss every popup of the layer surface `layer`, innermost first: it is closed.
@@ -332,7 +374,10 @@ impl PoiseState {
             .popups
             .popups
             .values()
-            .filter(|p| self.popup_root(&p.surface).as_ref() == Some(layer))
+            .filter(|p| {
+                self.popup_root(&p.surface)
+                    .is_some_and(|r| r.id() == *layer)
+            })
             .map(|p| (p.depth, p.surface.clone()))
             .collect();
         chain.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
@@ -342,42 +387,37 @@ impl PoiseState {
     }
 
     /// The surface that is not a popup at the root of `popup`'s chain.
-    fn popup_root(&self, popup: &PopupSurface) -> Option<ObjectId> {
-        let mut parent = popup.get_parent_surface()?.id();
+    fn popup_root(&self, popup: &PopupSurface) -> Option<WlSurface> {
+        let mut parent = popup.get_parent_surface()?;
         // Bounded: a client can name parents in a circle.
         for _ in 0..self.popups.popups.len() {
-            let Some(next) = self.popups.popups.get(&parent) else {
+            let Some(next) = self.popups.popups.get(&parent.id()) else {
                 break;
             };
-            parent = next.surface.get_parent_surface()?.id();
+            parent = next.surface.get_parent_surface()?;
         }
         Some(parent)
     }
 
+    /// The popup that is drawn as `surface`.
+    fn popup_drawn_as(&self, surface: SurfaceId) -> Option<&TrackedPopup> {
+        let mut popups = self.popups.popups.values();
+        popups.find(|p| p.surface_id == surface)
+    }
+
+    /// The layer surface or window whose popup is drawn as `surface`.
+    pub(crate) fn root_of_popup_drawn_as(&self, surface: SurfaceId) -> Option<WlSurface> {
+        self.popup_root(&self.popup_drawn_as(surface)?.surface)
+    }
+
+    /// Called on every press: one outside every popup dismisses those that hold a grab.
     pub(crate) fn dismiss_popups_on_outside_press(&mut self) {
-        if !self.popups.popups.values().any(|p| p.grabbed) {
+        if !self.popups.popups.values().any(|p| p.grab.is_some()) {
             return;
         }
         let hit = poise_input::hit_test(&self.scene, self.pointer_pos);
-        let on_popup = hit.is_some_and(|h| {
-            self.popups
-                .popups
-                .values()
-                .any(|p| p.surface_id == h.surface_id)
-        });
-        if on_popup {
-            return;
-        }
-        let mut grabbed: Vec<(i32, PopupSurface)> = self
-            .popups
-            .popups
-            .values()
-            .filter(|p| p.grabbed)
-            .map(|p| (p.depth, p.surface.clone()))
-            .collect();
-        grabbed.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
-        for (_, popup) in grabbed {
-            popup.send_popup_done();
+        if hit.is_none_or(|h| self.popup_drawn_as(h.surface_id).is_none()) {
+            self.dismiss_grabbed_popups();
         }
     }
 
@@ -393,6 +433,7 @@ impl PoiseState {
             .map(|(k, p)| (p.depth, k.clone()))
             .collect();
         order.sort_by_key(|(d, _)| *d);
+        let mut keys_free = false;
 
         for (_, key) in order {
             let Some(p) = self.popups.popups.get(&key) else {
@@ -430,6 +471,11 @@ impl PoiseState {
                     })
                 })
             });
+            if let Some(p) = self.popups.popups.get_mut(&key) {
+                // Hidden by its client, which ends the grab as destroying it does.
+                keys_free |= p.shown && size.is_none() && p.grab.take().is_some();
+                p.shown = size.is_some();
+            }
             let next_state = match (placed, size) {
                 (Some((pos, parent_visible, transform, opacity, only_output)), Some((w, h)))
                     if w > 0.0 && h > 0.0 =>
@@ -468,6 +514,9 @@ impl PoiseState {
                     node.visible = false;
                 }
             }
+        }
+        if keys_free {
+            self.refresh_keyboard_focus();
         }
     }
 }
