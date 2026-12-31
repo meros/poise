@@ -197,7 +197,9 @@ impl ShellI3 {
             return Handled::No;
         }
         self.mouse_down(button);
-        self.give_up_window_switcher(fx);
+        if !self.stage.shows_windows() {
+            self.give_up_window_switcher(fx);
+        }
         // Another button changes nothing while something is held.
         if !self.owner.is_free() {
             return Handled::Yes;
@@ -231,6 +233,10 @@ impl ShellI3 {
     ) -> bool {
         if self.press_config_notice(at) {
             fx.push(Effect::Redraw);
+            return true;
+        }
+        if self.stage.shows_windows() {
+            self.press_window_row(eng, button, at, fx);
             return true;
         }
         if !self.stage.on_desktop() {

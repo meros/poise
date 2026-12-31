@@ -268,6 +268,12 @@ impl GlesRenderBackend {
             .map_or((0, 0), |p| (p.xray_cache_hits, p.xray_cache_misses))
     }
 
+    /// How many textures were made for small copies: none for the next picture of a window.
+    #[must_use]
+    pub fn copy_textures_made(&self) -> u64 {
+        self.pipeline.as_ref().map_or(0, |p| p.spare.made)
+    }
+
     /// Number of Lanczos-2 mipmap pyramids currently cached on the GPU.
     #[must_use]
     pub fn mipmap_cache_count(&self) -> usize {
@@ -313,6 +319,7 @@ impl GlesRenderBackend {
                 for (_, pyramid) in pipe.mipmap_cache.drain() {
                     pyramid.destroy(gl);
                 }
+                std::mem::take(&mut pipe.spare).release_idle(gl, Instant::now(), Duration::ZERO);
                 // Deleted textures are freed once the GPU is done with them.
                 unsafe { gl.Finish() };
             })

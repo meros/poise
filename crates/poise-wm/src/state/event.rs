@@ -4,7 +4,7 @@ use poise_math::Rect;
 use poise_shell::input_settings::InputChange;
 use poise_shell::{InputDeviceInfo, InputEvent};
 
-use crate::command::CursorWarp;
+use crate::command::{CursorWarp, WindowRow};
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::tree::{BindingEventInfo, Container, LayoutMode, Workspace};
 
@@ -79,6 +79,7 @@ pub enum WmEvent {
     /// `poise_window_switcher` was run.
     WindowSwitcherStepped {
         back: bool,
+        row: WindowRow,
     },
     /// The overview opened or closed, by whatever way.
     OverviewShown(bool),

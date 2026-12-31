@@ -13,7 +13,7 @@ use smithay::backend::renderer::gles::ffi::types::{GLint, GLsizei, GLuint};
 use tracing::{debug, warn};
 
 use super::TEXT_VERTEX_FLOATS;
-use super::pool::{FboTarget, MipmapPyramid, OutputFboPool, create_fbo};
+use super::pool::{FboTarget, MipmapPyramid, OutputFboPool, SpareTargets, create_fbo};
 use super::programs::{
     BackdropBlurProgram, CrossfadeProgram, EncodeProgram, KawaseProgram, LanczosProgram,
     LiquidGlassProgram, PresentProgram, ShadowProgram, SolidHeavyProgram, SolidProgram,
@@ -40,8 +40,8 @@ use crate::shaders::{
     TONEMAP_PRESENT_FRAG_SHADER, WINDOW_SHADOW_FRAG_SHADER,
 };
 use crate::targets::{
-    MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, POOL_RELEASE_AFTER, SceneFormats,
-    idle_since,
+    MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, POOL_RELEASE_AFTER, SPARE_KEPT,
+    SceneFormats, idle_since,
 };
 use crate::{OutputPoolKey, TargetFormat};
 
@@ -85,6 +85,7 @@ pub(super) struct GlesPipeline {
     pub(super) offscreen_group_used: Vec<Instant>,
     /// Cached Lanczos-2 downscale mipmap pyramids keyed by `BufferHandle::id`.
     pub(super) mipmap_cache: HashMap<SurfaceId, MipmapPyramid>,
+    pub(super) spare: SpareTargets,
 
     /// Tiny 32x32 scratch FBO for one-shot DMA-BUF edge-color sampling on grow animations.
     /// Cached dominant linear edge color per `BufferHandle::id` for DMA-BUF grow animations.
@@ -442,6 +443,7 @@ impl GlesPipeline {
             offscreen_group_fbos: Vec::new(),
             offscreen_group_used: Vec::new(),
             mipmap_cache: HashMap::new(),
+            spare: SpareTargets::default(),
             scene_format: TargetFormat::default(),
             scene_formats: SceneFormats::default(),
             blur_need_missed: Cell::new((0, 0)),
@@ -604,6 +606,7 @@ impl GlesPipeline {
                 pyramid.destroy(gl);
             }
         }
+        self.spare.release_idle(gl, now, after.min(SPARE_KEPT));
         self.trim_mipmaps(gl, MIPMAP_BUDGET_BYTES, now);
     }
 

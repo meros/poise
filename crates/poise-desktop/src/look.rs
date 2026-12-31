@@ -4,7 +4,7 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_math::{Point, Rect};
+use poise_math::{LinearRgba, Point, Rect};
 use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
 use poise_types::{LayerEffects, OutputId, PartStyle, StyledPart, WindowId};
@@ -48,6 +48,17 @@ pub struct Surroundings<'a> {
 pub struct PartAt {
     pub item: ItemKey,
     pub part: Part,
+}
+
+/// The line around the picture that is picked, and how round a picture is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PickMark {
+    pub color: LinearRgba,
+    pub width: f32,
+    /// Between the picture and the line.
+    pub gap: f32,
+    /// Of the picture. The line goes around the same middle.
+    pub radius: f32,
 }
 
 /// How a look wants the panels (`bottom` and `top` layers) of an output drawn while something
@@ -122,6 +133,9 @@ pub trait Look: Any {
     /// How this look wants a part that stands beside the windows, with what the config or a panel
     /// sets for it. The shell draws some of them itself, such as pins and the errors of the config.
     fn style(&self, part: StyledPart) -> PartStyle;
+
+    /// How this look marks the picture that is picked, for what the shell draws itself.
+    fn mark(&self) -> PickMark;
 
     /// Take everything this look drew out of `scene`: another look takes over.
     fn clear(&mut self, scene: &mut SceneGraph);

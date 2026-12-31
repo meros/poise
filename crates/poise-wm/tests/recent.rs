@@ -2,7 +2,7 @@
 
 use poise_math::Rect;
 use poise_wm::recent::USED_AFTER_MS;
-use poise_wm::{WindowId, WmCommand, WmState};
+use poise_wm::{WindowId, WindowRow, WmCommand, WmState, parse_sway_commands};
 use proptest::prelude::*;
 
 struct Desk {
@@ -307,5 +307,30 @@ proptest! {
                 prop_assert_eq!(taps.wm.window_in_use(), start);
             }
         }
+    }
+}
+
+#[test]
+fn the_command_takes_its_words_in_any_order() {
+    let parse = |line: &str| parse_sway_commands(line);
+    let step = |back, workspace, stay| WmCommand::StepWindowSwitcher {
+        back,
+        row: WindowRow { workspace, stay },
+    };
+    for (words, want) in [
+        ("next", step(false, false, false)),
+        ("prev", step(true, false, false)),
+        ("next workspace", step(false, true, false)),
+        ("prev stay", step(true, false, true)),
+        ("next stay workspace", step(false, true, true)),
+        ("next workspace stay", step(false, true, true)),
+    ] {
+        assert_eq!(
+            parse(&format!("poise_window_switcher {words}")),
+            Ok(vec![want])
+        );
+    }
+    for wrong in ["", "stay", "next all", "workspace next"] {
+        assert!(parse(&format!("poise_window_switcher {wrong}")).is_err());
     }
 }

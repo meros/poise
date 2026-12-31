@@ -203,6 +203,16 @@ pub enum Beyond {
     Nothing,
 }
 
+/// Which windows `poise_window_switcher` goes through, and until when. It counts for the step that
+/// opens it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowRow {
+    /// Only those of the workspace that the user is on.
+    pub workspace: bool,
+    /// It stays without a key that is held, until Enter or Escape.
+    pub stay: bool,
+}
+
 /// Atomic commands accepted by `WmState`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WmCommand {
@@ -452,10 +462,11 @@ pub enum WmCommand {
     StepSwitcher {
         back: bool,
     },
-    /// `poise_window_switcher next|prev`: go to the window used before (`back` false), or to the one
-    /// used after, when the modifier is let go.
+    /// `poise_window_switcher next|prev [workspace] [stay]`: go to the window used before (`back`
+    /// false), or to the one used after, when the modifier is let go.
     StepWindowSwitcher {
         back: bool,
+        row: WindowRow,
     },
     /// `poise_workspace_title <workspace> <text>`: what the overview calls it. `None` (no text)
     /// goes back to its name.

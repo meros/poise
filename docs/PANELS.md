@@ -235,6 +235,11 @@ a panel has nothing to do for it.
 `poise_window_switcher next|prev` goes to the [window used
 last](SETTINGS.md#the-window-switcher). Bind it to a key with a modifier. There is no event.
 
+### `window_switcher_row`
+
+Poise draws the row of windows while the modifier is held, and takes the words `workspace` and `stay`.
+`poise_style label.switcher` and `poise_style key` style its names, as in the workspace switcher.
+
 ### `news_event`
 
 Subscribe to `poise_news` to say for a moment what a command did, where the screen may not say it by

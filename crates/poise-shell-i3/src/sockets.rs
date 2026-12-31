@@ -190,6 +190,7 @@ impl ShellI3 {
             }),
             "previews": self.stage.previews(),
             "pins": self.pins.inspect(),
+            "window_row": self.window_row.inspect(),
             "labels": overview.map(|o| {
                 let labels = o.labels.iter().map(|l| json!([l.key, l.name, l.note]));
                 labels.collect::<Vec<_>>()
@@ -211,7 +212,11 @@ impl ShellI3 {
                 })
             }),
             "window_switcher": self.stage.window_switcher().map(|s| {
-                json!({ "picked": s.picked().map(WindowId::raw) })
+                json!({
+                    "picked": s.picked().map(WindowId::raw),
+                    "stays": s.stays(),
+                    "shows": s.shows(),
+                })
             }),
             "windows_used": self.wm.windows_used_last().map(WindowId::raw).collect::<Vec<_>>(),
             "swipe": self.stage.swipe_state().map(|(shift, held)| json!({

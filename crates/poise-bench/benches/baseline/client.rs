@@ -29,9 +29,9 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
+use crate::screen;
 use crate::window_view::poise_window_view_manager_v1::PoiseWindowViewManagerV1;
 use crate::window_view::poise_window_view_v1::PoiseWindowViewV1;
-use crate::{HEIGHT, WIDTH};
 
 #[derive(Default)]
 struct Globals {
@@ -150,10 +150,11 @@ impl App {
 
         // One opaque picture, as large as the output. Every buffer is a view of its start.
         let mut file = tempfile::tempfile().expect("shm file");
-        let size = WIDTH * HEIGHT * 4;
+        let (width, height) = screen();
+        let size = width * height * 4;
         // In pieces: the heap of this process is measured, and the clients' share must stay small.
-        let row = vec![0xFF; WIDTH as usize * 4];
-        for _ in 0..HEIGHT {
+        let row = vec![0xFF; width as usize * 4];
+        for _ in 0..height {
             file.write_all(&row).expect("fill shm file");
         }
         file.seek(SeekFrom::Start(0)).expect("rewind");
@@ -267,6 +268,13 @@ impl App {
         flush(&self.conn);
     }
 
+    /// The same from one of two buffers that only this window has.
+    pub fn commit_own(&mut self, index: usize, round: usize) {
+        let variant = (2 + 2 * index + round % 2) as u32;
+        self.state.draw(index, variant, true, &self.queue.handle());
+        flush(&self.conn);
+    }
+
     /// Handle events until `done` or the timeout, and return whether it was `done`.
     pub fn pump_until(&mut self, timeout: Duration, mut done: impl FnMut(&State) -> bool) -> bool {
         let deadline = Instant::now() + timeout;
@@ -358,7 +366,8 @@ impl Input {
 
     /// Send one motion event without waiting.
     pub fn motion(&self, x: u32, y: u32) {
-        self.pointer.motion_absolute(1, x, y, WIDTH, HEIGHT);
+        let (width, height) = screen();
+        self.pointer.motion_absolute(1, x, y, width, height);
         self.pointer.frame();
         flush(&self.conn);
     }
@@ -471,7 +480,8 @@ impl Dispatch<xdg_toplevel::XdgToplevel, usize> for State {
             && height > 0
             && index < state.windows.len()
         {
-            state.windows[index].size = (width.min(WIDTH as i32), height.min(HEIGHT as i32));
+            let (most_wide, most_high) = screen();
+            state.windows[index].size = (width.min(most_wide as i32), height.min(most_high as i32));
         }
     }
 }

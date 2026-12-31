@@ -65,6 +65,11 @@ share.
 | `capture_window` from an AI agent | Refused |
 | Anything while the session is locked | Every picture is black |
 
+## Poise's own pictures
+
+The overview, the pins and the row of `Alt+Tab` stay in a share. In them a private window is covered, and
+its title, app and workspace are left out.
+
 ## Panels
 
 A bar or a window switcher draws for your eyes, so it may get live pictures of private windows. But

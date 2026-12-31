@@ -152,6 +152,7 @@ stay as they are and count again with `off`.
 
 - **What you hold still follows you:** a swipe, a drag and a resize. When you let go, it is at its end
   at once and does not glide there.
+- **The row of windows** of `Alt+Tab` still fades in and out where it is, in 120 ms. Nothing in it moves.
 - **As a command** it works at once, for a key or a [panel](PANELS.md#reduced_motion).
   `poise_reduced_motion reset` takes back what commands set, so that the config counts again.
 - **Apps** have a setting of their own, such as GNOME's `enable-animations`. Poise neither reads nor
@@ -177,7 +178,7 @@ poise_style key.current "fill #689d6a; text #ffffff"
 | --- | --- |
 | `*` | All of these but `title.current`, `title.focused`, `key` and `button` |
 | `card` | `card.pin` ([pins](PINS.md)), `card.notice` (errors of the config), `card.welcome` (the first keys), `card.request` (what an agent or an app asks) |
-| `label` | `label.overview` and `label.switcher` (below a workspace), `label.search` (the search field) |
+| `label` | `label.overview` and `label.switcher` (below a workspace or a window), `label.search` (the search field) |
 | `tag` | `tag.resize` (the size of a window), `tag.share` (the shares beside an edge), `tag.agent` |
 | `title` | The titles of tabs and title bars. The strip of tabs has its `radius`, `line` and `material`; `padding` is the room beside a title |
 | `title.current` | The tab that shows, in each group: `text`, `fill`, `line`, `radius` and the font |
@@ -381,7 +382,7 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_overview [toggle\|open\|close]` | Opens or closes the [overview](OVERVIEW.md) (`overview` works too) |
 | `poise_pin ...` | Keeps a workspace or a part of a window in sight as a small live picture: see [Pins](PINS.md#commands) |
 | `poise_workspace_switcher next\|prev` | Shows the workspaces of the screen in a row, the last used first, for as long as you hold the modifier: see [the switcher](#the-workspace-switcher) |
-| `poise_window_switcher next\|prev` | Goes to the window used last, on any workspace or screen, when you let go of the modifier: see [the window switcher](#the-window-switcher) |
+| `poise_window_switcher next\|prev [workspace] [stay]` | Goes to the window used last, on any workspace or screen, when you let go of the modifier: see [the window switcher](#the-window-switcher) |
 | `poise_workspace_title <workspace> <text>` | What the overview and the switcher call that workspace. Without a text: its own name again |
 | `poise_engine manual\|dwindle\|master-stack\|scrolling\|floating` | Layout of the focused workspace; with `floating`, windows open floating there: see [LAYOUTS.md](LAYOUTS.md) |
 | `poise_maximize [enable\|disable\|toggle]` | A floating window fills the space that the panels leave, and goes back to its place. Fails for a tile |
@@ -428,8 +429,18 @@ bindsym Mod1+Shift+Tab poise_window_switcher prev
 - **A tap goes back** to the window you used before this one. Another tap returns.
 - **Hold the modifier and press again** to go further back. `prev` goes the other way. Nothing gets the
   focus until you let go of the modifier; then you are there. It works with any modifier.
-- **Escape** goes nowhere, and so does letting go where you started. A click gives it up too, and does what
-  a click does.
+- **The row** of windows shows after 170 ms, or at the second press, on the screen that you are on. About five
+  live pictures are in sight, the last used first, with the one you go to in the middle. "2 of 11" is its
+  place, and you started at 1. A tap never shows it.
+- **`workspace`** leaves out the windows of other workspaces.
+- **`stay`** shows the row at once and keeps it without a held key, for one hand or sticky keys. `Tab` and
+  the arrow keys move, `Shift+Tab` moves back, `Enter` goes and `Escape` cancels. The row says so. Both
+  words count for the press that opens it.
+- **Escape** goes nowhere, and so does letting go where you started.
+- **A click** on a picture goes there, and beside the pictures nowhere. Before the row shows, a click
+  gives the switcher up and does what a click does.
+- **A window that closes** leaves the row. One that opens comes first, and you still go to the one you
+  picked.
 - **A window counts as used** after three quarters of a second with the focus, or at once when you type or
   click in it. Windows that the mouse only passes over with `focus_follows_mouse` do not count.
 - It goes to windows on other workspaces and screens and behind tabs. A fullscreen window that covers the
@@ -438,7 +449,9 @@ bindsym Mod1+Shift+Tab poise_window_switcher prev
   window like any other.
 - While you hold the modifier, no window has the keyboard, all other keys but those for the volume and the
   like (`XF86...`) do nothing, and the mouse moves no focus.
-- Nothing is drawn for it. It does not start while the overview or the workspace switcher is up, and they do
+- An app behind a tab or on a hidden workspace draws only while its picture is in sight.
+- In a [share](PRIVATE_WINDOWS.md) a private window is covered in the row, and its name is left out.
+- It does not start while the overview or the workspace switcher is up, and they do
   not open while it is.
 - An app that takes the keyboard shortcuts for itself, such as a remote desktop, gets the keys instead.
 - Without a modifier, as from a gesture or `swaymsg`, `next` is a tap.

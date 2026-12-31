@@ -4,7 +4,7 @@ use std::any::Any;
 use std::collections::BTreeMap;
 
 use poise_desktop::{
-    Desktop, GroupId, ItemKey, Look, LookMetrics, Panels, Part, PartAt, Surroundings,
+    Desktop, GroupId, ItemKey, Look, LookMetrics, Panels, Part, PartAt, PickMark, Surroundings,
 };
 use poise_math::Point;
 use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
@@ -16,6 +16,10 @@ use crate::SceneReconciler;
 impl Look for SceneReconciler {
     fn style(&self, part: StyledPart) -> PartStyle {
         Self::style(self, part)
+    }
+
+    fn mark(&self) -> PickMark {
+        self.pick_mark()
     }
 
     fn output_metrics(

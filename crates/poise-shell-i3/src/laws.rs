@@ -35,9 +35,10 @@ const SUPER: Modifiers = Modifiers {
 const TOGGLE: &str = "poise_overview";
 const STEP: &str = "poise_workspace_switcher next";
 const STEP_WINDOWS: &str = "poise_window_switcher next";
+const STAY: &str = "poise_window_switcher next stay";
 
 /// What the user can say with keys, each on one of [`KEYS`].
-const COMMANDS: [&str; 35] = [
+const COMMANDS: [&str; 36] = [
     TOGGLE,
     "workspace 1",
     "workspace 2",
@@ -73,8 +74,9 @@ const COMMANDS: [&str; 35] = [
     "workspace 4",
     STEP_WINDOWS,
     "poise_window_switcher prev",
+    STAY,
 ];
-const KEYS: &str = "abcdefghijklmnopqrstuvwxyz012345678";
+const KEYS: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
 /// More than the strip around a floating window that resizes it.
 const STRIP: f32 = 8.0;
 
@@ -367,7 +369,7 @@ impl Rig {
     }
 
     /// The overview and the two switchers are never up together, and a switcher is up only while the
-    /// user holds it there and can see it.
+    /// user holds it there, or asked it to stay, and can see it.
     fn check_modes(&self) {
         let stage = &self.shell.stage;
         if stage.shows_row() {
@@ -378,8 +380,12 @@ impl Rig {
             assert!(stage.overview().is_none(), "one at a time");
         }
         if stage.shows_row() || stage.window_switcher().is_some() {
-            assert!(self.eng.world.modifiers(KeyId::SEAT).has(SUPER));
+            let stays = stage.window_switcher().is_some_and(|s| s.stays());
+            assert!(stays || self.eng.world.modifiers(KeyId::SEAT).has(SUPER));
             assert!(!self.eng.world.locked());
+        }
+        if stage.shows_windows() {
+            assert!(!stage.on_desktop(), "the pointer is the row's");
         }
     }
 
@@ -520,7 +526,9 @@ impl Rig {
             .overview()
             .is_some_and(|o| o.progress != 1.0);
         let carries = matches!(self.shell.owner, Owner::Carry(_));
-        if carries || half_open || self.eng.world.locked() {
+        // The row of windows lies over them, and has the pointer.
+        let covered = self.shell.stage.shows_windows();
+        if carries || half_open || covered || self.eng.world.locked() {
             return;
         }
         let mut bars = BTreeMap::new();
@@ -785,6 +793,11 @@ proptest! {
         }
         rig.hold_super(false);
         prop_assert!(!rig.shell.stage.shows_row());
+        if let Some(switcher) = rig.shell.stage.window_switcher() {
+            prop_assert!(switcher.stays());
+            rig.key(Modifiers::NONE, "escape");
+            prop_assert!(rig.shell.stage.window_switcher().is_none());
+        }
         if !rig.shell.stage.on_desktop() {
             rig.command(TOGGLE);
         }
@@ -929,8 +942,8 @@ fn every_hold_ends_as_the_table_says() {
 }
 
 /// Only the stage, the overview and the answers over IPC know that there is an overview. The rest
-/// asks the stage whether the desktop is shown. The switcher is a part of the stage too: its words
-/// are drawn as those below a picture.
+/// asks the stage whether the desktop is shown. The switchers are parts of the stage too: their words
+/// are those below a picture.
 #[test]
 fn only_the_stage_knows_of_the_overview() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -941,6 +954,7 @@ fn only_the_stage_knows_of_the_overview() {
         let knows = [
             "overview.rs",
             "switcher.rs",
+            "window_row.rs",
             "stage.rs",
             "laws.rs",
             "sockets.rs",

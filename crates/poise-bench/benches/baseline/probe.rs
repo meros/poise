@@ -4,6 +4,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::time::Duration;
 
 use poise_backend::counters::{FRAMES, GRAPH_PATCHES, PAINT_PATCHES, SCENE_SYNCS};
 
@@ -204,6 +205,14 @@ impl Probe {
             paint_patches: PAINT_PATCHES.load(Ordering::Relaxed),
             graph_patches: GRAPH_PATCHES.load(Ordering::Relaxed),
         }
+    }
+
+    /// How long the thread was ready to run and got no core.
+    pub fn waited(&self) -> Duration {
+        let path = format!("/proc/self/task/{}/schedstat", self.tid);
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let ns = text.split_whitespace().nth(1).and_then(|n| n.parse().ok());
+        Duration::from_nanos(ns.unwrap_or(0))
     }
 
     /// How often the thread has gone to sleep. Each time it sleeps, something wakes it.

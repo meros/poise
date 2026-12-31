@@ -581,12 +581,13 @@ impl PoiseState {
                 same_dims && !pinned_elsewhere && self.has_texture(old_id)
             });
 
-            let (buffer_id, reuse_existing) = if can_reuse {
-                (prev_id.unwrap(), true)
-            } else {
-                let id = self.next_buffer_id;
-                self.next_buffer_id += 1;
-                (id, false)
+            // Each commit has a number of its own, also in a texture that is kept: the small copy of
+            // the picture is made again when it changes.
+            let commit = self.next_buffer_id;
+            self.next_buffer_id += 1;
+            let (buffer_id, reuse_existing) = match prev_id.filter(|_| can_reuse) {
+                Some(kept) => (kept, true),
+                None => (commit, false),
             };
 
             let handle = BufferHandle {
@@ -594,7 +595,7 @@ impl PoiseState {
                 width,
                 height,
                 opaque,
-                generation: self.next_buffer_id,
+                generation: commit,
             };
             let surface_dmg = buffer_damage_to_scene_rects(&buffer_damage, width, height);
             self.scene

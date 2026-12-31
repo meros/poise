@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 6b166dbe43d18f86b31182323d8f344e7c1a9917dbbc0d566e459ce890745444 # an app drags out a window while an edge is held
+cc cc564f1c46030a84c00ed6242912f2bdf50f688533d05f5f970622101bdf20ea # the row of windows lies over the desktop

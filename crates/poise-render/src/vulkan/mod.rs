@@ -39,7 +39,7 @@ use crate::graph::{RenderGraph, ramp_texels};
 use crate::memory::GpuMemory;
 use crate::targets::{
     MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, OutputPoolKey, POOL_RELEASE_AFTER,
-    RELEASE_AFTER, SceneFormats, TargetFormat, UPLOAD_RELEASE_AFTER, idle_since,
+    RELEASE_AFTER, SPARE_KEPT, SceneFormats, TargetFormat, UPLOAD_RELEASE_AFTER, idle_since,
 };
 use device::{Device, Image, ImageKind, ImageState};
 use dmabuf::Use;
@@ -165,9 +165,6 @@ struct Resources {
     /// without one draw, since an SDR output may take turns with an HDR one.
     ramp: Option<(Arc<[u16]>, Image)>,
 }
-
-/// How long a spare image waits for its next use: longer than a slow video's picture lasts.
-const SPARE_IMAGE_KEPT: Duration = Duration::from_millis(500);
 
 struct ClientBuffer {
     image: Rc<Image>,
@@ -798,7 +795,7 @@ impl VulkanRenderBackend {
         }
         // The last frame of every output: what each output drew last time.
         let recent_frames = res.pools.len().max(1) as u64;
-        let kept = after.min(SPARE_IMAGE_KEPT);
+        let kept = after.min(SPARE_KEPT);
         let spare = std::mem::take(&mut res.spare.0);
         for (image, used) in spare {
             if idle_since(Some(used), now, kept) {

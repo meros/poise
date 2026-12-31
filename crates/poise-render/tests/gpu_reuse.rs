@@ -284,6 +284,8 @@ fn blurred(gpu: &mut OffscreenGlesRenderer, scale: f32) -> SceneGraph {
 fn a_window_in_a_small_picture_is_clear_and_new() {
     const SIDE: u32 = 512;
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    gpu.backend_mut()
+        .set_fixed_time(Some(std::time::Instant::now()));
     let output = Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32);
     let mut scene = SceneGraph::new();
     let kind = SceneNodeKind::Group {
@@ -326,10 +328,15 @@ fn a_window_in_a_small_picture_is_clear_and_new() {
         let reds: Vec<u8> = (SIDE / 2 - 20..SIDE / 2 + 20).map(red).collect();
         let (low, high) = (reds.iter().min().unwrap(), reds.iter().max().unwrap());
         assert!(high - low < 8, "lines are left: {reds:?}");
-        *high
+        (*high, gpu.backend().copy_textures_made())
     };
-    let bright = show(255, 1);
-    let dark = show(100, 2);
+    let (bright, first) = show(255, 1);
+    let (dark, second) = show(100, 2);
+    assert!(first > 0);
+    assert_eq!(
+        first, second,
+        "the new copy is in the textures of the old one"
+    );
     assert!((170..210).contains(&bright), "half the light: {bright}");
     assert!(dark < 100, "the new picture: {dark}");
 }
