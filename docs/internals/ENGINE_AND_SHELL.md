@@ -201,6 +201,11 @@ Even scaling is allowed where it is the point: `poise_window_scale`, `poise_wind
 stack, the overview and the switcher, a tile in the hand, windows that open and close,
 a window in a panel, and a workspace that another one replaces.
 
+**The app does not wait for the fade.** The first frame of a fade copies the old picture, and the app gets that
+buffer back when the GPU is done with the frame. Chrome has few buffers: with one of them kept for the whole
+fade, it answered a second change of size up to 200 ms late. GLES cannot copy a video or a picture with more than
+8 bits a channel, so those buffers still go back when the fade ends.
+
 The code is in the look's cross-fade (`poise-look-edge/src/reconciler/resize.rs`) and the renderers'
 cross-fade shaders. The harness tests `never_stretch` and `resize_no_stretch` check every frame, and
 `resize_lag` checks what shows until the client has drawn.

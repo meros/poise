@@ -13,7 +13,7 @@ use crate::vulkan::pipelines::{Pipelines, Program};
 use crate::vulkan::recorder::{Load, Recorder, Vertices};
 use crate::vulkan::shaders::{self, Block, NoParams};
 
-/// Copies a YUV `texture` to `dst` as RGB, still in the client's encoding.
+/// Copies `texture` to `dst` as RGB, still in the client's encoding.
 pub(in crate::vulkan) fn copy_rgb(
     dev: &Device,
     pipelines: &Pipelines,
@@ -28,7 +28,11 @@ pub(in crate::vulkan) fn copy_rgb(
         src_peak_ref: 1.0,
         undo_display_curve: false,
     };
-    fill_with_texture(dev, pipelines, rec, texture, true, None, &same, false, dst)
+    // A video has no alpha to keep.
+    let opaque = texture.opaque || texture.image.chroma.is_some();
+    fill_with_texture(
+        dev, pipelines, rec, texture, opaque, None, &same, false, dst,
+    )
 }
 
 /// Decodes `texture` into the linear target `dst`, which it fills. With `halve`, `dst` is half as

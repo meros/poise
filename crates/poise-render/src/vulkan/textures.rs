@@ -33,6 +33,8 @@ pub(super) struct Texture {
     pub(super) rgb: Option<Image>,
     /// When a frame last showed it, or it came. Only of a dmabuf.
     pub(super) shown: Cell<Option<Instant>>,
+    /// The next frame that shows it copies it to `rgb`, which takes its place.
+    pub(super) takes_over: bool,
 }
 
 impl Texture {
@@ -44,6 +46,7 @@ impl Texture {
             unsynced: Cell::new(false),
             rgb: None,
             shown: Cell::new(None),
+            takes_over: false,
         }
     }
 
@@ -151,6 +154,7 @@ impl VulkanRenderBackend {
             unsynced: Cell::new(true),
             rgb: None,
             shown: Cell::new(Some(now)),
+            takes_over: false,
         };
         self.set_texture(buffer_id, texture);
         Ok(())
@@ -315,6 +319,36 @@ impl VulkanRenderBackend {
             format,
             pixels,
         )
+    }
+
+    /// The next frame that shows the dmabuf `buffer_id` copies it, and later frames draw the copy.
+    /// So the client may have the buffer back when the GPU is done with that frame.
+    pub fn take_over(&mut self, buffer_id: u64) {
+        if let Some(texture) = self.res_mut().textures.get_mut(&buffer_id) {
+            texture.takes_over = texture.image.dmabuf.is_some();
+        }
+    }
+
+    /// A frame that showed the dmabufs `shown` is on its way: those that it copied to keep are
+    /// their copies from now on.
+    pub(super) fn let_go_of_copied(&mut self, shown: &[u64]) {
+        let mut old = Vec::new();
+        for id in shown {
+            if let Some(texture) = self.res_mut().textures.get_mut(id)
+                && texture.takes_over
+                && let Some(copy) = texture.rgb.take()
+            {
+                let copy = Texture {
+                    // Drawn here, so its rows run as those of every target.
+                    y_inverted: true,
+                    ..Texture::new(copy, texture.opaque)
+                };
+                old.push(std::mem::replace(texture, copy));
+            }
+        }
+        for texture in old {
+            self.free_texture(Some(texture));
+        }
     }
 
     pub fn remove_texture(&mut self, buffer_id: u64) {

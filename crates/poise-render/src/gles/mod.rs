@@ -49,7 +49,7 @@ use crate::wallpaper::WallpaperSource;
 use frame::{GlesFrame, lap_time};
 use pipeline::GlesPipeline;
 
-pub use self::dmabufs::import_dmabuf;
+pub use self::dmabufs::{import_dmabuf, own_copy};
 pub use self::pool::target_allocations;
 pub use self::uploads::{release_uploads, trim_uploads, update_texture};
 pub use crate::memory::{ClientTextureMemory, GpuMemory};
