@@ -4,6 +4,7 @@ members = [
     "crates/poise-math",
     "crates/poise-types",
     "crates/poise-buffer",
+    "crates/poise-kms",
     "crates/poise-shell",
     "crates/poise-desktop",
     "crates/poise-wm",
@@ -54,6 +55,7 @@ new_without_default = "allow"
 poise-math = { path = "crates/poise-math" }
 poise-types = { path = "crates/poise-types" }
 poise-buffer = { path = "crates/poise-buffer" }
+poise-kms = { path = "crates/poise-kms" }
 poise-shell = { path = "crates/poise-shell" }
 poise-desktop = { path = "crates/poise-desktop" }
 poise-wm = { path = "crates/poise-wm" }
@@ -126,6 +128,7 @@ zbus = "5"
 async-channel = "2"
 libseat = { version = "0.2", default-features = false }
 drm = "0.14"
+drm-ffi = "0.9"
 drm-fourcc = "2.2"
 # With Mesa 21.3 or later: what older ones lack fails the link.
 gbm = { version = "0.18", default-features = false, features = ["drm-support"] }

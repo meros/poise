@@ -51,6 +51,7 @@ crates/
 ├── poise-math          geometry, matrices, springs, colours; depends on nothing
 ├── poise-types         ids, output settings, materials
 ├── poise-buffer        pixels in GPU memory: formats, buffers, the swapchain, fences, the open card; depends on no other crate here
+├── poise-kms           what a screen shows as a value, and what the kernel is told for it; not in use yet (#271)
 ├── poise-scene         the scene graph: nodes, damage, motion, clones
 ├── poise-shell         contract 1: World, Event, Effect, Plan, trait Shell
 ├── poise-input         keymap matching, gestures, hit-testing through transforms
@@ -89,7 +90,8 @@ the benchmark; the same script checks who uses Smithay. The copy is no member of
 clippy and `cargo fmt` leave it as upstream has it. Its [UPSTREAM.md](../../vendor/smithay/UPSTREAM.md)
 says which version it is, what was left out, and how to work on it. The logic crates
 (`poise-math`, `poise-types`, `poise-scene`, `poise-wm`, `poise-input`, `poise-ipc`, `poise-config`,
-`poise-ai`) use none of them, so they build in moments and their tests need no screen.
+`poise-ai`) use none of them, so they build in moments and their tests need no screen. Nor do those of
+`poise-kms`, which talk to a fake card.
 
 ## From a key to a picture
 
