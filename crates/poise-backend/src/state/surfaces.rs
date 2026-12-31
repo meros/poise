@@ -669,6 +669,7 @@ impl CompositorHandler for PoiseState {
             let lagged = self.transactions.lags(window_id);
             world_changed |= self.transactions.commit(window_id, take_acked(surface));
             world_changed |= self.transactions.lags(window_id) != lagged;
+            self.let_draw_its_size(window_id);
             if self
                 .scene
                 .surfaces

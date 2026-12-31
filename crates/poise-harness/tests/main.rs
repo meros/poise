@@ -30,6 +30,7 @@ mod dmabuf_steady_imports;
 mod drag_and_copy;
 mod drag_follows_pointer;
 mod drag_icon;
+mod draw_at_once;
 mod dwindle;
 mod edge_shot;
 mod edge_values;

@@ -191,6 +191,7 @@ impl PoiseState {
         self.configure_serials.remove(&window);
         self.live_windows.remove(&window);
         self.let_draw_at.remove(&window);
+        self.draws_at_once.remove(&window);
         self.filmed.borrow_mut().forget(window);
         self.suspension.forget(window);
     }

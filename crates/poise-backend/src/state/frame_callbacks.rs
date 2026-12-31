@@ -140,10 +140,10 @@ impl PoiseState {
         waits.get()
     }
 
-    /// Answer the frame callbacks of `window` now, without a frame: it is out of sight and has
-    /// another size, or it comes into sight, and many apps draw only after this. One in sight is
-    /// answered by its output's next frame; an answer here as well would let an app that draws on
-    /// every callback run faster than the screen.
+    /// Answer the frame callbacks of `window` now, without a frame: it has another size, or
+    /// it comes into sight, and many apps draw only after this. Otherwise one in sight is answered
+    /// by its output's next frame; an answer here as well would let an app that draws on every
+    /// callback run faster than the screen.
     ///
     /// Never sooner than one refresh after the last answer here, for the same reason. It then has
     /// its answer when it shows.
@@ -178,9 +178,24 @@ impl PoiseState {
             |_, _, ()| true,
         );
         if answered.get() {
+            self.draws_at_once.remove(&window);
             self.let_draw_at.insert(window, now);
             (self.resize_times.borrow_mut()).callback(window, monotonic_now());
             self.callbacks_may_have_changed();
+        }
+    }
+
+    /// A commit of `window` took effect. While it has not drawn the size it was told, a callback
+    /// that it asks for is answered at once, one for each change: GTK asks after the configure,
+    /// and an app in the middle of a picture asks with that one.
+    pub(crate) fn let_draw_its_size(&mut self, window: WindowId) {
+        if !self.draws_at_once.contains(&window) {
+            return;
+        }
+        if self.transactions.lags(window) {
+            self.let_draw_now(window);
+        } else {
+            self.draws_at_once.remove(&window);
         }
     }
 
