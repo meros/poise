@@ -1788,6 +1788,7 @@ dependencies = [
  "poise-host",
  "poise-input",
  "poise-ipc",
+ "poise-kms",
  "poise-math",
  "poise-render",
  "poise-scene",

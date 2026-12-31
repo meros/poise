@@ -1,6 +1,9 @@
 //! A card for tests. It takes and refuses what the kernel does, shows a commit at the next refresh
 //! of a clock that the test moves, and can be told to be as odd as a real driver.
+//!
+//! [`compare`] asks a real card the same questions, so that this one is not kinder.
 
+pub mod compare;
 pub(crate) mod models;
 
 use std::collections::{HashMap, HashSet, VecDeque};

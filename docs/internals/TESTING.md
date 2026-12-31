@@ -124,6 +124,9 @@ dev/run-vkms-hosted.sh                 # under poise-host: crashes, switches, th
 dev/run-vkms-hdr.sh                    # the switching of HDR, with a pretended HDR screen
 ```
 
+First it asks the virtual card and the fake one of `poise-kms` the same questions (`kms-check`). Where they differ,
+the fake is wrong, and with it the tests that use it.
+
 Without such a card, `dev/vkms-vm.sh run-vkms <folder>` does the same in a virtual machine. GitHub runs all three
 scripts that way for each commit on `main`.
 
