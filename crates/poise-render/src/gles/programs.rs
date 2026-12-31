@@ -4,10 +4,10 @@
 use std::ffi::CString;
 use std::ptr;
 
+use super::device::ffi;
+use super::device::ffi::types::{GLenum, GLint, GLuint};
 use poise_math::Srgba;
 use poise_types::parse_hex_rgb;
-use smithay::backend::renderer::gles::ffi;
-use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLuint};
 
 use crate::backend::RenderError;
 

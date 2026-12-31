@@ -337,7 +337,7 @@ fn llvmpipe_solid_color_wallpaper_fills_the_output() {
     let graph = RenderGraph::compile(&scene, output, vec![output]);
     let mut render = |wallpaper: Option<Wallpaper>| {
         offscreen.backend.ensure_wallpaper(
-            &mut offscreen.renderer,
+            &mut offscreen.device,
             wallpaper.as_ref(),
             std::iter::empty(),
         );

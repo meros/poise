@@ -80,11 +80,11 @@ mod touch;
 mod window_views;
 mod x11_pointer;
 
+pub(crate) use buffers::decode_shm_buffer_rgba;
 pub use buffers::{
     CommittedBufferRecord, PendingDmabufImport, PendingShmUpload, default_dmabuf_formats,
     is_fourcc_opaque,
 };
-pub(crate) use buffers::{decode_shm_buffer_rgba, render_node_of};
 pub use layers::TrackedLayerSurface;
 pub use lock::{SessionLockStatus, TrackedLockSurface};
 pub use managed_outputs::ManagedOutput;

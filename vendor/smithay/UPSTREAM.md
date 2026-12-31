@@ -144,7 +144,7 @@ one, and a workflow writes them into [#314](https://github.com/meros/poise/issue
 | `2e9df7cc`, `641d2ad0` | replaced | A picture that the graphics card still draws does not answer a size that the app took later. Poise keeps what was acked with the picture itself (`state/toplevels.rs`, `explicit_sync.rs`) |
 | `d1da9512`, `9479cd6c` | taken | Memory of the graphics card was lost when a picture could not be read in or out. Only read |
 | `4fbcc925` | taken | A linear picture is handed to the driver as linear. Only read |
-| `08bb2aea`, `e76b1eec` | replaced | Poise uploads what apps draw itself (`gles/uploads.rs`): another size or format gets a new texture |
+| `08bb2aea`, `e76b1eec` | replaced | Poise uploads what apps draw itself (`gles/device/uploads.rs`): another size or format gets a new texture |
 | `f581531d`, `d28cf380`, `cd0d9f2f`, `fd855d12`, `457e6a8f` | not needed | Poise draws with its own shaders, and copies no picture with this renderer |
 | `d3427dc4`, `0c955645`, `99e3ef07`, `fa509c7b` | not needed | Repairs for cards with OpenGL ES 2 only, and of upstream's new way to draw into a buffer |
 | `57e69728` | not needed | Every card that Poise runs on has these fences |
@@ -182,6 +182,9 @@ it needs of them it uses from there:
 - `crates/poise-buffer`: all of `backend::allocator` (formats, dmabufs, GBM, the swapchain) and the open
   card (`DrmDeviceFd`, now `CardFile`). What waits for a dmabuf's fences is in `wayland::dmabuf::blocker`.
 - `crates/poise-kms`: all of `backend::drm`. Upstream's fixes to that file tree need no answer here any more.
+
+- `crates/poise-render/src/gles/device.rs`: what Poise asks of OpenGL. `backend::egl` and
+  `backend::renderer::gles` are used only below it, until [#279](https://github.com/meros/poise/issues/279).
 
 Changed here, and not upstream: a format that can only be read is not among those to draw into, also not
 with the layout that the driver chooses (`backend/egl/display.rs`).

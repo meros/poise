@@ -1462,9 +1462,7 @@ fn release_frees_gpu_memory() {
     // is that free.
     let at_once = gpu_reading();
     std::thread::sleep(std::time::Duration::from_millis(2500));
-    gpu.renderer
-        .with_context(|gl| unsafe { poise_render::gles::trim_freed_buffers(gl) })
-        .unwrap();
+    gpu.device.trim_freed_buffers().unwrap();
     // The trim's own texture is bound into the address space whose fences every buffer of Mesa
     // shares: until that bind is done, fdinfo counts the marked buffers active, not purgeable.
     let (after, idle) = gpu_reading_once_idle(std::time::Duration::from_secs(1));

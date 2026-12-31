@@ -2,10 +2,9 @@
 
 use std::collections::HashMap;
 
+use super::device::ffi;
 use poise_math::{ColorPrimaries, Mat4};
 use poise_types::OutputTransform;
-use smithay::backend::renderer::Texture;
-use smithay::backend::renderer::gles::ffi;
 use tracing::warn;
 
 use super::ImportedTexture;
@@ -89,8 +88,8 @@ impl GlesPipeline {
         working_prim: &ColorPrimaries,
     ) -> bool {
         let opaque = imported.opaque || want.opaque;
-        let src_w = imported.texture.width().max(1) as i32;
-        let src_h = imported.texture.height().max(1) as i32;
+        let src_w = imported.texture.size().0.max(1) as i32;
+        let src_h = imported.texture.size().1.max(1) as i32;
         if src_w <= 2 && src_h <= 2 {
             return false;
         }

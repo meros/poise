@@ -6,10 +6,10 @@ use std::ptr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::device::ffi;
+use super::device::ffi::types::{GLint, GLsizei, GLuint};
 use poise_math::ColorPrimaries;
 use poise_types::SurfaceId;
-use smithay::backend::renderer::gles::ffi;
-use smithay::backend::renderer::gles::ffi::types::{GLint, GLsizei, GLuint};
 use tracing::{debug, warn};
 
 use super::TEXT_VERTEX_FLOATS;
@@ -156,9 +156,7 @@ impl SurfaceFetch {
                     None,
                 )
             } else if has("GL_EXT_shader_framebuffer_fetch_non_coherent") {
-                let ptr = unsafe {
-                    smithay::backend::egl::get_proc_address("glFramebufferFetchBarrierEXT")
-                };
+                let ptr = super::device::function("glFramebufferFetchBarrierEXT");
                 if ptr.is_null() {
                     return None;
                 }

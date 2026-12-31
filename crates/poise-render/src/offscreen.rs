@@ -2,18 +2,14 @@
 //! linear `F16` Dual-Kawase `GlesRenderBackend` and `RgbaFrame` PNG readback.
 
 use std::collections::HashMap;
-use std::ffi::CStr;
 
 use poise_buffer::Fourcc;
-use smithay::backend::egl::native::EGLSurfacelessDisplay;
-use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
-use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture, ffi};
-use smithay::backend::renderer::{Bind, Offscreen};
-use smithay::utils::{Buffer as BufferCoord, Size, Transform};
 use tracing::info;
 
 use crate::backend::{FrameStats, RenderError};
-use crate::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderBackend, ImportedTexture, new_texture};
+use crate::gles::{
+    DEFAULT_CLEAR_LINEAR, FirstRow, GlDevice, GlTexture, GlesRenderBackend, ImportedTexture,
+};
 use crate::graph::RenderGraph;
 use crate::png::RgbaFrame;
 
@@ -22,121 +18,63 @@ use crate::png::RgbaFrame;
 /// Supports both dynamic target resizing with an internal texture cache (for Tier 2 golden-frame
 /// tests and Tier 3 headless PNG capture) and caller-managed texture maps (`render_rgba`).
 pub struct OffscreenGlesRenderer {
-    pub renderer: GlesRenderer,
+    pub device: GlDevice,
     pub backend: GlesRenderBackend,
-    target_tex: Option<(Size<i32, BufferCoord>, GlesTexture)>,
+    target_tex: Option<GlTexture>,
     /// Internal texture cache used by [`Self::render_graph`] (headless Tier 3 capture).
     pub textures: HashMap<u64, ImportedTexture>,
-    gl_renderer_name: String,
-    gl_version_name: String,
 }
 
 impl OffscreenGlesRenderer {
-    /// Initialize a deterministic software (`llvmpipe`) offscreen GLES3 renderer with dynamic
-    /// target sizing.
+    /// On a software driver, with a target that has the size of each frame.
     pub fn new_software() -> Result<Self, RenderError> {
-        let display = create_software_egl_display()?;
-        Self::from_display(display, None)
+        Ok(Self::on(GlDevice::software()?))
     }
 
-    /// Initialize a deterministic software (`llvmpipe`) offscreen GLES3 renderer with an initial
-    /// pre-allocated target size.
+    /// The same with a first target.
     pub fn new_software_sized(width: u32, height: u32) -> Result<Self, RenderError> {
-        let display = create_software_egl_display()?;
-        Self::from_display(display, Some((width, height)))
+        Self::sized(GlDevice::software()?, width, height)
     }
 
-    /// Initialize an offscreen GLES3 renderer preferring hardware EGL device when available,
-    /// falling back to software `llvmpipe` / surfaceless EGL.
+    /// On a GPU where there is one, else on a software driver.
     pub fn new_auto() -> Result<Self, RenderError> {
-        let display = create_auto_egl_display()?;
-        Self::from_display(display, None)
+        Ok(Self::on(GlDevice::auto()?))
     }
 
-    /// Initialize an offscreen GLES3 renderer preferring hardware EGL with an initial target size.
+    /// The same with a first target.
     pub fn new_auto_sized(width: u32, height: u32) -> Result<Self, RenderError> {
-        let display = create_auto_egl_display()?;
-        Self::from_display(display, Some((width, height)))
+        Self::sized(GlDevice::auto()?, width, height)
     }
 
-    /// Initialize on an EGL display the caller made (for example on GBM of a render node, the
-    /// way the DRM backend does), with a target of `width` x `height`.
-    pub fn from_egl_display_sized(
-        display: EGLDisplay,
-        width: u32,
-        height: u32,
-    ) -> Result<Self, RenderError> {
-        Self::from_display(display, Some((width, height)))
+    /// On `device`, with a first target of `width` x `height`.
+    pub fn sized(device: GlDevice, width: u32, height: u32) -> Result<Self, RenderError> {
+        let mut offscreen = Self::on(device);
+        offscreen.ensure_target(width, height)?;
+        Ok(offscreen)
     }
 
-    fn from_display(
-        display: EGLDisplay,
-        initial_size: Option<(u32, u32)>,
-    ) -> Result<Self, RenderError> {
-        let context = EGLContext::new(&display)
-            .map_err(|e| RenderError::Backend(format!("EGLContext::new failed: {e}")))?;
-        // SAFETY: `context` is freshly created from our headless `EGLDisplay` and uniquely owned
-        // by this `GlesRenderer`.
-        let mut renderer = unsafe { GlesRenderer::new(context) }
-            .map_err(|e| RenderError::Backend(format!("GlesRenderer::new failed: {e}")))?;
-
-        let (gl_renderer_name, gl_version_name) = renderer
-            .with_context(|gl| {
-                // SAFETY: GL context is current inside `with_context`.
-                unsafe {
-                    let r_ptr = gl.GetString(ffi::RENDERER);
-                    let v_ptr = gl.GetString(ffi::VERSION);
-                    let r = if r_ptr.is_null() {
-                        "unknown".to_string()
-                    } else {
-                        CStr::from_ptr(r_ptr.cast()).to_string_lossy().into_owned()
-                    };
-                    let v = if v_ptr.is_null() {
-                        "unknown".to_string()
-                    } else {
-                        CStr::from_ptr(v_ptr.cast()).to_string_lossy().into_owned()
-                    };
-                    (r, v)
-                }
-            })
-            .unwrap_or_else(|_| ("unknown".to_string(), "unknown".to_string()));
-
+    fn on(device: GlDevice) -> Self {
         info!(
-            gl_renderer = %gl_renderer_name,
-            gl_version = %gl_version_name,
+            gl_renderer = device.name(),
+            gl_version = device.version(),
             "initialized offscreen headless GLES3 renderer"
         );
-
-        let target_tex = if let Some((w, h)) = initial_size {
-            let size = Size::<i32, BufferCoord>::from((w.max(1) as i32, h.max(1) as i32));
-            let tex: GlesTexture = renderer
-                .create_buffer(Fourcc::Abgr8888, size)
-                .map_err(|e| {
-                    RenderError::Backend(format!("create offscreen target failed: {e}"))
-                })?;
-            Some((size, tex))
-        } else {
-            None
-        };
-
-        Ok(Self {
-            renderer,
+        Self {
+            device,
             backend: GlesRenderBackend::new(),
-            target_tex,
+            target_tex: None,
             textures: HashMap::new(),
-            gl_renderer_name,
-            gl_version_name,
-        })
+        }
     }
 
     #[must_use]
     pub fn gl_renderer_name(&self) -> &str {
-        &self.gl_renderer_name
+        self.device.name()
     }
 
     #[must_use]
     pub fn gl_version_name(&self) -> &str {
-        &self.gl_version_name
+        self.device.version()
     }
 
     #[must_use]
@@ -171,8 +109,7 @@ impl OffscreenGlesRenderer {
         height: u32,
         opaque: bool,
     ) -> Result<ImportedTexture, RenderError> {
-        let size = Size::from((width as i32, height as i32));
-        let tex = new_texture(&mut self.renderer, rgba, Fourcc::Abgr8888, size)?;
+        let tex = (self.device).upload_for_app(rgba, Fourcc::Abgr8888, (width, height))?;
         Ok(ImportedTexture::from_2d(tex, opaque))
     }
 
@@ -180,19 +117,12 @@ impl OffscreenGlesRenderer {
         self.textures.remove(&buffer_id);
     }
 
-    fn ensure_target(&mut self, width: u32, height: u32) -> Result<&mut GlesTexture, RenderError> {
-        let want = Size::<i32, BufferCoord>::from((width.max(1) as i32, height.max(1) as i32));
-        let recreate = self.target_tex.as_ref().is_none_or(|(sz, _)| *sz != want);
-        if recreate {
-            let tex: GlesTexture = self
-                .renderer
-                .create_buffer(Fourcc::Abgr8888, want)
-                .map_err(|e| {
-                    RenderError::Backend(format!("create offscreen target failed: {e}"))
-                })?;
-            self.target_tex = Some((want, tex));
+    fn ensure_target(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
+        let want = (width.max(1), height.max(1));
+        if self.target_tex.as_ref().is_none_or(|t| t.size() != want) {
+            self.target_tex = Some(self.device.new_target(want)?);
         }
-        Ok(&mut self.target_tex.as_mut().expect("target_tex allocated").1)
+        Ok(())
     }
 
     /// Render `graph` using the internal texture cache and return `(RgbaFrame, FrameStats)`.
@@ -203,13 +133,10 @@ impl OffscreenGlesRenderer {
         let w = graph.output_rect.w.round().max(1.0) as u32;
         let h = graph.output_rect.h.round().max(1.0) as u32;
         self.ensure_target(w, h)?;
-        let target_tex = &mut self.target_tex.as_mut().expect("target_tex").1;
-        let mut target = self
-            .renderer
-            .bind(target_tex)
-            .map_err(|e| RenderError::Backend(format!("bind offscreen target failed: {e}")))?;
+        let target = self.target_tex.as_mut().expect("made above");
+        let mut target = self.device.target(target)?;
         let (stats, pixels) = self.backend.render_into_frame_with_readback(
-            &mut self.renderer,
+            &mut self.device,
             &mut target,
             graph,
             &self.textures,
@@ -230,19 +157,16 @@ impl OffscreenGlesRenderer {
         let w = (graph.output_rect.w * scale).round().max(1.0) as u32;
         let h = (graph.output_rect.h * scale).round().max(1.0) as u32;
         self.ensure_target(w, h)?;
-        let target_tex = &mut self.target_tex.as_mut().expect("target_tex").1;
-        let mut target = self
-            .renderer
-            .bind(target_tex)
-            .map_err(|e| RenderError::Backend(format!("bind offscreen target failed: {e}")))?;
+        let target = self.target_tex.as_mut().expect("made above");
+        let mut target = self.device.target(target)?;
         let (stats, done) = self.backend.render_output_frame_with_options(
-            &mut self.renderer,
+            &mut self.device,
             &mut target,
             graph,
             textures,
-            Size::from((w as i32, h as i32)),
+            (w, h),
             scale,
-            Transform::Normal,
+            FirstRow::Top,
             DEFAULT_CLEAR_LINEAR,
             None,
             1,
@@ -274,13 +198,10 @@ impl OffscreenGlesRenderer {
         let w = (graph.output_rect.w * scale).round().max(1.0) as u32;
         let h = (graph.output_rect.h * scale).round().max(1.0) as u32;
         self.ensure_target(w, h)?;
-        let target_tex = &mut self.target_tex.as_mut().expect("target_tex").1;
-        let mut target = self
-            .renderer
-            .bind(target_tex)
-            .map_err(|e| RenderError::Backend(format!("bind offscreen target failed: {e}")))?;
+        let target = self.target_tex.as_mut().expect("made above");
+        let mut target = self.device.target(target)?;
         let (stats, pixels) = self.backend.render_into_frame_with_readback_and_age(
-            &mut self.renderer,
+            &mut self.device,
             &mut target,
             graph,
             textures,
@@ -290,39 +211,6 @@ impl OffscreenGlesRenderer {
             .map_err(|e| RenderError::Backend(format!("rgba readback size mismatch: {e}")))?;
         Ok((stats, frame))
     }
-}
-
-fn create_software_egl_display() -> Result<EGLDisplay, RenderError> {
-    if let Ok(devices) = EGLDevice::enumerate() {
-        for dev in devices {
-            if dev.is_software()
-                && let Ok(disp) = unsafe { EGLDisplay::new(dev) }
-            {
-                return Ok(disp);
-            }
-        }
-    }
-    unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }
-        .map_err(|e| RenderError::Backend(format!("software EGLDisplay init failed: {e}")))
-}
-
-fn create_auto_egl_display() -> Result<EGLDisplay, RenderError> {
-    if let Ok(devices) = EGLDevice::enumerate() {
-        let devs: Vec<EGLDevice> = devices.collect();
-        // Prefer hardware render device if accessible, else software llvmpipe.
-        for dev in devs.iter().filter(|d| !d.is_software()) {
-            if let Ok(disp) = unsafe { EGLDisplay::new(dev.clone()) } {
-                return Ok(disp);
-            }
-        }
-        for dev in devs.into_iter().filter(EGLDevice::is_software) {
-            if let Ok(disp) = unsafe { EGLDisplay::new(dev) } {
-                return Ok(disp);
-            }
-        }
-    }
-    unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }
-        .map_err(|e| RenderError::Backend(format!("EGLDisplay init failed: {e}")))
 }
 
 #[cfg(test)]

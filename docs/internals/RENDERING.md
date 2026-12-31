@@ -72,7 +72,7 @@ screen file that it shares.
 `--renderer auto`, the default, picks Vulkan where a real graphics card can do everything Poise needs. It
 usually spends less GPU time on the same frame, and it lets Poise decide when memory is freed. When the
 desktop is hidden, for example, Poise can drop the client buffers it has imported, so that waking up does not
-have to bring them back. With GLES, Smithay's cache holds them for as long as the client does.
+have to bring them back. With GLES, the GL device's cache holds them for as long as the client does.
 
 Vulkan needs version 1.3 with dmabuf import and `dynamicRenderingLocalRead`. At start Poise draws a test frame
 in every format the screens may use, and takes Vulkan only if that works. `auto` never picks a Vulkan that

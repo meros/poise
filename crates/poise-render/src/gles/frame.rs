@@ -5,13 +5,13 @@ mod op;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use super::device::ffi;
+use super::device::ffi::types::{GLint, GLuint};
 use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Mat4, Rect, RenderingIntent,
     SurfaceColorTransform, TransferFunction, gamut_conversion_matrix,
 };
 use poise_types::OutputTransform;
-use smithay::backend::renderer::gles::ffi;
-use smithay::backend::renderer::gles::ffi::types::{GLint, GLuint};
 
 use self::op::Canvas;
 use super::pipeline::GlesPipeline;

@@ -7,13 +7,10 @@ use poise_buffer::{CardFile, Format, Fourcc, Modifier};
 use poise_kms::{Card, Refusal};
 use poise_math::{Rect, SdrPlaneEncoder};
 use poise_render::CursorDescriptor;
-use poise_render::gles::ImportedTexture;
+use poise_render::gles::{GlDevice, ImportedTexture};
 use poise_types::OutputTransform;
-use smithay::backend::renderer::ImportMem;
-use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::input::pointer::{CursorIcon, CursorImageStatus};
 use smithay::reexports::drm::control::Device as ControlDevice;
-use smithay::utils::Size;
 use tracing::{trace, warn};
 
 use super::{KmsOutputPresenter, PresentOutcome};
@@ -154,7 +151,7 @@ impl KmsOutputPresenter {
     /// fallback rendering.
     pub(super) fn ensure_software_cursor_texture(
         &mut self,
-        renderer: &mut GlesRenderer,
+        device: &mut GlDevice,
         state: &PoiseState,
     ) -> Option<ImportedTexture> {
         let pointer = software_pointer(state)?;
@@ -166,12 +163,8 @@ impl KmsOutputPresenter {
         }
         let loaded = self.load_themed(state, pointer);
         let rgba = loaded.to_rgba8();
-        match renderer.import_memory(
-            &rgba,
-            Fourcc::Abgr8888,
-            Size::from((loaded.width as i32, loaded.height as i32)),
-            false,
-        ) {
+        let size = (loaded.width, loaded.height);
+        match device.upload(&rgba, Fourcc::Abgr8888, size) {
             Ok(gles_tex) => {
                 let imported = ImportedTexture::from_2d(gles_tex, false);
                 self.sw_cursor_tex = Some((sig, imported.clone()));

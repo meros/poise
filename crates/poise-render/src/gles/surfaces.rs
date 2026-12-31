@@ -1,13 +1,12 @@
 //! Drawing the pictures of clients, and the cross-fade between two of them.
 
+use super::device::ffi;
+use super::device::ffi::types::{GLint, GLuint};
 use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, RenderingIntent, Squircle,
     Srgba, SurfaceColorTransform, TransferFunction,
 };
 use poise_types::OutputTransform;
-use smithay::backend::renderer::Texture;
-use smithay::backend::renderer::gles::ffi;
-use smithay::backend::renderer::gles::ffi::types::{GLint, GLuint};
 
 use super::frame::covers_output;
 use super::pipeline::GlesPipeline;
@@ -80,7 +79,7 @@ impl GlesPipeline {
             gl.Uniform2f(prog.u_quad_size, quad_size.0, quad_size.1);
             gl.Uniform2f(prog.u_output_size, out_w as f32, out_h as f32);
             gl.ActiveTexture(ffi::TEXTURE0);
-            gl.BindTexture(target, imported.texture.tex_id());
+            gl.BindTexture(target, imported.texture.id());
             gl.TexParameteri(target, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as GLint);
             gl.TexParameteri(target, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as GLint);
             gl.TexParameteri(target, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as GLint);
@@ -212,7 +211,7 @@ impl GlesPipeline {
             gl.Uniform2f(prog.u_output_size, out_w as f32, out_h as f32);
 
             gl.ActiveTexture(ffi::TEXTURE0);
-            gl.BindTexture(old_target, old_tex.texture.tex_id());
+            gl.BindTexture(old_target, old_tex.texture.id());
             gl.TexParameteri(old_target, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as GLint);
             gl.TexParameteri(old_target, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as GLint);
             gl.TexParameteri(old_target, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as GLint);
@@ -228,12 +227,12 @@ impl GlesPipeline {
             );
             gl.Uniform2f(
                 prog.u_old_texels,
-                old_tex.texture.width() as f32,
-                old_tex.texture.height() as f32,
+                old_tex.texture.size().0 as f32,
+                old_tex.texture.size().1 as f32,
             );
 
             gl.ActiveTexture(ffi::TEXTURE1);
-            gl.BindTexture(new_target, new_tex.texture.tex_id());
+            gl.BindTexture(new_target, new_tex.texture.id());
             gl.TexParameteri(new_target, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as GLint);
             gl.TexParameteri(new_target, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as GLint);
             gl.TexParameteri(new_target, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as GLint);
@@ -249,8 +248,8 @@ impl GlesPipeline {
             );
             gl.Uniform2f(
                 prog.u_new_texels,
-                new_tex.texture.width() as f32,
-                new_tex.texture.height() as f32,
+                new_tex.texture.size().0 as f32,
+                new_tex.texture.size().1 as f32,
             );
 
             gl.Uniform1f(prog.u_blend, blend.clamp(0.0, 1.0));
@@ -392,8 +391,8 @@ impl GlesPipeline {
         out_w: i32,
         out_h: i32,
     ) {
-        let wp_w = wp.texture.width().max(1) as f32;
-        let wp_h = wp.texture.height().max(1) as f32;
+        let wp_w = wp.texture.size().0.max(1) as f32;
+        let wp_h = wp.texture.size().1.max(1) as f32;
         let dst_w = out_w as f32;
         let dst_h = out_h as f32;
         let src_aspect = wp_w / wp_h;

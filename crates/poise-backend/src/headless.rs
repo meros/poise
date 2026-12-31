@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use poise_render::gles::OffscreenGlesRenderer;
+use poise_render::gles::{GlDevice, OffscreenGlesRenderer};
 use poise_render::{
     KeptGraph, KmsCapabilities, RecordingBackend, RenderBackend, RendererPreference,
     VulkanDevicePreference,
@@ -21,7 +21,6 @@ use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::spring_clock::spring_step;
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba, default_dmabuf_formats};
 use poise_buffer::{CardFile, Format, Fourcc, GbmDevice, Modifier};
-use smithay::backend::egl::EGLDisplay;
 
 const HEADLESS_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 const STOP_FLAG_CHECK_INTERVAL: Duration = Duration::from_millis(20);
@@ -203,12 +202,12 @@ impl BackendLoopHooks for HeadlessHooks {
             Some(Offscreen::Gles(gles)) if !self.render_gles => {
                 flush_pending_shm_uploads(gles, state);
                 gles.backend.ensure_wallpaper(
-                    &mut gles.renderer,
+                    &mut gles.device,
                     state.wallpaper.as_ref(),
                     state.wallpaper_output_sizes(),
                 );
                 let mut scene = GlesScene {
-                    renderer: &mut gles.renderer,
+                    device: &mut gles.device,
                     backend: &mut gles.backend,
                     textures: CaptureTextures::External(&gles.textures),
                 };
@@ -238,7 +237,7 @@ impl BackendLoopHooks for HeadlessHooks {
             let graph = &*graph;
             let result = match self.offscreen.as_mut().filter(|_| self.render_gles) {
                 Some(Offscreen::Gles(gles)) => {
-                    ensure_graph_dmabufs_imported(&mut gles.renderer, state, graph);
+                    ensure_graph_dmabufs_imported(&mut gles.device, state, graph);
                     let sampled = collect_graph_buffers(graph, state);
                     let result = gles.render_frame(graph, &state.gles_textures);
                     if let Err(err) = &result {
@@ -501,7 +500,7 @@ fn render_node_gles(width: u32, height: u32) -> Result<OffscreenGlesRenderer, St
         .map_err(|e| format!("{}: {e}", node.display()))?;
     let fd = CardFile::new(OwnedFd::from(file));
     let gbm = GbmDevice::new(fd).map_err(|e| format!("GBM: {e}"))?;
-    // SAFETY: `gbm` is a valid GBM device; the display keeps its own clone of it.
-    let display = unsafe { EGLDisplay::new(gbm) }.map_err(|e| format!("EGL on GBM: {e}"))?;
-    OffscreenGlesRenderer::from_egl_display_sized(display, width, height).map_err(|e| e.to_string())
+    GlDevice::on_gbm(gbm)
+        .and_then(|device| OffscreenGlesRenderer::sized(device, width, height))
+        .map_err(|e| e.to_string())
 }
