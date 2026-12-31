@@ -12,15 +12,6 @@
 
 [[group]]
 result = "fails"
-issue = 399
-why = "A subsurface in a subsurface is below it, and so does not get the pointer."
-tests = [
-    "XdgShellStableSubsurfaces/SubsurfaceMultilevelTest.subsurface_moves_after_both_sync_parent_and_grandparent_commit/0",
-    "XdgShellStableSubsurfaces/SubsurfaceMultilevelTest.subsurface_with_desync_parent_moves_when_only_parent_committed/0",
-]
-
-[[group]]
-result = "fails"
 issue = 382
 why = "A floating window keeps its size when its app draws another."
 tests = [

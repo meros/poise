@@ -152,6 +152,7 @@ impl SceneGraph {
             generation: self.generation,
             parent: node.parent,
             z_index: node.z_index,
+            below_parent: node.below_parent,
             shows: node.shows(),
             children: children_key(&node.children),
         });
@@ -355,6 +356,7 @@ impl SceneGraph {
                 clip: None,
                 clip_rect: None,
                 z_index: 0,
+                below_parent: false,
                 visible: true,
                 only_output: None,
                 hit: HitTag::Auto,
@@ -403,6 +405,7 @@ impl SceneGraph {
             clip: None,
             clip_rect: None,
             z_index: 0,
+            below_parent: false,
             visible: true,
             only_output: None,
             hit: HitTag::Auto,

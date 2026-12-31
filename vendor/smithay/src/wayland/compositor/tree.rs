@@ -8,7 +8,7 @@ use crate::{
 
 use super::{
     cache::MultiCache,
-    handlers::{is_effectively_sync, SurfaceUserData},
+    handlers::{is_effectively_sync, SubsurfacePlaces, SurfaceUserData},
     transaction::{Blocker, PendingTransaction, TransactionQueue},
     BufferAssignment, CompositorHandler, SurfaceAttributes, SurfaceData,
 };
@@ -19,7 +19,7 @@ use std::{
 };
 use wayland_server::{
     protocol::{wl_output::Transform, wl_surface::WlSurface},
-    DisplayHandle, Resource,
+    DisplayHandle, Resource, Weak,
 };
 
 type CommitHook = dyn Fn(&mut dyn Any, &DisplayHandle, &WlSurface) + Send + Sync;
@@ -41,6 +41,8 @@ type DestructionHook = dyn Fn(&mut dyn Any, &WlSurface) + Send + Sync;
 pub struct PrivateSurfaceData {
     parent: Option<WlSurface>,
     children: Vec<WlSurface>,
+    /// `children` in the order that the client gave them last, which counts from its next commit on.
+    pending_children: Vec<WlSurface>,
     public_data: SurfaceData,
     pending_transaction: PendingTransaction,
     current_txid: Serial,
@@ -102,6 +104,7 @@ impl PrivateSurfaceData {
         Mutex::new(PrivateSurfaceData {
             parent: None,
             children: vec![],
+            pending_children: vec![],
             public_data: SurfaceData {
                 role: Default::default(),
                 data_map: Default::default(),
@@ -120,6 +123,7 @@ impl PrivateSurfaceData {
         let mut my_data = Self::lock_user_data(surface);
         debug_assert!(my_data.children.is_empty());
         my_data.children.push(surface.clone());
+        my_data.pending_children.push(surface.clone());
     }
 
     /// Cleans the `as_ref().user_data` of that surface, must be called when it is destroyed
@@ -130,11 +134,12 @@ impl PrivateSurfaceData {
             // We had a parent, lets unregister ourselves from it
             let old_parent_mutex = &old_parent.data::<SurfaceUserData>().unwrap().inner;
             let mut old_parent_guard = old_parent_mutex.lock().unwrap();
-            old_parent_guard.children.retain(|c| c.id() != surface.id());
+            old_parent_guard.forget_child(surface);
         }
 
         let my_data_mutex = &surface_data.inner;
         let mut my_data = my_data_mutex.lock().unwrap();
+        my_data.pending_children.clear();
         // orphan all our children
         for child in my_data.children.drain(..) {
             let child_mutex = &child.data::<SurfaceUserData>().unwrap().inner;
@@ -368,7 +373,9 @@ impl PrivateSurfaceData {
             child_guard.parent = Some(parent.clone());
         }
         // register child to new parent
-        Self::lock_user_data(parent).children.push(child.clone());
+        let mut parent_guard = Self::lock_user_data(parent);
+        parent_guard.children.push(child.clone());
+        parent_guard.pending_children.push(child.clone());
 
         Ok(())
     }
@@ -380,10 +387,20 @@ impl PrivateSurfaceData {
         let old_parent = Self::lock_user_data(child).parent.take();
         // unregister from our parent
         if let Some(old_parent) = old_parent {
-            Self::lock_user_data(&old_parent)
-                .children
-                .retain(|c| c.id() != child.id());
+            Self::lock_user_data(&old_parent).forget_child(child);
         }
+    }
+
+    fn forget_child(&mut self, child: &WlSurface) {
+        self.children.retain(|c| c.id() != child.id());
+        self.pending_children.retain(|c| c.id() != child.id());
+    }
+
+    /// The order `order` counts now. Children that came after it stay on top.
+    pub(super) fn apply_order(parent: &WlSurface, order: &[Weak<WlSurface>]) {
+        let mut guard = Self::lock_user_data(parent);
+        let place = |c: &WlSurface| order.iter().position(|o| o == c).unwrap_or(usize::MAX);
+        guard.children.sort_by_key(place);
     }
 
     /// Retrieve the parent surface (if any) of this surface
@@ -401,7 +418,7 @@ impl PrivateSurfaceData {
             .collect()
     }
 
-    /// Reorders a surface relative to one of its sibling
+    /// Reorders a surface relative to one of its sibling, from the next commit of their parent on
     ///
     /// Fails if `relative_to` is not a sibling or parent of `surface`.
     pub fn reorder(surface: &WlSurface, to: Location, relative_to: &WlSurface) -> Result<(), ()> {
@@ -422,12 +439,13 @@ impl PrivateSurfaceData {
         }
 
         let mut parent_guard = Self::lock_user_data(&parent);
-        let my_index = index_of(surface, &parent_guard.children).unwrap();
-        let mut other_index = match index_of(relative_to, &parent_guard.children) {
+        let children = &mut parent_guard.pending_children;
+        let my_index = index_of(surface, children).unwrap();
+        let mut other_index = match index_of(relative_to, children) {
             Some(idx) => idx,
             None => return Err(()),
         };
-        let me = parent_guard.children.remove(my_index);
+        let me = children.remove(my_index);
         if my_index < other_index {
             other_index -= 1;
         }
@@ -435,7 +453,9 @@ impl PrivateSurfaceData {
             Location::Before => other_index,
             Location::After => other_index + 1,
         };
-        parent_guard.children.insert(new_index, me);
+        children.insert(new_index, me);
+        let order = children.iter().map(Resource::downgrade).collect();
+        SubsurfacePlaces::put_order(&parent_guard.public_data, order);
 
         Ok(())
     }

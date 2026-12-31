@@ -184,7 +184,11 @@ pub fn shown_below(
 
 /// Return an opaque rectangle that `node` fills, clipped to `output_rect`, if `node` is a solid,
 /// untransformed, opaque occluder. With round corners it is the largest that has none of them.
-fn opaque_occluder_rect(node: &ResolvedNode, output_rect: Rect, inv_scale: f32) -> Option<Rect> {
+pub(super) fn opaque_occluder_rect(
+    node: &ResolvedNode,
+    output_rect: Rect,
+    inv_scale: f32,
+) -> Option<Rect> {
     if node.opacity < 0.999
         || !node.world_transform.is_pure_2d_translation()
         || node.glass.is_some()

@@ -14,7 +14,7 @@ use poise_types::WindowBlur;
 use super::culling::{
     CullNode, backdrop_opacities, expand_damage_for_region, node_visible_on_output,
 };
-use super::planes::collect_subsurface_group_ops;
+use super::planes::{clipped_with, collect_subsurface_group_ops};
 use super::{PassId, RenderPass};
 use crate::copies::COPY_BELOW;
 use crate::{DrawOp, PassKind};
@@ -112,6 +112,18 @@ impl Emitter<'_> {
         });
         self.main_deps.push(id);
         id
+    }
+
+    /// Whether the node at `idx` is drawn, and not by the group of a surface that it is a part of.
+    pub(crate) fn draws(&self, idx: usize) -> bool {
+        let shows = |idx: usize| {
+            !self.culled[idx]
+                && !self.overlay_node_indices.contains(&idx)
+                && node_visible_on_output(&self.paint_list[idx], self.output_rect)
+        };
+        shows(idx)
+            && !self.consumed_by_group.contains(&idx)
+            && !clipped_with(self.scene, self.paint_list, idx).is_some_and(shows)
     }
 
     /// The passes and operations of the node at `node_idx`, which is drawn.
@@ -431,16 +443,17 @@ impl Emitter<'_> {
         };
         if use_offscreen && let Some(clip) = node.clip {
             let group_ops = self.group_ops(node_idx, surface, surf_op);
-            for op in &group_ops[1..] {
+            for op in &group_ops {
                 if let DrawOp::Surface {
-                    surface,
+                    surface: part,
                     buffer,
                     world_bounds,
                     mipmapped: true,
                     ..
                 } = op
+                    && *part != surface
                 {
-                    self.copy(*surface, *buffer, *world_bounds);
+                    self.copy(*part, *buffer, *world_bounds);
                 }
             }
             // The group covers what the surface alone would: its quad, not
@@ -455,12 +468,13 @@ impl Emitter<'_> {
 
     /// A window's surface with its subsurfaces, drawn with `op`, for a picture of their own.
     fn group_ops(&mut self, node_idx: usize, surface: SurfaceId, op: DrawOp) -> Vec<DrawOp> {
-        let mut ops = vec![op];
+        let mut ops = Vec::new();
         collect_subsurface_group_ops(
             self.scene,
             surface,
             self.paint_list,
             node_idx,
+            op,
             self.culled,
             self.overlay_node_indices,
             &mut self.consumed_by_group,
