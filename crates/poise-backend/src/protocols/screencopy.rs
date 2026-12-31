@@ -45,7 +45,7 @@ use smithay::reexports::wayland_protocols_wlr::screencopy::v1::server::{
     zwlr_screencopy_frame_v1::{self as wlr_frame, ZwlrScreencopyFrameV1},
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
-use smithay::reexports::wayland_server::backend::GlobalId;
+use smithay::reexports::wayland_server::backend::{ClientId, GlobalId};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::{wl_output, wl_shm};
 use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
@@ -126,8 +126,31 @@ struct PendingCapture {
     region: Option<Rect>,
     paint_cursor: bool,
     buffer: WlBuffer,
-    /// Damage accumulated since `copy_with_damage` (wlr only; ext keeps it on the session).
+    /// What has changed since the client's last picture (wlr only; ext keeps it on the session).
     damage: Vec<Rect>,
+}
+
+/// What has changed since a client got its last picture through `zwlr_screencopy_manager_v1`. The
+/// protocol has no session, so nothing else tells a recorder's next `copy_with_damage` what it has
+/// missed while it handled that picture.
+struct SincePicture {
+    client: ClientId,
+    source: CaptureSource,
+    region: Option<Rect>,
+    paint_cursor: bool,
+    damage: Vec<Rect>,
+    /// [`DamageTracker::additions`](poise_scene::DamageTracker::additions) at the picture: what
+    /// the scene had until then is in it, and may be counted once more.
+    seen: u64,
+}
+
+impl SincePicture {
+    fn is_of(&self, client: &ClientId, p: &PendingCapture) -> bool {
+        self.client == *client
+            && self.source == p.source
+            && self.region == p.region
+            && self.paint_cursor == p.paint_cursor
+    }
 }
 
 impl PendingCapture {
@@ -164,6 +187,7 @@ impl PendingCapture {
 pub struct ScreencopyState {
     _globals: Vec<GlobalId>,
     pending: Vec<PendingCapture>,
+    since_picture: Vec<SincePicture>,
     sessions: Vec<ExtImageCopyCaptureSessionV1>,
     dmabuf: Option<CaptureDmabufInfo>,
     last_cursor: Option<Point>,
@@ -186,6 +210,7 @@ impl ScreencopyState {
         Self {
             _globals: globals,
             pending: Vec::new(),
+            since_picture: Vec::new(),
             sessions: Vec::new(),
             dmabuf: None,
             last_cursor: None,
@@ -213,6 +238,36 @@ impl ScreencopyState {
         } else {
             self.dmabuf = Some(CaptureDmabufInfo { device, formats });
         }
+    }
+
+    /// Queue a copy. One that waits for a change has what changed since the client's last picture.
+    fn ask(&mut self, mut p: PendingCapture) {
+        if p.is_stream()
+            && let Some(client) = p.client().map(|c| c.id())
+            && let Some(i) = self.since_picture.iter().position(|s| s.is_of(&client, &p))
+        {
+            p.damage = self.since_picture.swap_remove(i).damage;
+        }
+        self.pending.push(p);
+    }
+
+    /// From now on count what changes for the client of `p`: it has got its picture.
+    fn count_since(&mut self, p: &PendingCapture, damage: Vec<Rect>, seen: u64) {
+        let PendingTarget::Wlr { .. } = p.target else {
+            return;
+        };
+        let Some(client) = p.client().map(|c| c.id()) else {
+            return;
+        };
+        self.since_picture.retain(|s| !s.is_of(&client, p));
+        self.since_picture.push(SincePicture {
+            client,
+            source: p.source,
+            region: p.region,
+            paint_cursor: p.paint_cursor,
+            damage,
+            seen,
+        });
     }
 
     /// The windows that a client waits for a new picture of.
@@ -612,6 +667,15 @@ pub(crate) fn record_damage(state: &mut PoiseState) {
             push_damage(&mut p.damage, &cursor_rects);
         }
     }
+    let additions = state.scene.damage.additions();
+    for since in &mut state.screencopy.since_picture {
+        if additions != since.seen {
+            push_damage(&mut since.damage, &rects);
+        }
+        if since.paint_cursor {
+            push_damage(&mut since.damage, &cursor_rects);
+        }
+    }
     for session in &state.screencopy.sessions {
         if let Some(data) = session.data::<ExtSessionData>()
             && let Ok(mut inner) = data.inner.lock()
@@ -623,6 +687,18 @@ pub(crate) fn record_damage(state: &mut PoiseState) {
             }
         }
     }
+}
+
+/// Forget what clients that are gone have not seen.
+fn forget_clients(state: &mut PoiseState) {
+    let display = &state.display_handle;
+    let since = &mut state.screencopy.since_picture;
+    since.retain(|s| {
+        display
+            .backend_handle()
+            .get_client_data(s.client.clone())
+            .is_ok()
+    });
 }
 
 /// Stop ext sessions whose source vanished and re-advertise constraints when the size changed.
@@ -673,6 +749,7 @@ pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRende
     if state.screencopy.pending.is_empty() {
         return;
     }
+    forget_clients(state);
     let locked = state.is_session_locked();
     let pending = std::mem::take(&mut state.screencopy.pending);
     let mut keep = Vec::new();
@@ -739,6 +816,8 @@ pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRende
         let sampled_buffers = crate::nested::collect_graph_buffers(&compiled.graph, state);
         match render_into_buffer(state, renderer, &compiled, &geo, &p.buffer, &kind) {
             Ok(done) => {
+                let seen = state.scene.damage.additions();
+                state.screencopy.count_since(&p, Vec::new(), seen);
                 if let CaptureSource::Toplevel(window) = p.source
                     && !locked
                 {

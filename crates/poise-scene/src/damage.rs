@@ -31,6 +31,7 @@ pub struct NodeDamageState {
 pub struct DamageTracker {
     rects: Vec<Rect>,
     full_damage: bool,
+    additions: u64,
 }
 
 impl DamageTracker {
@@ -39,10 +40,19 @@ impl DamageTracker {
         Self {
             rects: Vec::new(),
             full_damage: true,
+            additions: 0,
         }
     }
 
+    /// Goes up with everything that is added, and never down: whether something came since a
+    /// moment, also when the damage of before was taken away in between.
+    #[must_use]
+    pub const fn additions(&self) -> u64 {
+        self.additions
+    }
+
     pub fn mark_full(&mut self) {
+        self.additions += 1;
         self.full_damage = true;
         self.rects.clear();
     }
@@ -53,7 +63,11 @@ impl DamageTracker {
     }
 
     pub fn add_rect(&mut self, rect: Rect) {
-        if self.full_damage || rect.is_empty() {
+        if rect.is_empty() {
+            return;
+        }
+        self.additions += 1;
+        if self.full_damage {
             return;
         }
         self.rects.push(rect);
