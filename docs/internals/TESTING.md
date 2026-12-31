@@ -61,6 +61,7 @@ Put a test on the lowest level that can show the bug.
 - **Ignored tests** need a graphics card or an older build, draw pictures, or measure something. `dev/gate.sh`
   runs most of those that need the card.
 - **Awkward apps.** `poise-harness/tests/fussy_cases.rs` runs the cases of [`fussy`](FUSSY.md).
+- **The conformance suite.** `dev/run-wlcs.sh` runs [WLCS](#wlcs), which others wrote to test any compositor.
 - **Against sway.** `dev/run-sway-parity.sh` sends the same commands to Poise and to a real sway and compares the
   trees ([SWAY_PARITY.md](../SWAY_PARITY.md)).
 - **Settings.** `crates/poise-config/tests/settings_doc.rs` compares [SETTINGS.md](../SETTINGS.md) with the parser.
@@ -105,6 +106,21 @@ break the code and see the test fail. Two renderers at once hold twice the memor
 
 The `just` recipes and CI set `LP_NUM_THREADS=0`: tests run beside each other, so llvmpipe draws each on the
 test's own thread.
+
+## WLCS
+
+[WLCS](https://github.com/canonical/wlcs) is the Wayland conformance suite that comes from Mir. It tests a
+compositor as an app sees it: surfaces, windows, popups, pointer, touch, the clipboard.
+
+```sh
+dev/run-wlcs.sh                        # every test
+dev/run-wlcs.sh 'XdgToplevelStable*'   # some: a filter of GoogleTest
+```
+
+WLCS is a program from nixpkgs that loads a library, `crates/poise-wlcs`, which starts a headless Poise for each
+test. The library places windows, moves the pointer and touches the screen through Poise's IPC. WLCS is GPL:
+nothing of it is copied into Poise, and nothing of this is in the package. No desktop is touched, and drawing is
+not tested, since the headless Poise only records what it would draw.
 
 ## Virtual screens
 

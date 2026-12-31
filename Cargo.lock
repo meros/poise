@@ -2116,6 +2116,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-wlcs"
+version = "0.10.0"
+dependencies = [
+ "libc",
+ "poise-config",
+ "poise-harness",
+ "poise-ipc",
+]
+
+[[package]]
 name = "poise-wm"
 version = "0.10.0"
 dependencies = [

@@ -78,6 +78,7 @@ crates/
 ├── poise-testkit       the glue between window manager and look, for tests
 ├── poise-harness       a whole Poise without a screen, and test clients
 ├── fussy               the binary `fussy`: acts as the apps that are hard to please, on any compositor
+├── poise-wlcs          what the conformance suite WLCS loads to test a headless Poise
 └── poise-bench         the benchmark
 
 vendor/

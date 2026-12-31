@@ -70,6 +70,7 @@ check-deps:
     python3 dev/test-check-quirks.py
     python3 dev/check-quirks.py
     python3 dev/test-upstream-fixes.py
+    python3 dev/test-wlcs.py
     python3 dev/check-files.py
     python3 dev/check-bench-features.py
     python3 dev/live/test-auto-live.py

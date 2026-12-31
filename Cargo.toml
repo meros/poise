@@ -29,6 +29,7 @@ members = [
     "crates/poise-bench",
     "crates/poise-testkit",
     "crates/fussy",
+    "crates/poise-wlcs",
 ]
 # Not a member: its lints, its tests and what they need stay out of ours (vendor/smithay/UPSTREAM.md).
 exclude = ["vendor/smithay"]
