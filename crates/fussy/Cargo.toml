@@ -1,0 +1,28 @@
+[package]
+name = "fussy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Acts as the apps that are hard to please, and says what the compositor or the shell answered"
+
+[lints]
+workspace = true
+
+# An outsider to Poise, which also runs on other compositors: of the workspace it may use poise-wire
+# alone (dev/check-crate-deps.py).
+[dependencies]
+poise-wire = { workspace = true, features = ["describe"] }
+cosmic-text = { workspace = true }
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+wayland-backend = { workspace = true }
+wayland-client = { workspace = true }
+wayland-protocols = { workspace = true }
+wayland-protocols-misc = { workspace = true }
+wayland-protocols-wlr = { workspace = true }
+wayland-scanner = { workspace = true }
+xkbcommon = { workspace = true }
+zbus = { workspace = true }

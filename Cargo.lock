@@ -800,6 +800,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
+name = "fussy"
+version = "0.10.0"
+dependencies = [
+ "cosmic-text",
+ "libc",
+ "poise-wire",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-misc",
+ "wayland-protocols-wlr",
+ "wayland-scanner",
+ "xkbcommon",
+ "zbus",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1686,6 +1706,7 @@ dependencies = [
  "poise-shell-i3",
  "poise-smithay",
  "poise-types",
+ "poise-wire",
  "poise-wm",
  "rustix 1.1.6",
  "serde",
@@ -1784,6 +1805,7 @@ name = "poise-harness"
 version = "0.10.0"
 dependencies = [
  "ash",
+ "fussy",
  "libc",
  "poise-ai",
  "poise-backend",
@@ -1819,6 +1841,7 @@ dependencies = [
  "drm",
  "libc",
  "libseat",
+ "poise-wire",
  "serde",
  "serde_json",
  "tempfile",
@@ -2081,6 +2104,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+]
+
+[[package]]
+name = "poise-wire"
+version = "0.10.0"
+dependencies = [
+ "libc",
+ "serde",
+ "wayland-backend",
 ]
 
 [[package]]

@@ -1,0 +1,66 @@
+//! Every case. A new one is a file in `cases/` with a `CASE`, named twice here.
+
+use crate::case::{Case, Group};
+
+mod notify_actions;
+mod pointer_lock;
+mod popup_grab;
+
+/// In the order of the window: by group, the hardest to try first.
+pub static ALL: &[&Case] = &[
+    &pointer_lock::CASE,
+    &popup_grab::CASE,
+    &notify_actions::CASE,
+];
+
+/// The cases that `wanted` names: a case, a group, or `all`.
+///
+/// # Errors
+/// There is no such case or group.
+pub fn named(wanted: &str) -> Result<Vec<&'static Case>, String> {
+    let group = Group::ALL.iter().find(|g| g.name() == wanted);
+    let found: Vec<_> = ALL
+        .iter()
+        .copied()
+        .filter(|c| wanted == "all" || c.name == wanted || Some(&c.group) == group)
+        .collect();
+    if found.is_empty() && group.is_none() {
+        return Err(format!("There is no case or group called \"{wanted}\"."));
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::case::Need;
+    use crate::protocols;
+
+    #[test]
+    fn names_are_plain_and_used_once() {
+        for (i, case) in ALL.iter().enumerate() {
+            let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+            assert!(case.name.chars().all(plain), "{}", case.name);
+            assert!(ALL[..i].iter().all(|c| c.name != case.name));
+            assert!(Group::ALL.iter().all(|g| g.name() != case.name));
+        }
+    }
+
+    #[test]
+    fn cases_stand_in_the_order_of_their_groups() {
+        assert!(ALL.is_sorted_by_key(|c| c.group));
+    }
+
+    #[test]
+    fn every_global_that_a_case_needs_is_known() {
+        for case in ALL {
+            assert!(!case.needs.is_empty(), "{} needs nothing", case.name);
+            for need in case.needs {
+                if let Need::Global(name, oldest) = need {
+                    let known = protocols::version(name);
+                    assert!(known.is_some_and(|v| v >= *oldest), "{}: {name}", case.name);
+                }
+            }
+        }
+    }
+}

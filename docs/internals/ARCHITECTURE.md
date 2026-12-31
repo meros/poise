@@ -57,6 +57,7 @@ crates/
 ├── poise-input         keymap matching, gestures, hit-testing through transforms
 ├── poise-render        the render graph, GLES, Vulkan, text
 ├── poise-backend       Smithay: screens, devices, protocols, lock, the loop
+├── poise-wire          the Wayland wire format and protocol tables; depends on no other crate here
 ├── poise-host          keeps apps alive over a switch or a crash
 │  the shell
 ├── poise-desktop       contract 2: Desktop, Frame, LookMetrics, trait Look
@@ -76,6 +77,7 @@ crates/
 │  tests
 ├── poise-testkit       the glue between window manager and look, for tests
 ├── poise-harness       a whole Poise without a screen, and test clients
+├── fussy               the binary `fussy`: acts as the apps that are hard to please, on any compositor
 └── poise-bench         the benchmark
 
 vendor/
@@ -153,6 +155,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | Pins | `poise-wm/src/pins.rs` (which there are) and `poise-shell-i3/src/pins.rs` (what you see) |
 | The live switch | `poise-host/src/host/poise.rs`, and [LIVE_SWITCH.md](LIVE_SWITCH.md) |
 | A test with a whole Poise | `poise-harness/tests/`, and [TESTING.md](TESTING.md) |
+| What an awkward app does | `fussy/src/cases/`, and [FUSSY.md](FUSSY.md) |
 
 `dev/check-files.py` fails when a page names a source file that does not exist, or when a source file
 lacks its first line.

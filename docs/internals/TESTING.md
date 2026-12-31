@@ -36,6 +36,10 @@ Give each git worktree a `target` folder of its own. With one `CARGO_TARGET_DIR`
 crate from another branch for a finished build, and a check passes that should fail. The dev shell shares
 compiled libraries through sccache, which is safe.
 
+[`fussy`](FUSSY.md) does by hand or by command what only a certain app does: hold the pointer, open a menu in a
+menu, show a notification with buttons. Use it to try a change to a protocol in a real session, and
+`dev/run-fussy.sh` to compare Poise with sway.
+
 ## The four levels
 
 | Level | What | Run |
@@ -56,6 +60,7 @@ Put a test on the lowest level that can show the bug.
 - **Use nextest.** It gives every test a process of its own, and some tests set variables of their process.
 - **Ignored tests** need a graphics card or an older build, draw pictures, or measure something. `dev/gate.sh`
   runs most of those that need the card.
+- **Awkward apps.** `poise-harness/tests/fussy_cases.rs` runs the cases of [`fussy`](FUSSY.md).
 - **Against sway.** `dev/run-sway-parity.sh` sends the same commands to Poise and to a real sway and compares the
   trees ([SWAY_PARITY.md](../SWAY_PARITY.md)).
 - **Settings.** `crates/poise-config/tests/settings_doc.rs` compares [SETTINGS.md](../SETTINGS.md) with the parser.

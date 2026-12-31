@@ -1,7 +1,9 @@
-//! Protocol tables: what the host must know to relay a protocol and to replay its objects.
+//! Protocol tables: what a program must know to speak a protocol by name, and what `poise-host` must
+//! know to replay its objects.
 //!
-//! Poise sends its tables when it connects ([`crate::control::Hello`]), so a protocol that is new in
-//! a build of Poise needs no new host. [`crate::rules`] adds what the protocol XML does not say.
+//! Poise sends its tables when it connects to the host (`poise_host::control::Hello`), so a protocol
+//! that is new in a build of Poise needs no new host. `poise_host::rules` adds what the protocol XML
+//! does not say.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -92,7 +94,7 @@ pub struct Pair {
 
 impl Pair {
     /// The events that end it, in their order.
-    pub(crate) fn ending(&self) -> impl Iterator<Item = (u16, &Vec<MadeUp>)> {
+    pub fn ending(&self) -> impl Iterator<Item = (u16, &Vec<MadeUp>)> {
         let first = self.first.iter().map(|(op, args)| (*op, args));
         let then = self.then.iter().map(|(op, args)| (*op, args));
         first

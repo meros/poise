@@ -4,6 +4,7 @@
 1. An engine crate does not depend on a crate below the line.
 2. A WM crate and a look crate do not reach each other, also not through other crates.
 3. Only the crates in USES_SMITHAY use the copy of Smithay in vendor/.
+4. fussy, which tests Poise from outside, uses nothing of Poise but poise-wire.
 
 And one line inside a crate: the layouts in poise-wm/src/layout/ see their windows, an area and a gap,
 and nothing of the WM around them (docs/LAYOUTS.md). Their tests may.
@@ -33,7 +34,9 @@ ENGINE = {
     "poise-input",
     "poise-render",
     "poise-backend",
-    # Owns app connections across Poise restarts (docs/LIVE_SWITCH.md); no workspace dependencies.
+    # The Wayland wire format and protocol tables; no workspace dependencies.
+    "poise-wire",
+    # Owns app connections across Poise restarts (docs/LIVE_SWITCH.md); only poise-wire of the workspace.
     "poise-host",
 }
 WM = {"poise-wm", "poise-wm-i3"}
@@ -54,6 +57,7 @@ OTHER = {
     "poise-harness",
     "poise-bench",
     "poise-testkit",
+    "fussy",
 }
 KNOWN = ENGINE | WM | LOOK | OTHER
 
@@ -70,6 +74,10 @@ LAYOUT_USES = {
     "crate::id::WindowId",
 }
 LAYOUT_CRATES = {"std", "core", "poise_math", "serde"}
+
+# A test client that also runs on other compositors: it must not lean on what it tests.
+OUTSIDER = "fussy"
+OUTSIDER_USES = {"poise-wire"}
 
 HERE = Path(__file__).resolve().parent
 
@@ -113,6 +121,8 @@ def violations(edges):
     for crate in sorted(edges.keys() - USES_SMITHAY):
         if SMITHAY in edges[crate]:
             found[crate, SMITHAY] = "only some crates may use Smithay (USES_SMITHAY)"
+    for dep in sorted(edges.get(OUTSIDER, set()) - OUTSIDER_USES):
+        found[OUTSIDER, dep] = "a test client from outside uses nothing of Poise but poise-wire"
     return found
 
 

@@ -14,6 +14,7 @@ poise-buffer = { workspace = true }
 poise-ai = { workspace = true }
 poise-backend = { workspace = true }
 poise-config = { workspace = true }
+fussy = { workspace = true }
 poise-host = { workspace = true }
 poise-input = { workspace = true }
 poise-ipc = { workspace = true }

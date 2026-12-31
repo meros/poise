@@ -150,6 +150,36 @@ let
       installPhaseCommand = "cp licences.txt $out";
     }
   );
+  # The test client (docs/internals/FUSSY.md). Not part of Poise, and it needs no OpenGL.
+  fussy = craneLib.buildPackage (
+    commonArgs
+    // {
+      pname = "fussy";
+      cargoArtifacts = null;
+      doCheck = false;
+      cargoExtraArgs = "--locked --package fussy";
+      nativeBuildInputs = nativeBuildDeps ++ [
+        pkgs.makeWrapper
+        pkgs.python3
+      ];
+      buildInputs = [ pkgs.libxkbcommon ];
+      # Services that are made up have a bus of their own.
+      postInstall = ''
+        wrapProgram $out/bin/fussy --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.dbus ]}
+        install -Dm644 ${../LICENSE} $out/share/licenses/fussy/LICENSE
+        install -Dm644 ${../crates/poise-render/assets/fonts/Inter-LICENSE} \
+          $out/share/licenses/fussy/Inter-LICENSE
+        LICENCES_OF=fussy python3 ${../dist/licences.py} > $out/share/licenses/fussy/third-party.txt
+      '';
+      meta = {
+        description = "Acts as the apps that are hard to please, and says what the compositor answered";
+        homepage = "https://github.com/meros/poise/blob/main/docs/internals/FUSSY.md";
+        license = pkgs.lib.licenses.mit;
+        platforms = pkgs.lib.platforms.linux;
+        mainProgram = "fussy";
+      };
+    }
+  );
   # Apart from the programs, so that a change of a session file compiles nothing.
   poise =
     pkgs.runCommand "poise-${version}"
@@ -202,6 +232,7 @@ let
 in
 {
   inherit
+    fussy
     poise
     version
     craneLib

@@ -39,6 +39,7 @@ mod first_run;
 mod floating_snap;
 mod fullscreen_motion;
 mod fullscreen_switch;
+mod fussy_cases;
 mod get_config;
 mod global_shortcuts;
 mod gone_objects;

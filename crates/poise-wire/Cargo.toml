@@ -1,0 +1,20 @@
+[package]
+name = "poise-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The Wayland wire format and protocol tables, for programs that speak protocols by name"
+
+[lints]
+workspace = true
+
+[features]
+# Tables from the descriptions in the protocol crates. poise-host gets its tables from Poise instead.
+describe = ["dep:wayland-backend"]
+
+# poise-host is built on this: keep it short (crates/poise-host/Cargo.toml).
+[dependencies]
+libc = { workspace = true }
+serde = { workspace = true }
+wayland-backend = { workspace = true, optional = true }

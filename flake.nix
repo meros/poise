@@ -38,7 +38,7 @@
         in
         {
           default = parts.poise;
-          inherit (parts) poise;
+          inherit (parts) poise fussy;
           # By themselves, so that .github/workflows can keep them.
           xwayland-satellite = parts.satellite;
           release-dependencies = parts.releaseCargoArtifacts;

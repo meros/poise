@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 # Keep this list short: a crash in this process ends the session.
 [dependencies]
+poise-wire = { workspace = true }
 libc = { workspace = true }
 libseat = { workspace = true }
 drm = { workspace = true }

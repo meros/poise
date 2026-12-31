@@ -1,0 +1,532 @@
+//! Where a case acts: the apps it plays, their windows, the pointer of a person or its own, and the
+//! questions whether something happened.
+
+use std::ops::{Index, IndexMut};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::bus::Bus;
+use crate::case::{Outcome, Stop};
+use crate::client::{A, RawClient, Window};
+use crate::hands::Hands;
+use crate::paint::{Canvas, Rect, Style, painter};
+use crate::record::{Mark, Record};
+
+/// Who moves the pointer and presses the keys, and how long to wait.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// The compositor's socket. None: there is no compositor, or none is wanted.
+    pub display: Option<PathBuf>,
+    /// The session bus. None: that of the environment.
+    pub bus: Option<String>,
+    /// Nobody uses this session: move the pointer and type.
+    pub test_session: bool,
+    /// How long to wait for a person. Zero: do not.
+    pub person: Duration,
+    /// How long the compositor or a service may take to answer.
+    pub answer: Duration,
+}
+
+impl Options {
+    /// For the session of the environment, with a person who has a minute.
+    #[must_use]
+    pub fn here() -> Self {
+        Self {
+            display: crate::offers::display(),
+            bus: None,
+            test_session: false,
+            person: Duration::from_secs(60),
+            answer: Duration::from_secs(5),
+        }
+    }
+}
+
+/// One of the apps that a case plays. Each has a connection of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct App(usize);
+
+/// Where a popup goes, and whether it may give way.
+#[derive(Debug, Clone, Copy)]
+pub struct Place {
+    /// The corner on the parent from which it opens, down and to the right.
+    pub at: (i32, i32),
+    pub size: (i32, i32),
+    /// `xdg_positioner.constraint_adjustment`: 1 and 2 slide, 4 and 8 turn over, 16 and 32 shrink.
+    pub adjust: u32,
+}
+
+/// A window whose content the stage draws, in the size that the compositor wants.
+struct Drawn {
+    app: App,
+    window: Window,
+    size: (i32, i32),
+    colour: u32,
+    title: String,
+    text: String,
+}
+
+/// The size of a window when the compositor leaves it to the app.
+const SIZE: (i32, i32) = (480, 300);
+/// Of the windows of the cases, one for each app.
+const COLOURS: [u32; 3] = [0xff24_3b53, 0xff5a_3a22, 0xff2f_4a35];
+
+pub struct Stage {
+    pub options: Options,
+    pub record: Record,
+    cancel: Arc<AtomicBool>,
+    apps: Vec<RawClient>,
+    /// The pointer of each app, once asked for.
+    pointers: Vec<Option<u32>>,
+    drawn: Vec<Drawn>,
+    /// Popups and what they belong to.
+    parents: Vec<(App, Window, Window)>,
+    pub(crate) hands: Option<Hands>,
+}
+
+impl Index<App> for Stage {
+    type Output = RawClient;
+    fn index(&self, app: App) -> &RawClient {
+        &self.apps[app.0]
+    }
+}
+
+impl IndexMut<App> for Stage {
+    fn index_mut(&mut self, app: App) -> &mut RawClient {
+        &mut self.apps[app.0]
+    }
+}
+
+impl Stage {
+    #[must_use]
+    pub fn new(options: Options, record: Record, cancel: Arc<AtomicBool>) -> Self {
+        let hands = options.display.as_deref().filter(|_| options.test_session);
+        let hands = hands.and_then(Hands::connect);
+        Self {
+            options,
+            record,
+            cancel,
+            apps: Vec::new(),
+            pointers: Vec::new(),
+            drawn: Vec::new(),
+            parents: Vec::new(),
+            hands,
+        }
+    }
+
+    // ---- The apps -----------------------------------------------------------------------------
+
+    /// A new app. `who` names it in the list of messages.
+    ///
+    /// # Errors
+    /// There is no compositor.
+    pub fn app(&mut self, who: &'static str) -> Outcome<App> {
+        let missing = |why: String| Stop::NotOffered(format!("There is no compositor ({why})."));
+        let display = self.options.display.as_deref();
+        let display = display.ok_or_else(|| missing("WAYLAND_DISPLAY is not set".into()))?;
+        let socket = UnixStream::connect(display)
+            .map_err(|e| missing(format!("{}: {e}", display.display())))?;
+        let record = self.record.clone();
+        let listener = move |way, what: &str, args: &str| record.line(way, who, what, args);
+        let mut client = RawClient::heard_by(socket, Some(Box::new(listener)));
+        client.ordered = false;
+        if !client.try_roundtrip() {
+            return Err(ended(&client));
+        }
+        self.apps.push(client);
+        self.pointers.push(None);
+        Ok(App(self.apps.len() - 1))
+    }
+
+    /// The global of an app, if the compositor offers it.
+    ///
+    /// # Errors
+    /// It does not.
+    pub fn global(&mut self, app: App, interface: &str) -> Outcome<u32> {
+        if !self[app].globals.contains_key(interface) {
+            return Err(Stop::NotOffered(format!(
+                "This compositor does not offer {interface}."
+            )));
+        }
+        Ok(self[app].global(interface))
+    }
+
+    /// The `wl_pointer` of an app.
+    ///
+    /// # Errors
+    /// No mouse or touchpad is connected.
+    pub fn pointer(&mut self, app: App) -> Outcome<u32> {
+        if let Some(pointer) = self.pointers[app.0] {
+            return Ok(pointer);
+        }
+        let seat = self.global(app, "wl_seat")?;
+        let has = |s: &Self| {
+            let last = s[app].of(seat, "capabilities").last();
+            last.is_some_and(|e| e.word(0) & 1 != 0)
+        };
+        if !self.pump_until(self.options.answer.min(Duration::from_secs(2)), has)? {
+            return Err(Stop::NeedsPerson(
+                "Connect a mouse or a touchpad: the seat has no pointer.".into(),
+            ));
+        }
+        let pointer = self[app].call(seat, "get_pointer", vec![]);
+        self.pointers[app.0] = Some(pointer);
+        Ok(pointer)
+    }
+
+    // ---- Windows ------------------------------------------------------------------------------
+
+    /// A window on the screen, in the size that the compositor gives it, with `text` in it.
+    ///
+    /// # Errors
+    /// The compositor does not show it.
+    pub fn window(&mut self, app: App, title: &str, text: &str) -> Outcome<Window> {
+        let window = self.window_before(app, title, |_, _| {});
+        self.show(app, window, title, text)?;
+        Ok(window)
+    }
+
+    /// The objects of a window. `before` sends what has to come before its first commit.
+    pub fn window_before(
+        &mut self,
+        app: App,
+        title: &str,
+        before: impl FnOnce(&mut RawClient, Window),
+    ) -> Window {
+        let client = &mut self[app];
+        let shell = client.global("xdg_wm_base");
+        let surface = client.surface();
+        let xdg = client.call(shell, "get_xdg_surface", vec![A::O(surface)]);
+        let role = client.call(xdg, "get_toplevel", vec![]);
+        client.call(role, "set_title", vec![A::S(title)]);
+        client.call(role, "set_app_id", vec![A::S("fussy")]);
+        let window = Window { surface, xdg, role };
+        before(client, window);
+        window
+    }
+
+    /// The objects of a popup. `before` sends what has to come before its first commit, such as a
+    /// grab. [`Self::show`] brings it to the screen.
+    pub fn popup_before(
+        &mut self,
+        app: App,
+        parent: Window,
+        place: Place,
+        before: impl FnOnce(&mut RawClient, Window),
+    ) -> Window {
+        let client = &mut self[app];
+        let positioner = positioner(client, place);
+        let shell = client.global("xdg_wm_base");
+        let surface = client.surface();
+        let xdg = client.call(shell, "get_xdg_surface", vec![A::O(surface)]);
+        let of = vec![A::O(parent.xdg), A::O(positioner)];
+        let role = client.call(xdg, "get_popup", of);
+        client.call(positioner, "destroy", vec![]);
+        let popup = Window { surface, xdg, role };
+        before(client, popup);
+        self.parents.push((app, popup, parent));
+        popup
+    }
+
+    pub(crate) fn parent_of(&self, app: App, popup: Window) -> Option<Window> {
+        let mut all = self.parents.iter();
+        all.find(|(a, p, _)| *a == app && p.surface == popup.surface)
+            .map(|(_, _, parent)| *parent)
+    }
+
+    /// Bring a window or a popup to the screen, and draw it from now on.
+    ///
+    /// # Errors
+    /// The compositor does not answer.
+    pub fn show(&mut self, app: App, window: Window, title: &str, text: &str) -> Outcome {
+        self[app].call(window.surface, "commit", vec![]);
+        self.expect_quietly("The window gets its first size", |s| {
+            s[app].count(window.xdg, "configure") > 0
+        })?;
+        self.drawn.push(Drawn {
+            app,
+            window,
+            size: (0, 0),
+            colour: COLOURS[app.0 % COLOURS.len()],
+            title: title.to_owned(),
+            text: text.to_owned(),
+        });
+        self.follow();
+        self.settle(app)
+    }
+
+    /// Another text in a window.
+    pub fn write(&mut self, window: Window, text: &str) {
+        if let Some(d) = self.drawn.iter_mut().find(|d| d.window.xdg == window.xdg) {
+            text.clone_into(&mut d.text);
+            d.size = (0, 0);
+        }
+        self.follow();
+    }
+
+    /// Take a window or a popup away.
+    pub fn close(&mut self, app: App, window: Window) {
+        self.drawn
+            .retain(|d| d.app != app || d.window.xdg != window.xdg);
+        self.parents
+            .retain(|(a, p, _)| *a != app || p.surface != window.surface);
+        self[app].close_window(window);
+    }
+
+    /// The size a window has now.
+    #[must_use]
+    pub fn size_of(&self, window: Window) -> (i32, i32) {
+        let d = self.drawn.iter().find(|d| d.window.xdg == window.xdg);
+        d.map_or(SIZE, |d| d.size)
+    }
+
+    /// Draw each window again whose size is not what the compositor last asked for.
+    fn follow(&mut self) {
+        for i in 0..self.drawn.len() {
+            let d = &self.drawn[i];
+            let client = &self.apps[d.app.0];
+            let popup = client.of(d.window.role, "configure").last();
+            // A popup is told where it is first: x, y, width, height.
+            let at = usize::from(popup.is_some_and(|e| e.interface == "xdg_popup")) * 2;
+            let wanted = popup.map_or((0, 0), |e| (e.word(at) as i32, e.word(at + 1) as i32));
+            let or = |v: i32, own: i32| if v > 0 { v } else { own };
+            let wanted = (or(wanted.0, SIZE.0), or(wanted.1, SIZE.1));
+            if wanted == d.size {
+                continue;
+            }
+            let picture = picture(wanted, d.colour, &d.title, &d.text);
+            let (app, surface) = (d.app, d.window.surface);
+            self.drawn[i].size = wanted;
+            self[app].draw_pixels(surface, wanted.0, wanted.1, &picture);
+        }
+    }
+
+    // ---- Did it happen? -----------------------------------------------------------------------
+
+    /// Handle what comes, for a moment.
+    ///
+    /// # Errors
+    /// Somebody stopped the case, or the compositor ended a connection.
+    pub fn pump(&mut self) -> Outcome {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(Stop::Cancelled);
+        }
+        if let Some(hands) = &mut self.hands {
+            hands.keep_alive();
+        }
+        // The first one waits; the others only look.
+        let mut limit = Duration::from_millis(10);
+        for client in &mut self.apps {
+            client.pump(limit);
+            limit = Duration::ZERO;
+            if client.closed {
+                return Err(ended(client));
+            }
+        }
+        if self.apps.is_empty() {
+            std::thread::sleep(limit);
+        }
+        self.follow();
+        Ok(())
+    }
+
+    /// Whether `done` became true within `limit`.
+    ///
+    /// # Errors
+    /// See [`Self::pump`].
+    pub fn pump_until(
+        &mut self,
+        limit: Duration,
+        mut done: impl FnMut(&Self) -> bool,
+    ) -> Outcome<bool> {
+        let until = Instant::now() + limit;
+        loop {
+            if done(self) {
+                return Ok(true);
+            }
+            if Instant::now() >= until {
+                return Ok(false);
+            }
+            self.pump()?;
+        }
+    }
+
+    /// Wait until the compositor has handled all that `app` sent.
+    ///
+    /// # Errors
+    /// See [`Self::pump`].
+    pub fn settle(&mut self, app: App) -> Outcome {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(Stop::Cancelled);
+        }
+        if !self[app].try_roundtrip() {
+            return Err(ended(&self[app]));
+        }
+        self.follow();
+        Ok(())
+    }
+
+    /// The compositor or the shell has to do this by itself, soon. `what` says it as a fact.
+    ///
+    /// # Errors
+    /// It did not.
+    pub fn expect(&mut self, what: &str, done: impl FnMut(&Self) -> bool) -> Outcome {
+        let came = self.pump_until(self.options.answer, done)?;
+        self.check(what, came)
+    }
+
+    fn expect_quietly(&mut self, what: &str, done: impl FnMut(&Self) -> bool) -> Outcome {
+        if self.pump_until(self.options.answer, done)? {
+            return Ok(());
+        }
+        self.check(what, false)
+    }
+
+    /// Write down that something is so, or stop because it is not.
+    ///
+    /// # Errors
+    /// It is not so.
+    pub fn check(&mut self, what: &str, right: bool) -> Outcome {
+        let mark = if right { Mark::Passed } else { Mark::Failed };
+        self.record.step(mark, what);
+        if right {
+            Ok(())
+        } else {
+            Err(Stop::Failed(format!("Did not happen: {what}.")))
+        }
+    }
+
+    /// Something worth knowing that is neither right nor wrong.
+    pub fn note(&mut self, what: impl Into<String>) {
+        self.record.step(Mark::Note, what);
+    }
+
+    /// Something that a person does: `ask` says what. In a test session `own` does it instead. Then
+    /// `what` has to be so.
+    ///
+    /// # Errors
+    /// Nobody did it, or `what` did not follow.
+    pub fn person(
+        &mut self,
+        ask: &str,
+        own: impl FnOnce(&mut Self) -> Outcome,
+        what: &str,
+        done: impl FnMut(&Self) -> bool,
+    ) -> Outcome {
+        if self.hands.is_some() {
+            own(self)?;
+            return self.expect(what, done);
+        }
+        self.by_person(ask, what, done)
+    }
+
+    /// Something that only a person can do, also in a test session: the pointer of a test does not
+    /// know where the shell has put its buttons.
+    ///
+    /// # Errors
+    /// Nobody did it.
+    pub fn by_person(&mut self, ask: &str, what: &str, done: impl FnMut(&Self) -> bool) -> Outcome {
+        if self.options.person.is_zero() {
+            return Err(Stop::NeedsPerson(ask.to_owned()));
+        }
+        self.record.ask(Some(ask));
+        let came = self.pump_until(self.options.person, done);
+        self.record.ask(None);
+        if came? {
+            self.check(what, true)
+        } else {
+            Err(Stop::NeedsPerson(ask.to_owned()))
+        }
+    }
+
+    /// A connection to the session bus.
+    ///
+    /// # Errors
+    /// There is none.
+    pub fn bus(&self) -> Outcome<Bus> {
+        Bus::session(
+            self.options.bus.as_deref(),
+            self.record.clone(),
+            self.options.answer,
+        )
+    }
+
+    /// Where the pointer is on a surface of `app`: the surface, and the place on it.
+    #[must_use]
+    pub fn pointer_at(&self, app: App) -> Option<(u32, f64, f64)> {
+        let pointer = self.pointers[app.0]?;
+        let fixed = |w: u32| f64::from(w as i32) / 256.0;
+        let mut place = None;
+        for e in self[app].events.iter().rev() {
+            if e.object != pointer {
+                continue;
+            }
+            match &*e.name {
+                "motion" if place.is_none() => place = Some((fixed(e.word(1)), fixed(e.word(2)))),
+                "enter" => {
+                    let (x, y) = place.unwrap_or((fixed(e.word(2)), fixed(e.word(3))));
+                    return Some((e.word(1), x, y));
+                }
+                "leave" => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+/// An `xdg_positioner` for a popup.
+pub fn positioner(client: &mut RawClient, place: Place) -> u32 {
+    /// Of the anchor and of the gravity.
+    const BOTTOM_RIGHT: u32 = 8;
+    let shell = client.global("xdg_wm_base");
+    let made = client.call(shell, "create_positioner", vec![]);
+    let size = vec![A::I(place.size.0), A::I(place.size.1)];
+    client.call(made, "set_size", size);
+    // The far corner of a box of one point is the point after it.
+    let (x, y) = (place.at.0 - 1, place.at.1 - 1);
+    let from = vec![A::I(x), A::I(y), A::I(1), A::I(1)];
+    client.call(made, "set_anchor_rect", from);
+    client.call(made, "set_anchor", vec![A::U(BOTTOM_RIGHT)]);
+    client.call(made, "set_gravity", vec![A::U(BOTTOM_RIGHT)]);
+    let adjust = vec![A::U(place.adjust)];
+    client.call(made, "set_constraint_adjustment", adjust);
+    made
+}
+
+fn ended(client: &RawClient) -> Stop {
+    let why = client.error.as_deref().unwrap_or("it did not say why");
+    Stop::Failed(format!("The compositor ended the connection: {why}."))
+}
+
+/// A plain window: its title, and what to do in it.
+fn picture((w, h): (i32, i32), colour: u32, title: &str, text: &str) -> Vec<u32> {
+    let mut canvas = Canvas::new(w as usize, h as usize, 1.0, colour);
+    let mut painter = painter();
+    let edge = 0x40ff_ffff;
+    let (fw, fh) = (w as f32, h as f32);
+    for rect in [
+        Rect::new(0.0, 0.0, fw, 2.0),
+        Rect::new(0.0, fh - 2.0, fw, 2.0),
+        Rect::new(0.0, 0.0, 2.0, fh),
+        Rect::new(fw - 2.0, 0.0, 2.0, fh),
+    ] {
+        canvas.fill(rect, 0.0, edge);
+    }
+    let mut style = Style {
+        size: if h < 80 { 13.0 } else { 18.0 },
+        bold: true,
+        colour: 0xffff_ffff,
+    };
+    let margin = if h < 80 { 10.0 } else { 20.0 };
+    let room = Some((fw - 2.0 * margin).max(10.0));
+    let below = canvas.text(&mut painter, (margin, margin), title, style, room);
+    style.size = 14.0;
+    style.bold = false;
+    style.colour = 0xffd8_e2ec;
+    let place = (margin, margin + below + 8.0);
+    canvas.text(&mut painter, place, text, style, room);
+    canvas.pixels
+}

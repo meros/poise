@@ -19,6 +19,6 @@ pub mod rules;
 pub mod seat;
 pub mod steady;
 pub mod sys;
-pub mod table;
-pub mod wire;
 pub mod x11;
+
+pub use poise_wire::{table, wire};
