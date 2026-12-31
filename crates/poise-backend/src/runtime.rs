@@ -386,6 +386,7 @@ impl SharedRuntime {
             // A device came in with the events above. What follows may already send to the apps.
             state.save_new_touchscreen();
             let _ = self.display.dispatch_clients(state);
+            state.notice_ended_constraint();
             turn.done("requests of the apps");
             state.flush_scene_sync();
             state.color_management_state.flush_pending_infos();

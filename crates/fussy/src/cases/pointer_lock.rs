@@ -82,7 +82,7 @@ fn run(s: &mut Stage) -> Outcome {
         s[app].count(pointer, "motion") == still,
     )?;
 
-    // Where the pointer should come back, which a compositor may ignore.
+    // Where the pointer should come back.
     let hint = vec![A::F(40.0), A::F(60.0)];
     s[app].call(lock, "set_cursor_position_hint", hint);
     s[app].call(window.surface, "commit", vec![]);
@@ -102,11 +102,7 @@ fn run(s: &mut Stage) -> Outcome {
         s.pump_until(Duration::ZERO, |_| true)?;
         let at = s.pointer_at(app);
         let near = at.is_some_and(|(_, x, y)| (x - 40.0).abs() < 8.0 && (y - 60.0).abs() < 8.0);
-        s.note(if near {
-            "It came back where the game asked for"
-        } else {
-            "It came back where it was, not where the game asked for"
-        });
+        s.check("It came back where the game asked for", near)?;
     }
     Ok(())
 }

@@ -71,6 +71,9 @@ pub struct InputProtocolState {
 
     /// Surface whose constraint Poise activated (tracked so focus changes can deactivate it).
     pub constrained_surface: Option<WlSurface>,
+    /// Where on that surface its app wants the pointer when the lock ends. Kept here, as the
+    /// constraint is gone already when the app ends it by itself.
+    pub lock_hint: Option<smithay::utils::Point<f64, smithay::utils::Logical>>,
     /// Last absolute device position, used to turn absolute motion into relative deltas while
     /// the pointer is locked (nested backend, tablets).
     pub last_absolute: Option<Point>,
@@ -116,6 +119,7 @@ impl InputProtocolState {
             shortcuts_inhibit: KeyboardShortcutsInhibitState::new::<PoiseState>(display),
             pointer_gestures: PointerGesturesState::new::<PoiseState>(display),
             constrained_surface: None,
+            lock_hint: None,
             last_absolute: None,
             keyboard_focus: None,
             inhibitors: Vec::new(),
