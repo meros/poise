@@ -8,6 +8,10 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# A card for tests, and its comparison with a real one.
+fake = []
+
 [dependencies]
 drm = { workspace = true }
 drm-ffi = { workspace = true }

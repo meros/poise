@@ -29,6 +29,7 @@ APPS = """
 # File -> why it may name them.
 EXCEPTIONS = {
     "crates/poise-backend/src/drm/stall_watch.rs": "finds the graphics drivers in the kernel's stack, for the log",
+    "crates/poise-kms/src/fake/compare.rs": "a check that lights the kernel's virtual card, and must take no other",
     "crates/poise-host/src/diagnose.rs": "says which driver a stuck Poise waits for, for the log",
     "crates/poisectl/src/cli/report.rs": "picks the kernel's lines about graphics for a report",
     "crates/poise-config/src/first_run.rs": "the programs that a first config offers",

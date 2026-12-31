@@ -109,9 +109,9 @@ if [[ -n "${POISE_BIN:-}" ]]; then
 else
     say "building poise + poisectl ($PROFILE)..."
     if [[ "$PROFILE" == release ]]; then
-        (cd "$ROOT" && cargo build --release --bin poise --bin poisectl --bin lock-fader --bin busy-window --bin scanout-window)
+        (cd "$ROOT" && cargo build --release --bin poise --bin poisectl --bin lock-fader --bin busy-window --bin scanout-window --bin kms-check)
     else
-        (cd "$ROOT" && cargo build --bin poise --bin poisectl --bin lock-fader --bin busy-window --bin scanout-window)
+        (cd "$ROOT" && cargo build --bin poise --bin poisectl --bin lock-fader --bin busy-window --bin scanout-window --bin kms-check)
     fi
     BIN="$ROOT/target/$PROFILE/poise"
     CTL="$ROOT/target/$PROFILE/poisectl"
@@ -119,6 +119,7 @@ fi
 FADER="$(dirname "$BIN")/lock-fader"
 BUSY_WINDOW="$(dirname "$BIN")/busy-window"
 SCANOUT_WINDOW="$(dirname "$BIN")/scanout-window"
+KMS_CHECK="$(dirname "$BIN")/kms-check"
 
 # 3. A private world: runtime dir, config, state, output dir.
 OUT="${VKMS_OUT:-$(mktemp -d -t poise-vkms.XXXXXX)}"
@@ -173,6 +174,12 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+
+# While nobody has the card: the fake card of poise-kms' tests must answer as this one does.
+if ((!KEEP)) && [[ -x "$KMS_CHECK" ]]; then
+    timeout 60 "$KMS_CHECK" "$CARD" || die "the fake card of poise-kms is not like the real one"
+    say "ok   the fake card of poise-kms answers as this one"
+fi
 
 say "starting poise on $CARD (log: $LOG)"
 # setsid: no controlling terminal, so poise never treats a VT as its own.
