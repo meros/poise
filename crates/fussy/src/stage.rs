@@ -63,6 +63,8 @@ struct Drawn {
     app: App,
     window: Window,
     size: (i32, i32),
+    /// The app draws it in this size, whatever the compositor wants.
+    own: Option<(i32, i32)>,
     colour: u32,
     title: String,
     text: String,
@@ -195,6 +197,8 @@ impl Stage {
             let last = s[app].of(seat, "capabilities").last();
             last.is_some_and(|e| e.word(0) & 1 != 0)
         };
+        // A new object is told what there is at once, and later of what is connected then.
+        self.settle(app)?;
         if !self.pump_until(self.options.answer.min(Duration::from_secs(2)), has)? {
             return Err(Stop::NeedsPerson(
                 "Connect a mouse or a touchpad: the seat has no pointer.".into(),
@@ -218,6 +222,8 @@ impl Stage {
             let last = s[app].of(seat, "capabilities").last();
             last.is_some_and(|e| e.word(0) & 2 != 0)
         };
+        // A new object is told what there is at once, and later of what is connected then.
+        self.settle(app)?;
         if !self.pump_until(self.options.answer.min(Duration::from_secs(2)), has)? {
             return Err(Stop::NeedsPerson(
                 "Connect a keyboard: the seat has none.".into(),
@@ -326,14 +332,16 @@ impl Stage {
     /// # Errors
     /// The compositor does not answer.
     pub fn show(&mut self, app: App, window: Window, title: &str, text: &str) -> Outcome {
+        let before = self[app].count(window.xdg, "configure");
         self[app].call(window.surface, "commit", vec![]);
         self.expect_quietly("The window gets its first size", |s| {
-            s[app].count(window.xdg, "configure") > 0
+            s[app].count(window.xdg, "configure") > before
         })?;
         self.drawn.push(Drawn {
             app,
             window,
             size: (0, 0),
+            own: None,
             colour: COLOURS[app.0 % COLOURS.len()],
             title: title.to_owned(),
             text: text.to_owned(),
@@ -341,6 +349,62 @@ impl Stage {
         });
         self.follow();
         self.settle(app)
+    }
+
+    /// Take the content of a window away, and keep its objects. [`Self::show`] brings it back.
+    ///
+    /// # Errors
+    /// See [`Self::pump`].
+    pub fn hide(&mut self, app: App, window: Window) -> Outcome {
+        self.drawn
+            .retain(|d| d.app != app || d.window.xdg != window.xdg);
+        let nothing = vec![A::O(0), A::I(0), A::I(0)];
+        self[app].call(window.surface, "attach", nothing);
+        self[app].call(window.surface, "commit", vec![]);
+        self.settle(app)
+    }
+
+    /// Draw a window in a size of its own, whatever the compositor wants. None: as it wants.
+    pub fn keep_size(&mut self, window: Window, own: Option<(i32, i32)>) {
+        if let Some(d) = self.drawn.iter_mut().find(|d| d.window.xdg == window.xdg) {
+            d.own = own;
+        }
+        self.follow();
+    }
+
+    /// The size that the compositor asked for last. 0 leaves it to the app.
+    #[must_use]
+    pub fn asked_size(&self, app: App, window: Window) -> (i32, i32) {
+        let last = self[app].of(window.role, "configure").last();
+        last.map_or((0, 0), |e| (e.int(0), e.int(1)))
+    }
+
+    /// The size that the compositor asked for before the window had a picture.
+    #[must_use]
+    pub fn first_size(&self, app: App, window: Window) -> (i32, i32) {
+        let first = self[app].of(window.role, "configure").next();
+        first.map_or((0, 0), |e| (e.int(0), e.int(1)))
+    }
+
+    /// Whether a window is in a state, as the compositor last said: `xdg_toplevel.state`.
+    #[must_use]
+    pub fn is_in(&self, app: App, window: Window, state: u32) -> bool {
+        let last = self[app].of(window.role, "configure").last();
+        last.is_some_and(|e| e.list(2).contains(&state))
+    }
+
+    /// The compositor has to show the next frame of a window.
+    ///
+    /// # Errors
+    /// It does not.
+    pub fn next_frame(&mut self, app: App, window: Window, what: &str) -> Outcome {
+        let frame = self[app].call(window.surface, "frame", vec![]);
+        // Some show nothing new when nothing changed.
+        let (w, h) = self.size_of(window);
+        let all = vec![A::I(0), A::I(0), A::I(w), A::I(h)];
+        self[app].call(window.surface, "damage", all);
+        self[app].call(window.surface, "commit", vec![]);
+        self.expect(what, |s| s[app].count(frame, "done") > 0)
     }
 
     /// Another text in a window.
@@ -482,6 +546,7 @@ impl Stage {
             let wanted = popup.map_or((0, 0), |e| (e.word(at) as i32, e.word(at + 1) as i32));
             let or = |v: i32, own: i32| if v > 0 { v } else { own };
             let wanted = (or(wanted.0, SIZE.0), or(wanted.1, SIZE.1));
+            let wanted = d.own.unwrap_or(wanted);
             if wanted == d.size {
                 continue;
             }
@@ -499,6 +564,13 @@ impl Stage {
     /// # Errors
     /// Somebody stopped the case, or the compositor ended a connection.
     pub fn pump(&mut self) -> Outcome {
+        self.listen()?;
+        self.follow();
+        Ok(())
+    }
+
+    /// Take what comes, and draw nothing yet.
+    fn listen(&mut self) -> Outcome {
         if self.cancel.load(Ordering::Relaxed) {
             return Err(Stop::Cancelled);
         }
@@ -517,7 +589,6 @@ impl Stage {
         if self.apps.is_empty() {
             std::thread::sleep(limit);
         }
-        self.follow();
         Ok(())
     }
 
@@ -538,7 +609,14 @@ impl Stage {
             if Instant::now() >= until {
                 return Ok(false);
             }
-            self.pump()?;
+            self.listen()?;
+            // Before a window is drawn: that may use the number of an object again that has just
+            // answered, and its answer goes with it.
+            let came = done(self);
+            self.follow();
+            if came {
+                return Ok(true);
+            }
         }
     }
 

@@ -89,6 +89,81 @@ fn popup_grab() {
     passes("popup-grab");
 }
 
+#[test]
+fn popup_edge() {
+    passes("popup-edge");
+}
+
+#[test]
+fn popup_moves() {
+    passes("popup-moves");
+}
+
+#[test]
+fn activation_token() {
+    passes("activation-token");
+}
+
+#[test]
+fn activation_no_token() {
+    passes("activation-no-token");
+}
+
+#[test]
+fn resize_late() {
+    passes("resize-late");
+}
+
+#[test]
+fn resize_never() {
+    passes("resize-never");
+}
+
+#[test]
+fn resize_other_size() {
+    passes("resize-other-size");
+}
+
+#[test]
+fn dialog() {
+    passes("dialog");
+}
+
+#[test]
+fn size_limits() {
+    passes("size-limits");
+}
+
+#[test]
+fn ask_fullscreen() {
+    passes("ask-fullscreen");
+}
+
+#[test]
+fn ask_maximize() {
+    passes("ask-maximize");
+}
+
+#[test]
+fn ask_minimize() {
+    passes("ask-minimize");
+}
+
+#[test]
+fn decoration() {
+    passes("decoration");
+}
+
+#[test]
+fn window_returns() {
+    passes("window-returns");
+}
+
+#[test]
+fn content_type() {
+    passes("content-type");
+}
+
 /// The host and the relay know a protocol from Poise's tables; `fussy` has a list of its own.
 #[test]
 fn fussy_speaks_every_protocol_that_poise_does() {
@@ -110,8 +185,15 @@ fn every_case_is_tested_here() {
         "pen",
         "touch",
         "gestures",
+        // They need a person who holds a button, or who looks at the desktop.
+        "hung",
+        "move-by-app",
+        "resize-by-app",
         // Poise does not have the protocol yet.
         "pointer-warp",
+        "decoration-kde",
+        "window-icon",
+        "foreign-parent",
         // It needs a person, and a shell.
         "notify-actions",
     ];
