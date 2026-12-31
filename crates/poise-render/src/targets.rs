@@ -18,6 +18,10 @@ pub const MAX_OUTPUT_POOLS: usize = 16;
 /// keep theirs; one that went away gives the memory back.
 pub const RELEASE_AFTER: Duration = Duration::from_secs(10);
 
+/// How long what a small copy was made with waits for its next use: longer than a slow video's
+/// picture lasts.
+pub const SPARE_KEPT: Duration = Duration::from_millis(500);
+
 /// Memory of large uploads that no upload has used for this long is freed. Making it again takes
 /// about a millisecond, so it stays while a client sends pictures all the time.
 pub const UPLOAD_RELEASE_AFTER: Duration = Duration::from_secs(2);

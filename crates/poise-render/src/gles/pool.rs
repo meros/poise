@@ -372,6 +372,54 @@ impl OutputFboPool {
 }
 
 /// Cached Lanczos-2 downscaled linear `F16` mipmap pyramid for a single surface buffer.
+/// What small copies were made with, kept for the next ones. A live picture needs a new copy each
+/// time its app draws, and a new texture may take the kernel longer than a whole frame, as it
+/// looks for memory in one piece.
+#[derive(Default)]
+pub(super) struct SpareTargets {
+    kept: Vec<(FboTarget, Instant)>,
+    /// How many were made because none fitted.
+    pub made: u64,
+}
+
+impl SpareTargets {
+    /// One of that size and format. What it holds is not known.
+    pub(super) fn take(
+        &mut self,
+        gl: &ffi::Gles2,
+        (width, height): (i32, i32),
+        format: TargetFormat,
+    ) -> Result<FboTarget, RenderError> {
+        let fits = |(t, _): &(FboTarget, Instant)| {
+            (t.width, t.height, t.format) == (width, height, format)
+        };
+        if let Some(at) = self.kept.iter().position(fits) {
+            return Ok(self.kept.swap_remove(at).0);
+        }
+        self.made += 1;
+        create_fbo(gl, width, height, format)
+    }
+
+    pub(super) fn give(&mut self, targets: impl IntoIterator<Item = FboTarget>, now: Instant) {
+        self.kept.extend(targets.into_iter().map(|t| (t, now)));
+    }
+
+    /// Free those that nobody took for `after`.
+    pub(super) fn release_idle(&mut self, gl: &ffi::Gles2, now: Instant, after: Duration) {
+        for (target, used) in std::mem::take(&mut self.kept) {
+            if idle_since(Some(used), now, after) {
+                target.destroy(gl);
+            } else {
+                self.kept.push((target, used));
+            }
+        }
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        self.kept.iter().map(|(t, _)| t.bytes()).sum()
+    }
+}
+
 pub(super) struct MipmapPyramid {
     /// What it is a copy of. The window can show a newer picture already.
     pub picture: Picture,

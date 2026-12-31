@@ -76,6 +76,7 @@ impl GlesRenderBackend {
             memory.mipmap_entries += 1;
             memory.mipmap += pyramid.levels.iter().map(fbo_bytes).sum::<u64>();
         }
+        memory.mipmap += pipe.spare.bytes();
         memory.glyph_atlas =
             u64::from(pipe.glyph_atlas.width()) * u64::from(pipe.glyph_atlas.height()) * 4;
         memory.summed()

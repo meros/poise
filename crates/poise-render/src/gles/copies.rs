@@ -8,7 +8,7 @@ use smithay::backend::renderer::gles::ffi;
 
 use super::ImportedTexture;
 use super::pipeline::GlesPipeline;
-use super::pool::{MipmapPyramid, create_fbo};
+use super::pool::MipmapPyramid;
 use super::state_cache::CachedGl;
 use crate::backend::FrameStats;
 use crate::copies::{self, Wanted};
@@ -66,7 +66,11 @@ impl GlesPipeline {
 
         // The first copy, at half size: each of its pixels is the light of the four under it.
         let (mut cur_w, mut cur_h) = ((src_w / 2).max(1), (src_h / 2).max(1));
-        let Ok(half) = create_fbo(gl, cur_w, cur_h, self.scene_format) else {
+        // The old copy's textures hold the new one.
+        if let Some(old) = self.mipmap_cache.remove(&want.of) {
+            self.spare.give(old.levels, self.now);
+        }
+        let Ok(half) = self.spare.take(gl, (cur_w, cur_h), self.scene_format) else {
             return false;
         };
         let xform = copies::decoding(working_prim);
@@ -117,10 +121,10 @@ impl GlesPipeline {
         while (cur_w > 32 || cur_h > 32) && levels.len() < 6 {
             let next_w = (cur_w / 2).max(1);
             let next_h = (cur_h / 2).max(1);
-            let Ok(horiz_tmp) = create_fbo(gl, next_w, cur_h, self.scene_format) else {
+            let Ok(horiz_tmp) = self.spare.take(gl, (next_w, cur_h), self.scene_format) else {
                 break;
             };
-            let Ok(next_lvl) = create_fbo(gl, next_w, next_h, self.scene_format) else {
+            let Ok(next_lvl) = self.spare.take(gl, (next_w, next_h), self.scene_format) else {
                 horiz_tmp.destroy(gl);
                 break;
             };
@@ -152,7 +156,7 @@ impl GlesPipeline {
                 gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
             }
 
-            horiz_tmp.destroy(gl);
+            self.spare.give([horiz_tmp], self.now);
             cur_tex = next_lvl.tex;
             cur_w = next_w;
             cur_h = next_h;
@@ -165,9 +169,7 @@ impl GlesPipeline {
             last_used_frame: self.frame_seq,
             last_used: self.now,
         };
-        if let Some(old) = self.mipmap_cache.insert(want.of, copy) {
-            old.destroy(gl);
-        }
+        self.mipmap_cache.insert(want.of, copy);
         true
     }
 }

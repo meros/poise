@@ -547,3 +547,6 @@ because most of its pixels are never read. A window drawn below half its size th
 Opening the overview or the row of windows needs a first copy of every window at once. A frame makes first copies of at most 12
 million pixels, nearest first, and until its turn a window is drawn from its full picture. The renderer
 keeps 64 MB of copies, and more while they are in use.
+
+The next copy of a window goes into the textures of the last one. To make a texture the kernel looks for memory in
+one piece, and on a computer whose memory is in pieces that took 80 to 160 ms, ten frames of an animation.
