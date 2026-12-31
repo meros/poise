@@ -148,8 +148,9 @@ After about a minute you see a desktop with a bar at the top and the checklist. 
 the button changes between English and Swedish, and so does *Keyboard* in the bar.
 
 For each thing choose *Fine*, *Something is wrong* or *Not tried*, and write a note if you like. The ten
-things are the screens, moving windows, colours, video, a game, another mode, a second screen, sleep, a
-text console, and changing between the two Poises.
+things are the screens, moving windows, a video, screens off and sleep, a text console, colours, a game,
+another mode, a second screen, and changing between the two Poises. What matters most comes first, so a
+report from halfway helps too.
 
 A graphics card cannot do everything. When a button asks for something that yours cannot do, a message says
 so, and the report has it too.

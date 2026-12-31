@@ -15,6 +15,8 @@ from pathlib import Path
 SHARE = os.environ.get("LIVE_SHARE", "")
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "poise-live"
 WINDOW = "poise-live-window"
+# What the report has of each screen, from `poisectl debug dump`.
+KEPT = ("name", "mode", "stats", "motion", "last_async_flip", "scanout_refused", "kernel")
 
 
 def poise(*words):
@@ -91,9 +93,7 @@ def note_what_poise_saw(action):
     seen = []
     for gpu in dump.get("backend", {}).get("gpus") or []:
         for output in gpu.get("outputs", []):
-            seen.append(
-                {key: output.get(key) for key in ("name", "mode", "stats", "motion", "last_async_flip", "scanout_refused")}
-            )
+            seen.append({key: output.get(key) for key in KEPT})
     keep({"action": action, "screens": seen})
 
 
@@ -195,6 +195,15 @@ def off():
         time.sleep(5)
     finally:
         command("output * power on")
+    time.sleep(3)
+    note_what_poise_saw("screens off and on")
+
+
+def sleep():
+    subprocess.run(["systemctl", "suspend"], check=False)
+    # This stands still with the computer, and goes on when it is awake.
+    time.sleep(15)
+    note_what_poise_saw("sleep")
 
 
 def fussy():
@@ -221,7 +230,7 @@ ACTIONS = {
     "turn": turn,
     "off": off,
     "fussy": fussy,
-    "sleep": lambda: subprocess.run(["systemctl", "suspend"], check=False),
+    "sleep": sleep,
     "try": lambda: change_to("try"),
     "main": lambda: change_to("main"),
     "other": lambda: change_to("try" if running() == "main" else "main"),
