@@ -368,8 +368,19 @@ fn every_case_is_tested_here() {
         "turned-picture",
         // Somebody has to allow it.
         "global-shortcuts",
-        // It needs a person, and a shell.
+        // They need a shell, and most of them a person: `fussy/tests/`.
         "notify-actions",
+        "notify-reply",
+        "notify-replace",
+        "notify-image",
+        "notify-urgency",
+        "notify-long",
+        "notify-flood",
+        "notify-sound",
+        "tray-menu",
+        "tray-changes",
+        "player-odd",
+        "player-several",
     ];
     let here = include_str!("fussy_cases.rs");
     for case in cases::ALL {

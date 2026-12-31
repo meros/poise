@@ -70,6 +70,48 @@ impl Bus {
         }
     }
 
+    /// The connection itself, for a case that offers a service.
+    #[must_use]
+    pub const fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    /// Put an object on the bus, for others to call.
+    ///
+    /// # Errors
+    /// The bus refuses.
+    pub fn serve<I: zbus::object_server::Interface>(&self, path: &str, object: I) -> Outcome {
+        let done = self.connection.object_server().at(path, object);
+        done.map(|_| ())
+            .map_err(|e| Stop::Failed(format!("The object {path} cannot be offered: {e}.")))
+    }
+
+    /// Take a name, so that others find this app.
+    ///
+    /// # Errors
+    /// The bus refuses, or somebody has it.
+    pub fn own(&self, name: &str) -> Outcome {
+        let done = self.connection.request_name(name);
+        done.map_err(|e| Stop::Failed(format!("The name {name} cannot be taken: {e}.")))
+    }
+
+    /// Tell everybody that something on an object of this app has changed.
+    ///
+    /// # Errors
+    /// The bus has closed the connection.
+    pub fn tell<B>(&self, path: &str, interface: &str, signal: &str, body: &B) -> Outcome
+    where
+        B: Serialize + DynamicType,
+    {
+        let name = short(interface, signal);
+        self.record
+            .line(Way::Sent, WHO, &name, &shown(path, signal, body));
+        let done = self
+            .connection
+            .emit_signal(None::<&str>, path, interface, signal, body);
+        done.map_err(|e| Stop::Failed(format!("The signal {name} cannot be sent: {e}.")))
+    }
+
     /// Hear the signals of an interface from now on.
     ///
     /// # Errors
