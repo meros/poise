@@ -2,22 +2,36 @@
 
 use crate::case::{Case, Group};
 
+mod activation;
+mod asks;
+mod content_type;
 mod cursor_own;
 mod cursor_shapes;
+mod decoration;
+mod dialog;
+mod dragged_by_app;
+mod foreign_parent;
 mod gestures;
+mod hung;
 mod idle_inhibit;
 mod notify_actions;
 mod pen;
 mod pointer_confine;
 mod pointer_lock;
 mod pointer_warp;
+mod popup_edge;
 mod popup_grab;
+mod popup_moves;
+mod resize_odd;
 mod scroll;
 mod shortcuts_inhibit;
+mod size_limits;
 mod text_input;
 mod touch;
 mod virtual_keyboard;
 mod virtual_pointer;
+mod window_icon;
+mod window_returns;
 
 /// In the order of the window: by group, the hardest to try first.
 pub static ALL: &[&Case] = &[
@@ -36,6 +50,27 @@ pub static ALL: &[&Case] = &[
     &virtual_pointer::CASE,
     &pointer_warp::CASE,
     &popup_grab::CASE,
+    &popup_edge::CASE,
+    &popup_moves::CASE,
+    &activation::TOKEN,
+    &activation::NO_TOKEN,
+    &resize_odd::LATE,
+    &resize_odd::NEVER,
+    &resize_odd::OTHER,
+    &hung::CASE,
+    &dialog::CASE,
+    &size_limits::CASE,
+    &asks::FULLSCREEN,
+    &asks::MAXIMIZE,
+    &asks::MINIMIZE,
+    &dragged_by_app::MOVE,
+    &dragged_by_app::RESIZE,
+    &decoration::XDG,
+    &decoration::KDE,
+    &window_returns::CASE,
+    &window_icon::CASE,
+    &content_type::CASE,
+    &foreign_parent::CASE,
     &notify_actions::CASE,
 ];
 
