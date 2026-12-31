@@ -8,7 +8,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::fake::{FakeCard, Model, Odd, Seen};
-use crate::state::{Crop, Layer, Lit, Place, Signal};
+use crate::state::{Crop, Gamma, Layer, Lit, Place, Signal};
 use crate::testing::{BUFFER, Draft, HDR, allocations, draft, mode};
 
 const FRAME: Duration = Duration::from_millis(20);
@@ -92,7 +92,7 @@ impl Desk {
             mode: mode(0),
             connector: self.connectors[screen],
             vrr: false,
-            gamma: None,
+            gamma: Gamma::Off,
             signal: Signal::default(),
             layers: vec![self.layer(screen, PlaneType::Primary, picture)],
         }
@@ -683,7 +683,7 @@ fn a_test_changes_nothing() {
     desk.light(0);
     let seen = desk.seen(0);
     let mut new = desk.next(0);
-    new.gamma = Some(
+    new.gamma = Gamma::Ramp(
         vec![
             crate::GammaStep {
                 red: 1,
@@ -703,6 +703,44 @@ fn a_test_changes_nothing() {
     desk.commit(0, new, Way::Flip).expect("as tested");
     assert_eq!(desk.seen(0).gamma, Some(256));
     assert_eq!(desk.fake.not_freed().1, 0);
+}
+
+/// Something else sets the ramp, and it stays also over a time in the dark.
+#[test]
+fn a_ramp_that_is_left_alone_stays() {
+    let mut desk = desk();
+    desk.fake.meddle(desk.screens[0], "GAMMA_LUT", 5);
+    desk.card.forget().expect("the card is there");
+    for _ in 0..2 {
+        let mut new = desk.next(0);
+        new.gamma = Gamma::Left;
+        desk.commit(0, new, Way::Modeset).expect("a picture");
+        desk.after(FRAME);
+        assert_eq!(desk.fake.value(desk.screens[0], "GAMMA_LUT"), 5);
+        let dark = [(desk.screens[0], &OutputState::Off)];
+        desk.card.commit(&dark, &[], Way::Modeset).expect("dark");
+    }
+    desk.light(0);
+    assert_eq!(desk.fake.value(desk.screens[0], "GAMMA_LUT"), 0);
+}
+
+#[test]
+fn what_nobody_drives_goes_dark() {
+    let mut desk = desk();
+    desk.light(0);
+    desk.light(1);
+    let mut next = Desk {
+        card: card(&desk.fake),
+        ..desk
+    };
+    assert!(next.card.is_lit(next.screens[0]) && next.card.is_lit(next.screens[1]));
+    next.card.clear_unknown(&[next.screens[0]]).expect("dark");
+    assert!(next.fake.seen(next.screens[1]).is_none());
+    assert!(!next.card.is_lit(next.screens[1]));
+    next.flip(0).expect("the other goes on without a mode set");
+    let commits = next.fake.calls().commits;
+    next.card.clear_unknown(&[]).expect("nothing to do");
+    assert_eq!(next.fake.calls().commits, commits);
 }
 
 #[test]
@@ -774,7 +812,11 @@ fn shows(seen: Option<&Seen>, state: &OutputState) -> bool {
         && seen.connectors == [lit.connector]
         && seen.size == (width.into(), height.into())
         && seen.vrr == lit.vrr
-        && seen.gamma == lit.gamma.as_ref().map(|g| g.len())
+        && match &lit.gamma {
+            Gamma::Left => true,
+            Gamma::Off => seen.gamma.is_none(),
+            Gamma::Ramp(steps) => seen.gamma == Some(steps.len()),
+        }
         && seen.hdr == lit.signal.hdr.is_some()
         && lit
             .signal

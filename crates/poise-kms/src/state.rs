@@ -33,8 +33,7 @@ pub struct Lit {
     pub connector: connector::Handle,
     /// Variable refresh rate.
     pub vrr: bool,
-    /// As many steps as the card's table has. `None`: colours go out as they are.
-    pub gamma: Option<Arc<[GammaStep]>>,
+    pub gamma: Gamma,
     pub signal: Signal,
     /// The planes in use, in any order. All others of the screen are off.
     pub layers: Vec<Layer>,
@@ -61,6 +60,18 @@ impl Clone for Lit {
         self.signal = new.signal;
         self.layers.clone_from(&new.layers);
     }
+}
+
+/// What the colours go through last, on their way out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Gamma {
+    /// As it is: something else sets it.
+    #[default]
+    Left,
+    /// Colours go out as they are.
+    Off,
+    /// As many steps as the card's table has.
+    Ramp(Arc<[GammaStep]>),
 }
 
 /// One step of a gamma ramp, `0..=0xffff`.

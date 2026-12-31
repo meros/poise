@@ -11,7 +11,8 @@ use proptest::prelude::*;
 
 use crate::properties::Objects;
 use crate::state::{
-    Crop, Framebuffer, GammaStep, HdrMetadata, Layer, Lit, OutputState, Place, Signal, SignalColors,
+    Crop, Framebuffer, Gamma, GammaStep, HdrMetadata, Layer, Lit, OutputState, Place, Signal,
+    SignalColors,
 };
 
 /// The size of all test buffers.
@@ -52,7 +53,8 @@ pub struct Draft {
     /// The connector of the other screen.
     swapped: bool,
     vrr: bool,
-    gamma: Option<u16>,
+    /// `Some(None)`: off. `None`: left as it is.
+    gamma: Option<Option<u16>>,
     signal: Signal,
     /// 0 to 2: its own primary, overlay and cursor plane. 3: the overlay of the other screen.
     layers: Vec<(usize, DraftLayer)>,
@@ -115,7 +117,10 @@ impl Draft {
             mode: mode(self.mode),
             connector: card.connectors[own ^ usize::from(self.swapped)].0,
             vrr: self.vrr,
-            gamma: self.gamma.map(ramp),
+            gamma: match self.gamma {
+                None => Gamma::Left,
+                Some(top) => top.map_or(Gamma::Off, |top| Gamma::Ramp(ramp(top))),
+            },
             signal: self.signal,
             layers: layers.collect(),
         })
@@ -132,7 +137,8 @@ pub fn draft() -> impl Strategy<Value = Option<Draft>> {
         colors,
         max_bpc,
     });
-    let gamma = prop_oneof![2 => Just(None), 1 => Just(Some(0xffff)), 1 => Just(Some(0x8000))];
+    let ramp = prop_oneof![2 => Just(None), 1 => Just(Some(0xffff)), 1 => Just(Some(0x8000))];
+    let gamma = prop::option::weighted(0.8, ramp);
     let plane = prop_oneof![9 => 0..3usize, 1 => Just(3)];
     let state = (
         prop_oneof![6 => Just(0u8), 1 => Just(1), 1 => Just(2)],
