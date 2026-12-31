@@ -576,7 +576,7 @@ fn previews_are_outlines_that_take_no_clicks() {
 /// background.
 #[test]
 fn the_overview_is_on_the_wallpaper() {
-    use poise_desktop::{Overview, PictureLabel, SearchField, View};
+    use poise_desktop::{MatchName, Overview, PictureLabel, SearchField, View};
 
     let mut look = look();
     let wm = TestWm::new(OutputId(1), OUTPUT);
@@ -613,6 +613,12 @@ fn the_overview_is_on_the_wallpaper() {
             text: "le".to_string(),
             note: "1 window".to_string(),
         }),
+        names: vec![MatchName {
+            window: WindowId(7),
+            rect: Rect::new(200.0, 240.0, 120.0, 22.0),
+            title_at: Rect::new(206.0, 240.0, 108.0, 22.0),
+            title: "letter".to_string(),
+        }],
     }];
     let mut engine = Engine::new();
     let wallpaper = [40, 90, 160];
@@ -641,7 +647,10 @@ fn the_overview_is_on_the_wallpaper() {
     // The field with what was typed: white, in a black line.
     near(205, 20, [255; 3]);
     near(200, 20, [0; 3]);
-    assert_eq!(texts, 3, "the name, what was typed and what that finds");
+    assert_eq!(
+        texts, 4,
+        "the name, what was typed, what that finds and its name"
+    );
 }
 
 /// The i3 WM, unchanged, with the retro look: tiles, a tabbed group and a floating window.

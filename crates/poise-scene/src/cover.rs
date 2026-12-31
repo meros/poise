@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use poise_math::{ColorDescription, LinearRgba, RenderingIntent, Squircle, Srgba};
 use poise_types::WindowId;
 
-use crate::graph::{ResolvedNode, SceneGraph, SceneNodeKind};
+use crate::graph::{About, ResolvedNode, SceneGraph, SceneNodeKind};
 use crate::{SurfaceId, SurfaceSet};
 
 /// What a picture of the screen does not show.
@@ -17,14 +17,16 @@ pub struct Covers {
     /// Surfaces that are left out, so that what is behind them shows. The parts of a covered window
     /// are among them, as the area covers all of it.
     pub left_out: SurfaceSet,
-    /// Windows whose titles are left out.
+    /// Windows whose titles are left out, and what else tells about them ([`About::Window`]).
     pub titles: HashSet<WindowId>,
+    /// What the user types is left out ([`About::Typed`]).
+    pub typed: bool,
 }
 
 impl Covers {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.plain.is_empty() && self.left_out.is_empty() && self.titles.is_empty()
+        self.plain.is_empty() && self.left_out.is_empty() && self.titles.is_empty() && !self.typed
     }
 
     fn hides(&self, surface: SurfaceId) -> bool {
@@ -45,6 +47,11 @@ impl SceneGraph {
     pub fn covered_paint_order(&self, covers: &Covers) -> Vec<ResolvedNode> {
         self.collect_paint_order()
             .iter()
+            .filter(|node| match self.about(node.id) {
+                Some(About::Window(window)) => !covers.titles.contains(&window),
+                Some(About::Typed) => !covers.typed,
+                None => true,
+            })
             .filter_map(|node| covered(node, covers))
             .collect()
     }

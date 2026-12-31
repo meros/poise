@@ -32,6 +32,9 @@ A screenshot is something you take on purpose and see before you send it, so `on
   while the window opens, closes, slides, or is small in the overview.
 - Its menus are grey areas too. Its title, the menu of an input method that types into it, and
   anything you drag out of it are left out.
+- What you [type in the overview](OVERVIEW.md#type-to-filter) is left out of every share, also when no window
+  is private: the field, the number of matches and the mark. A private window looks the same whether
+  it matches or not, so its title cannot be guessed from what stays bright.
 - In a [pin](PINS.md) it is covered too, and so is its name there.
 - Glass and blur of other windows show the grey area behind them, not the window.
 - A panel that may hold a picture of the window is left out of the share, as described
@@ -92,6 +95,8 @@ Poise cannot promise the following:
   plugins) can get one picture with the window in it, its first. `always` closes that gap.
 - **What other programs say about the window** is not covered: a notification, a title in a bar, a
   taskbar. Use `poise_private_layer <namespace> on` for those.
+- **Moving the mark with the arrows while you type** can be noticed: the label of a workspace names the
+  marked window, and no label does while the mark is on a private one.
 - **That the window exists** is not hidden, nor its size, nor that something in it changed.
 - **A picture that has already left** cannot be called back when you make a window private.
 - **A second camera** or an HDMI splitter sees what you see.

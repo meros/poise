@@ -89,8 +89,21 @@ pub struct Overview {
     pub plate: Option<WindowPlate>,
     /// Those of them that ask for attention.
     pub asking: Vec<Rect>,
-    /// What the user typed to find a window. `None` until they do.
+    /// What the user typed to find a window. `None` until they do. A shared picture has neither the
+    /// field nor the mark while there is one.
     pub search: Option<SearchField>,
+    /// What the found windows are called, on their pictures.
+    pub names: Vec<MatchName>,
+}
+
+/// The title of a window that was found, on a plate on its picture. No two of them overlap.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatchName {
+    pub window: WindowId,
+    pub rect: Rect,
+    /// Where the title stands. It is cut there.
+    pub title_at: Rect,
+    pub title: String,
 }
 
 /// The name of a window, and words that can be clicked.

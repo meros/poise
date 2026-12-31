@@ -185,11 +185,15 @@ impl PoiseState {
         let private: Vec<WindowId> = private.map(|(w, _)| w).collect();
         let share = at_least == Privacy::On;
         let never = share && self.plan.private_layers.values().any(|&on| on);
-        if private.is_empty() && !never {
+        let typed = share && self.scene.tells_typed();
+        if private.is_empty() && !never && !typed {
             return None;
         }
 
-        let mut covers = Covers::default();
+        let mut covers = Covers {
+            typed,
+            ..Covers::default()
+        };
         covers.titles.extend(&private);
         for window in &private {
             if let Some(root) = self.window_surface_id(*window) {

@@ -156,6 +156,13 @@ impl ShellI3 {
                 });
                 pictures.collect::<Vec<_>>()
             }),
+            "names": overview.map(|o| {
+                let names = o.arranged.names.iter().map(|n| {
+                    let r = n.rect;
+                    json!({ "id": n.window.raw(), "text": n.title, "rect": [r.x, r.y, r.w, r.h] })
+                });
+                names.collect::<Vec<_>>()
+            }),
             "new_places": overview.map(|o| {
                 let places = o.arranged.new_places.iter().zip(&o.new_names);
                 let places = places.map(|(p, (_, key, name))| {

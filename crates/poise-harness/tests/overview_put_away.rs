@@ -194,6 +194,42 @@ fn typing_finds_it() {
     assert_eq!(desk.look()["focused"].as_u64(), Some(ids[2]));
 }
 
+/// The words filter the pictures and the row alike, by title and by app. The arrows go between what
+/// they find in both, and Return brings the one from the row to the user, floating.
+#[test]
+fn typing_filters_the_row_with_the_pictures() {
+    let mut desk = desk("");
+    let [on_one, away, _other_away, _other] =
+        ["clock", "cloud", "mail", "letter"].map(|name| desk.open(name));
+    desk.run("[title=^cloud$] move scratchpad");
+    desk.run("[title=^mail$] move scratchpad");
+    desk.run("workspace 2");
+    let here = desk.open("clover");
+    desk.overview();
+    // "clo"
+    for key in [46, 38, 24] {
+        press(&desk, key);
+    }
+    desk.settle();
+    let tiles = desk.look()["tiles"].clone();
+    assert_eq!(tiles, serde_json::json!([on_one, here, away]));
+    assert_eq!(marked(&desk), Some(here));
+    press(&desk, DOWN);
+    assert_eq!(marked(&desk), Some(away), "into the row");
+    press(&desk, UP);
+    assert_ne!(marked(&desk), Some(away), "and out of it");
+    press(&desk, DOWN);
+    press(&desk, RETURN);
+    desk.settle();
+    assert!(!desk.active());
+    assert_eq!(desk.workspace(), "2");
+    assert_eq!(desk.look()["focused"].as_u64(), Some(away));
+    assert!(floats(&desk, "cloud"));
+    desk.run("scratchpad show");
+    desk.overview();
+    assert_eq!(who(&desk).len(), 2, "still a scratchpad window");
+}
+
 /// The key is what the user has bound, and works on the marked window.
 #[test]
 fn the_row_names_the_users_key() {

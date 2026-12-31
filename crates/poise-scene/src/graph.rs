@@ -15,7 +15,7 @@ use crate::damage::{DamageTracker, NodeDamageState};
 use crate::surface::{SurfaceId, SurfaceStore};
 
 pub use node::{
-    CrossfadeParams, HeavySides, HitTag, RoundedRect, SceneNode, SceneNodeId, SceneNodeKind,
+    About, CrossfadeParams, HeavySides, HitTag, RoundedRect, SceneNode, SceneNodeId, SceneNodeKind,
     SceneOverride, ViewCut,
 };
 use order::{FastMap, JOURNAL_LIMIT, PaintCacheKey, PaintOrderCache, Touched, children_key};
@@ -232,6 +232,31 @@ impl SceneGraph {
         None
     }
 
+    /// What `id` tells about: what it says itself, or the nearest group around it that says so.
+    #[must_use]
+    pub fn about(&self, id: SceneNodeId) -> Option<About> {
+        let first = self.nodes.get(&id)?;
+        let up = |node: &&SceneNode| node.parent.and_then(|p| self.nodes.get(&p));
+        std::iter::successors(Some(first), up)
+            .take(64)
+            .find_map(|node| node.about)
+    }
+
+    /// Say what `id` tells about.
+    pub fn set_about(&mut self, id: SceneNodeId, about: Option<About>) {
+        if self.get(id).is_some_and(|n| n.about != about)
+            && let Some(node) = self.get_mut(id)
+        {
+            node.about = about;
+        }
+    }
+
+    /// Whether something shows of what the user types.
+    #[must_use]
+    pub fn tells_typed(&self) -> bool {
+        (self.nodes.values()).any(|n| n.about == Some(About::Typed) && n.shows())
+    }
+
     /// Surfaces that are left out of the paint order only because their own client set their
     /// alpha to zero (`wp_alpha_modifier_v1`), with their world bounds and `only_output`.
     ///
@@ -333,6 +358,7 @@ impl SceneGraph {
                 visible: true,
                 only_output: None,
                 hit: HitTag::Auto,
+                about: None,
             },
         );
         Self {
@@ -380,6 +406,7 @@ impl SceneGraph {
             visible: true,
             only_output: None,
             hit: HitTag::Auto,
+            about: None,
         };
         self.nodes.insert(id, node);
         if let Some(p) = self.nodes.get_mut(&parent) {

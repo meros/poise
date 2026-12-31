@@ -327,3 +327,42 @@ fn the_embedded_source_draws_bold_with_its_bold_face() {
         "bold has more ink: {i700} vs {i400}"
     );
 }
+
+/// A line that is kept from another frame is the one that would be shaped now: each way of drawing
+/// a text has its own, and there is an end to how many are kept.
+#[test]
+fn a_kept_line_is_as_one_shaped_now() {
+    let fonts = system_settings(None);
+    let mut atlas = GlyphAtlas::with_fonts(&fonts);
+    let bold = TextFont::default().with_weight(700);
+    let plain = TextFont::default();
+    let ways = [
+        (&plain, 80.0, 14.0),
+        (&plain, 400.0, 14.0),
+        (&bold, 400.0, 14.0),
+        (&plain, 400.0, 21.0),
+    ];
+    let place = |glyphs: Vec<PositionedGlyph>| -> Vec<(f32, f32, f32)> {
+        glyphs.iter().map(|g| (g.x, g.y, g.w)).collect()
+    };
+    for _ in 0..2 {
+        for (font, wide, size) in ways {
+            let kept = atlas.layout_text_line("A letter to the tax office", font, wide, size);
+            let now = GlyphAtlas::with_fonts(&fonts).layout_text_line(
+                "A letter to the tax office",
+                font,
+                wide,
+                size,
+            );
+            assert_eq!((kept.1, kept.2), (now.1, now.2));
+            assert_eq!(place(kept.0), place(now.0));
+        }
+    }
+    assert_eq!(atlas.lines.len(), 1);
+    for i in 0..2 * MAX_LINES {
+        let _ = atlas.layout_text_line(&format!("{i}"), &plain, 100.0 + i as f32, 14.0);
+        let _ = atlas.layout_text_line("one", &plain, 100.0 + i as f32, 14.0);
+        assert!(atlas.lines.len() <= MAX_LINES);
+        assert!(atlas.lines["one"].len() <= MAX_WAYS);
+    }
+}

@@ -328,6 +328,89 @@ fn it_stays_private_put_away_in_the_overview() {
     assert!(contrast(&shared) < 20, "the title: {}", contrast(&shared));
 }
 
+fn type_in(comp: &HeadlessCompositor, keys: &[u32]) {
+    for key in keys {
+        run(comp, &format!("poise_key {key} 1"));
+        run(comp, &format!("poise_key {key} 0"));
+    }
+}
+
+const BACKSPACE: u32 = 14;
+
+/// What was typed is in no share, also when nothing is private: neither the words nor how long they
+/// are, nor how many windows they find.
+#[test]
+fn what_is_typed_is_left_out() {
+    let comp = desk();
+    let _apps = [open(&comp, "one", GREEN), open(&comp, "other", GREEN)];
+    run(&comp, "poise_overview open");
+    comp.tick_ms(1000.0);
+    let mut portal = Taker::portal(&comp.wayland_socket);
+    // `o`, and then `oo`, which finds nothing.
+    type_in(&comp, &[24]);
+    comp.tick_ms(1000.0);
+    let field = |frame: &RgbaFrame| {
+        let all = (140..500).flat_map(|x| (0..36).map(move |y| (x, y)));
+        all.filter(|&(x, y)| !near(frame.pixel(x, y), 0xFF28_28E6))
+            .count()
+    };
+    let (own, shared) = (comp.capture(), portal.take("screen"));
+    keep("typed-own", &own);
+    keep("typed-shared", &shared);
+    assert!(field(&own) > 3000, "the field is on the screen");
+    assert_eq!(field(&shared), 0, "and not in the share");
+    // Somebody who takes a screenshot sees what they typed.
+    let mut shot = Taker::start(&comp.wayland_socket);
+    assert!(field(&shot.take("screen")) > 3000);
+}
+
+/// A share looks the same whether what was typed finds a private window or nothing: on a workspace,
+/// behind a tab, and put away.
+#[test]
+fn a_share_does_not_tell_that_a_private_window_was_found() {
+    for place in [
+        "nop",
+        "layout tabbed",
+        "[title=secret] move workspace 2",
+        "[title=secret] move scratchpad",
+    ] {
+        let comp = desk();
+        let mut apps = two(&comp);
+        run(&comp, place);
+        let (secret, other) = &mut apps;
+        settle(&comp, &mut [(secret, RED), (other, GREEN)]);
+        run(&comp, "poise_overview open");
+        let mut portal = Taker::portal(&comp.wayland_socket);
+        let name = place.rsplit(' ').next().unwrap_or(place);
+        // `x` finds nothing and `se` it; `th` finds the other and `e` both.
+        for (what, without, with, found) in [
+            ("alone", &[45][..], &[31, 18][..], 1),
+            ("both", &[20, 35], &[18], 2),
+        ] {
+            let mut typed = |keys: &[u32]| {
+                type_in(&comp, keys);
+                comp.tick_ms(1000.0);
+                let state: serde_json::Value =
+                    serde_json::from_str(&comp.inspect("overview")).expect("json");
+                let tiles = state["tiles"].as_array().map(Vec::len);
+                let pictures = (comp.capture(), portal.take("screen"));
+                type_in(&comp, &vec![BACKSPACE; keys.len()]);
+                (tiles, pictures)
+            };
+            let (_, (own_without, shared_without)) = typed(without);
+            let (tiles, (own, shared)) = typed(with);
+            keep(&format!("found-{name}-{what}-own"), &own);
+            keep(&format!("found-{name}-{what}-shared"), &shared);
+            assert_eq!(tiles, Some(found), "{place}, {what}");
+            assert!(own.data != own_without.data, "{place}: the user sees it");
+            let (a, b) = (&shared_without.data, &shared.data);
+            let differ = a.chunks_exact(4).zip(b.chunks_exact(4));
+            let differ = differ.filter(|(a, b)| a != b).count();
+            assert_eq!(differ, 0, "{place}, {what}: the share tells");
+        }
+    }
+}
+
 #[test]
 fn glass_above_it_shows_the_plain_area() {
     let mut config = config();

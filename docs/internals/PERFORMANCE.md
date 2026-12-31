@@ -22,7 +22,7 @@ cargo bench -p poise-bench --bench baseline -- --quick    # one short run; decid
 
 | Option | What it does |
 | --- | --- |
-| `--windows 1\|10\|40` | One number of windows only |
+| `--windows 1\|10\|30\|40` | One number of windows only |
 | `--renderer recording\|gles\|vulkan\|both\|compare` | Who draws. `both`, the default, is recording and GLES. `compare` puts GLES and Vulkan side by side |
 | `--device software` | Draw with Mesa's software drivers |
 | `--wallpaper <file>` | A picture behind the windows, for a comparison by hand |
@@ -49,6 +49,7 @@ baseline.
 | `overview` | [The overview](ENGINE_AND_SHELL.md#the-overview-and-swipes) opens, or closes |
 | `overview_live` | A frame in the overview for which every window has a new picture |
 | `overview_video` | The same, but one window has a new picture |
+| `overview_typed_live`, `overview_typed_video` | The same two while something is typed that finds every window. `--windows 30` measures thirty matches |
 | `overview_drag` | A tile carried over the pictures of the overview |
 | `pin_video` | [A panel shows](ENGINE_AND_SHELL.md#windows-in-a-panel) a hidden window live, and the window has a new picture |
 | `pin_videos` | The same with ten windows, each with a new picture |

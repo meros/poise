@@ -341,6 +341,7 @@ impl Switcher {
             plate: None,
             asking: Vec::new(),
             search: None,
+            names: Vec::new(),
         });
     }
 }

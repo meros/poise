@@ -18,6 +18,8 @@ const MOST_ROWS: usize = 4;
 /// Free at the sides and below.
 const MARGIN: f32 = 24.0;
 const GAP: f32 = 22.0;
+/// How far a name may stand out of its picture at each side, clear of the next one.
+pub const NAME_OUT: f32 = GAP / 2.0 - 1.0;
 /// Below each row, for the plate of the marked window.
 const PLATE: f32 = 32.0;
 const PLATE_GAP: f32 = 10.0;

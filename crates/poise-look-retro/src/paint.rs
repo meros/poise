@@ -5,7 +5,7 @@
 //! makes a node. So a line is as thick at every scale, and nothing is left to round or to compare.
 
 use poise_math::{LinearRgba, Mat4, Point, Rect};
-use poise_scene::{SceneNodeKind, TextFont};
+use poise_scene::{About, SceneNodeKind, TextFont};
 use poise_types::WindowId;
 
 use crate::sync::{Key, Owner, Tag, Want};
@@ -184,6 +184,8 @@ pub(crate) struct Canvas<'a> {
     /// The pixel at the top left, which the pieces count from.
     origin: (i32, i32),
     n: u16,
+    /// What the pieces from now on tell about, for shared pictures.
+    pub about: Option<About>,
 }
 
 impl<'a> Canvas<'a> {
@@ -220,6 +222,7 @@ impl<'a> Canvas<'a> {
             grid,
             origin,
             n: 0,
+            about: None,
         };
         (canvas, r)
     }
@@ -248,6 +251,7 @@ impl<'a> Canvas<'a> {
             Rect::new(logical(r.x), logical(r.y), logical(r.w), logical(r.h)),
         );
         want.tag = tag;
+        want.about = self.about;
         self.out.push(want);
         self.n += 1;
     }

@@ -467,6 +467,12 @@ nothing draws them. `arrange` gives each container of them a space of its own, w
 flies to and from the pictures, and is covered in a share, without a rule for any of it. The state of the
 window manager does not change until the user brings the window back.
 
+While something is typed, `poise-shell-i3/src/overview/names.rs` places a name on each match, from the
+windows alone, so that typing moves none. A scene node can say what it tells about (`About` in
+`poise-scene`): a window, or what is typed. A share leaves such nodes out. What no node can hide is how
+bright a window is and where a name had to make room, so `arrange` never fades a private window, and its
+name makes no other wait.
+
 The names and the search field are drawn by Poise's look. They have to move with the fingers, and a panel
 is another program that runs a frame or more behind. The cost is that typing there takes plain characters,
 without an input method.
