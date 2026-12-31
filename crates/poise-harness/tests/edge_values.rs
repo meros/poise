@@ -116,6 +116,40 @@ fn a_menu_at_the_edge_of_the_numbers_ends_nothing() {
     }
 }
 
+/// A menu may open at a point. Only an anchor below zero is an error, and a menu without a size.
+#[test]
+fn only_a_menu_with_a_wrong_size_ends_its_app() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut other = Other::new(&comp);
+    for (request, w, h, taken) in [
+        ("set_anchor_rect", 0, 0, true),
+        ("set_anchor_rect", 0, 1, true),
+        ("set_anchor_rect", 1, 0, true),
+        ("set_anchor_rect", -1, 1, false),
+        ("set_anchor_rect", 1, i32::MIN, false),
+        ("set_size", 0, 1, false),
+        ("set_size", 1, 0, false),
+        ("set_size", 1, -1, false),
+    ] {
+        let mut app = RawClient::connect(&comp.wayland_socket);
+        let shell = app.global("xdg_wm_base");
+        let positioner = app.call(shell, "create_positioner", vec![]);
+        let mut args = vec![A::I(w), A::I(h)];
+        if request == "set_anchor_rect" {
+            args.splice(0..0, [A::I(0), A::I(0)]);
+        }
+        app.call(positioner, request, args);
+        let alive = app.try_roundtrip();
+        assert_eq!(alive, taken, "{request} {w} {h}: {:?}", app.error);
+        other.goes_on();
+        if !taken {
+            // xdg_positioner.error.invalid_input
+            let error = app.error.expect("a protocol error");
+            assert!(error.starts_with("xdg_positioner error 0:"), "{error}");
+        }
+    }
+}
+
 type Live = BTreeMap<u32, (Rc<Interface>, u32)>;
 
 /// A file that is shorter than the app says: reading it as mapped memory would end Poise.

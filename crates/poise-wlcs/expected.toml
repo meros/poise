@@ -18,12 +18,6 @@ tests = ["XdgToplevelStableTest.pointer_leaves_surface_during_interactive_{move,
 
 [[group]]
 result = "fails"
-issue = 376
-why = "A menu whose anchor has the size 0 is an error to Poise, and xdg-shell allows it."
-tests = ["XdgPopupTest.zero_size_anchor_rect_stable"]
-
-[[group]]
-result = "fails"
 issue = 378
 why = "A subsurface goes to its new place with its own commit, and not with its parent's."
 tests = [
