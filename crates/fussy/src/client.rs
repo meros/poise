@@ -65,6 +65,16 @@ impl Event {
         self.word(i) as i32
     }
 
+    /// Argument `i` as a list of numbers.
+    #[must_use]
+    pub fn list(&self, i: usize) -> Vec<u32> {
+        let Some(Arg::Array(bytes)) = self.args.get(i) else {
+            return Vec::new();
+        };
+        let word = |b: &[u8]| u32::from_ne_bytes([b[0], b[1], b[2], b[3]]);
+        bytes.chunks_exact(4).map(word).collect()
+    }
+
     /// Argument `i` as text.
     #[must_use]
     pub fn text(&self, i: usize) -> String {

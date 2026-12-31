@@ -182,18 +182,24 @@ impl PoiseState {
             return;
         };
         drag.phase = Phase::Cancelling;
-        if let Some(pointer) = self.seat.get_pointer() {
-            let event = MotionEvent {
-                location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y)).into(),
-                serial: SERIAL_COUNTER.next_serial(),
-                time: self.now_ms() as u32,
-            };
-            // The end of the grab drops on what it is over, so first move it off.
-            pointer.motion(self, None, &event);
-            pointer.unset_grab(self, event.serial, event.time);
-            pointer.frame(self);
-        }
+        self.end_drag_nowhere();
         self.settle_app_drag();
+    }
+
+    /// End the grab of a drag, and drop nothing.
+    fn end_drag_nowhere(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let event = MotionEvent {
+            location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y)).into(),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: self.now_ms() as u32,
+        };
+        // The end of the grab drops on what it is over, so first move it off.
+        pointer.motion(self, None, &event);
+        pointer.unset_grab(self, event.serial, event.time);
+        pointer.frame(self);
     }
 
     /// The source of a drag is gone, with its client or without.
@@ -201,6 +207,12 @@ impl PoiseState {
         if (self.app_drag.as_ref()).is_some_and(|drag| drag.source.id() == *source) {
             self.cancel_app_drag();
             self.app_drag = None;
+        }
+        let plain = (self.plain_drag).take_if(|(dragged, _)| dragged.id() == *source);
+        let runs = |serial| (self.seat.get_pointer()).is_some_and(|p| p.has_grab(serial));
+        if plain.is_some_and(|(_, serial)| runs(serial)) {
+            self.end_drag_nowhere();
+            self.refocus_pointer();
         }
         self.toplevel_drag.forget_source(source);
     }
