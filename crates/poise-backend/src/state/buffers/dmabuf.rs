@@ -20,20 +20,37 @@ use smithay::wayland::compositor::{
     Blocker, BufferAssignment, CompositorHandler, SurfaceAttributes, add_blocker, with_states,
 };
 use smithay::wayland::dmabuf::{
-    DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState,
-    ImportNotifier, get_dmabuf, wait_until_written,
+    DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf,
+    wait_until_written,
 };
 use smithay::wayland::drm_syncobj::{
     DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, wait_until_reached,
 };
 use tracing::{debug, info, warn};
+use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
 use wayland_server::Resource;
 
 use crate::state::PoiseState;
 
 impl PoiseState {
-    /// Advertise `zwp-linux-dmabuf-v1` v4 with default device/scanout feedback (bare-metal DRM/KMS).
-    pub fn init_dmabuf_with_feedback(&mut self, feedback: &DmabufFeedback) {
+    /// Advertise `zwp-linux-dmabuf-v1` v4 for the card that draws and shows the screens: it reads
+    /// `formats`, and can show a buffer with one of `scanout` directly.
+    ///
+    /// A card has two device numbers, of its card node and its render node, and clients may get
+    /// either. They get only `device` here: NVIDIA's EGL library takes two numbers for two cards,
+    /// and before egl-wayland2 1.0.3 it crashes the client on a tranche for a card that is not the
+    /// main device. EGL loads that library in every client where it is installed, whatever card
+    /// draws.
+    pub fn init_dmabuf_for_card(
+        &mut self,
+        device: libc::dev_t,
+        formats: &FormatSet,
+        scanout: Vec<DrmFormat>,
+    ) -> std::io::Result<()> {
+        // Without formats the scanout tranche is left out.
+        let feedback = DmabufFeedbackBuilder::new(device, formats.clone())
+            .add_preference_tranche(device, Some(TrancheFlags::Scanout), scanout)
+            .build()?;
         if let Some(old) = self.dmabuf_global.take() {
             self.dmabuf_state
                 .destroy_global::<Self>(&self.display_handle, old);
@@ -41,9 +58,10 @@ impl PoiseState {
         self.dmabuf_formats = FormatSet::default();
         let global = self
             .dmabuf_state
-            .create_global_with_default_feedback::<Self>(&self.display_handle, feedback);
+            .create_global_with_default_feedback::<Self>(&self.display_handle, &feedback);
         self.dmabuf_global = Some(global);
         info!("initialized zwp-linux-dmabuf-v1 v4 global with scanout feedback");
+        Ok(())
     }
 
     /// Advertise `zwp-linux-dmabuf-v1` backed by the active `GlesRenderer`'s EGL import formats.

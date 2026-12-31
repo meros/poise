@@ -12,18 +12,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calloop::RegistrationToken;
-use poise_render::{RendererPreference, RendererSelectionReport, VulkanDevicePreference};
+use poise_buffer::{
+    Allocator, CardFile, DrmNode, Fence, FormatSet, GbmAllocator, GbmBufferFlags, GbmDevice,
+    Layouts, Modifier, NodeType,
+};
 use poise_render::gles::{GlesRenderBackend, WallpaperWaker};
-use poise_buffer::{Allocator, CardFile, DrmNode, Fence, FormatSet, GbmAllocator, GbmBufferFlags, GbmDevice, Layouts, Modifier, NodeType};
+use poise_render::{RendererPreference, RendererSelectionReport, VulkanDevicePreference};
 use smithay::backend::drm::DrmDevice;
 use smithay::backend::egl::{EGLContext, EGLDisplay};
+use smithay::backend::renderer::ImportDma;
 use smithay::backend::renderer::gles::{GlesRenderer, ffi};
+use smithay::backend::session::Session;
 use smithay::reexports::drm::control::{connector, crtc};
 use smithay::reexports::rustix::fs::OFlags;
-use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
-use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
-use smithay::backend::renderer::ImportDma;
-use smithay::backend::session::Session;
 use tracing::{debug, error, info, warn};
 
 use super::connectors::ConnectorMeta;
@@ -462,7 +463,7 @@ impl DrmRuntime {
         let main_node = gpu.render_node.unwrap_or(gpu.node);
         let client_formats = gpu.client_formats();
 
-        // Collect primary-plane scanout formats across CRTCs for `TrancheFlags::Scanout`.
+        // Collect primary-plane scanout formats across CRTCs.
         let mut scanout_formats = Vec::new();
         for &crtc_handle in gpu.drm.crtcs() {
             if let Ok(planes) = gpu.drm.planes(&crtc_handle) {
@@ -476,17 +477,8 @@ impl DrmRuntime {
             }
         }
 
-        let mut builder = DmabufFeedbackBuilder::new(main_node.dev_id(), client_formats.clone());
-        if !scanout_formats.is_empty() {
-            builder = builder.add_preference_tranche(
-                gpu.node.dev_id(),
-                Some(TrancheFlags::Scanout),
-                scanout_formats,
-            );
-        }
-        match builder.build() {
-            Ok(feedback) => {
-                state.init_dmabuf_with_feedback(&feedback);
+        match state.init_dmabuf_for_card(main_node.dev_id(), &client_formats, scanout_formats) {
+            Ok(()) => {
                 state
                     .screencopy
                     .set_dmabuf_device(main_node.dev_id(), &gpu.screen_formats());
