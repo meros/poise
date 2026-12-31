@@ -1,0 +1,388 @@
+//! A card: what its screens show, what is on the way to them, and its framebuffers.
+
+use std::io;
+use std::time::Duration;
+
+use drm::control::{AtomicCommitFlags as Flags, connector, crtc};
+use poise_buffer::{Dmabuf, WeakDmabuf, format};
+use rustix::io::Errno;
+use rustix::time::{ClockId, clock_gettime};
+
+use crate::kernel::{Flip, Kernel};
+use crate::plan::{CardState, Known, Refusal, Update, Wanted, Way, left_on, plan};
+use crate::properties::{Plane, Properties};
+use crate::request::Request;
+use crate::state::{Framebuffer, OutputState};
+
+/// A commit that the kernel took. Each has its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CommitId(u64);
+
+/// How a commit ended for one of its screens. There is exactly one for each that is lit by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outcome {
+    pub commit: CommitId,
+    pub screen: crtc::Handle,
+    pub end: End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Shown {
+        /// On `CLOCK_MONOTONIC`. `None`: the driver did not say.
+        at: Option<Duration>,
+        /// Counts the refreshes. `None`: the screen does not, and `at` is the computer's own time.
+        sequence: Option<u32>,
+    },
+    /// Nobody will ever know: the card is gone, or [`Card::give_up`] was called.
+    Lost,
+}
+
+struct Kept {
+    of: WeakDmabuf,
+    opaque: bool,
+    shown: Framebuffer,
+}
+
+/// The screens of one graphics card.
+///
+/// When it goes, it leaves the screens and the framebuffers as they are: under `poise-host` the next
+/// Poise takes them over. Without it, closing the card's file clears them.
+pub struct Card {
+    kernel: Box<dyn Kernel>,
+    has: Properties,
+    now: CardState,
+    /// The screens that have not shown a commit yet, the oldest first.
+    pending: Vec<(CommitId, crtc::Handle)>,
+    ended: Vec<Outcome>,
+    framebuffers: Vec<Kept>,
+    last: u64,
+    // Memory that each commit uses again.
+    request: Request,
+    blobs: Vec<u64>,
+    flips: Vec<Flip>,
+}
+
+impl Card {
+    /// Changes nothing. What the screens show is unknown until the first commit for each.
+    ///
+    /// # Errors
+    ///
+    /// The kernel does not say what the card has, or the card has no atomic commits.
+    pub fn new(kernel: Box<dyn Kernel>) -> io::Result<Self> {
+        let objects = kernel.objects()?;
+        Ok(Self {
+            has: Properties::of(&objects)?,
+            now: left_on(&objects),
+            kernel,
+            pending: Vec::new(),
+            ended: Vec::new(),
+            framebuffers: Vec::new(),
+            last: first_number(),
+            request: Request::default(),
+            blobs: Vec::new(),
+            flips: Vec::new(),
+        })
+    }
+
+    pub fn screens(&self) -> impl Iterator<Item = crtc::Handle> {
+        self.has.crtcs.iter().map(|c| c.0)
+    }
+
+    pub fn connectors(&self) -> impl Iterator<Item = connector::Handle> {
+        self.has.connectors.iter().map(|c| c.0)
+    }
+
+    pub fn planes(&self) -> impl Iterator<Item = &Plane> {
+        self.has.planes.iter().map(|p| &p.0)
+    }
+
+    /// What `screen` shows, or will once the commit on its way is done. `None`: nobody knows, or
+    /// there is no such screen.
+    #[must_use]
+    pub fn state(&self, screen: crtc::Handle) -> Option<&OutputState> {
+        match &self.now.iter().find(|s| s.0 == screen)?.1 {
+            Known::As(state) => Some(state),
+            Known::Left { .. } => None,
+        }
+    }
+
+    /// `buffer` for a [`crate::Layer`]: the same one each time, for as long as the buffer is there.
+    ///
+    /// # Errors
+    ///
+    /// The card cannot show such a buffer.
+    pub fn framebuffer(&mut self, buffer: &Dmabuf, opaque: bool) -> io::Result<Framebuffer> {
+        self.sweep();
+        let of = buffer.weak();
+        let known = |kept: &&Kept| kept.opaque == opaque && !kept.of.is_gone() && kept.of == of;
+        if let Some(kept) = self.framebuffers.iter().find(known) {
+            return Ok(kept.shown.clone());
+        }
+        let id = self.kernel.add_framebuffer(buffer, opaque)?;
+        let mut read_as = buffer.format();
+        if opaque {
+            read_as.code = format::without_alpha(read_as.code).unwrap_or(read_as.code);
+        }
+        let shown = Framebuffer::new(id, read_as);
+        self.framebuffers.push(Kept {
+            of,
+            opaque,
+            shown: shown.clone(),
+        });
+        Ok(shown)
+    }
+
+    /// Lets go of the framebuffers whose buffer is gone, and that no state names any more. What a
+    /// screen shows is in its state, as removing that one would make it go black.
+    fn sweep(&mut self) {
+        let kernel = &self.kernel;
+        self.framebuffers.retain(|kept| {
+            let used = !kept.of.is_gone() || !kept.shown.is_only_one();
+            if !used {
+                // It fails only with the card gone, and the framebuffer with it.
+                let _ = kernel.remove_framebuffer(kept.shown.id());
+            }
+            used
+        });
+    }
+
+    /// Whether [`Self::commit`] would be taken. Nothing changes.
+    ///
+    /// A gamma ramp is not asked about, as some drivers apply it at once.
+    ///
+    /// # Errors
+    ///
+    /// Why not.
+    pub fn test(
+        &mut self,
+        screens: &[Wanted<'_>],
+        updates: &[Update<'_>],
+        way: Way,
+    ) -> Result<(), Refusal> {
+        self.plan(screens, updates, way, true)?;
+        self.send(Flags::TEST_ONLY | way.flag(), 0)
+    }
+
+    /// Has `screens` show these states, all of them or none. Other screens stay as they are.
+    ///
+    /// Each screen that is lit afterwards gets one [`Outcome`], and has no other commit until then.
+    /// One that is dark is done when this returns.
+    ///
+    /// # Errors
+    ///
+    /// Everything is as before, and no outcome follows.
+    pub fn commit(
+        &mut self,
+        screens: &[Wanted<'_>],
+        updates: &[Update<'_>],
+        way: Way,
+    ) -> Result<CommitId, Refusal> {
+        let lit = || screens.iter().filter(|s| s.1.lit().is_some());
+        if lit().any(|s| self.is_pending(s.0)) {
+            return Err(Refusal::Busy);
+        }
+        self.plan(screens, updates, way, false)?;
+        if lit().next().is_some() && self.clear_dark(screens)? {
+            self.plan(screens, updates, way, false)?;
+        }
+        for (screen, state) in screens {
+            self.ensure_named(*screen, state);
+        }
+        let mut flags = way.flag();
+        if lit().next().is_some() {
+            flags |= Flags::PAGE_FLIP_EVENT;
+        }
+        // With amdgpu a mode set that does not wait can fail in interesting ways:
+        // https://gitlab.freedesktop.org/drm/amd/-/issues?search=drm_atomic_helper_wait_for_flip_done
+        if way != Way::Modeset {
+            flags |= Flags::NONBLOCK;
+        }
+        let id = CommitId(self.last + 1);
+        self.send(flags, id.0)?;
+        self.last = id.0;
+        self.pending.extend(lit().map(|s| (id, s.0)));
+        for (screen, new) in screens {
+            let known = self.now.iter_mut().find(|s| s.0 == *screen);
+            match (known.map(|s| &mut s.1), new) {
+                (Some(Known::As(OutputState::On(old))), OutputState::On(new)) => {
+                    old.clone_from(new);
+                }
+                (Some(known), _) => *known = Known::As((*new).clone()),
+                (None, _) => {}
+            }
+        }
+        self.sweep();
+        Ok(id)
+    }
+
+    /// The kernel refuses to tell of a commit in which a dark screen stays dark. One that another
+    /// program left like that is turned off for good before; nobody sees it. Says whether one was.
+    fn clear_dark(&mut self, screens: &[Wanted<'_>]) -> Result<bool, Refusal> {
+        let mut any = false;
+        for (screen, _) in screens.iter().filter(|s| s.1.lit().is_none()) {
+            let known = self.now.iter().find(|s| s.0 == *screen);
+            if let Some((_, Known::Left { dark: true, .. })) = known {
+                self.commit(&[(*screen, &OutputState::Off)], &[], Way::Modeset)?;
+                any = true;
+            }
+        }
+        Ok(any)
+    }
+
+    fn plan(
+        &mut self,
+        screens: &[Wanted<'_>],
+        updates: &[Update<'_>],
+        way: Way,
+        test: bool,
+    ) -> Result<(), Refusal> {
+        let Self {
+            now, has, request, ..
+        } = self;
+        plan(now, screens, updates, way, test, has, request)
+    }
+
+    /// The kernel tells of a screen only when the commit touches it, and a state may be the same.
+    fn ensure_named(&mut self, screen: crtc::Handle, state: &OutputState) {
+        let Some(lit) = state.lit() else {
+            return;
+        };
+        let mut planes = lit.layers.iter();
+        let named = self.request.names(screen) || planes.any(|l| self.request.names(l.plane));
+        if let Some(has) = self.has.crtc(screen).filter(|_| !named) {
+            self.request.set(screen, has.active, 1);
+        }
+    }
+
+    fn send(&mut self, flags: Flags, number: u64) -> Result<(), Refusal> {
+        let Self {
+            kernel,
+            request,
+            blobs,
+            ..
+        } = self;
+        let filled = request.fill_blobs(blobs, |data| kernel.create_blob(data));
+        let sent = filled.and_then(|()| kernel.commit(request, flags, number));
+        // What is shown keeps its blobs.
+        for blob in blobs.drain(..) {
+            let _ = kernel.destroy_blob(blob);
+        }
+        sent.map_err(|err| self.refusal(&err))
+    }
+
+    fn refusal(&mut self, err: &io::Error) -> Refusal {
+        match Errno::from_io_error(err) {
+            Some(Errno::BUSY) => Refusal::Busy,
+            Some(Errno::ACCESS) => Refusal::Away,
+            Some(Errno::NODEV) => {
+                self.lose(|_| true);
+                Refusal::Gone
+            }
+            errno => Refusal::Kernel(errno.unwrap_or(Errno::IO).raw_os_error()),
+        }
+    }
+
+    /// Whether `screen` waits for the outcome of a commit.
+    #[must_use]
+    pub fn is_pending(&self, screen: crtc::Handle) -> bool {
+        self.pending.iter().any(|p| p.1 == screen)
+    }
+
+    /// Adds how commits ended since the last call. For when the card's file can be read; it does
+    /// not wait.
+    ///
+    /// # Errors
+    ///
+    /// The kernel does not say. That a card is gone is told by the next commit, not here.
+    pub fn results(&mut self, out: &mut Vec<Outcome>) -> io::Result<()> {
+        let read = self.kernel.flips(&mut self.flips);
+        for flip in self.flips.drain(..) {
+            let of = (CommitId(flip.number), flip.crtc);
+            // Not one of these: twice, or of a commit that was given up.
+            let Some(at) = self.pending.iter().position(|p| *p == of) else {
+                continue;
+            };
+            self.pending.remove(at);
+            self.ended.push(Outcome {
+                commit: of.0,
+                screen: of.1,
+                end: End::Shown {
+                    at: Some(flip.at).filter(|at| !at.is_zero()),
+                    sequence: Some(flip.sequence).filter(|s| *s != 0),
+                },
+            });
+        }
+        out.append(&mut self.ended);
+        self.sweep();
+        read
+    }
+
+    /// The flip of `screen` never came. What waits for it is lost, and the next commit is asked of
+    /// the kernel again. An event that still comes is not mistaken for that of a later commit.
+    pub fn give_up(&mut self, screen: crtc::Handle) {
+        self.lose(|s| s == screen);
+    }
+
+    fn lose(&mut self, lost: impl Fn(crtc::Handle) -> bool) {
+        let ended = &mut self.ended;
+        self.pending.retain(|&(commit, screen)| {
+            let lost = lost(screen);
+            if lost {
+                let end = End::Lost;
+                ended.push(Outcome {
+                    commit,
+                    screen,
+                    end,
+                });
+            }
+            !lost
+        });
+    }
+
+    /// Looks again at what the card has: a dock brings connectors, and they reach other screens. What
+    /// the screens show is still known.
+    ///
+    /// # Errors
+    ///
+    /// The kernel does not say. All stays as it was.
+    pub fn rescan(&mut self) -> io::Result<()> {
+        let objects = self.kernel.objects()?;
+        self.has = Properties::of(&objects)?;
+        Ok(())
+    }
+
+    /// Another program had the card, or the computer slept: nothing is known, and the next commit of
+    /// a screen sends everything.
+    ///
+    /// # Errors
+    ///
+    /// The kernel does not say what the card has. All stays as it was.
+    pub fn forget(&mut self) -> io::Result<()> {
+        let objects = self.kernel.objects()?;
+        self.has = Properties::of(&objects)?;
+        self.now = left_on(&objects);
+        Ok(())
+    }
+}
+
+/// More than any that a card before this one gave. Another Poise may have had this open file, and
+/// its events may still come.
+fn first_number() -> u64 {
+    let now = clock_gettime(ClockId::Monotonic);
+    let seconds = Duration::from_secs(now.tv_sec.unsigned_abs());
+    (seconds.as_nanos() as u64).saturating_add(now.tv_nsec.unsigned_abs())
+}
+
+impl Way {
+    const fn flag(self) -> Flags {
+        match self {
+            Self::Flip => Flags::empty(),
+            Self::Tear => Flags::PAGE_FLIP_ASYNC,
+            Self::Modeset => Flags::ALLOW_MODESET,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

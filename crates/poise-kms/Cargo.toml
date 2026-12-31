@@ -14,6 +14,8 @@ drm-ffi = { workspace = true }
 poise-buffer = { workspace = true }
 poise-math = { workspace = true }
 poise-types = { workspace = true }
+rustix = { workspace = true, features = ["event", "time"] }
 
 [dev-dependencies]
 proptest = { workspace = true }
+tempfile = { workspace = true }

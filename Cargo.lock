@@ -1854,6 +1854,8 @@ dependencies = [
  "poise-math",
  "poise-types",
  "proptest",
+ "rustix 1.1.6",
+ "tempfile",
 ]
 
 [[package]]

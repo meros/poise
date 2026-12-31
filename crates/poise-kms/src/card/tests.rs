@@ -1,0 +1,907 @@
+use std::fs::File;
+
+use drm::control::{PlaneType, plane};
+use poise_buffer::dmabuf::{DmabufFlags, Plane as BufferPlane};
+use poise_buffer::{Format, Fourcc, Modifier};
+use poise_types::OutputTransform;
+use proptest::prelude::*;
+
+use super::*;
+use crate::fake::{FakeCard, Model, Odd, Seen};
+use crate::state::{Crop, Layer, Lit, Place, Signal};
+use crate::testing::{BUFFER, Draft, HDR, allocations, draft, mode};
+
+const FRAME: Duration = Duration::from_millis(20);
+const LINEAR: Modifier = Modifier::Linear;
+const PACKED: Modifier = Modifier::I915_y_tiled_gen12_rc_ccs;
+
+fn buffer(code: Fourcc, modifier: Modifier) -> Dmabuf {
+    let plane = BufferPlane {
+        fd: tempfile::tempfile().expect("a file").into(),
+        offset: 0,
+        stride: BUFFER.0 * 4,
+    };
+    let format = Format { code, modifier };
+    Dmabuf::new(vec![plane], BUFFER, format, DmabufFlags::empty(), None).expect("a buffer")
+}
+
+fn card(fake: &FakeCard) -> Card {
+    Card::new(Box::new(fake.clone())).expect("it has all that is needed")
+}
+
+struct Desk {
+    fake: FakeCard,
+    card: Card,
+    screens: Vec<crtc::Handle>,
+    connectors: Vec<connector::Handle>,
+    /// The picture that the next frame has.
+    buffers: [Dmabuf; 2],
+}
+
+/// Two screens, and nothing on them yet.
+fn desk() -> Desk {
+    let fake = FakeCard::new(Model::Full);
+    let card = card(&fake);
+    Desk {
+        screens: card.screens().collect(),
+        connectors: card.connectors().collect(),
+        buffers: [LINEAR, LINEAR].map(|m| buffer(Fourcc::Xrgb8888, m)),
+        fake,
+        card,
+    }
+}
+
+impl Desk {
+    fn plane(&self, screen: usize, kind: PlaneType) -> plane::Handle {
+        let screen = self.screens[screen];
+        let mut planes = self.card.planes();
+        let plane = planes.find(|p| p.kind == kind && p.crtcs.contains(&screen));
+        plane.expect("each screen has one").id
+    }
+
+    fn layer(&mut self, screen: usize, kind: PlaneType, of: &Dmabuf) -> Layer {
+        let (width, height) = of.size();
+        Layer {
+            plane: self.plane(screen, kind),
+            picture: self
+                .card
+                .framebuffer(of, false)
+                .expect("a buffer that can be shown"),
+            crop: Crop::whole(of.size()),
+            place: Place {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            transform: OutputTransform::Normal,
+            alpha: u16::MAX,
+            coding: Default::default(),
+        }
+    }
+
+    /// `screen` full of the next picture.
+    fn next(&mut self, screen: usize) -> Lit {
+        self.buffers.swap(0, 1);
+        let picture = self.buffers[0].clone();
+        self.filled_with(screen, &picture)
+    }
+
+    fn filled_with(&mut self, screen: usize, picture: &Dmabuf) -> Lit {
+        Lit {
+            mode: mode(0),
+            connector: self.connectors[screen],
+            vrr: false,
+            gamma: None,
+            signal: Signal::default(),
+            layers: vec![self.layer(screen, PlaneType::Primary, picture)],
+        }
+    }
+
+    fn commit(&mut self, screen: usize, new: Lit, way: Way) -> Result<CommitId, Refusal> {
+        self.card
+            .commit(&[(self.screens[screen], &OutputState::On(new))], &[], way)
+    }
+
+    fn flip(&mut self, screen: usize) -> Result<CommitId, Refusal> {
+        let new = self.next(screen);
+        self.commit(screen, new, Way::Flip)
+    }
+
+    fn light(&mut self, screen: usize) {
+        let new = self.next(screen);
+        self.commit(screen, new, Way::Modeset)
+            .expect("a plain picture");
+        self.after(FRAME);
+    }
+
+    fn after(&mut self, time: Duration) -> Vec<Outcome> {
+        self.fake.advance(time);
+        let mut results = Vec::new();
+        self.card.results(&mut results).expect("the card is there");
+        results
+    }
+
+    fn seen(&self, screen: usize) -> Seen {
+        self.fake
+            .seen(self.screens[screen])
+            .expect("the screen is lit")
+    }
+}
+
+#[test]
+fn a_commit_while_one_is_on_its_way_is_refused_for_now() {
+    let mut desk = desk();
+    desk.light(0);
+    let first = desk.flip(0).expect("a flip");
+    let state = desk.card.state(desk.screens[0]).cloned();
+    let asked = desk.fake.calls();
+    assert_eq!(desk.flip(0), Err(Refusal::Busy));
+    assert_eq!(
+        desk.fake.calls().commits,
+        asked.commits,
+        "the kernel need not say it"
+    );
+    assert_eq!(desk.card.state(desk.screens[0]), state.as_ref());
+
+    let results = desk.after(FRAME);
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        (results[0].commit, results[0].screen),
+        (first, desk.screens[0])
+    );
+    let End::Shown {
+        at: Some(at),
+        sequence: Some(_),
+    } = results[0].end
+    else {
+        panic!("{results:?}");
+    };
+    assert!(at <= desk.fake.now() && at + FRAME > desk.fake.now());
+    desk.flip(0).expect("the way is free");
+}
+
+#[test]
+fn two_screens_in_one_commit_end_on_their_own() {
+    let mut desk = desk();
+    desk.light(0);
+    desk.light(1);
+    let states = [0, 1].map(|i| OutputState::On(desk.next(i)));
+    let both = [(desk.screens[0], &states[0]), (desk.screens[1], &states[1])];
+    desk.fake.odd_flip(Odd::Never);
+    let id = desk.card.commit(&both, &[], Way::Flip).expect("two flips");
+    let results = desk.after(FRAME);
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        (results[0].commit, results[0].screen),
+        (id, desk.screens[1])
+    );
+    assert!(desk.card.is_pending(desk.screens[0]));
+    desk.fake.let_go();
+    let results = desk.after(Duration::ZERO);
+    assert_eq!(
+        (results[0].commit, results[0].screen),
+        (id, desk.screens[0])
+    );
+}
+
+/// A plane that either screen can have says nothing of the other one.
+#[test]
+fn a_screen_that_stays_the_same_has_its_result_too() {
+    let mut desk = desk();
+    desk.light(0);
+    desk.light(1);
+    let same = desk
+        .card
+        .state(desk.screens[1])
+        .cloned()
+        .expect("it is lit");
+    let mut new = desk.next(0);
+    let above = buffer(Fourcc::Argb8888, LINEAR);
+    new.layers.push(desk.layer(0, PlaneType::Overlay, &above));
+    let new = OutputState::On(new);
+    let both = [(desk.screens[0], &new), (desk.screens[1], &same)];
+    desk.card.commit(&both, &[], Way::Flip).expect("two flips");
+    assert_eq!(desk.after(FRAME).len(), 2);
+}
+
+#[test]
+fn a_refusal_leaves_all_as_it_was() {
+    let mut desk = desk();
+    desk.light(0);
+    let (state, seen) = (desk.card.state(desk.screens[0]).cloned(), desk.seen(0));
+    desk.fake.refuse_next(Errno::NOMEM);
+    assert_eq!(
+        desk.flip(0),
+        Err(Refusal::Kernel(Errno::NOMEM.raw_os_error()))
+    );
+    assert_eq!(desk.card.state(desk.screens[0]), state.as_ref());
+    assert_eq!(desk.seen(0), seen);
+    assert_eq!(desk.after(FRAME), []);
+    // The same is sent once more, and not taken for shown.
+    desk.flip(0).expect("the kernel has memory again");
+    assert_eq!(desk.after(FRAME).len(), 1);
+}
+
+#[test]
+fn a_flip_that_never_comes_is_given_up_once() {
+    let mut desk = desk();
+    desk.light(0);
+    desk.fake.odd_flip(Odd::Never);
+    let lost = desk.flip(0).expect("the driver takes it");
+    assert_eq!(desk.after(Duration::from_secs(1)), []);
+    desk.card.give_up(desk.screens[0]);
+    let screen = desk.screens[0];
+    let end = Outcome {
+        commit: lost,
+        screen,
+        end: End::Lost,
+    };
+    assert_eq!(desk.after(Duration::ZERO), [end]);
+
+    // The kernel still waits, and a mode set waits with it.
+    assert_eq!(desk.flip(0), Err(Refusal::Busy));
+    let new = desk.next(0);
+    let id = desk.commit(0, new, Way::Modeset).expect("it waits");
+    desk.fake.let_go();
+    let results = desk.after(FRAME);
+    assert_eq!(
+        results.len(),
+        1,
+        "the late one is not taken for a new one: {results:?}"
+    );
+    assert_eq!(results[0].commit, id);
+}
+
+#[test]
+fn a_driver_that_tells_no_time_or_number_or_tells_twice() {
+    let mut desk = desk();
+    desk.light(0);
+    let ends = [Odd::NoTime, Odd::NoSequence, Odd::Twice].map(|odd| {
+        desk.fake.odd_flip(odd);
+        desk.flip(0).expect("a flip");
+        let results = desk.after(FRAME);
+        assert_eq!(results.len(), 1, "{odd:?}");
+        match results[0].end {
+            End::Shown { at, sequence } => (at.is_some(), sequence.is_some()),
+            End::Lost => panic!("it came"),
+        }
+    });
+    assert_eq!(ends, [(false, true), (true, false), (true, true)]);
+    desk.flip(0).expect("the second event is over");
+    assert_eq!(desk.after(FRAME).len(), 1);
+}
+
+#[test]
+fn a_screen_can_go_dark_before_its_flip_comes() {
+    let mut desk = desk();
+    desk.light(0);
+    desk.fake.odd_flip(Odd::Never);
+    let id = desk.flip(0).expect("a flip");
+    let dark = [(desk.screens[0], &OutputState::Off)];
+    desk.card.commit(&dark, &[], Way::Modeset).expect("dark");
+    assert_eq!(desk.fake.seen(desk.screens[0]), None);
+    desk.fake.let_go();
+    let results = desk.after(FRAME);
+    assert_eq!(
+        results.len(),
+        1,
+        "one for the flip, and none for the dark: {results:?}"
+    );
+    assert_eq!(results[0].commit, id);
+}
+
+#[test]
+fn all_that_waits_is_lost_with_the_card() {
+    let mut desk = desk();
+    desk.light(0);
+    desk.flip(0).expect("a flip");
+    desk.fake.unplug();
+    assert_eq!(desk.after(Duration::ZERO), []);
+    let new = desk
+        .card
+        .state(desk.screens[0])
+        .cloned()
+        .expect("it was lit");
+    let screens = [(desk.screens[0], &new)];
+    for _ in 0..2 {
+        assert_eq!(desk.card.test(&screens, &[], Way::Flip), Err(Refusal::Gone));
+    }
+    let results = desk.after(Duration::ZERO);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].end, End::Lost);
+}
+
+#[test]
+fn what_another_session_left_is_cleared() {
+    let mut desk = desk();
+    desk.light(0);
+    desk.fake.pause();
+    assert_eq!(desk.flip(0), Err(Refusal::Away));
+    let above = desk.plane(0, PlaneType::Overlay);
+    let shown = desk.seen(0).layers[0].plane;
+    for (name, to) in [("CTM", 5), ("DEGAMMA_LUT", 5)] {
+        desk.fake.meddle(desk.screens[0], name, to);
+    }
+    desk.fake.meddle(shown, "alpha", 7);
+    desk.fake.meddle(shown, "rotation", 1 << 2);
+    let id = desk.fake.value(shown, "FB_ID");
+    desk.fake
+        .meddle(above, "CRTC_ID", u32::from(desk.screens[0]).into());
+    desk.fake.meddle(above, "FB_ID", id);
+    assert_eq!(desk.seen(0).layers.len(), 2);
+    desk.fake.resume();
+
+    desk.card.forget().expect("the card is there");
+    assert_eq!(desk.card.state(desk.screens[0]), None);
+    // The mode is still that one, so nothing goes black.
+    desk.flip(0).expect("no mode set");
+    let layers = desk.seen(0).layers;
+    assert_eq!(layers.len(), 1);
+    assert_eq!((layers[0].alpha, layers[0].rotation), (Some(0xffff), 1));
+    for name in ["CTM", "DEGAMMA_LUT"] {
+        assert_eq!(desk.fake.value(desk.screens[0], name), 0, "{name}");
+    }
+}
+
+#[test]
+fn a_new_poise_takes_the_screens_over_without_a_black_moment() {
+    let mut desk = desk();
+    desk.light(0);
+    desk.after(FRAME);
+    let mut next = Desk {
+        card: card(&desk.fake),
+        ..desk
+    };
+    next.flip(0).expect("no mode set");
+    assert_eq!(next.after(FRAME).len(), 1);
+}
+
+/// The first commits of both have the same place in the count.
+#[test]
+fn a_flip_of_the_poise_before_is_not_taken_for_an_own_one() {
+    let mut desk = desk();
+    let new = desk.next(0);
+    let old = desk.commit(0, new, Way::Modeset).expect("a plain picture");
+    let mut next = Desk {
+        card: card(&desk.fake),
+        ..desk
+    };
+    let new = next.next(0);
+    let id = next.commit(0, new, Way::Modeset).expect("it waits");
+    assert_ne!(old, id);
+    let results = next.after(FRAME);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].commit, id);
+}
+
+#[test]
+fn a_bad_link_is_trained_with_a_mode() {
+    let mut desk = desk();
+    desk.light(0);
+    desk.fake.break_link(desk.connectors[0]);
+    desk.flip(0).expect("the driver takes it");
+    assert!(!desk.seen(0).link_good, "a flip does not help");
+    desk.after(FRAME);
+    let state = desk
+        .card
+        .state(desk.screens[0])
+        .cloned()
+        .expect("it is lit");
+    let again = [(desk.screens[0], &state)];
+    desk.card
+        .commit(&again, &[], Way::Modeset)
+        .expect("the same once more");
+    assert!(desk.seen(0).link_good);
+}
+
+#[test]
+fn a_dock_brings_a_connector_and_takes_it_away() {
+    let mut desk = desk();
+    let new = desk.fake.add_connector();
+    let mut lit = desk.next(0);
+    lit.connector = new;
+    let unknown = desk.commit(0, lit.clone(), Way::Modeset);
+    assert_eq!(unknown, Err(Refusal::NoSuch("connector")));
+    desk.card.rescan().expect("the card is there");
+    desk.commit(0, lit.clone(), Way::Modeset)
+        .expect("it is there");
+    desk.after(FRAME);
+
+    desk.fake.remove_connector(new);
+    desk.card.rescan().expect("the card is there");
+    assert_eq!(
+        desk.commit(0, lit, Way::Flip),
+        Err(Refusal::NoSuch("connector"))
+    );
+    desk.light(0);
+    assert_eq!(desk.seen(0).connectors, [desk.connectors[0]]);
+}
+
+#[test]
+fn a_connector_may_no_longer_reach_its_screen() {
+    let mut desk = desk();
+    let invalid = Refusal::Kernel(Errno::INVAL.raw_os_error());
+    desk.fake
+        .reaches(desk.connectors[0], desk.screens[0], false);
+    let new = desk.next(0);
+    assert_eq!(desk.commit(0, new.clone(), Way::Modeset), Err(invalid));
+    // It goes on the other one instead.
+    let mut other = desk.next(1);
+    other.connector = desk.connectors[0];
+    desk.commit(1, other, Way::Modeset)
+        .expect("it reaches this one");
+    desk.fake.reaches(desk.connectors[0], desk.screens[0], true);
+    assert_eq!(
+        desk.commit(0, new, Way::Modeset),
+        Err(Refusal::Taken(desk.screens[1]))
+    );
+}
+
+/// Two screens change places in one commit, connectors and all.
+#[test]
+fn screens_swap_their_connectors() {
+    let mut desk = desk();
+    desk.light(0);
+    desk.light(1);
+    let mut states = [0, 1].map(|i| desk.next(i));
+    states[0].connector = desk.connectors[1];
+    states[1].connector = desk.connectors[0];
+    let states = states.map(OutputState::On);
+    let both = [(desk.screens[0], &states[0]), (desk.screens[1], &states[1])];
+    assert_eq!(
+        desk.card.commit(&both, &[], Way::Flip),
+        Err(Refusal::NeedsModeset)
+    );
+    desk.card.commit(&both, &[], Way::Modeset).expect("a swap");
+    assert_eq!(desk.seen(0).connectors, [desk.connectors[1]]);
+}
+
+/// A driver refuses by what is in a commit, and a test answers as the commit would.
+#[test]
+fn drivers_refuse_what_they_cannot() {
+    let refusal = |rule: fn(&crate::fake::Attempt) -> bool, change: fn(&mut Desk, &mut Lit)| {
+        let mut desk = desk();
+        desk.light(0);
+        desk.light(1);
+        desk.fake
+            .rule(move |attempt| rule(attempt).then_some(Errno::NOSPC));
+        desk.flip(1).expect("a plain picture");
+        desk.after(FRAME);
+        let seen = desk.seen(0);
+        let mut new = desk.next(0);
+        change(&mut desk, &mut new);
+        let state = OutputState::On(new.clone());
+        let test = desk
+            .card
+            .test(&[(desk.screens[0], &state)], &[], Way::Modeset);
+        let commit = desk.commit(0, new, Way::Modeset).map(|_| ());
+        assert_eq!(test, commit);
+        assert_eq!(desk.seen(0), seen);
+        test.expect_err("the driver refuses")
+    };
+    let no_room = Refusal::Kernel(Errno::NOSPC.raw_os_error());
+
+    // So many pixels for all screens together.
+    let budget = |attempt: &crate::fake::Attempt| {
+        let layers = attempt.screens.iter().flat_map(|s| &s.layers);
+        let pixels = |l: &crate::fake::SeenLayer| l.buffer.0 * l.buffer.1;
+        layers.map(pixels).sum::<u32>() > 2 * BUFFER.0 * BUFFER.1
+    };
+    let one_more = |desk: &mut Desk, new: &mut Lit| {
+        let above = buffer(Fourcc::Argb8888, LINEAR);
+        new.layers.push(desk.layer(0, PlaneType::Overlay, &above));
+    };
+    assert_eq!(refusal(budget, one_more), no_room);
+
+    let deep = |_: &mut Desk, new: &mut Lit| new.signal.max_bpc = Some(12);
+    assert_eq!(refusal(|a| a.sets("max bpc"), deep), no_room);
+
+    // virtio: the only plane must cover the screen.
+    let covers = |attempt: &crate::fake::Attempt| {
+        let mut screens = attempt.screens.iter();
+        !screens.all(|s| {
+            s.layers
+                .iter()
+                .any(|l| l.place == [0, 0, s.size.0 as i32, s.size.1 as i32])
+        })
+    };
+    let small = |_: &mut Desk, new: &mut Lit| new.layers[0].place.width = 100;
+    assert_eq!(refusal(covers, small), no_room);
+
+    let packed = |attempt: &crate::fake::Attempt| {
+        let mut layers = attempt
+            .screens
+            .iter()
+            .flat_map(|s| s.layers.iter().map(move |l| (s, l)));
+        layers.any(|(s, l)| l.format.modifier == PACKED && (l.rotation != 1 || s.hdr || s.vrr))
+    };
+    let changes: [fn(&mut Lit); 3] = [
+        |new| new.layers[0].transform = OutputTransform::Rotate90,
+        |new| new.signal.hdr = Some(HDR),
+        |new| new.vrr = true,
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        let mut desk = desk();
+        desk.fake
+            .rule(move |attempt| packed(attempt).then_some(Errno::INVAL));
+        let packed = desk.filled_with(0, &buffer(Fourcc::Xrgb8888, PACKED));
+        desk.commit(0, packed.clone(), Way::Modeset)
+            .expect("the layout alone is fine");
+        desk.after(FRAME);
+        let mut new = packed;
+        change(&mut new);
+        let refused = desk.commit(0, new.clone(), Way::Modeset);
+        assert_eq!(
+            refused,
+            Err(Refusal::Kernel(Errno::INVAL.raw_os_error())),
+            "{i}"
+        );
+        new.layers = desk
+            .next(0)
+            .layers
+            .into_iter()
+            .map(|layer| Layer {
+                transform: new.layers[0].transform,
+                ..layer
+            })
+            .collect();
+        desk.commit(0, new, Way::Modeset)
+            .expect("the simple layout can do it");
+    }
+}
+
+/// A test with a plain buffer says nothing of the real one.
+#[test]
+fn a_test_with_another_buffer_is_no_promise() {
+    let mut desk = desk();
+    let refused = |a: &crate::fake::Attempt| {
+        let mut layers = a.screens.iter().flat_map(|s| &s.layers);
+        layers.any(|l| l.format.modifier == PACKED)
+    };
+    desk.fake
+        .rule(move |attempt| refused(attempt).then_some(Errno::INVAL));
+    let plain = OutputState::On(desk.next(0));
+    let screen = desk.screens[0];
+    desk.card
+        .test(&[(screen, &plain)], &[], Way::Modeset)
+        .expect("a plain one");
+    let real = desk.filled_with(0, &buffer(Fourcc::Xrgb8888, PACKED));
+    let invalid = Refusal::Kernel(Errno::INVAL.raw_os_error());
+    assert_eq!(desk.commit(0, real, Way::Modeset), Err(invalid));
+    assert_eq!(desk.card.state(screen), None);
+    assert_eq!(desk.after(FRAME), []);
+}
+
+#[test]
+fn a_driver_may_not_take_a_fence() {
+    let mut desk = desk();
+    desk.light(0);
+    desk.fake
+        .rule(|attempt| attempt.sets("IN_FENCE_FD").then_some(Errno::INVAL));
+    let ready = File::open("/dev/null").expect("a file");
+    let new = OutputState::On(desk.next(0));
+    let mut update = Update {
+        plane: desk.plane(0, PlaneType::Primary),
+        ready: Some(std::os::fd::AsFd::as_fd(&ready)),
+        damage: &[[0, 0, 8, 8]],
+    };
+    let wanted = [(desk.screens[0], &new)];
+    let refused = desk.card.commit(&wanted, &[update], Way::Flip);
+    assert_eq!(refused, Err(Refusal::Kernel(Errno::INVAL.raw_os_error())));
+    update.ready = None;
+    desk.card
+        .commit(&wanted, &[update], Way::Flip)
+        .expect("without the fence");
+}
+
+/// The same buffer with new pixels in it is a frame like any other.
+#[test]
+fn a_picture_drawn_over_is_shown_again() {
+    let mut desk = desk();
+    desk.light(0);
+    let same = desk
+        .card
+        .state(desk.screens[0])
+        .cloned()
+        .expect("it is lit");
+    let update = Update {
+        plane: desk.plane(0, PlaneType::Primary),
+        ready: None,
+        damage: &[],
+    };
+    desk.card
+        .commit(&[(desk.screens[0], &same)], &[update], Way::Flip)
+        .expect("a frame");
+    assert_eq!(desk.after(FRAME).len(), 1);
+}
+
+#[test]
+fn a_buffer_has_one_framebuffer_until_it_is_off_the_screen() {
+    let mut desk = desk();
+    desk.light(0);
+    desk.light(0);
+    for _ in 0..10 {
+        desk.flip(0).expect("a flip");
+        desk.after(FRAME);
+    }
+    assert_eq!(desk.fake.calls().framebuffers, 2);
+    assert_eq!(desk.fake.not_freed(), (2, 0));
+
+    // The buffers go, and the one on the screen stays there.
+    desk.buffers = [LINEAR, LINEAR].map(|m| buffer(Fourcc::Xrgb8888, m));
+    desk.after(FRAME);
+    assert_eq!(desk.fake.not_freed(), (1, 0));
+    assert_eq!(desk.seen(0).layers.len(), 1);
+    desk.flip(0).expect("a flip");
+    desk.after(FRAME);
+    assert_eq!(desk.fake.not_freed(), (1, 0));
+}
+
+/// The kernel tells of no screen that stays dark, and refuses to be asked.
+#[test]
+fn a_screen_is_lit_while_one_that_was_left_dark_goes_off() {
+    let mut desk = desk();
+    desk.light(1);
+    desk.fake.meddle(desk.screens[1], "ACTIVE", 0);
+    desk.card.forget().expect("the card is there");
+    let new = OutputState::On(desk.next(0));
+    let both = [
+        (desk.screens[0], &new),
+        (desk.screens[1], &OutputState::Off),
+    ];
+    desk.card
+        .commit(&both, &[], Way::Modeset)
+        .expect("one on, one off");
+    assert_eq!(desk.after(FRAME).len(), 1);
+    assert_eq!(desk.fake.value(desk.screens[1], "MODE_ID"), 0);
+}
+
+#[test]
+fn a_buffer_that_no_plane_can_show_is_refused_at_once() {
+    let mut desk = desk();
+    let odd = buffer(Fourcc::Yuyv, LINEAR);
+    assert!(desk.card.framebuffer(&odd, false).is_err());
+    // Its alpha counts for nothing, so a plane without one can have it.
+    let clear = buffer(Fourcc::Argb8888, LINEAR);
+    let opaque = desk
+        .card
+        .framebuffer(&clear, true)
+        .expect("it can be shown");
+    assert_eq!(opaque.format().code, Fourcc::Xrgb8888);
+    assert_ne!(
+        desk.card
+            .framebuffer(&clear, false)
+            .expect("it can be shown"),
+        opaque
+    );
+}
+
+#[test]
+fn a_test_changes_nothing() {
+    let mut desk = desk();
+    desk.light(0);
+    let seen = desk.seen(0);
+    let mut new = desk.next(0);
+    new.gamma = Some(
+        vec![
+            crate::GammaStep {
+                red: 1,
+                green: 2,
+                blue: 3
+            };
+            256
+        ]
+        .into(),
+    );
+    let state = OutputState::On(new.clone());
+    desk.card
+        .test(&[(desk.screens[0], &state)], &[], Way::Flip)
+        .expect("it can be");
+    assert_eq!(desk.seen(0), seen);
+    assert!(!desk.card.is_pending(desk.screens[0]));
+    desk.commit(0, new, Way::Flip).expect("as tested");
+    assert_eq!(desk.seen(0).gamma, Some(256));
+    assert_eq!(desk.fake.not_freed().1, 0);
+}
+
+#[test]
+fn a_kept_state_is_changed_without_new_memory() {
+    let mut desk = desk();
+    let mut old = desk.next(0);
+    let new = desk.next(0);
+    assert_eq!(allocations(|| old.clone_from(&new)), 0);
+    assert_eq!(old, new);
+}
+
+#[derive(Debug, Clone)]
+enum Step {
+    Commit([Option<Option<Draft>>; 2], Way),
+    Refuse,
+    Odd(Odd),
+    LetGo,
+    Wait(u64),
+    GiveUp(usize),
+    /// Buffers that apps free, with new ones in their place.
+    NewBuffers,
+    Rescan,
+    /// Another session has the card for a while.
+    Away,
+}
+
+fn steps() -> impl Strategy<Value = Vec<Step>> {
+    let screens = || {
+        [
+            prop::option::weighted(0.8, draft()),
+            prop::option::weighted(0.8, draft()),
+        ]
+    };
+    let odd = [Odd::Never, Odd::NoTime, Odd::NoSequence, Odd::Twice];
+    let step = prop_oneof![
+        6 => screens().prop_map(|s| Step::Commit(s, Way::Modeset)),
+        6 => screens().prop_map(|s| Step::Commit(s, Way::Flip)),
+        10 => (0..40u64).prop_map(Step::Wait),
+        1 => Just(Step::Refuse),
+        2 => prop::sample::select(odd.to_vec()).prop_map(Step::Odd),
+        1 => Just(Step::LetGo),
+        1 => (0..2usize).prop_map(Step::GiveUp),
+        2 => Just(Step::NewBuffers),
+        1 => Just(Step::Rescan),
+        1 => Just(Step::Away),
+    ];
+    prop::collection::vec(step, 1..40)
+}
+
+/// What is seen is what was wanted.
+fn shows(seen: Option<&Seen>, state: &OutputState) -> bool {
+    let (seen, lit) = match (seen, state.lit()) {
+        (Some(seen), Some(lit)) => (seen, lit),
+        (seen, lit) => return seen.is_none() && lit.is_none(),
+    };
+    let layers = lit.layers.iter().all(|layer| {
+        let Some(on) = seen.layers.iter().find(|l| l.plane == layer.plane) else {
+            return false;
+        };
+        let (crop, place) = (layer.crop, layer.place);
+        on.format == layer.picture.format()
+            && on.crop == [crop.x, crop.y, crop.width, crop.height]
+            && on.place == [place.x, place.y, place.width as i32, place.height as i32]
+            && on.alpha == Some(layer.alpha.into())
+    });
+    let (width, height) = lit.mode.size();
+    layers
+        && seen.layers.len() == lit.layers.len()
+        && seen.connectors == [lit.connector]
+        && seen.size == (width.into(), height.into())
+        && seen.vrr == lit.vrr
+        && seen.gamma == lit.gamma.as_ref().map(|g| g.len())
+        && seen.hdr == lit.signal.hdr.is_some()
+        && lit
+            .signal
+            .max_bpc
+            .is_none_or(|bits| seen.max_bpc == Some(bits.into()))
+        && seen.link_good
+}
+
+proptest! {
+    /// Whatever happens: one result for each lit screen of each commit, what is shown is what is
+    /// said to be, a refusal changes nothing, and nothing is left behind.
+    #[test]
+    fn every_commit_ends_once_and_leaves_nothing(steps in steps()) {
+        let fake = FakeCard::new(Model::Full);
+        let objects = fake.objects().expect("the card is there");
+        let mut card = card(&fake);
+        let screens: Vec<_> = card.screens().collect();
+        let codes = [Fourcc::Argb8888, Fourcc::Xrgb8888, Fourcc::Argb8888, Fourcc::Nv12];
+        let new_buffers = || codes.map(|code| buffer(code, LINEAR));
+        let mut buffers = new_buffers();
+        let mut waiting = Vec::new();
+        let mut results = Vec::new();
+        for step in steps {
+            match step {
+                Step::Commit(drafts, way) => {
+                    let mut shown = |buffer: &Dmabuf| {
+                        card.framebuffer(buffer, false).expect("a buffer that can be shown")
+                    };
+                    let cursors = vec![shown(&buffers[0])];
+                    let others = buffers[1..].iter().map(&mut shown).collect::<Vec<_>>();
+                    // A primary plane takes no YUV.
+                    let mut states = Vec::new();
+                    for (screen, draft) in screens.iter().zip(&drafts) {
+                        let Some(draft) = draft else { continue };
+                        let mut state = draft.as_ref().map_or(OutputState::Off, |draft| {
+                            draft.on(&objects, *screen, &[cursors.clone(), others.clone()])
+                        });
+                        if let OutputState::On(lit) = &mut state {
+                            for layer in &mut lit.layers {
+                                let mut planes = card.planes();
+                                let plane = planes.find(|p| p.id == layer.plane);
+                                let formats = &plane.expect("a plane").formats;
+                                if !formats.contains(&layer.picture.format()) {
+                                    layer.picture = others[1].clone();
+                                }
+                            }
+                        }
+                        states.push((*screen, state));
+                    }
+                    let wanted: Vec<Wanted> = states.iter().map(|(s, state)| (*s, state)).collect();
+                    let before: Vec<_> = screens.iter().map(|s| (card.state(*s).cloned(), fake.seen(*s))).collect();
+                    let commits = fake.calls().commits;
+                    match card.commit(&wanted, &[], way) {
+                        Ok(id) => {
+                            for (screen, state) in &states {
+                                prop_assert_eq!(card.state(*screen), Some(state));
+                                let seen = fake.seen(*screen);
+                                prop_assert!(shows(seen.as_ref(), state), "{seen:?} for {state:?}");
+                                if state.lit().is_some() {
+                                    waiting.push((id, *screen));
+                                }
+                            }
+                        }
+                        Err(refusal) => {
+                            for (screen, (state, seen)) in screens.iter().zip(before) {
+                                // One that was dark may be known to be by now.
+                                let is = card.state(*screen);
+                                let known = state.is_none() && is == Some(&OutputState::Off);
+                                prop_assert!(is == state.as_ref() || known);
+                                prop_assert_eq!(fake.seen(*screen), seen);
+                            }
+                            // What the kernel says no to by its own rules is a mistake of `plan`,
+                            // but for a mode that only the kernel knows.
+                            let asked = fake.calls().commits > commits;
+                            let known = wanted.iter().all(|w| card.state(w.0).is_some());
+                            match refusal {
+                                Refusal::Kernel(errno) if errno == Errno::NOMEM.raw_os_error() => {}
+                                Refusal::Kernel(_) => prop_assert!(!known && way == Way::Flip, "{}", refusal),
+                                Refusal::Busy => {}
+                                Refusal::NeedsModeset => prop_assert!(!asked && way == Way::Flip),
+                                Refusal::Taken(_) => prop_assert!(!asked),
+                                _ => prop_assert!(false, "{}", refusal),
+                            }
+                        }
+                    }
+                }
+                Step::Refuse => fake.refuse_next(Errno::NOMEM),
+                Step::Odd(odd) => fake.odd_flip(odd),
+                Step::LetGo => fake.let_go(),
+                Step::Wait(ms) => fake.advance(Duration::from_millis(ms)),
+                Step::GiveUp(screen) => card.give_up(screens[screen]),
+                Step::NewBuffers => buffers = new_buffers(),
+                Step::Rescan => card.rescan().expect("the card is there"),
+                Step::Away => {
+                    fake.pause();
+                    fake.meddle(screens[0], "CTM", 0);
+                    fake.resume();
+                    card.forget().expect("the card is there");
+                }
+            }
+            card.results(&mut results).expect("the card is there");
+            let ended = results.iter().map(|r: &Outcome| (r.commit, r.screen)).collect::<Vec<_>>();
+            for (i, end) in ended.iter().enumerate() {
+                prop_assert!(waiting.contains(end) && !ended[..i].contains(end), "{:?}", results);
+            }
+            for screen in &screens {
+                let open = waiting.iter().filter(|w| w.1 == *screen && !ended.contains(w)).count();
+                prop_assert_eq!(open, usize::from(card.is_pending(*screen)));
+            }
+            prop_assert_eq!(fake.not_freed().1, 0, "blobs");
+        }
+
+        fake.let_go();
+        fake.advance(Duration::from_secs(1));
+        card.results(&mut results).expect("the card is there");
+        prop_assert_eq!(results.len(), waiting.len());
+        drop(buffers);
+        for screen in screens {
+            // Those that the kernel is still to refuse come first.
+            for _ in 0..=40 {
+                if card.commit(&[(screen, &OutputState::Off)], &[], Way::Modeset).is_ok() {
+                    break;
+                }
+            }
+            prop_assert!(fake.seen(screen).is_none());
+        }
+        card.results(&mut results).expect("the card is there");
+        prop_assert_eq!(fake.not_freed(), (0, 0));
+    }
+}
