@@ -24,6 +24,7 @@ use poise_render::{
     VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SurfaceId};
+use poise_types::OutputTransform;
 
 const OUTPUT: Rect = Rect::new(0.0, 0.0, 320.0, 240.0);
 
@@ -280,6 +281,7 @@ fn handle(id: u64, (width, height): (u32, u32), opaque: bool) -> BufferHandle {
         height,
         opaque,
         generation: id,
+        turn: OutputTransform::Normal,
     }
 }
 

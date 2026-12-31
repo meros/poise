@@ -480,7 +480,7 @@ impl MipmapPyramid {
     /// Select the coarsest mipmap level whose dimensions are still `>= target` (or the coarsest
     /// available level for heavily minified thumbnails).
     #[must_use]
-    pub(super) fn select_level(&self, target_w: f32, target_h: f32) -> Option<&FboTarget> {
+    pub(super) fn select_level(&self, (target_w, target_h): (f32, f32)) -> Option<&FboTarget> {
         if self.levels.is_empty() {
             return None;
         }

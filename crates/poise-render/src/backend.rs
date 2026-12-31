@@ -339,6 +339,7 @@ mod tests {
                 height: 1080,
                 opaque: true,
                 generation: 1,
+                turn: poise_types::OutputTransform::Normal,
             }),
             vec![],
         );
@@ -379,6 +380,7 @@ mod tests {
                 height: 80,
                 opaque: false,
                 generation: 1,
+                turn: poise_types::OutputTransform::Normal,
             }),
             vec![],
         );
@@ -438,6 +440,7 @@ mod tests {
                 height: 720,
                 opaque: true,
                 generation: 1,
+                turn: poise_types::OutputTransform::Normal,
             }),
             vec![],
         );
@@ -480,6 +483,7 @@ mod tests {
                 height: 1800,
                 opaque: true,
                 generation: 1,
+                turn: poise_types::OutputTransform::Normal,
             }),
             vec![],
         );
@@ -634,6 +638,7 @@ mod tests {
                     height: 1080,
                     opaque,
                     generation: 1,
+                    turn: poise_types::OutputTransform::Normal,
                 }),
                 vec![],
             );
@@ -676,6 +681,7 @@ mod tests {
                 height: 600,
                 opaque: true,
                 generation: 1,
+                turn: poise_types::OutputTransform::Normal,
             }),
             vec![],
         );
@@ -697,6 +703,7 @@ mod tests {
                 height: 900,
                 opaque: true,
                 generation: 2,
+                turn: poise_types::OutputTransform::Normal,
             }),
             vec![],
         );
@@ -708,6 +715,27 @@ mod tests {
             }
             other => panic!("expected DirectScanout, got {other:?}"),
         }
+
+        // Its plane would show it as it is stored.
+        scene.surfaces.commit_buffer(
+            surf,
+            Some(BufferHandle {
+                id: 3,
+                width: 1280,
+                height: 720,
+                opaque: true,
+                generation: 3,
+                turn: poise_types::OutputTransform::Rotate90,
+            }),
+            vec![],
+        );
+        let turned = RenderGraph::compile(&scene, output, vec![output]);
+        assert_eq!(
+            turned.kms_plan.primary,
+            PrimaryPlanePlan::GpuComposite {
+                reason: ScanoutDemotionReason::TurnedBuffer,
+            }
+        );
     }
 
     #[test]
@@ -752,6 +780,7 @@ mod tests {
                     height: 720,
                     opaque: true,
                     generation: 1,
+                    turn: poise_types::OutputTransform::Normal,
                 }),
                 vec![],
             );

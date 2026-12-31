@@ -7,10 +7,12 @@ use std::os::fd::AsFd;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::geometry::Sampling;
 use ash::vk;
 use poise_buffer::format::is_yuv;
 use poise_buffer::{Dmabuf, Fence, Fourcc};
 use poise_math::{Rect, YuvCoding};
+use poise_types::OutputTransform;
 
 use super::device::{Device, Image, ImageKind};
 use super::dmabuf::Use;
@@ -51,11 +53,11 @@ impl Texture {
     }
 
     /// The image every shader can sample, and whether its first row is the bottom one.
-    pub(super) fn rgb(&self) -> (&Image, i32) {
+    pub(super) fn rgb(&self) -> (&Image, bool) {
         match &self.rgb {
             // Drawn here, so its rows run as those of every target.
-            Some(copy) => (copy, 1),
-            None => (&self.image, i32::from(self.y_inverted)),
+            Some(copy) => (copy, true),
+            None => (&self.image, self.y_inverted),
         }
     }
 
@@ -74,15 +76,15 @@ impl Texture {
         [self.image.width as f32, self.image.height as f32]
     }
 
-    /// `(u0, v0, u_span, v_span)` of a crop in buffer pixels, the whole buffer for `None`.
-    pub(super) fn source_uv(&self, src: Option<Rect>) -> [f32; 4] {
-        let (w, h) = (self.image.width as f32, self.image.height as f32);
-        match src {
-            Some(r) if r.w > 0.0 && r.h > 0.0 => {
-                [r.x / w, r.y / h, r.w / w, r.h / h].map(|v| v.clamp(0.0, 1.0))
-            }
-            _ => [0.0, 0.0, 1.0, 1.0],
-        }
+    /// Where a quad reads that shows `src`, or all of it, of a picture stored with `turn`.
+    /// `bottom_up`: of the image it reads.
+    pub(super) fn sampling(
+        &self,
+        src: Option<Rect>,
+        turn: OutputTransform,
+        bottom_up: bool,
+    ) -> Sampling {
+        Sampling::of(src, (self.image.width, self.image.height), turn, bottom_up)
     }
 }
 

@@ -5,6 +5,7 @@ use crate::BufferHandle;
 use crate::EffectShape;
 use crate::SurfaceEffectShapeState;
 use poise_math::{LinearRgba, SpringConfig, Squircle};
+use poise_types::OutputTransform;
 
 /// A node's place rests within a quarter of a physical pixel: 0.2 logical px is that at scale
 /// 1, but almost half a pixel at scale 2, where it goes on. Its opacity is not touched.
@@ -48,6 +49,7 @@ fn clone_node_shares_surface_source_without_duplicating_buffers() {
         height: 480,
         opaque: true,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     graph.surfaces.commit_buffer(surf, Some(buf), vec![]);
 
@@ -109,6 +111,7 @@ fn surface_instance_clips_one_to_one_and_scales_cleanly_through_window_group_mat
         height: 600,
         opaque: true,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     graph.surfaces.commit_buffer(surf, Some(buf), vec![]);
 
@@ -211,6 +214,7 @@ fn collect_paint_order_caches_per_generation_and_invalidates_on_mutations() {
         height: 300,
         opaque: true,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     graph.surfaces.commit_buffer(surf, Some(buf), vec![]);
     let d = graph.collect_paint_order();
@@ -261,6 +265,7 @@ fn clip_rect_resolves_nested_drops_hidden_and_bounds_damage() {
             height: 100,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -337,6 +342,7 @@ fn clip_rect_resolves_nested_drops_hidden_and_bounds_damage() {
             height: 100,
             opaque: true,
             generation: 2,
+            turn: OutputTransform::Normal,
         }),
         vec![Rect::new(150.0, 50.0, 20.0, 20.0)],
     );
@@ -354,6 +360,7 @@ fn commit_damage_diff_emits_world_space_old_union_new_and_subrect_buffer_damage(
         height: 100,
         opaque: true,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     graph.surfaces.commit_buffer(surf, Some(buf1), vec![]);
 
@@ -418,6 +425,7 @@ fn commit_damage_diff_maps_buffer_damage_through_the_window_geometry_crop() {
         height: 240,
         opaque: false,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     graph.surfaces.set_buffer_scale(surf, 2);
     graph
@@ -520,6 +528,7 @@ fn glass_is_as_large_as_its_view_shows_it() {
         height: 900,
         opaque: false,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     graph.surfaces.commit_buffer(surface, Some(buffer), vec![]);
     let node = graph.get(graph.root).expect("root").children[0];
@@ -550,6 +559,7 @@ fn a_surface_has_glass_only_while_it_has_a_buffer() {
         height: 900,
         opaque: false,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     for layer in [true, false] {
         let (mut graph, surface) = glass_surface(layer, old);

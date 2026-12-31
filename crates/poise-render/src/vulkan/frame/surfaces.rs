@@ -2,14 +2,15 @@
 
 use poise_math::{LinearRgba, Mat3, Mat4, Rect, Squircle, SurfaceColorTransform, TransferFunction};
 use poise_types::FillKey;
+use poise_types::OutputTransform;
 
 use super::copies::srgb_to;
 use super::{Canvas, Colors, FrameContext, Sampled, covers, quad_params};
 use crate::backend::RenderError;
 use crate::copies;
 use crate::geometry::{
-    Outline, QuadShape, picture_size, quad_local_units, shown_size, texture_quad_transform,
-    whole_shown,
+    Outline, QuadShape, Sampling, picture_size, quad_local_units, shown_size,
+    texture_quad_transform, turned, whole_shown,
 };
 use crate::graph::{CursorPlanePlan, DrawOp, RenderGraph, SceneSpace, snapped_src};
 use crate::vulkan::device::Image;
@@ -28,6 +29,8 @@ pub(super) struct SurfaceDraw {
     pub(super) size: (f32, f32),
     pub(super) opaque: bool,
     pub(super) src: Option<Rect>,
+    /// How the texture holds the picture.
+    pub(super) turn: OutputTransform,
     pub(super) opacity: f32,
     pub(super) shape: QuadShape,
     pub(super) fill_key: Option<FillKey>,
@@ -47,6 +50,7 @@ impl SurfaceDraw {
             size,
             opaque,
             src: None,
+            turn: OutputTransform::Normal,
             opacity: 1.0,
             shape: QuadShape::whole(size, None),
             fill_key: None,
@@ -81,13 +85,14 @@ impl FrameContext<'_> {
             let [r, g, b] = k.color;
             ([r, g, b, k.alpha], k.tolerance, k.ramp)
         });
+        let src = texture.sampling(d.src, d.turn, texture.y_inverted);
         self.draw(
             rec,
             program,
             &quad_params(&d.transform, d.size, canvas.size_f32()),
             &shaders::surface::Params {
-                u_src_uv: texture.source_uv(d.src),
-                u_y_inverted: i32::from(texture.y_inverted),
+                u_src_uv: src.uv,
+                u_swapped: src.swapped,
                 u_opaque: i32::from(d.opaque),
                 u_srgb_blend: i32::from(d.srgb_blend),
                 u_shape: d.shape.rect,
@@ -151,7 +156,10 @@ impl FrameContext<'_> {
         let Some(tex) = self.textures.get(&buffer.id) else {
             return self.draw_missing(rec, canvas, m, size, colors, *opacity, clip);
         };
-        let (tw, th) = (tex.image.width as f32, tex.image.height as f32);
+        let turn = buffer.turn;
+        // As it shows, like `src_rect`.
+        let (tw, th) = turn.transformed_size(tex.image.width, tex.image.height);
+        let (tw, th) = (tw as f32, th as f32);
         let shape = rounded.map_or_else(
             || QuadShape::whole(size, clip),
             |rounded| QuadShape::cut(rounded, *local_rect, size),
@@ -164,13 +172,14 @@ impl FrameContext<'_> {
             && let Some(pyramid) = self.pyramids.get(surface)
             // The copy of an older picture stays until this one has its own.
             && pyramid.picture == (buffer.id, buffer.generation)
-            && let Some(level) = pyramid.select(shown)
+            && let Some(level) = pyramid.select(turned(shown, turn))
         {
-            let uv = tex.source_uv(*src_rect);
+            // The rows of a copy run as those of every target.
+            let src = tex.sampling(*src_rect, turn, true);
             let opaque = tex.opaque || buffer.opaque;
             let decoding = copies::blends_in_srgb(*srgb_blend, color_description, opaque, *opacity)
                 .then(|| copies::decoding(&colors.space.primaries));
-            return self.draw_linear(rec, canvas, m, size, level, uv, *opacity, shape, decoding);
+            return self.draw_linear(rec, canvas, m, size, level, src, *opacity, shape, decoding);
         }
         let src = if world_transform.is_pure_2d_translation() {
             Some(snapped_src(
@@ -191,6 +200,7 @@ impl FrameContext<'_> {
                 size,
                 opaque: tex.opaque || buffer.opaque,
                 src,
+                turn,
                 opacity: *opacity,
                 shape,
                 fill_key: *fill_key,
@@ -249,6 +259,7 @@ impl FrameContext<'_> {
                 texture,
                 opaque: texture.opaque || buffer.opaque,
                 src,
+                turn: buffer.turn,
                 size: picture_size(size, world_transform, scale),
             })
         };
@@ -270,6 +281,8 @@ impl FrameContext<'_> {
         let shape = clip.unwrap_or(Squircle::SHARP);
         let (old_image, old_inverted) = old.texture.rgb();
         let (new_image, new_inverted) = new.texture.rgb();
+        let old_src = old.texture.sampling(old.src, old.turn, old_inverted);
+        let new_src = new.texture.sampling(new.src, new.turn, new_inverted);
         let program = if *srgb_blend && (!old.opaque || !new.opaque || *opacity < 0.999) {
             Program::CrossfadeFetch
         } else {
@@ -280,13 +293,13 @@ impl FrameContext<'_> {
             program,
             &quad_params(&m, size, canvas.size_f32()),
             &shaders::crossfade::Params {
-                u_old_src_uv: old.texture.source_uv(old.src),
-                u_old_y_inverted: old_inverted,
+                u_old_src_uv: old_src.uv,
+                u_old_swapped: old_src.swapped,
                 u_old_opaque: i32::from(old.opaque),
                 u_old_size_px: [old.size.0.max(1.0), old.size.1.max(1.0)],
                 u_old_texels: old.texture.texels(),
-                u_new_src_uv: new.texture.source_uv(new.src),
-                u_new_y_inverted: new_inverted,
+                u_new_src_uv: new_src.uv,
+                u_new_swapped: new_src.swapped,
                 u_new_opaque: i32::from(new.opaque),
                 u_new_size_px: [new.size.0.max(1.0), new.size.1.max(1.0)],
                 u_new_texels: new.texture.texels(),
@@ -332,9 +345,8 @@ impl FrameContext<'_> {
         )
     }
 
-    /// Draws a linear premultiplied target (a group, a thumbnail) through a clip. Its rows run
-    /// bottom first, hence `u_y_inverted`. With `srgb_blend`, how a thumbnail was decoded, it
-    /// blends as in sRGB.
+    /// Draws a linear premultiplied target (a group, a thumbnail) through a clip. With
+    /// `srgb_blend`, how a thumbnail was decoded, it blends as in sRGB.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_linear(
         &self,
@@ -343,7 +355,7 @@ impl FrameContext<'_> {
         transform: Mat4,
         size: (f32, f32),
         image: &Image,
-        src_uv: [f32; 4],
+        src: Sampling,
         opacity: f32,
         shape: QuadShape,
         srgb_blend: Option<SurfaceColorTransform>,
@@ -358,8 +370,8 @@ impl FrameContext<'_> {
             program,
             &quad_params(&transform, size, canvas.size_f32()),
             &shaders::surface::Params {
-                u_src_uv: src_uv,
-                u_y_inverted: 1,
+                u_src_uv: src.uv,
+                u_swapped: src.swapped,
                 u_opaque: 0,
                 u_srgb_blend: if srgb_blend.is_some() { 2 } else { 0 },
                 u_shape: shape.rect,
@@ -431,10 +443,12 @@ impl FrameContext<'_> {
             (logical_y - canvas.origin.1) * canvas.scale,
             0.0,
         );
-        let texture = buffer.and_then(|b| self.textures.get(&b.id));
-        if let Some(tex) = texture.or(self.cursor) {
+        let own = buffer.and_then(|b| Some((self.textures.get(&b.id)?, b.turn)));
+        let themed = || Some((self.cursor?, OutputTransform::Normal));
+        if let Some((tex, turn)) = own.or_else(themed) {
             let size = ((*width).max(1) as f32, (*height).max(1) as f32);
-            let draw = SurfaceDraw::plain(at, size, false, srgb_to(colors));
+            let mut draw = SurfaceDraw::plain(at, size, false, srgb_to(colors));
+            draw.turn = turn;
             return self.draw_surface(rec, canvas, tex, &draw);
         }
         self.draw_solid(

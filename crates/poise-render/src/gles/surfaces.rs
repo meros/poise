@@ -4,6 +4,7 @@ use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, RenderingIntent, Squircle,
     Srgba, SurfaceColorTransform, TransferFunction,
 };
+use poise_types::OutputTransform;
 use smithay::backend::renderer::Texture;
 use smithay::backend::renderer::gles::ffi;
 use smithay::backend::renderer::gles::ffi::types::{GLint, GLuint};
@@ -12,7 +13,7 @@ use super::frame::covers_output;
 use super::pipeline::GlesPipeline;
 use super::state_cache::CachedGl;
 use super::{ImportedTexture, draw_quad};
-use crate::geometry::QuadShape;
+use crate::geometry::{QuadShape, Sampling};
 
 impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
@@ -23,7 +24,7 @@ impl GlesPipeline {
         quad_size: (f32, f32),
         imported: &ImportedTexture,
         opaque: bool,
-        src_rect: Option<Rect>,
+        (src_rect, turn): (Option<Rect>, OutputTransform),
         opacity: f32,
         shape: QuadShape,
         fill_key: Option<poise_types::FillKey>,
@@ -62,7 +63,8 @@ impl GlesPipeline {
             ffi::TEXTURE_2D
         };
 
-        let [u0, v0, du, dv] = imported.source_uv(src_rect);
+        let src = imported.sampling(src_rect, turn);
+        let [u0, v0, du, dv] = src.uv;
         let [x, y, w, h] = shape.rect;
         let [top_left, top_right, bottom_right, bottom_left] = shape.radii;
         let gamut_cols = color_xform.gamut_matrix.to_cols_array();
@@ -85,7 +87,7 @@ impl GlesPipeline {
             gl.TexParameteri(target, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as GLint);
             gl.Uniform1i(prog.u_tex, 0);
             gl.Uniform4f(prog.u_src_uv, u0, v0, du, dv);
-            gl.Uniform1i(prog.u_y_inverted, i32::from(imported.y_inverted));
+            gl.Uniform1i(prog.u_swapped, src.swapped);
             gl.Uniform1i(prog.u_opaque, i32::from(opaque));
             gl.Uniform1i(prog.u_srgb_blend, i32::from(srgb_blend));
             gl.Uniform4f(prog.u_shape, x, y, w, h);
@@ -142,11 +144,11 @@ impl GlesPipeline {
         quad_size: (f32, f32),
         old_tex: &ImportedTexture,
         old_opaque: bool,
-        old_src_rect: Option<Rect>,
+        (old_src_rect, old_turn): (Option<Rect>, OutputTransform),
         old_size_px: (f32, f32),
         new_tex: &ImportedTexture,
         new_opaque: bool,
-        new_src_rect: Option<Rect>,
+        (new_src_rect, new_turn): (Option<Rect>, OutputTransform),
         new_size_px: (f32, f32),
         blend: f32,
         opacity: f32,
@@ -192,8 +194,9 @@ impl GlesPipeline {
         } else {
             ffi::TEXTURE_2D
         };
-        let [ou0, ov0, odu, odv] = old_tex.source_uv(old_src_rect);
-        let [nu0, nv0, ndu, ndv] = new_tex.source_uv(new_src_rect);
+        let old_src = old_tex.sampling(old_src_rect, old_turn);
+        let new_src = new_tex.sampling(new_src_rect, new_turn);
+        let ([ou0, ov0, odu, odv], [nu0, nv0, ndu, ndv]) = (old_src.uv, new_src.uv);
         let shape = clip.unwrap_or(Squircle::SHARP);
         let gamut_cols = color_xform.gamut_matrix.to_cols_array();
 
@@ -216,7 +219,7 @@ impl GlesPipeline {
             gl.TexParameteri(old_target, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as GLint);
             gl.Uniform1i(prog.u_tex_old, 0);
             gl.Uniform4f(prog.u_old_src_uv, ou0, ov0, odu, odv);
-            gl.Uniform1i(prog.u_old_y_inverted, i32::from(old_tex.y_inverted));
+            gl.Uniform1i(prog.u_old_swapped, old_src.swapped);
             gl.Uniform1i(prog.u_old_opaque, i32::from(old_opaque));
             gl.Uniform2f(
                 prog.u_old_size_px,
@@ -237,7 +240,7 @@ impl GlesPipeline {
             gl.TexParameteri(new_target, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as GLint);
             gl.Uniform1i(prog.u_tex_new, 1);
             gl.Uniform4f(prog.u_new_src_uv, nu0, nv0, ndu, ndv);
-            gl.Uniform1i(prog.u_new_y_inverted, i32::from(new_tex.y_inverted));
+            gl.Uniform1i(prog.u_new_swapped, new_src.swapped);
             gl.Uniform1i(prog.u_new_opaque, i32::from(new_opaque));
             gl.Uniform2f(
                 prog.u_new_size_px,
@@ -297,7 +300,7 @@ impl GlesPipeline {
         transform: Mat4,
         quad_size: (f32, f32),
         tex_id: GLuint,
-        src_uv: [f32; 4],
+        src: Sampling,
         opacity: f32,
         shape: QuadShape,
         srgb_blend: Option<&SurfaceColorTransform>,
@@ -345,8 +348,9 @@ impl GlesPipeline {
                 ffi::CLAMP_TO_EDGE as GLint,
             );
             gl.Uniform1i(prog.u_tex, 0);
-            gl.Uniform4f(prog.u_src_uv, src_uv[0], src_uv[1], src_uv[2], src_uv[3]);
-            gl.Uniform1i(prog.u_y_inverted, 1);
+            let [u0, v0, du, dv] = src.uv;
+            gl.Uniform4f(prog.u_src_uv, u0, v0, du, dv);
+            gl.Uniform1i(prog.u_swapped, src.swapped);
             gl.Uniform1i(prog.u_opaque, 0);
             gl.Uniform1i(prog.u_srgb_blend, if srgb_blend.is_some() { 2 } else { 0 });
             gl.Uniform4f(prog.u_shape, x, y, w, h);
@@ -412,7 +416,7 @@ impl GlesPipeline {
             (dst_w, dst_h),
             wp,
             true,
-            Some(src_crop),
+            (Some(src_crop), OutputTransform::Normal),
             opacity,
             QuadShape::whole((dst_w, dst_h), None),
             None,

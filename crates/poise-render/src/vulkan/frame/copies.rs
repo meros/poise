@@ -4,6 +4,7 @@ use poise_math::{
     ColorDescription, ColorPrimaries, Mat3, Mat4, Rect, RenderingIntent, SurfaceColorTransform,
     TransferFunction,
 };
+use poise_types::OutputTransform;
 
 use super::{Colors, quad_params};
 use crate::backend::RenderError;
@@ -83,6 +84,8 @@ fn fill_with_texture(
     dst: &Image,
 ) -> Result<(), RenderError> {
     let size = [dst.width as f32, dst.height as f32];
+    // As it is stored: it is turned when it is drawn.
+    let src = texture.sampling(src, OutputTransform::Normal, texture.y_inverted);
     rec.open(dev, dst, Load::Clear([0.0; 4]), None);
     rec.draw(
         dev,
@@ -90,8 +93,8 @@ fn fill_with_texture(
         Program::Surface,
         &quad_params(&Mat4::IDENTITY, (size[0], size[1]), size),
         &shaders::surface::Params {
-            u_src_uv: texture.source_uv(src),
-            u_y_inverted: i32::from(texture.y_inverted),
+            u_src_uv: src.uv,
+            u_swapped: src.swapped,
             u_opaque: i32::from(opaque),
             u_srgb_blend: 0,
             u_shape: [0.0, 0.0, size[0], size[1]],

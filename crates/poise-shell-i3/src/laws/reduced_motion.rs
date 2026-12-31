@@ -3,6 +3,7 @@
 //! hand still moves what it holds, and the row fades, for which nothing moves.
 
 use poise_scene::BufferHandle;
+use poise_types::OutputTransform;
 use poise_types::WindowId;
 
 use super::*;
@@ -17,6 +18,7 @@ impl Rig {
             height: 300,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         };
         let surface = self.eng.surfaces[&window];
         (self.eng.scene.surfaces).commit_buffer(surface, Some(picture), vec![]);

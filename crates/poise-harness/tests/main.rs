@@ -122,6 +122,7 @@ mod toplevel_drag;
 mod touch_and_pen;
 mod transaction_settle;
 mod tree_ipc;
+mod turned_pictures;
 mod unknown_values;
 mod unmapped_toplevel;
 mod v07_m1b_sway_parity_wm_perf;

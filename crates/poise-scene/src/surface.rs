@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use poise_math::{ColorDescription, Point, Rect, RenderingIntent};
+use poise_types::OutputTransform;
 use serde::{Deserialize, Serialize};
 
 /// Stable compositor-internal identifier for a Wayland `wl_surface` (or virtual source).
@@ -14,10 +15,41 @@ pub struct SurfaceId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BufferHandle {
     pub id: u64,
+    /// Of the picture as it shows, as every rect in its pixels is, however its app stores it.
     pub width: u32,
     pub height: u32,
     pub opaque: bool,
     pub generation: u64,
+    /// How its app stores it (`wl_surface.set_buffer_transform`). Only what reads the pixels
+    /// themselves needs to know.
+    #[serde(default)]
+    pub turn: OutputTransform,
+}
+
+impl BufferHandle {
+    /// Its width and height in memory.
+    #[must_use]
+    pub const fn stored_size(&self) -> (u32, u32) {
+        self.turn.transformed_size(self.width, self.height)
+    }
+
+    /// Where `stored`, a rect of its pixels in memory, shows.
+    #[must_use]
+    pub fn shown_rect(&self, stored: Rect) -> Rect {
+        let Rect { x, y, w, h } = stored;
+        let right = self.width as f32 - if self.turn.swaps_axes() { y + h } else { x + w };
+        let below = self.height as f32 - if self.turn.swaps_axes() { x + w } else { y + h };
+        match self.turn {
+            OutputTransform::Normal => stored,
+            OutputTransform::Rotate90 => Rect::new(right, x, h, w),
+            OutputTransform::Rotate180 => Rect::new(right, below, w, h),
+            OutputTransform::Rotate270 => Rect::new(y, below, h, w),
+            OutputTransform::Flipped => Rect::new(right, y, w, h),
+            OutputTransform::Flipped90 => Rect::new(y, x, h, w),
+            OutputTransform::Flipped180 => Rect::new(x, below, w, h),
+            OutputTransform::Flipped270 => Rect::new(right, below, h, w),
+        }
+    }
 }
 
 /// Protocol limit from `wlrfx-background-effect-shape-v1`.
@@ -935,6 +967,7 @@ mod tests {
             height,
             opaque: false,
             generation: 1,
+            turn: OutputTransform::Normal,
         };
         let mut s = SurfaceSource::new(SurfaceId(1));
         assert_eq!(s.placement().sample_rect(buffer(1050, 980)), None);
@@ -976,6 +1009,7 @@ mod tests {
             height,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         };
 
         // Spotify enforcing an 800x600 minimum size inside a 716x850 half-screen tile:
@@ -1039,6 +1073,7 @@ mod tests {
             height: 600,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         };
         store.commit_buffer(surf, Some(frame1), vec![]);
         assert_eq!(
@@ -1063,6 +1098,7 @@ mod tests {
             height: 600,
             opaque: true,
             generation: 2,
+            turn: OutputTransform::Normal,
         };
         store.commit_buffer(surf, Some(frame2), vec![]);
         assert_eq!(
@@ -1092,6 +1128,7 @@ mod tests {
             height: 900,
             opaque: true,
             generation: id,
+            turn: OutputTransform::Normal,
         };
         store.set_viewport(surf, None, Some((800.0, 600.0)));
         store.commit_buffer(surf, Some(frame(1, 1200)), vec![]);
@@ -1131,6 +1168,7 @@ mod tests {
             height: 824,
             opaque: false,
             generation: id,
+            turn: OutputTransform::Normal,
         };
         store.commit_buffer(surf, Some(frame(1)), vec![]);
         store.commit_buffer(surf, Some(frame(2)), vec![]);
@@ -1196,6 +1234,7 @@ mod tests {
             height: 120,
             opaque: false,
             generation: 1,
+            turn: OutputTransform::Normal,
         });
         src.window_geometry = Some(Rect::new(10.0, 10.0, 200.0, 100.0));
         assert!(src.is_translucent());

@@ -15,6 +15,7 @@ use poise_render::gles::{FLOAT_HOLD, TargetFormat};
 use poise_render::png::RgbaFrame;
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{BufferHandle, CrossfadeParams, SceneGraph, SceneNodeId, SceneNodeKind};
+use poise_types::OutputTransform;
 use poise_wm::WindowBlur;
 
 const W: u32 = 256;
@@ -86,6 +87,7 @@ fn window(
         width: w,
         height: h,
         opaque: pixels[3] == 255,
+        turn: OutputTransform::Normal,
     };
     scene.surfaces.commit_buffer(surface, Some(buffer), vec![]);
     scene
@@ -394,6 +396,7 @@ fn a_resize_fade_keeps_the_windows_colour_and_alpha() {
                 width: w,
                 height: h,
                 opaque: px[3] == 255,
+                turn: OutputTransform::Normal,
             }
         };
         let old_buffer = frame(4, 50, 60);

@@ -5,6 +5,7 @@
 use poise_math::{Mat4, Rect, Squircle};
 use poise_scene::{HeavySides, RoundedRect};
 use poise_types::LayerEffects;
+use poise_types::OutputTransform;
 
 use crate::graph::{DrawOp, PassKind, RenderGraph};
 
@@ -172,6 +173,67 @@ pub fn whole_shown(shown: (f32, f32), src: Option<Rect>, texture: (f32, f32)) ->
         }
         _ => shown,
     }
+}
+
+/// `size` across and down in a texture that is stored with `turn`, or of the picture in it.
+pub fn turned(size: (f32, f32), turn: OutputTransform) -> (f32, f32) {
+    if turn.swaps_axes() {
+        (size.1, size.0)
+    } else {
+        size
+    }
+}
+
+/// Where a quad reads a texture: at `uv.xy + p * uv.zw` for the point `p` of it, `(0, 0)` at its
+/// upper left. With `swapped`, across the quad is down in the texture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sampling {
+    pub uv: [f32; 4],
+    pub swapped: i32,
+}
+
+impl Sampling {
+    /// `src`, in the pixels of the picture as it shows and all of it for `None`, of a texture of
+    /// `stored` pixels that holds the picture turned by `turn`. `bottom_up`: the first row in memory
+    /// is the bottom one.
+    pub fn of(
+        src: Option<Rect>,
+        stored: (u32, u32),
+        turn: OutputTransform,
+        bottom_up: bool,
+    ) -> Self {
+        let (w, h) = turn.transformed_size(stored.0.max(1), stored.1.max(1));
+        let (w, h) = (w as f32, h as f32);
+        let [u, v, du, dv] = match src {
+            Some(r) if r.w > 0.0 && r.h > 0.0 => {
+                [r.x / w, r.y / h, r.w / w, r.h / h].map(|v| v.clamp(0.0, 1.0))
+            }
+            _ => [0.0, 0.0, 1.0, 1.0],
+        };
+        let back = |(from, span): (f32, f32)| (1.0 - from, -span);
+        let (across, down) = ((u, du), (v, dv));
+        let (x, y) = match turn {
+            OutputTransform::Normal => (across, down),
+            OutputTransform::Rotate90 => (down, back(across)),
+            OutputTransform::Rotate180 => (back(across), back(down)),
+            OutputTransform::Rotate270 => (back(down), across),
+            OutputTransform::Flipped => (back(across), down),
+            OutputTransform::Flipped90 => (down, across),
+            OutputTransform::Flipped180 => (across, back(down)),
+            OutputTransform::Flipped270 => (back(down), back(across)),
+        };
+        let y = if bottom_up { back(y) } else { y };
+        Self {
+            uv: [x.0, y.0, x.1, y.1],
+            swapped: i32::from(turn.swaps_axes()),
+        }
+    }
+
+    /// All of a target that Poise drew itself: its first row is the bottom one.
+    pub const TARGET: Self = Self {
+        uv: [0.0, 1.0, 1.0, -1.0],
+        swapped: 0,
+    };
 }
 
 /// How an outline is drawn, in the units of its quad.

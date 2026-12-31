@@ -13,6 +13,7 @@ use poise_scene::{
     BufferHandle, EffectShape, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceEffectShapeState,
     SurfaceId,
 };
+use poise_types::OutputTransform;
 use poise_types::WindowBlur;
 use poise_wm::LayerEffects;
 
@@ -105,6 +106,7 @@ impl Stage {
             height,
             opaque: id == PICTURE,
             generation: 1,
+            turn: OutputTransform::Normal,
         };
         let surfaces = &mut self.scene.surfaces;
         let surface = surfaces.create_surface();
@@ -465,6 +467,7 @@ fn an_opaque_window_that_changes_its_size() {
                         height: 400,
                         opaque: true,
                         generation: 1,
+                        turn: OutputTransform::Normal,
                     },
                     // Not as large as the frame at the end: its last pixels repeat.
                     old_src_rect: Some(Rect::new(0.0, 0.0, 308.0, 346.0)),

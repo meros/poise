@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use poise_math::{ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, Squircle};
 use poise_scene::HeavySides;
 use poise_types::FontFamily;
+use poise_types::OutputTransform;
 use smithay::backend::renderer::Texture;
 use smithay::backend::renderer::gles::ffi::types::GLuint;
 
@@ -13,8 +14,8 @@ use crate::OutputPoolKey;
 use crate::backend::FrameStats;
 use crate::copies;
 use crate::geometry::{
-    Outline, QuadShape, both_scissors, picture_size, quad_local_units, quad_transform,
-    rect_to_gl_scissor, shown_size, texture_quad_transform, whole_shown,
+    Outline, QuadShape, Sampling, both_scissors, picture_size, quad_local_units, quad_transform,
+    rect_to_gl_scissor, shown_size, texture_quad_transform, turned, whole_shown,
 };
 use crate::gles::ImportedTexture;
 use crate::gles::pipeline::GlesPipeline;
@@ -328,7 +329,7 @@ impl GlesPipeline {
                     xform,
                     qsize,
                     group_fbo.tex,
-                    [0.0, 0.0, 1.0, 1.0],
+                    Sampling::TARGET,
                     *opacity,
                     QuadShape::whole(qsize, phys_clip),
                     None,
@@ -407,6 +408,7 @@ impl GlesPipeline {
                 }
                 // Support BOTH `TEXTURE_2D` (SHM) and `TEXTURE_EXTERNAL_OES` (DMA-BUF) layer surfaces!
                 let surface_tex = surface_buffer.and_then(|b| on.textures.get(&b.id));
+                let turn = surface_buffer.map_or(OutputTransform::Normal, |b| b.turn);
                 let phys_origin = on.in_pixels(*origin);
                 self.draw_liquid_glass(
                     gl,
@@ -417,7 +419,7 @@ impl GlesPipeline {
                     material,
                     *effective_alpha,
                     surface_tex,
-                    *surface_src_rect,
+                    (*surface_src_rect, turn),
                     out_w,
                     out_h,
                     sample_box,
@@ -467,18 +469,20 @@ impl GlesPipeline {
         // never stretched over the clip.
         let old_size = picture_size(*old_logical_size, world_transform, on.scale);
         let new_size = picture_size(*new_logical_size, world_transform, on.scale);
+        let old_src = (*old_src_rect, old_buffer.turn);
+        let new_src = (*new_src_rect, new_buffer.turn);
         let pair = match (tex_old, tex_new) {
             (Some(o), Some(n)) => Some((
-                (o, o.opaque || old_buffer.opaque, *old_src_rect, old_size),
-                (n, n.opaque || new_buffer.opaque, *new_src_rect, new_size),
+                (o, o.opaque || old_buffer.opaque, old_src, old_size),
+                (n, n.opaque || new_buffer.opaque, new_src, new_size),
                 *blend,
             )),
             (Some(o), None) => {
-                let side = (o, o.opaque || old_buffer.opaque, *old_src_rect, old_size);
+                let side = (o, o.opaque || old_buffer.opaque, old_src, old_size);
                 Some((side, side, 0.0))
             }
             (None, Some(n)) => {
-                let side = (n, n.opaque || new_buffer.opaque, *new_src_rect, new_size);
+                let side = (n, n.opaque || new_buffer.opaque, new_src, new_size);
                 Some((side, side, 1.0))
             }
             (None, None) => None,
@@ -557,7 +561,10 @@ impl GlesPipeline {
                 || QuadShape::whole(qsize, phys_clip),
                 |rounded| QuadShape::cut(rounded, *local_rect, qsize),
             );
-            let size = (tex.texture.width() as f32, tex.texture.height() as f32);
+            let turn = buffer.turn;
+            // As it shows, like `src_rect`.
+            let size = turn.transformed_size(tex.texture.width(), tex.texture.height());
+            let size = (size.0 as f32, size.1 as f32);
             let shown = whole_shown(shown_size(qsize, world_transform), *src_rect, size);
             if *mipmapped
                 && fill_key.is_none()
@@ -566,9 +573,11 @@ impl GlesPipeline {
                 // The copy of an older picture stays until this one has its own.
                 && pyramid.picture == (buffer.id, buffer.generation)
                 && (shown.0 < size.0 * 0.85 || shown.1 < size.1 * 0.85)
-                && let Some(lvl) = pyramid.select_level(shown.0, shown.1)
+                && let Some(lvl) = pyramid.select_level(turned(shown, turn))
             {
-                let uv = tex.source_uv(*src_rect);
+                // The rows of a copy run as those of every target.
+                let stored = (tex.texture.width(), tex.texture.height());
+                let src = Sampling::of(*src_rect, stored, turn, true);
                 let opaque = tex.opaque || buffer.opaque;
                 let decoding =
                     copies::blends_in_srgb(*srgb_blend, color_description, opaque, *opacity)
@@ -578,7 +587,7 @@ impl GlesPipeline {
                     xform,
                     qsize,
                     lvl.tex,
-                    uv,
+                    src,
                     *opacity,
                     shape,
                     decoding.as_ref(),
@@ -591,12 +600,7 @@ impl GlesPipeline {
                 .space
                 .surface_transform(color_description, *rendering_intent);
             let src = if world_transform.is_pure_2d_translation() {
-                let full = Rect::new(
-                    0.0,
-                    0.0,
-                    tex.texture.width() as f32,
-                    tex.texture.height() as f32,
-                );
+                let full = Rect::new(0.0, 0.0, size.0, size.1);
                 Some(snapped_src(
                     src_rect.unwrap_or(full),
                     *world_bounds,
@@ -612,7 +616,7 @@ impl GlesPipeline {
                 qsize,
                 tex,
                 tex.opaque || buffer.opaque,
-                src,
+                (src, turn),
                 *opacity,
                 shape,
                 *fill_key,

@@ -21,6 +21,7 @@ use poise_scene::{
     BufferHandle, EffectShape, SESSION_LOCK_NAMESPACE, SceneGraph, SceneNodeKind,
     SurfaceEffectShapeState, SurfaceId, session_lock_fade_overrides, session_lock_overrides,
 };
+use poise_types::OutputTransform;
 use poise_wm::{LayerEffects, Wallpaper};
 
 /// Small, since each pixel is drawn in software.
@@ -222,6 +223,7 @@ fn build(scale: f32, desktop: bool, lock_glass: bool) -> Desk {
                 height: h,
                 opaque,
                 generation: 1,
+                turn: OutputTransform::Normal,
             }),
             vec![],
         );
@@ -324,6 +326,7 @@ impl Desk {
                 height: (OUTPUT.h * scale).round() as u32,
                 opaque: false,
                 generation: 2,
+                turn: OutputTransform::Normal,
             }),
             vec![Rect::new(
                 CLOCK.x * scale,

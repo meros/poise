@@ -9,7 +9,7 @@ use poise_math::{Rect, YuvCoding};
 use poise_render::RgbaFrame;
 use poise_scene::{BufferHandle, ResolvedNode, SceneNodeId, SurfaceId};
 use poise_shell::Shell;
-use poise_types::{LayerPlane, WindowId};
+use poise_types::{LayerPlane, OutputTransform, WindowId};
 use smithay::backend::renderer::buffer_dimensions;
 use smithay::backend::renderer::utils::{Buffer as RendererBuffer, RendererSurfaceStateUserData};
 use smithay::input::pointer::CursorImageStatus;
@@ -17,7 +17,7 @@ use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Buffer as BufferCoords, Rectangle};
 use smithay::wayland::buffer::BufferHandler;
-use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes, with_states};
+use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes, SurfaceData, with_states};
 use smithay::wayland::dmabuf::get_dmabuf;
 use smithay::wayland::drm_syncobj::DrmSyncobjCachedState;
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
@@ -33,8 +33,8 @@ use pixels::{decode_surface_shm_rgba, surface_buffer};
 
 pub use dmabuf::default_dmabuf_formats;
 pub(crate) use dmabuf::render_node_of;
-pub(crate) use pixels::decode_shm_buffer_rgba;
 pub use pixels::is_fourcc_opaque;
+pub(crate) use pixels::{as_shown, decode_shm_buffer_rgba};
 
 /// Pending CPU-backed (`wp_single_pixel_buffer_v1` or `wl_shm`) upload queued for GLES texture
 /// creation or partial-damage `update_memory`.
@@ -142,15 +142,10 @@ impl PoiseState {
                 .get(surface_id)
                 .and_then(|s| s.live_buffer)
                 .filter(|b| b.id == buffer_id);
-            let Some(BufferHandle {
-                width,
-                height,
-                opaque,
-                ..
-            }) = live
-            else {
+            let Some(live) = live else {
                 continue;
             };
+            let ((width, height), opaque) = (live.stored_size(), live.opaque);
             self.pending_shm_uploads
                 .push(match get_single_pixel_buffer(&buffer) {
                     Ok(pixel) => PendingShmUpload::SinglePixel {
@@ -337,7 +332,7 @@ impl PoiseState {
             // Lazily decode live `wl_shm` buffers on demand so normal SHM commits avoid 33 MB
             // per-frame CPU snapshot clones.
             if let Some(wl_surf) = self.surface_id_to_wl.get(&sid)
-                && let Some(frame) = decode_surface_shm_rgba(wl_surf)
+                && let Some(frame) = decode_surface_shm_rgba(wl_surf, live.turn)
             {
                 return Ok((frame, false));
             }
@@ -347,7 +342,7 @@ impl PoiseState {
                 return Ok((frame.clone(), true));
             }
             if let Some(wl_surf) = self.surface_id_to_wl.get(&sid)
-                && let Some(frame) = decode_surface_shm_rgba(wl_surf)
+                && let Some(frame) = decode_surface_shm_rgba(wl_surf, frozen.turn)
             {
                 return Ok((frame, true));
             }
@@ -429,6 +424,29 @@ impl PoiseState {
         self.record_buffer(surface, surface_id, buffer, acquire_point, Vec::new());
     }
 
+    /// After a commit without a new buffer: when the app has turned the picture that it shows, that
+    /// is another picture. Returns whether it has.
+    pub(super) fn turn_shown_picture(
+        &mut self,
+        surface: &WlSurface,
+        surface_id: SurfaceId,
+    ) -> bool {
+        let source = self.scene.surfaces.get(surface_id);
+        let Some(live) = source.and_then(|s| s.live_buffer) else {
+            return false;
+        };
+        if with_states(surface, stored_turn) == live.turn {
+            return false;
+        }
+        let Some(buffer) = surface_buffer(surface) else {
+            return false;
+        };
+        let record = self.committed_buffers.get(&live.id);
+        let acquire_point = record.and_then(|r| r.acquire_point.clone());
+        self.record_buffer(surface, surface_id, buffer, acquire_point, Vec::new());
+        true
+    }
+
     /// `buffer_damage` in pixels of the buffer; none is all of it.
     fn record_buffer(
         &mut self,
@@ -438,9 +456,11 @@ impl PoiseState {
         acquire_point: Option<TimelinePoint>,
         mut buffer_damage: Vec<Rectangle<i32, BufferCoords>>,
     ) {
+        let turn = with_states(surface, stored_turn);
         // 1. DMA-BUF (`zwp-linux-dmabuf-v1`) — zero-copy direct scanout & lazy GLES import.
         if let Ok(dmabuf) = get_dmabuf(&renderer_buffer) {
-            let (width, height) = dmabuf.size();
+            let stored = dmabuf.size();
+            let (width, height) = turn.transformed_size(stored.0, stored.1);
             let opaque = is_fourcc_opaque(dmabuf.format().code);
             let coding = self.coding_of(surface, surface_id, dmabuf);
             let before = (self.surface_latest_buffer.get(&surface_id))
@@ -458,8 +478,9 @@ impl PoiseState {
                 height,
                 opaque,
                 generation: buffer_id,
+                turn,
             };
-            let surface_dmg = buffer_damage_to_scene_rects(&buffer_damage, width, height);
+            let surface_dmg = shown_damage(&buffer_damage, handle);
             self.scene
                 .surfaces
                 .commit_buffer(surface_id, Some(handle), surface_dmg);
@@ -475,8 +496,8 @@ impl PoiseState {
                     renderer_buffer,
                     dmabuf: Some(dmabuf_cloned.clone()),
                     acquire_point,
-                    width,
-                    height,
+                    width: stored.0,
+                    height: stored.1,
                     opaque,
                     coding,
                 },
@@ -491,7 +512,7 @@ impl PoiseState {
                 dmabuf: dmabuf_cloned,
             });
             self.prune_unused_textures();
-            self.mark_surface_damage(surface_id, width, height, &buffer_damage);
+            self.mark_surface_damage(surface_id, handle, &buffer_damage);
             return;
         }
 
@@ -510,6 +531,7 @@ impl PoiseState {
                 height: 1,
                 opaque,
                 generation: buffer_id,
+                turn,
             };
             self.scene.surfaces.commit_buffer(
                 surface_id,
@@ -531,7 +553,7 @@ impl PoiseState {
                     rgba,
                 });
             self.prune_unused_textures();
-            self.mark_surface_damage(surface_id, 1, 1, &[]);
+            self.mark_surface_damage(surface_id, handle, &[]);
             drop(renderer_buffer);
             return;
         }
@@ -568,8 +590,9 @@ impl PoiseState {
                     .and_then(|s| s.live_buffer)
                     .is_some_and(|b| {
                         b.id == old_id
-                            && b.width == width
-                            && b.height == height
+                            && b.stored_size() == (width, height)
+                            // Or what is kept by its number would show the old turn.
+                            && b.turn == turn
                             && b.opaque == opaque
                     });
                 let pinned_elsewhere = self.scene.surfaces.get(surface_id).is_some_and(|s| {
@@ -590,14 +613,16 @@ impl PoiseState {
                 None => (commit, false),
             };
 
+            let shown = turn.transformed_size(width, height);
             let handle = BufferHandle {
                 id: buffer_id,
-                width,
-                height,
+                width: shown.0,
+                height: shown.1,
                 opaque,
                 generation: commit,
+                turn,
             };
-            let surface_dmg = buffer_damage_to_scene_rects(&buffer_damage, width, height);
+            let surface_dmg = shown_damage(&buffer_damage, handle);
             self.scene
                 .surfaces
                 .commit_buffer(surface_id, Some(handle), surface_dmg);
@@ -640,10 +665,12 @@ impl PoiseState {
                 damage_rects: merged_damage,
             });
             self.prune_unused_textures();
-            self.mark_surface_damage(surface_id, width, height, &buffer_damage);
+            self.mark_surface_damage(surface_id, handle, &buffer_damage);
         }
     }
 
+    /// `buffer_damage` is in `buffer` as it is stored; none is all of it.
+    ///
     /// Translate surface-local buffer damage rects into exact world-space scene damage through
     /// each referencing node's `world_transform` (`Mat4::transform_rect_aabb`), covering scaled
     /// windows, subsurfaces, popups, and `CloneNode` thumbnails without falling back to full-desktop
@@ -651,8 +678,7 @@ impl PoiseState {
     fn mark_surface_damage(
         &mut self,
         surface_id: SurfaceId,
-        buf_w: u32,
-        buf_h: u32,
+        buffer: BufferHandle,
         buffer_damage: &[Rectangle<i32, BufferCoords>],
     ) {
         if self.is_session_locked() && !self.lock_hides_desktop() {
@@ -683,27 +709,24 @@ impl PoiseState {
                 continue;
             }
             matched_any = true;
-            if buffer_damage.is_empty() || buf_w == 0 || buf_h == 0 {
+            if buffer_damage.is_empty() || buffer.width == 0 || buffer.height == 0 {
                 world_damage.push(node.world_bounds);
                 continue;
             }
             if node
                 .buffer
-                .is_none_or(|b| b.width != buf_w || b.height != buf_h)
+                .is_none_or(|b| b.width != buffer.width || b.height != buffer.height)
             {
                 // The node still shows an older buffer of another size: redraw all of it.
                 world_damage.push(node.world_bounds);
                 continue;
             }
             // Through the node's crop of the buffer (window geometry, viewport), as drawn.
-            world_damage.extend(buffer_damage.iter().filter_map(|d| {
-                node.buffer_damage_to_world(Rect::new(
-                    d.loc.x as f32,
-                    d.loc.y as f32,
-                    d.size.w as f32,
-                    d.size.h as f32,
-                ))
-            }));
+            world_damage.extend(
+                buffer_damage
+                    .iter()
+                    .filter_map(|d| node.buffer_damage_to_world(shown_part(*d, buffer))),
+            );
         }
         if let Some(shown) = &shown {
             world_damage = (world_damage.iter())
@@ -785,28 +808,36 @@ impl PoiseState {
     }
 }
 
-fn buffer_damage_to_scene_rects(
-    damage: &[Rectangle<i32, BufferCoords>],
-    width: u32,
-    height: u32,
-) -> Vec<Rect> {
-    if damage.is_empty() {
-        return vec![Rect::new(0.0, 0.0, width as f32, height as f32)];
-    }
-    let out: Vec<Rect> = damage
-        .iter()
+/// How the app stores the picture that it has committed.
+pub(super) fn stored_turn(states: &SurfaceData) -> OutputTransform {
+    let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+    let turn = u32::from(attributes.current().buffer_transform);
+    OutputTransform::from_wl_value(turn).unwrap_or_default()
+}
+
+/// Where `part` of `buffer` as it is stored shows.
+fn shown_part(part: Rectangle<i32, BufferCoords>, buffer: BufferHandle) -> Rect {
+    buffer.shown_rect(Rect::new(
+        part.loc.x as f32,
+        part.loc.y as f32,
+        part.size.w as f32,
+        part.size.h as f32,
+    ))
+}
+
+/// `damage` of `buffer` as it is stored, where it shows; none is all of it.
+fn shown_damage(damage: &[Rectangle<i32, BufferCoords>], buffer: BufferHandle) -> Vec<Rect> {
+    let out: Vec<Rect> = (damage.iter())
         .filter(|d| d.size.w > 0 && d.size.h > 0)
-        .map(|d| {
-            Rect::new(
-                d.loc.x as f32,
-                d.loc.y as f32,
-                d.size.w as f32,
-                d.size.h as f32,
-            )
-        })
+        .map(|d| shown_part(*d, buffer))
         .collect();
     if out.is_empty() {
-        vec![Rect::new(0.0, 0.0, width as f32, height as f32)]
+        vec![Rect::new(
+            0.0,
+            0.0,
+            buffer.width as f32,
+            buffer.height as f32,
+        )]
     } else {
         out
     }

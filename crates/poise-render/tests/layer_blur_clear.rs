@@ -14,6 +14,7 @@ use poise_scene::{
     BufferHandle, EffectShape, SESSION_LOCK_NAMESPACE, SceneGraph, SceneNodeKind,
     SurfaceEffectShapeState, SurfaceId, session_lock_overrides,
 };
+use poise_types::OutputTransform;
 use poise_wm::LayerEffects;
 
 const OUTPUT: Rect = Rect::new(0.0, 0.0, 320.0, 120.0);
@@ -93,6 +94,7 @@ impl Desk {
             height: h,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         };
         (scene.surfaces).commit_buffer(wallpaper, Some(picture), vec![]);
         Self {
@@ -124,6 +126,7 @@ impl Desk {
             height: h,
             opaque: false,
             generation: self.pictures,
+            turn: OutputTransform::Normal,
         };
         // Only the parts are damaged, as a careful client says.
         let damage = PARTS

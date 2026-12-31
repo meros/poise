@@ -5,6 +5,7 @@ use poise_look_edge::{EdgeStyle, ReconcilerConfig};
 use poise_math::{Point, Rect, Srgba};
 use poise_scene::{SceneGraph, SceneNode, SceneNodeKind};
 use poise_testkit::LookRig;
+use poise_types::OutputTransform;
 use poise_types::{TitleBars, TitleColors, WindowId};
 use poise_wm::WmState;
 
@@ -664,6 +665,7 @@ mod settings {
                     height: size.h as u32 - 4,
                     opaque: true,
                     generation: 1,
+                    turn: OutputTransform::Normal,
                 };
                 let surfaces = &mut self.scene.surfaces;
                 surfaces.commit_buffer(surface, Some(buffer), vec![]);

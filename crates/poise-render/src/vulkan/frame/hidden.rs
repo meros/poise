@@ -338,6 +338,7 @@ mod tests {
             height: 100,
             opaque,
             generation: 1,
+            turn: poise_types::OutputTransform::Normal,
         };
         DrawOp::CrossfadeSurface {
             node_id: SceneNodeId(2),

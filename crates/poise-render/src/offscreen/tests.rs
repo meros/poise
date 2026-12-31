@@ -2,6 +2,7 @@
 
 use poise_math::{LinearRgba, Oklch, Rect, Squircle};
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
+use poise_types::OutputTransform;
 use poise_wm::{LayerEffects, Wallpaper};
 
 use super::*;
@@ -80,6 +81,7 @@ fn llvmpipe_liquid_glass_blur_refraction_bezel_feather_and_alpha() {
             height,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -130,6 +132,7 @@ fn llvmpipe_liquid_glass_blur_refraction_bezel_feather_and_alpha() {
             height: 120,
             opaque: false,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -282,6 +285,7 @@ fn llvmpipe_liquid_glass_photochromic_adapts_over_bright_backdrop() {
                 height: 88,
                 opaque: false,
                 generation: 1,
+                turn: OutputTransform::Normal,
             }),
             vec![],
         );
@@ -386,6 +390,7 @@ fn llvmpipe_fill_key_is_taken_out_of_the_clients_buffer() {
             height: 64,
             opaque: false,
             generation: 1,
+            turn: OutputTransform::Normal,
         };
         scene.surfaces.commit_buffer(surf, Some(buffer), vec![]);
         // No cards: only the client's own pixels are drawn.
@@ -461,6 +466,7 @@ fn llvmpipe_c2_squircle_window_clipping_oklch_borders_and_png_encoding() {
             height: 112,
             opaque: true,
             generation: 1,
+            turn: OutputTransform::Normal,
         }),
         vec![],
     );
@@ -573,6 +579,7 @@ fn offscreen_crossfade_1to1_shrink_preserves_sharpness_overhang_and_no_double_da
         height: 200,
         opaque: false,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     let new_buf = BufferHandle {
         id: 11,
@@ -580,6 +587,7 @@ fn offscreen_crossfade_1to1_shrink_preserves_sharpness_overhang_and_no_double_da
         height: 200,
         opaque: false,
         generation: 2,
+        turn: OutputTransform::Normal,
     };
     scene.surfaces.commit_buffer(surf, Some(new_buf), vec![]);
 
@@ -699,6 +707,7 @@ fn offscreen_crossfade_grow_covers_an_unpainted_white_strip_with_the_old_edge() 
         height: 200,
         opaque: true,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     let new_buf = BufferHandle {
         id: 21,
@@ -706,6 +715,7 @@ fn offscreen_crossfade_grow_covers_an_unpainted_white_strip_with_the_old_edge() 
         height: 200,
         opaque: true,
         generation: 2,
+        turn: OutputTransform::Normal,
     };
     scene.surfaces.commit_buffer(surf, Some(new_buf), vec![]);
 
@@ -802,6 +812,7 @@ fn offscreen_crossfade_mixed_sign_draws_both_one_to_one_and_fills_the_rest() {
         height: 100,
         opaque: true,
         generation: 1,
+        turn: OutputTransform::Normal,
     };
     let new_buf = BufferHandle {
         id: 31,
@@ -809,6 +820,7 @@ fn offscreen_crossfade_mixed_sign_draws_both_one_to_one_and_fills_the_rest() {
         height: 220,
         opaque: true,
         generation: 2,
+        turn: OutputTransform::Normal,
     };
     scene.surfaces.commit_buffer(surf, Some(new_buf), vec![]);
 
@@ -982,6 +994,7 @@ fn offscreen_per_output_fbo_pools_and_xray_cache_isolation() {
                 width: 160,
                 height: 100,
                 opaque: false,
+                turn: OutputTransform::Normal,
             }),
             Vec::new(),
         );
@@ -1144,6 +1157,7 @@ fn offscreen_group_clips_subsurface_corner_bleed_and_lanczos_mipmap_downscales()
             width: 200,
             height: 160,
             opaque: true,
+            turn: OutputTransform::Normal,
         }),
         Vec::new(),
     );
@@ -1155,6 +1169,7 @@ fn offscreen_group_clips_subsurface_corner_bleed_and_lanczos_mipmap_downscales()
             width: 200,
             height: 160,
             opaque: true,
+            turn: OutputTransform::Normal,
         }),
         Vec::new(),
     );
@@ -1234,6 +1249,7 @@ fn offscreen_group_clips_subsurface_corner_bleed_and_lanczos_mipmap_downscales()
             width: 256,
             height: 256,
             opaque: true,
+            turn: OutputTransform::Normal,
         }),
         Vec::new(),
     );
@@ -1299,6 +1315,7 @@ fn offscreen_color_management_hdr_pq_and_ign_black_preservation() {
             width: 60,
             height: 60,
             opaque: true,
+            turn: OutputTransform::Normal,
         }),
         Vec::new(),
     );
@@ -1429,6 +1446,7 @@ fn llvmpipe_an_outline_fades_as_client_content_does() {
                 height: 16,
                 opaque: true,
                 generation: 1,
+                turn: OutputTransform::Normal,
             };
             scene.surfaces.commit_buffer(surface, Some(buffer), vec![]);
             let content = SceneNodeKind::SurfaceInstance {
@@ -1663,6 +1681,7 @@ fn llvmpipe_clip_rect_cuts_everything_under_a_group() {
                 width: 30,
                 height: 30,
                 opaque: false,
+                turn: OutputTransform::Normal,
             }),
             Vec::new(),
         );
@@ -1703,6 +1722,7 @@ fn llvmpipe_clip_rect_cuts_everything_under_a_group() {
                     width: 60,
                     height: 40,
                     opaque: true,
+                    turn: OutputTransform::Normal,
                 }),
                 Vec::new(),
             );
@@ -1966,6 +1986,7 @@ fn add_checker_surface(
             width: bw,
             height: bh,
             opaque: true,
+            turn: OutputTransform::Normal,
         }),
         Vec::new(),
     );

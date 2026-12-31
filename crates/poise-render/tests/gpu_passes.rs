@@ -21,6 +21,7 @@ use poise_scene::{
 };
 use poise_shell_i3::OverviewMode;
 use poise_testkit::LookRig;
+use poise_types::OutputTransform;
 use poise_types::WindowBlur;
 use poise_wm::{LayerEffects, SplitOrientation, WindowShadow, WmCommand, WmState};
 
@@ -62,6 +63,7 @@ fn buffer(vk: &mut VulkanRenderBackend, id: u64, w: f32, h: f32, opaque: bool) -
         height,
         opaque,
         generation: 1,
+        turn: OutputTransform::Normal,
     }
 }
 

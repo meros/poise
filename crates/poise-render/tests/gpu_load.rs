@@ -13,6 +13,7 @@ use poise_buffer::{
 use poise_math::{Rect, Squircle, YuvCoding};
 use poise_render::{RenderGraph, VulkanDevicePreference, VulkanRenderBackend};
 use poise_scene::{BufferHandle, CrossfadeParams, SceneGraph, SceneNodeKind};
+use poise_types::OutputTransform;
 use poise_types::WindowBlur;
 
 struct Maker {
@@ -57,6 +58,7 @@ fn handle(id: u64, w: u32, h: u32) -> BufferHandle {
         height: h,
         opaque: true,
         generation: id,
+        turn: OutputTransform::Normal,
     }
 }
 

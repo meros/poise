@@ -179,7 +179,7 @@ were drawn while something fullscreen filled the output, by reason. The health l
 | `layer_surface`, `other_surfaces` | A notification, a volume display, an animation |
 | `color` | The window's colours are not the output's; always so for an SDR window in HDR |
 | `ramp_in_hdr` | The night light on an HDR output, which Poise applies while drawing |
-| `size`, `rotated`, `clipped`, `rounded`, `opacity`, `transform` | The window does not lie on the output one to one |
+| `size`, `rotated`, `turned_buffer`, `clipped`, `rounded`, `opacity`, `transform` | The window does not lie on the output one to one |
 | `kms_test`, `framebuffer` | The card does not take the format, the size or the bandwidth |
 | `video_coding` | The card cannot read a video with the matrix and range that its app names |
 | `shm` | The window is drawn in shared memory |

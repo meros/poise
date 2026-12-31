@@ -17,6 +17,7 @@ use poise_render::{
 use poise_scene::{
     BufferHandle, EffectShape, HeavySides, RoundedRect, SceneGraph, SceneNodeId, SurfaceId,
 };
+use poise_types::OutputTransform;
 use poise_types::{FontFamily, TextFont, Wallpaper};
 use poise_wm::{LayerEffects, WindowBlur};
 use worst_delta::worst_delta;
@@ -80,6 +81,7 @@ fn buffer(id: u64, width: u32, height: u32, opaque: bool) -> BufferHandle {
         height,
         opaque,
         generation: id,
+        turn: OutputTransform::Normal,
     }
 }
 
@@ -365,6 +367,158 @@ fn crossfades() {
             }
         }
     }
+}
+
+/// Where a picture of 200x150 that is stored with `turn` has the pixel that shows at `(x, y)`: the
+/// words of `wl_output.transform`, flipped around the vertical axis first, then turned against the
+/// clock.
+fn stored_at(turn: OutputTransform, x: u32, y: u32) -> (u32, u32) {
+    let (w, h) = (200, 150);
+    let turn = turn.wl_value();
+    let x = if turn >= 4 { w - 1 - x } else { x };
+    match turn % 4 {
+        0 => (x, y),
+        1 => (y, w - 1 - x),
+        2 => (w - 1 - x, h - 1 - y),
+        _ => (h - 1 - y, x),
+    }
+}
+
+/// Wherever a client's picture is drawn, and with every way of storing it.
+#[test]
+fn a_turned_picture_looks_as_one_that_is_not() {
+    let mut gpu = gpu();
+    let shown = pixels(200, 150, 1, true);
+    let turned = |turn: OutputTransform| BufferHandle {
+        turn,
+        ..buffer(20 + u64::from(turn.wl_value()), 200, 150, false)
+    };
+    for turn in OutputTransform::ALL {
+        let (w, h) = turned(turn).stored_size();
+        let mut stored = vec![0; shown.len()];
+        for (i, pixel) in shown.chunks_exact(4).enumerate() {
+            let (x, y) = stored_at(turn, i as u32 % 200, i as u32 / 200);
+            let at = (y * w + x) as usize * 4;
+            stored[at..at + 4].copy_from_slice(pixel);
+        }
+        gpu.import_rgba(turned(turn).id, w, h, &stored).unwrap();
+    }
+    let rect = Rect::new(150.0, 90.0, 200.0, 150.0);
+    let crop = Some(Rect::new(20.0, 30.0, 100.0, 75.0));
+    let other = buffer(3, 260, 110, true);
+    let fade = |pair| {
+        let place = Rect::new(130.0, 70.0, 230.0, 160.0);
+        let mut op = crossfade(pair, place, 0.4, 0.9, Squircle::smooth(12.0));
+        if let DrawOp::CrossfadeSurface {
+            old_buffer,
+            old_src_rect,
+            new_src_rect,
+            ..
+        } = &mut op
+        {
+            let old = old_buffer.id != other.id;
+            *(if old { old_src_rect } else { new_src_rect }) = crop;
+        }
+        vec![over_backdrop([op])]
+    };
+    let window = |change: &dyn Fn(&mut Option<Rect>, &mut Mat4, &mut bool), buffer| {
+        let mut op = surface(buffer, rect);
+        if let DrawOp::Surface {
+            src_rect,
+            world_transform,
+            mipmapped,
+            ..
+        } = &mut op
+        {
+            change(src_rect, world_transform, mipmapped);
+        }
+        over_backdrop([op])
+    };
+    type Passes<'a> = Box<dyn Fn(BufferHandle) -> Vec<PassKind> + 'a>;
+    let places: Vec<(&str, Passes)> = vec![
+        ("whole", Box::new(|b| vec![window(&|_, _, _| {}, b)])),
+        (
+            "a part",
+            Box::new(|b| vec![window(&|src, _, _| *src = crop, b)]),
+        ),
+        (
+            "tilted",
+            Box::new(|b| vec![window(&|_, at, _| *at = tilted(rect), b)]),
+        ),
+        ("fades out", Box::new(|b| fade((b, other)))),
+        ("fades in", Box::new(|b| fade((other, b)))),
+        (
+            "small",
+            Box::new(|b| {
+                let copy = PassKind::MipmapDownscale {
+                    source: SurfaceId(1),
+                    buffer: b,
+                    at: rect,
+                };
+                let small = |_: &mut Option<Rect>, at: &mut Mat4, mipmapped: &mut bool| {
+                    *at = *at * Mat4::scale(0.25, 0.2, 1.0);
+                    *mipmapped = true;
+                };
+                vec![copy, window(&small, b)]
+            }),
+        ),
+        (
+            "under glass",
+            Box::new(|b| {
+                let mut material = LayerEffects::default();
+                // Only where the client's own picture is not clear.
+                let on = "blur enable; blur_ignore_transparent enable";
+                material.apply_directives(on).unwrap();
+                let shapes = vec![EffectShape {
+                    rect: local(rect),
+                    radii: [24.0, 8.0, 24.0, 8.0],
+                    feather: 2.0,
+                }];
+                let over = DrawOp::LiquidGlassOverlay {
+                    node_id: SceneNodeId(1),
+                    origin: rect,
+                    shapes: shapes.clone(),
+                    material: material.clone(),
+                    effective_alpha: 0.95,
+                    surface_buffer: Some(b),
+                    surface_src_rect: crop,
+                };
+                let glass = PassKind::LiquidGlass {
+                    node_id: SceneNodeId(1),
+                    shapes,
+                    effective_alpha: 0.95,
+                    scaled_frost_radius: material.frost_radius,
+                    material,
+                };
+                vec![glass, over_backdrop([over])]
+            }),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, passes) in &places {
+        // A small copy is filtered across and then down, as it is stored: one on its side takes them
+        // in the other order.
+        let most = if *name == "small" { 8 } else { 3 };
+        let scales: &[f32] = if *name == "whole" {
+            &[1.0, 1.5]
+        } else {
+            &[1.5]
+        };
+        for &scale in scales {
+            let want = draw(
+                &mut gpu,
+                &graph(scale, passes(turned(OutputTransform::Normal))),
+            );
+            for turn in &OutputTransform::ALL[1..] {
+                let got = draw(&mut gpu, &graph(scale, passes(turned(*turn))));
+                let worst = worst_delta(&got, &want);
+                if worst > most {
+                    wrong.push(format!("{name} at {scale}, {turn:?}: {worst}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A title bar that comes or goes, and the content below it, are one window: at any height of the

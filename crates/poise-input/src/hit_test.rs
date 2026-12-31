@@ -461,6 +461,7 @@ mod tests {
                 height: 600,
                 opaque: true,
                 generation: 1,
+                turn: poise_types::OutputTransform::Normal,
             }),
             vec![],
         );

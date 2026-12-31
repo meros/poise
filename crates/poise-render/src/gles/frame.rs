@@ -9,6 +9,7 @@ use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Mat4, Rect, RenderingIntent,
     SurfaceColorTransform, TransferFunction, gamut_conversion_matrix,
 };
+use poise_types::OutputTransform;
 use smithay::backend::renderer::gles::ffi;
 use smithay::backend::renderer::gles::ffi::types::{GLint, GLuint};
 
@@ -483,7 +484,7 @@ impl GlesPipeline {
             size,
             tex,
             opaque,
-            None,
+            (None, OutputTransform::Normal),
             1.0,
             QuadShape::whole(size, None),
             None,
@@ -574,10 +575,9 @@ impl GlesPipeline {
         };
         let (out_w, out_h) = on.size;
         let at = Mat4::translation(rect.x, rect.y, 0.0);
-        let cursor_tex = buffer
-            .and_then(|b| on.textures.get(&b.id))
-            .or(frame.software_cursor_texture);
-        if let Some(tex) = cursor_tex {
+        let own = buffer.and_then(|b| Some((on.textures.get(&b.id)?, b.turn)));
+        let themed = || Some((frame.software_cursor_texture?, OutputTransform::Normal));
+        if let Some((tex, turn)) = own.or_else(themed) {
             let xform = SurfaceColorTransform::new(
                 &ColorDescription::srgb(),
                 on.primaries,
@@ -589,7 +589,7 @@ impl GlesPipeline {
                 (rect.w, rect.h),
                 tex,
                 false,
-                None,
+                (None, turn),
                 1.0,
                 QuadShape::whole((rect.w, rect.h), None),
                 None,

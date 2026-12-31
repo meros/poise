@@ -108,6 +108,7 @@ impl Engine {
                     height: size.1,
                     opaque: true,
                     generation: id,
+                    turn: poise_types::OutputTransform::Normal,
                 }),
                 vec![],
             );
