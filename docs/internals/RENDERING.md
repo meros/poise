@@ -109,6 +109,17 @@ login, a live switch and a restart after a crash. `--renderer vulkan`, or `rende
 
 A `config.toml` replaces the sway config, so do not create one only to set the renderer.
 
+## What is hidden is not drawn
+
+Something that lies wholly behind opaque windows is left out of the frame, with both renderers
+(`crates/poise-render/src/graph/culling.rs`). A window that fades from one opaque picture to another while it
+changes its size counts as opaque too. Vulkan goes further: of a thing that is partly covered it draws only the
+parts that show (`crates/poise-render/src/vulkan/frame/hidden.rs`). What glass or a blur reads is always there.
+
+This matters most when a window changes its size. The clock of a laptop's GPU is low then, and the first frames
+decide how soon the new picture shows. `the_first_frames_after_a_resize` in
+`crates/poise-render/tests/gpu_passes.rs` measures them.
+
 ## Buffers and synchronisation
 
 - **Import.** A client's dmabuf is imported with its explicit layout. A buffer with an implicit modifier, or

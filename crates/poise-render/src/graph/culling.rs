@@ -213,6 +213,12 @@ fn opaque_occluder_rect(node: &ResolvedNode, output_rect: Rect, inv_scale: f32) 
                 None
             }
         }
+        // Each picture fills the whole frame: where one does not reach, its last pixels repeat.
+        SceneNodeKind::CrossfadeSurface { params, .. }
+            if node.opaque && params.old_buffer.opaque =>
+        {
+            node.world_bounds.intersection(output_rect).and_then(inner)
+        }
         SceneNodeKind::SolidRect { color } if color.a >= 0.999 => {
             node.world_bounds.intersection(output_rect).and_then(inner)
         }

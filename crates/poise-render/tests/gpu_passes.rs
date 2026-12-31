@@ -622,3 +622,163 @@ fn a_blur_that_leaves_out_what_is_clear() {
         }
     }
 }
+
+/// How long the GPU works on each of the first frames after a window goes fullscreen or comes back:
+/// the first ones decide how soon the new picture shows. The clock of the GPU has gone down by then,
+/// as nothing was drawn for a while. The picture at the new size is there from the first frame on.
+#[test]
+#[ignore = "a measurement, for a machine with a GPU"]
+// The number of the frame also says how far the change is.
+#[allow(clippy::needless_range_loop)]
+fn the_first_frames_after_a_resize() {
+    const FRAMES: usize = 25;
+    let color = ColorDescription::srgb();
+    for (what, opaque, blur) in [
+        ("opaque", true, false),
+        ("see-through, blur on", false, true),
+    ] {
+        let mut vk = VulkanRenderBackend::new(VulkanDevicePreference::Auto).expect("Vulkan");
+        let mut wm = WmState::new();
+        wm.add_output("eDP-1", OUTPUT, SCALE);
+        wm.set_gaps(8.0, 4.0);
+        glass_effects(&mut wm);
+        let windows = [wm.open_window("a", "a").0, wm.open_window("b", "b").0];
+        let mut scene = SceneGraph::new();
+        let mut look = LookRig::new(ReconcilerConfig {
+            corner_radius: 14.0,
+            animation_duration_ms: 300.0,
+            blur: WindowBlur {
+                enabled: blur,
+                passes: 1,
+                ..WindowBlur::default()
+            },
+            ..ReconcilerConfig::default()
+        });
+        let mut now = 0.0_f64;
+        look.reconcile(&wm, &mut scene, 0);
+        let pictures =
+            |vk: &mut VulkanRenderBackend, scene: &mut SceneGraph, wm: &WmState, look: &LookRig| {
+                for (i, &window) in windows.iter().enumerate() {
+                    let r = wm.window_rect(window).unwrap();
+                    let id = 10 + 2 * i as u64 + u64::from(r.w >= OUTPUT.w);
+                    let shown = buffer(vk, id, r.w, r.h, opaque);
+                    let surface = look.surface_for_window(window).unwrap();
+                    scene.surfaces.commit_buffer(surface, Some(shown), vec![]);
+                }
+            };
+        pictures(&mut vk, &mut scene, &wm, &look);
+        for (id, z, name, at, shape) in [
+            (1, -500, "wallpaper", OUTPUT, None),
+            (
+                2,
+                40,
+                "bar",
+                BAR,
+                Some(Rect::new(8.0, 2.0, BAR.w - 16.0, BAR.h - 4.0)),
+            ),
+        ] {
+            let shown = buffer(&mut vk, id, at.w, at.h, shape.is_none());
+            let surface = scene.surfaces.create_surface();
+            let namespace = name.to_string();
+            (scene.surfaces).set_layer_namespace(surface, Some(namespace.clone()));
+            if let Some(rect) = shape {
+                let shape = EffectShape {
+                    rect,
+                    radii: [18.0; 4],
+                    feather: 1.5,
+                };
+                let shapes = SurfaceEffectShapeState::Explicit(vec![shape]);
+                scene.surfaces.set_effect_shape(surface, shapes);
+            }
+            scene.surfaces.commit_buffer(surface, Some(shown), vec![]);
+            let kind = SceneNodeKind::LayerSurface { surface, namespace };
+            let node = scene.add_node(scene.root, kind, at);
+            scene.get_mut(node).unwrap().z_index = z;
+        }
+        vk.time_passes().unwrap();
+        // For on and off: of each frame, the GPU's time, the clock and what was drawn again.
+        // First with all that is hidden drawn too, then without: they take turns, so the clock is the same.
+        let mut seen = [(); 4].map(|()| vec![(Vec::new(), Vec::new(), Vec::new()); FRAMES]);
+        let mut passes: [Vec<(String, Vec<f64>)>; 4] = Default::default();
+        for turn in 0..28 {
+            let on = turn % 2 == 0;
+            let hides = turn / 2 % 2 == 1;
+            vk.set_draws_hidden(!hides);
+            let at = usize::from(!on) + 2 * usize::from(hides);
+            wm.apply(WmCommand::SetFullscreen {
+                enable: Some(on),
+                global: false,
+            });
+            // The look starts from the old pictures, then the clients answer.
+            now += 8.333;
+            look.reconcile(&wm, &mut scene, now as u64);
+            pictures(&mut vk, &mut scene, &wm, &look);
+            for i in 0..FRAMES {
+                let begin = Instant::now();
+                now += 8.333;
+                scene.begin(0.008_333);
+                look.reconcile(&wm, &mut scene, now as u64);
+                let _ = scene.advance();
+                let _ = scene.commit_damage_diff();
+                let damage = scene.damage.take_clipped(OUTPUT);
+                if !damage.is_empty() {
+                    let part: f32 =
+                        damage.iter().map(|r| r.w * r.h).sum::<f32>() / (OUTPUT.w * OUTPUT.h);
+                    let caps = KmsCapabilities {
+                        scale: SCALE,
+                        output_color: color.clone(),
+                        ..KmsCapabilities::default()
+                    };
+                    let graph = RenderGraph::compile_for_output(&scene, OUTPUT, damage, caps, None);
+                    vk.render_unread(&graph).unwrap();
+                    let times = vk.pass_times().unwrap();
+                    // Pipelines and images are made in the first turns.
+                    if turn >= 4 {
+                        let (gpu, clocks, parts) = &mut seen[at][i];
+                        gpu.push(times.last().map_or(0.0, |t| t.2));
+                        clocks.push(clock());
+                        parts.push(f64::from(part));
+                        if i == 1 {
+                            let passes = &mut passes[at];
+                            passes.resize_with(times.len(), Default::default);
+                            for (pass, (what, from, to)) in passes.iter_mut().zip(times) {
+                                pass.0 = what;
+                                pass.1.push(to - from);
+                            }
+                        }
+                    }
+                }
+                let mut next = begin + FRAME;
+                while Instant::now() > next {
+                    next += FRAME;
+                }
+                std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+            std::thread::sleep(Duration::from_millis(700));
+        }
+        for ((frames, passes), way) in
+            seen.iter_mut()
+                .zip(&mut passes)
+                .zip(["on, all drawn", "off, all drawn", "on", "off"])
+        {
+            println!(
+                "\n{what}, fullscreen {way}: GPU ms (MHz, share of the screen drawn) by frame"
+            );
+            for i in [0, 1, 2, 3, 5, 8, 12, 16, 20, 24] {
+                let (gpu, clocks, parts) = &mut frames[i];
+                if !gpu.is_empty() {
+                    print!(
+                        "  {i}: {:.1} ({}, {:.1})",
+                        middle(gpu) / 1e3,
+                        middle(clocks),
+                        middle(parts)
+                    );
+                }
+            }
+            println!();
+            for (what, us) in passes {
+                println!("  {:6.2} ms  {what}", middle(us) / 1e3);
+            }
+        }
+    }
+}

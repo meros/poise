@@ -178,6 +178,7 @@ impl InputRegion {
 /// (SwayFX PR #48 / PR #54).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ResizeSnapshot {
+    /// Opaque also when its client only said so of a buffer with alpha.
     pub buffer: BufferHandle,
     /// Full content crop of `buffer` in buffer pixels (`window_geometry` / `wp_viewporter`).
     pub src_rect: Option<Rect>,
@@ -331,6 +332,8 @@ pub struct SurfaceSource {
     /// instead of following each commit. Unpinned, it follows: a snapshot left on an old frame
     /// keeps that client buffer from ever being released.
     pub snapshot_pinned: bool,
+    /// Nothing showed through the pinned frame: its client's opaque region was of that frame.
+    pub pinned_opaque: bool,
     /// The placement `frozen_snapshot` was committed with, while it is an older frame than the
     /// latest commit may be. `None` while the snapshot follows each commit.
     pub frozen_placement: Option<BufferPlacement>,
@@ -383,6 +386,7 @@ impl SurfaceSource {
             live_buffer: None,
             frozen_snapshot: None,
             snapshot_pinned: false,
+            pinned_opaque: false,
             frozen_placement: None,
             resize_snapshot: None,
             lags: false,
@@ -655,6 +659,7 @@ impl SurfaceStore {
             && entry.live_buffer.is_some()
         {
             entry.snapshot_pinned = true;
+            entry.pinned_opaque = !entry.is_translucent();
             let placement = Some(entry.placement());
             if entry.frozen_snapshot != entry.live_buffer || entry.frozen_placement != placement {
                 entry.frozen_snapshot = entry.live_buffer;
@@ -708,12 +713,17 @@ impl SurfaceStore {
         // A frame pinned for a configure (step 7c: until its transaction applies) is what was
         // shown: the cross-fade starts from it, and the newer buffer has already arrived.
         let (live, held) = (entry.shown(false)?, entry.shown(true)?);
-        let ((buf, placement), commit_count) = if entry.snapshot_pinned && held.0 != live.0 {
+        let ((mut buf, placement), commit_count) = if entry.snapshot_pinned && held.0 != live.0 {
             (held, entry.commit_count.saturating_sub(1))
         } else if entry.snapshot_pinned {
             (held, entry.commit_count)
         } else {
             (live, entry.commit_count)
+        };
+        buf.opaque |= if entry.snapshot_pinned {
+            entry.pinned_opaque
+        } else {
+            !entry.is_translucent()
         };
         let content = placement.content_bounds(buf);
         let src_rect = placement.sample_rect(buf);
