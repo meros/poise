@@ -4,31 +4,31 @@
 //! `poise-render` made for the frame and tries, in this order:
 //!
 //! 1. only the pointer moved: its plane alone changes, and nothing is drawn
-//! 2. direct scanout: the client's own buffer goes on the screen, after a test commit
+//! 2. direct scanout: the client's own buffer goes on the screen
 //! 3. drawing: GLES or Vulkan draws into the screen's next buffer
 //!
-//! What the kernel refuses falls through to the next way. A buffer stays pinned until the refresh
+//! Each way is one commit and no test before it ([`Screen`]). What the kernel refuses falls through to
+//! the next way. A buffer stays pinned until the refresh
 //! after which the screen no longer reads it, and a client's until the GPU has read it too, so no
 //! `linux-drm-syncobj-v1` release goes out early. Damage is kept per screen.
 //!
-//! The steps are in `scanout/`: [`draw`], [`commit`] (planes and page flip), [`cursor`],
-//! [`framebuffer`] and [`mode`] (mode, rotation, colours, buffer format).
+//! The steps are in `scanout/`: [`draw`], [`commit`] (which picture on which plane), [`cursor`] and
+//! [`mode`] (mode, rotation, colours, buffer format).
 
 mod commit;
 mod cursor;
 mod draw;
-mod framebuffer;
 mod mode;
 
-use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
 use poise_buffer::format::is_yuv;
 use poise_buffer::{
-    DrmNode, Fence, FormatSet, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Layouts, Slot,
+    CardFile, Fence, FormatSet, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Layouts, Slot,
     Swapchain,
 };
-use poise_math::{Point, Rect};
+use poise_kms::{Card, CommitId, Crop, Framebuffer, OutputState};
+use poise_math::{Point, Rect, YuvCoding, YuvMatrix, YuvRange};
 use poise_render::gles::ImportedTexture;
 use poise_render::{
     CursorDescriptor, CursorPlanePlan, KmsCapabilities, PrimaryPlanePlan, RenderGraph,
@@ -36,25 +36,22 @@ use poise_render::{
 };
 use poise_scene::DamageTracker;
 use poise_types::{AdaptiveSync, OutputId, OutputTransform};
-use smithay::backend::drm::exporter::ExportBuffer;
-use smithay::backend::drm::exporter::ExportFramebuffer;
-use smithay::backend::drm::{DrmSurface, PlaneClaim, PlaneDamageClips};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::reexports::drm::Device as DrmCapDevice;
 use smithay::reexports::drm::DriverCapability;
-use smithay::reexports::drm::control::{Mode, connector, crtc, plane, property};
-use smithay::utils::{Buffer as BufferCoords, Physical, Rectangle, Size};
-use tracing::{debug, trace, warn};
+use smithay::reexports::drm::control::plane;
+use smithay::utils::{Physical, Size};
+use tracing::{debug, trace};
 
 use crate::desktop_compat::monotonic_now;
 use crate::drm::evenness::{Evenness, Shown};
 use crate::drm::hdr::ConnectorHdrState;
-use crate::drm::health::{OutputStats, refresh_period};
+use crate::drm::health::{FrameError, OutputStats, refresh_period};
 use crate::drm::late_draw::LateDraw;
 use crate::drm::link::Link;
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
-use crate::drm::plane_color::PlaneColor;
 use crate::drm::power::OutputPower;
+use crate::drm::screen::{Picture, Screen, fill};
 use crate::drm::turns::{Came, Turns};
 use crate::drm::vrr::Vrr;
 use crate::outputs::TestRefusal;
@@ -62,10 +59,7 @@ use crate::renderer::ScreenRenderer;
 use crate::state::{CommittedBufferRecord, PoiseState};
 use crate::xcursor::CursorThemeCache;
 
-use cursor::CursorPlaneBuffer;
-pub use framebuffer::{KmsExporter, KmsFramebuffer, SharedFramebuffer, shared_framebuffer};
-pub use mode::test_mode;
-use mode::{crtc_is_lit, probe_primary_plane_props};
+use commit::{crop_of, place_of};
 
 /// Time spent in the GPU steps of one frame. The rest of a frame is KMS: test and commit.
 #[derive(Debug, Default, Clone, Copy)]
@@ -106,18 +100,9 @@ enum PresentedBacking {
     Composited(Slot<GbmBuffer>),
 }
 
-struct PresentedOverlay {
-    _fb: KmsFramebuffer,
-    _buffer: RendererBuffer,
-}
-
 struct PresentedFrame {
-    fb: KmsFramebuffer,
-    primary_src: Rectangle<f64, BufferCoords>,
-    primary_dst: Rectangle<i32, Physical>,
     _backing: PresentedBacking,
-    _overlays: Vec<PresentedOverlay>,
-    _damage_clips: Option<PlaneDamageClips>,
+    _overlays: Vec<RendererBuffer>,
     /// When rendering started, so a session lock can tell frames from before and after it.
     rendered: Instant,
 }
@@ -176,52 +161,40 @@ impl Frame {
 
 /// A frame in a buffer of the swapchain, ready to be shown.
 struct Drawn {
-    fb: KmsFramebuffer,
+    picture: Framebuffer,
     /// Signals when the GPU has finished it.
     fence: Option<Fence>,
 }
 
 /// Per-CRTC atomic KMS presenter wiring `poise-render`'s `KmsScanoutPlan` to hardware planes.
 pub struct KmsOutputPresenter {
-    pub surface: DrmSurface,
-    pub crtc: crtc::Handle,
-    pub connector: connector::Handle,
-    pub mode: Mode,
+    /// Its mode, its planes, and how a frame gets there.
+    pub screen: Screen,
+    /// The card, for what does not go through [`Card`] yet: HDR.
+    pub(super) file: CardFile,
     pub output_id: OutputId,
     pub name: String,
     pub scale: f32,
     pub direct_scanout_enabled: bool,
     pub hardware_cursor_enabled: bool,
-    /// Whether `overlay_planes` may be used: `overlays on|off`, else what the driver is good for.
+    /// Whether the overlay planes may be used: `overlays on|off`, else what the driver is good for.
     pub overlays_enabled: bool,
     pub swapchain: Swapchain<GbmAllocator>,
-    pub exporter: KmsExporter,
-    /// Allocates the swapchain: on Poise's own render file under `poise-host`, else the KMS file's
-    /// (cursor buffers too).
+    /// Allocates the swapchain, on Poise's own render file.
     pub gbm: GbmDevice,
-    /// Commits that needed a modeset. After a takeover with the same mode this stays 0.
-    pub modesets: std::cell::Cell<u32>,
-    pub cursor_plane: Option<(plane::Handle, PlaneClaim)>,
-    /// Claimed dedicated KMS hardware overlay planes available for direct offload on this CRTC.
-    pub overlay_planes: Vec<(plane::Handle, PlaneClaim)>,
-    /// How the primary plane, and then each of `overlay_planes`, reads YUV.
-    plane_colors: Vec<PlaneColor>,
-    /// Whether the primary plane exposes `DRM_MODE_FB_DAMAGE_CLIPS`.
-    pub has_fb_damage_clips: bool,
     /// Whether the DRM driver advertises asynchronous tearing page flips (`DRM_MODE_PAGE_FLIP_ASYNC`).
     pub async_flip_supported: bool,
-    primary_fb_id_prop: Option<property::Handle>,
-    primary_in_fence_prop: Option<property::Handle>,
     pub cursor_size: (u32, u32),
     pub cursor_theme: CursorThemeCache,
-    cursor_fb: Option<CursorPlaneBuffer>,
+    cursor_fb: Option<(Framebuffer, (u32, u32))>,
     /// What `cursor_fb` shows, and in which size.
     cursor_signature: Option<(u64, (u32, u32))>,
     sw_cursor_tex: Option<(u64, ImportedTexture)>,
     active_frame: Option<PresentedFrame>,
     pending_frame: Option<PresentedFrame>,
     pending_was_direct_scanout: bool,
-    pub vblank_pending: bool,
+    /// The commit that the screen does not show yet.
+    pub(super) flip: Option<CommitId>,
     /// The next frame waits until then, for the newest place of the pointer that holds something.
     pub draw_at: Option<Instant>,
     /// The refresh that the next such frame comes after, when it is known.
@@ -330,31 +303,44 @@ impl HeldCheck {
     }
 }
 
+/// The kernel's names for how a plane reads YUV, for `poisectl debug dump`.
+const fn coding_names(coding: YuvCoding) -> [&'static str; 2] {
+    let matrix = match coding.matrix {
+        YuvMatrix::Bt601 => "ITU-R BT.601 YCbCr",
+        YuvMatrix::Bt709 => "ITU-R BT.709 YCbCr",
+        YuvMatrix::Bt2020 => "ITU-R BT.2020 YCbCr",
+    };
+    let range = match coding.range {
+        YuvRange::Narrow => "YCbCr limited range",
+        YuvRange::Full => "YCbCr full range",
+    };
+    [matrix, range]
+}
+
 /// The same fence once more. `None` too when there are no more files to have.
 fn copy_of(fence: Option<&Fence>) -> Option<Fence> {
     fence.and_then(|fence| fence.try_clone().ok())
 }
 
 impl KmsOutputPresenter {
+    /// For `screen`, which shows nothing of this yet. `settings`: whether direct scanout and the
+    /// pointer's own plane may be used.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        surface: DrmSurface,
-        crtc: crtc::Handle,
-        connector: connector::Handle,
-        mode: Mode,
-        output_id: OutputId,
+        card: &Card,
+        file: CardFile,
+        screen: Screen,
         name: String,
         scale: f32,
-        direct_scanout_enabled: bool,
-        hardware_cursor_enabled: bool,
+        (direct_scanout_enabled, hardware_cursor_enabled): (bool, bool),
         gbm: GbmDevice,
-        split: bool,
-        import_node: Option<DrmNode>,
         drawn_formats: &FormatSet,
         cursor_size: (u32, u32),
     ) -> Self {
-        let (phys_w, phys_h) = mode.size();
-        let shown = &surface.plane_info().formats;
+        let (phys_w, phys_h) = screen.mode.size();
+        let mut planes = card.planes();
+        let shown = planes.find(|p| p.id == screen.planes.primary);
+        let shown = &shown.map(|p| p.formats.clone()).unwrap_or_default();
         let sdr_layouts = Layouts::for_screen(shown, drawn_formats);
         let hdr_layouts = Layouts::for_hdr(shown, drawn_formats);
         tracing::info!(
@@ -373,82 +359,23 @@ impl KmsOutputPresenter {
             (u32::from(phys_w).max(1), u32::from(phys_h).max(1)),
             sdr_layouts.clone(),
         );
-        let exporter = KmsExporter::new(gbm.clone(), split, import_node);
-
-        let cursor_plane = if !surface.is_legacy() {
-            surface
-                .planes()
-                .cursor
-                .iter()
-                .find_map(|p| surface.claim_plane(p.handle).map(|claim| (p.handle, claim)))
-        } else {
-            None
-        };
-
-        let overlay_planes = if !surface.is_legacy() {
-            surface
-                .planes()
-                .overlay
-                .iter()
-                .filter_map(|p| surface.claim_plane(p.handle).map(|claim| (p.handle, claim)))
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let (primary_fb_id_prop, primary_in_fence_prop, has_fb_damage_clips) =
-            if !surface.is_legacy() {
-                probe_primary_plane_props(surface.device_fd(), surface.plane())
-            } else {
-                (None, None, false)
-            };
-
-        let plane_colors = if surface.is_legacy() {
-            Vec::new()
-        } else {
-            std::iter::once(surface.plane())
-                .chain(overlay_planes.iter().map(|(p, _)| *p))
-                .map(|p| PlaneColor::of(surface.device_fd(), p))
-                .collect()
-        };
-
-        let async_flip_supported = if !surface.is_legacy() {
-            surface
-                .device_fd()
-                .get_driver_capability(DriverCapability::AtomicASyncPageFlip)
-                .unwrap_or(0)
-                != 0
-        } else {
-            surface
-                .device_fd()
-                .get_driver_capability(DriverCapability::ASyncPageFlip)
-                .unwrap_or(0)
-                != 0
-        };
-
-        let power = OutputPower::new(crtc_is_lit(&surface));
+        let async_flip_supported = file
+            .get_driver_capability(DriverCapability::AtomicASyncPageFlip)
+            .is_ok_and(|v| v != 0);
+        let power = OutputPower::new(card.is_lit(screen.crtc));
+        let late_draw = LateDraw::new(refresh_period(mode_refresh_mhz(&screen.mode)));
         Self {
-            surface,
-            crtc,
-            connector,
-            mode,
-            output_id,
+            screen,
+            file,
+            output_id: OutputId(0),
             name,
             scale: scale.clamp(0.25, 8.0),
             direct_scanout_enabled,
             hardware_cursor_enabled,
             overlays_enabled: true,
             swapchain,
-            exporter,
             gbm,
-            modesets: std::cell::Cell::new(0),
-            cursor_plane,
-            overlay_planes,
-            plane_colors,
-            has_fb_damage_clips,
             async_flip_supported,
-            primary_fb_id_prop,
-            primary_in_fence_prop,
             cursor_size: (cursor_size.0.max(32), cursor_size.1.max(32)),
             cursor_theme: CursorThemeCache::from_env(),
             cursor_fb: None,
@@ -457,11 +384,11 @@ impl KmsOutputPresenter {
             active_frame: None,
             pending_frame: None,
             pending_was_direct_scanout: false,
-            vblank_pending: false,
+            flip: None,
             draw_at: None,
             last_refresh: None,
             held_check: HeldCheck::default(),
-            late_draw: LateDraw::new(refresh_period(mode_refresh_mhz(&mode))),
+            late_draw,
             evenness: Evenness::default(),
             needs_redraw: true,
             cursor_dirty: true,
@@ -511,6 +438,18 @@ impl KmsOutputPresenter {
         self.swapchain.forget_contents();
     }
 
+    /// Whether a commit is on its way to the screen.
+    #[must_use]
+    pub const fn vblank_pending(&self) -> bool {
+        self.flip.is_some()
+    }
+
+    /// Whether the next frame may set a mode.
+    #[must_use]
+    pub fn sets_mode(&self, card: &Card) -> bool {
+        self.screen.sets_mode(card)
+    }
+
     /// Whether the picture on this output is to change, apart from the cursor.
     #[must_use]
     pub fn has_changes(&self) -> bool {
@@ -532,7 +471,7 @@ impl KmsOutputPresenter {
     pub fn cursor_due_in(&self, now: Instant) -> Option<std::time::Duration> {
         self.vrr
             .cursor_wait(now)
-            .filter(|_| self.cursor_dirty && !self.vblank_pending && self.power.lit())
+            .filter(|_| self.cursor_dirty && !self.vblank_pending() && self.power.lit())
     }
 
     /// How often clients on this output get frame callbacks while no flip is coming: `dark` on a
@@ -543,8 +482,8 @@ impl KmsOutputPresenter {
         if !self.power.lit() {
             return Some(dark);
         }
-        (!self.vblank_pending && self.draw_at.is_none() && !self.needs_work())
-            .then(|| refresh_period(mode_refresh_mhz(&self.mode)))
+        (!self.vblank_pending() && self.draw_at.is_none() && !self.needs_work())
+            .then(|| refresh_period(mode_refresh_mhz(&self.screen.mode)))
     }
 
     /// Whether the screen can show a frame right now. Not the same as "asked to be on": after
@@ -562,14 +501,14 @@ impl KmsOutputPresenter {
     }
 
     /// Disable the CRTC and all its planes if `power off` asked for it and no flip is in flight.
-    /// Mode, VRR and connector stay recorded in the surface, so the next frame restores them.
+    /// The next frame lights it as it was.
     /// Returns `true` when the screen went dark. On an error it is still lit, and stays in use.
-    pub fn turn_off_if_due(&mut self) -> Result<bool, String> {
-        if !self.power.must_turn_off(self.vblank_pending) {
+    pub fn turn_off_if_due(&mut self, card: &mut Card) -> Result<bool, String> {
+        if !self.power.must_turn_off(self.vblank_pending()) {
             return Ok(false);
         }
         // A blocking commit: the kernel is done with our buffers when it returns.
-        let result = self.surface.clear();
+        let result = self.screen.turn_off(card);
         self.pending_damage.mark_full();
         self.needs_redraw = true;
         self.cursor_dirty = true;
@@ -584,7 +523,7 @@ impl KmsOutputPresenter {
     /// Framebuffer size: the mode size with 90°/270° transforms swapping the axes.
     #[must_use]
     pub fn framebuffer_size(&self) -> (u32, u32) {
-        let (w, h) = self.mode.size();
+        let (w, h) = self.screen.mode.size();
         self.transform
             .transformed_size(u32::from(w).max(1), u32::from(h).max(1))
     }
@@ -603,7 +542,7 @@ impl KmsOutputPresenter {
             self.active_frame = Some(presented);
         }
         let was_direct = self.pending_was_direct_scanout;
-        self.vblank_pending = false;
+        self.flip = None;
         let sdr_showed = self.hdr.sdr_first_shows();
         if self.hdr.frame_shown() {
             tracing::info!(
@@ -619,7 +558,7 @@ impl KmsOutputPresenter {
             );
         }
         if let Some(flip) = kernel_flip {
-            let period = refresh_period(mode_refresh_mhz(&self.mode));
+            let period = refresh_period(mode_refresh_mhz(&self.screen.mode));
             self.late_draw.flipped(flip, period);
             let gpu_free = self.drawn_before.take().and_then(|f| f.signaled_at());
             self.turns.came(Came {
@@ -632,7 +571,7 @@ impl KmsOutputPresenter {
             self.evenness.flipped(Shown {
                 flip,
                 period,
-                blank: mode_vblank(&self.mode),
+                blank: mode_vblank(&self.screen.mode),
                 commit: self.stats.submitted_at(),
                 gpu_done,
             });
@@ -641,8 +580,8 @@ impl KmsOutputPresenter {
             Instant::now(),
             kernel_flip,
             gpu_done,
-            (!self.vrr.active()).then(|| mode_vblank(&self.mode)),
-            mode_refresh_mhz(&self.mode),
+            (!self.vrr.active()).then(|| mode_vblank(&self.screen.mode)),
+            mode_refresh_mhz(&self.screen.mode),
         ) {
             trace!(
                 output = %self.name,
@@ -654,17 +593,15 @@ impl KmsOutputPresenter {
     }
 
     /// Recover from a page flip whose VBlank never arrived (GPU hang/reset, suspend race): drop
-    /// the in-flight frame, reset the KMS surface state and schedule a full redraw.
+    /// the in-flight frame and schedule a full redraw.
     /// Returns `true` when a stuck flip was found and reset.
-    pub fn recover_if_flip_lost(&mut self, now: Instant) -> bool {
-        if !self.vblank_pending || !self.stats.flip_timed_out(now) {
+    pub fn recover_if_flip_lost(&mut self, card: &mut Card, now: Instant) -> bool {
+        if !self.vblank_pending() || !self.stats.flip_timed_out(now) {
             return false;
         }
         self.stats.clear_pending_flip(true);
-        if let Err(err) = self.surface.reset_state() {
-            warn!(output = %self.name, "drm reset_state after lost flip failed: {err}");
-        }
-        self.vblank_pending = false;
+        card.give_up(self.screen.crtc);
+        self.flip = None;
         self.pending_frame = None;
         self.pending_damage.mark_full();
         self.needs_redraw = true;
@@ -687,30 +624,32 @@ impl KmsOutputPresenter {
 
     /// JSON snapshot for `poisectl debug dump`.
     #[must_use]
-    pub fn debug_json(&self) -> serde_json::Value {
-        let (w, h) = self.mode.size();
+    pub fn debug_json(&self, card: &Card) -> serde_json::Value {
+        let lit = card.state(self.screen.crtc).and_then(OutputState::lit);
+        let layer = |id: plane::Handle| lit?.layers.iter().find(|l| l.plane == id);
+        let planes = &self.screen.planes;
+        let coding = |id| {
+            let video = layer(id).filter(|l| is_yuv(l.picture.format().code));
+            video.map(|l| coding_names(l.coding))
+        };
+        let shown = std::iter::once(planes.primary).chain(planes.overlays.iter().copied());
+        let (w, h) = self.screen.mode.size();
         serde_json::json!({
             "name": self.name,
             "output_id": self.output_id.0,
-            "crtc": u32::from(self.crtc),
-            "connector": u32::from(self.connector),
-            "mode": format!("{w}x{h}@{:.3}", f64::from(mode_refresh_mhz(&self.mode)) / 1000.0),
+            "crtc": u32::from(self.screen.crtc),
+            "connector": u32::from(self.screen.connector),
+            "mode": format!("{w}x{h}@{:.3}", f64::from(mode_refresh_mhz(&self.screen.mode)) / 1000.0),
             "scale": self.scale,
             "powered": self.power.wanted(),
             "lit": self.power.lit(),
-            "atomic": !self.surface.is_legacy(),
             "direct_scanout_enabled": self.direct_scanout_enabled,
             "hardware_cursor_enabled": self.hardware_cursor_enabled,
-            "cursor_plane": self.cursor_plane.as_ref().map(|(p, _)| u32::from(*p)),
+            "cursor_plane": planes.cursor.map(u32::from),
             "overlays_enabled": self.overlays_enabled,
-            "overlay_planes": self
-                .overlay_planes
-                .iter()
-                .map(|(p, _)| u32::from(*p))
-                .collect::<Vec<_>>(),
-            "primary_plane": u32::from(self.surface.plane()),
-            "video_coding": self.plane_colors.iter().map(PlaneColor::debug_json).collect::<Vec<_>>(),
-            "has_fb_damage_clips": self.has_fb_damage_clips,
+            "overlay_planes": planes.overlays.iter().copied().map(u32::from).collect::<Vec<_>>(),
+            "primary_plane": u32::from(planes.primary),
+            "video_coding": shown.map(coding).collect::<Vec<_>>(),
             "async_flip_supported": self.async_flip_supported,
             "swapchain_fourcc": format!("{:?}", self.swapchain.fourcc()),
             "swapchain_modifiers": self
@@ -719,14 +658,13 @@ impl KmsOutputPresenter {
                 .iter()
                 .map(|m| format!("{m:?}"))
                 .collect::<Vec<_>>(),
-            "vblank_pending": self.vblank_pending,
-            "modesets": self.modesets.get(),
+            "vblank_pending": self.vblank_pending(),
+            "modesets": self.screen.modesets(),
             "needs_redraw": self.needs_redraw,
             "cursor_dirty": self.cursor_dirty,
             "last_direct_scanout": self.last_direct_scanout,
-            "primary_format": self.active_frame.as_ref().map(|f| {
-                smithay::backend::drm::Framebuffer::format(&f.fb).code.to_string()
-            }),
+            "primary_format": layer(planes.primary)
+                .map(|l| l.picture.format().code.to_string()),
             "last_hardware_cursor": self.last_hardware_cursor,
             "last_overlay_count": self.last_overlay_count,
             "last_async_flip": self.last_async_flip,
@@ -755,25 +693,18 @@ impl KmsOutputPresenter {
     pub fn after_sleep(&mut self) -> bool {
         self.pending_damage.mark_full();
         self.needs_redraw = true;
-        let sdr_first =
-            self.hdr
-                .after_sleep(self.surface.device_fd(), self.connector, self.power.lit());
+        let sdr_first = self
+            .hdr
+            .after_sleep(&self.file, self.screen.connector, self.power.lit());
         self.awake_since = sdr_first.then(Instant::now);
         sdr_first
     }
 
     /// Reset internal KMS state after VT switch reactivation (`SessionEvent::ActivateSession`).
-    pub fn reset_after_vt_switch(&mut self) {
-        if let Err(err) = self.surface.reset_state() {
-            warn!(output = %self.name, "drm reset_state failed after VT switch: {err}");
-        }
-        self.power.kernel_state_reset(crtc_is_lit(&self.surface));
-        self.hdr
-            .session_back(self.surface.device_fd(), self.connector);
-        for color in &mut self.plane_colors {
-            *color = PlaneColor::of(self.surface.device_fd(), color.plane());
-        }
-        self.vblank_pending = false;
+    pub fn reset_after_vt_switch(&mut self, card: &Card) {
+        self.power.kernel_state_reset(card.is_lit(self.screen.crtc));
+        self.hdr.session_back(&self.file, self.screen.connector);
+        self.flip = None;
         self.pending_frame = None;
         self.active_frame = None;
         self.draw_at = None;
@@ -790,21 +721,25 @@ impl KmsOutputPresenter {
     /// guaranteed software-cursor fallback).
     pub(crate) fn render_and_present(
         &mut self,
+        card: &mut Card,
         state: &mut PoiseState,
         renderer: &mut ScreenRenderer<'_>,
-    ) -> Result<PresentOutcome, String> {
+    ) -> Result<PresentOutcome, FrameError> {
         self.frame_steps = FrameSteps::default();
         if !self.power.may_render(Instant::now()) {
             return Ok(PresentOutcome::WaitingVBlank);
         }
-        if self.vblank_pending {
+        if self.vblank_pending() {
             // Preserve `pending_damage`, `needs_redraw`, and `cursor_dirty` intact until VBlank.
             return Ok(PresentOutcome::WaitingVBlank);
         }
         if self.link.mode_due() {
-            self.renew_link()?;
+            // With a mode, `Card` tells the kernel that the link counts as good again, and the driver
+            // trains it anew.
+            self.screen.set_mode_again();
+            self.link.mode_set(Instant::now());
         }
-        self.sync_color(state)?;
+        self.sync_color(card, state)?;
 
         let Some(output_rect) = state.output_rect_for(self.output_id) else {
             return Ok(PresentOutcome::WaitingVBlank);
@@ -813,7 +748,7 @@ impl KmsOutputPresenter {
 
         // ── Fast Path 0: Hardware Cursor-Plane-Only Update (zero GLES3 work) ──
         if !self.needs_redraw && !self.pending_damage.is_dirty() && self.cursor_dirty {
-            if let Some(outcome) = self.try_cursor_only_update(state, output_rect) {
+            if let Some(outcome) = self.try_cursor_only_update(card, state, output_rect)? {
                 return Ok(outcome);
             }
             // Hardware cursor plane unavailable or rejected: fall through to software composite
@@ -828,17 +763,17 @@ impl KmsOutputPresenter {
         }
 
         let covered = state.output_shows_fullscreen(self.output_id);
-        let vrr_changed = self.vrr.update(&self.surface, &self.name, covered);
+        let vrr_changed = self.vrr.update(&mut self.screen, card, &self.name, covered);
         if vrr_changed {
             state.set_vrr_active(self.output_id, self.vrr.active());
         }
 
-        let (graph, frame) = self.plan_frame(state, output_rect, vrr_changed, rendered);
-        let refused = match self.show_client_buffer(state, &graph, &frame) {
+        let (graph, frame) = self.plan_frame(card, state, output_rect, vrr_changed, rendered);
+        let refused = match self.show_client_buffer(card, state, &graph, &frame)? {
             Ok(outcome) => return Ok(outcome),
             Err(why) => why,
         };
-        let outcome = self.show_drawn(state, renderer, graph, &frame)?;
+        let outcome = self.show_drawn(card, state, renderer, graph, &frame)?;
         if covered && matches!(outcome, PresentOutcome::Composited { .. }) {
             self.stats.record_scanout_refused(refused.as_str());
         }
@@ -848,6 +783,7 @@ impl KmsOutputPresenter {
     /// What to draw and which planes may show it, with the pointer's own plane made ready.
     fn plan_frame(
         &mut self,
+        card: &mut Card,
         state: &PoiseState,
         output_rect: Rect,
         vrr_changed: bool,
@@ -858,12 +794,12 @@ impl KmsOutputPresenter {
         let untransformed = self.transform == OutputTransform::Normal;
 
         let caps = KmsCapabilities {
-            atomic: !self.surface.is_legacy(),
+            atomic: true,
             direct_scanout_enabled: self.direct_scanout_enabled
                 && untransformed
                 && self.hdr_ramp.is_none(),
             hardware_cursor_enabled: self.hardware_cursor_enabled
-                && self.cursor_plane.is_some()
+                && self.screen.planes.cursor.is_some()
                 && untransformed,
             cursor_max_size: self.cursor_size,
             scale: self.scale,
@@ -874,7 +810,7 @@ impl KmsOutputPresenter {
                 && untransformed
                 && self.hdr_ramp.is_none()
             {
-                self.overlay_planes.len()
+                self.screen.planes.overlays.len()
             } else {
                 0
             },
@@ -903,7 +839,7 @@ impl KmsOutputPresenter {
         // Prepare hardware cursor plane buffer if cursor is active on this output.
         let cursor_at = match graph.kms_plan.cursor {
             CursorPlanePlan::HardwarePlane { dst_x, dst_y, .. } => {
-                (self.ensure_cursor_framebuffer(state).is_ok() && self.cursor_fb.is_some())
+                (self.ensure_cursor_framebuffer(card, state).is_ok() && self.cursor_fb.is_some())
                     .then_some((dst_x, dst_y))
             }
             CursorPlanePlan::Hidden | CursorPlanePlan::SoftwareComposite { .. } => None,
@@ -933,22 +869,22 @@ impl KmsOutputPresenter {
         }
     }
 
-    /// Whether a plane (0 is the primary one, then the overlays) shows this client buffer in the
+    /// Whether `plane` shows this client buffer in the
     /// colours that Poise would draw.
-    fn plane_reads(&mut self, plane: usize, record: &CommittedBufferRecord) -> bool {
+    fn plane_reads(card: &Card, plane: plane::Handle, record: &CommittedBufferRecord) -> bool {
         let yuv = (record.dmabuf.as_ref()).is_some_and(|d| is_yuv(d.format().code));
-        !yuv || (self.plane_colors.get_mut(plane))
-            .is_some_and(|p| p.set(self.surface.device_fd(), record.coding))
+        !yuv || card.reads(plane, record.coding)
     }
 
     /// Direct scanout: the client's own buffer goes on the screen, without import or drawing.
-    /// `Err` says why the frame must be drawn.
+    /// The inner `Err` says why the frame must be drawn.
     fn show_client_buffer(
         &mut self,
+        card: &mut Card,
         state: &PoiseState,
         graph: &RenderGraph,
         frame: &Frame,
-    ) -> Result<PresentOutcome, ScanoutDemotionReason> {
+    ) -> Result<Result<PresentOutcome, ScanoutDemotionReason>, FrameError> {
         let PrimaryPlanePlan::DirectScanout {
             buffer,
             src_rect,
@@ -956,79 +892,55 @@ impl KmsOutputPresenter {
             ..
         } = &graph.kms_plan.primary
         else {
-            return Err(self.why_drawn(&graph.kms_plan.primary));
+            return Ok(Err(self.why_drawn(&graph.kms_plan.primary)));
         };
-        let Some(rec) = state
-            .committed_buffers
-            .get(&buffer.id)
-            .filter(|rec| rec.dmabuf.is_some())
-            .cloned()
-        else {
-            return Err(self.why_drawn(&graph.kms_plan.primary));
+        let record = state.committed_buffers.get(&buffer.id);
+        let Some((rec, dmabuf)) = record.and_then(|rec| Some((rec, rec.dmabuf.as_ref()?))) else {
+            return Ok(Err(self.why_drawn(&graph.kms_plan.primary)));
         };
-        if !self.plane_reads(0, &rec) {
-            return Err(ScanoutDemotionReason::VideoCoding);
+        if !Self::plane_reads(card, self.screen.planes.primary, rec) {
+            return Ok(Err(ScanoutDemotionReason::VideoCoding));
         }
-        let fb = match self.exporter.add_framebuffer(
-            self.surface.device_fd(),
-            ExportBuffer::Wayland(&rec.renderer_buffer),
-            buffer.opaque,
-        ) {
-            Ok(Some(fb)) => fb,
-            Ok(None) => return Err(ScanoutDemotionReason::FramebufferRefused),
+        let shown = match card.framebuffer(dmabuf, buffer.opaque) {
+            Ok(shown) => shown,
             Err(err) => {
-                debug!(
-                    output = %self.name,
-                    "direct scanout dmabuf fb export rejected ({err}); falling back to GLES3"
-                );
-                return Err(ScanoutDemotionReason::FramebufferRefused);
+                debug!(output = %self.name, "the card does not show a window's buffer: {err}");
+                return Ok(Err(ScanoutDemotionReason::FramebufferRefused));
             }
         };
         let acquire_fence = rec.acquire_point.as_ref().and_then(|pt| pt.fence().ok());
+        let (crop, place) = (crop_of(*src_rect), place_of(*dst_rect));
+        let damage = self.damage_clips(&graph.expanded_damage, frame.output_rect, crop, place);
+        let picture = Picture {
+            picture: shown,
+            crop,
+            place,
+            transform: OutputTransform::Normal,
+            alpha: u16::MAX,
+            coding: rec.coding,
+            ready: acquire_fence.as_ref(),
+            damage: &damage,
+        };
 
-        let primary_src = Rectangle::<f64, BufferCoords>::new(
-            (f64::from(src_rect.x), f64::from(src_rect.y)).into(),
-            (f64::from(src_rect.w), f64::from(src_rect.h)).into(),
-        );
-        let primary_dst = Rectangle::<i32, Physical>::new(
-            (dst_rect.x.round() as i32, dst_rect.y.round() as i32).into(),
-            (
-                dst_rect.w.round().max(1.0) as i32,
-                dst_rect.h.round().max(1.0) as i32,
-            )
-                .into(),
-        );
-        let damage_clips = self.build_damage_clips(
-            &graph.expanded_damage,
-            frame.output_rect,
-            primary_src,
-            primary_dst,
-        );
-
-        // Try async tearing page-flip (`DRM_MODE_PAGE_FLIP_ASYNC`) when requested by
-        // `wp_tearing_control_v1` and supported by the driver; fall back to vsync.
-        let async_flip = graph.kms_plan.async_flip
-            && frame.cursor_at.is_none()
-            && !self.last_hardware_cursor
-            && self.last_overlay_count == 0
-            && self.try_submit_async_flip(&fb, acquire_fence.as_ref().map(|f| f.as_fd()));
-        let submitted = async_flip
-            || self.try_submit_planes(
-                &fb,
-                primary_src,
-                primary_dst,
-                acquire_fence.as_ref().map(|f| f.as_fd()),
-                damage_clips.as_ref(),
-                &[],
-                frame.cursor_at,
-            );
-        if !submitted {
+        // In the middle of a refresh when the window asks for it with `wp_tearing_control_v1`, and
+        // the card can; else with the next refresh.
+        let mut async_flip = false;
+        if graph.kms_plan.async_flip && frame.cursor_at.is_none() {
+            if let Ok(commit) = self.screen.tear(card, &picture) {
+                self.flip = Some(commit);
+                async_flip = true;
+            }
+        }
+        if !async_flip && let Err(err) = self.submit(card, &picture, &[], frame.cursor_at) {
+            if err.says_nothing() {
+                return Err(err);
+            }
             debug!(
                 output = %self.name,
                 buffer_id = buffer.id,
-                "atomic direct scanout test rejected; falling back to GLES3 composite"
+                "a window's buffer cannot go to the screen, so it is drawn: {err}"
             );
-            return Err(ScanoutDemotionReason::AtomicTestRejected);
+            return Ok(Err(ScanoutDemotionReason::AtomicTestRejected));
         }
 
         let hardware_cursor = frame.cursor_at.is_some();
@@ -1043,29 +955,26 @@ impl KmsOutputPresenter {
         self.last_async_flip = async_flip;
         self.frame_submitted(
             PresentedFrame {
-                fb,
-                primary_src,
-                primary_dst,
-                _backing: PresentedBacking::DirectScanout(rec.renderer_buffer),
+                _backing: PresentedBacking::DirectScanout(rec.renderer_buffer.clone()),
                 _overlays: Vec::new(),
-                _damage_clips: damage_clips,
                 rendered: frame.rendered,
             },
             true,
             hardware_cursor,
         );
-        Ok(PresentOutcome::DirectScanout { hardware_cursor })
+        Ok(Ok(PresentOutcome::DirectScanout { hardware_cursor }))
     }
 
     /// Draws the frame into the screen's next buffer and shows that. Windows that the planner gave
     /// a plane of their own (overlays) are not in it, and neither is a pointer that has one.
     fn show_drawn(
         &mut self,
+        card: &mut Card,
         state: &mut PoiseState,
         renderer: &mut ScreenRenderer<'_>,
         graph: RenderGraph,
         frame: &Frame,
-    ) -> Result<PresentOutcome, String> {
+    ) -> Result<PresentOutcome, FrameError> {
         // Whether `graph` is the kept one, which goes back once drawn.
         let mut kept = !(graph.direct_scanout
             || (frame.cursor_at.is_none() && graph.kms_plan.uses_hardware_cursor()));
@@ -1083,7 +992,7 @@ impl KmsOutputPresenter {
         // SHM-only buffer), recompile without overlay offload before rendering the primary plane.
         let mut overlays = Vec::new();
         if !graph.kms_plan.overlays.is_empty() {
-            match self.prepare_overlay_planes(state, &graph.kms_plan.overlays) {
+            match self.prepare_overlay_planes(card, state, &graph.kms_plan.overlays) {
                 Some(prepared) => overlays = prepared,
                 None => {
                     graph = frame.compile_without_overlays(state);
@@ -1100,55 +1009,42 @@ impl KmsOutputPresenter {
             self.needs_redraw = true;
             return Ok(PresentOutcome::WaitingVBlank);
         };
-        let mut drawn = self.draw_into(state, renderer, &slot, &graph)?;
+        let mut drawn = self.draw_into(card, state, renderer, &slot, &graph)?;
 
-        let (fb_w, fb_h) = self.framebuffer_size();
-        let primary_src =
-            Rectangle::<f64, BufferCoords>::from_size((f64::from(fb_w), f64::from(fb_h)).into());
-        let (mode_w, mode_h) = self.mode.size();
-        let primary_dst = Rectangle::from_size(Size::<i32, Physical>::from((
-            i32::from(mode_w).max(1),
-            i32::from(mode_h).max(1),
-        )));
-        let mut damage_clips = self.build_damage_clips(
-            &graph.expanded_damage,
-            frame.output_rect,
-            primary_src,
-            primary_dst,
+        let (crop, place) = (
+            Crop::whole(self.framebuffer_size()),
+            fill(&self.screen.mode),
         );
+        let mut damage = self.damage_clips(&graph.expanded_damage, frame.output_rect, crop, place);
         if kept {
             self.kept_graph.give_back(graph);
         }
 
         // What the kernel refuses is drawn into the frame instead: first the overlays, then the
-        // pointer. A buffer that was drawn again has changed everywhere, so it has no clips.
+        // pointer. A buffer that was drawn again has changed everywhere.
         let mut cursor_at = frame.cursor_at;
         loop {
-            if overlays.is_empty() && cursor_at.is_none() {
-                self.submit_primary_no_cursor(
-                    &drawn.fb,
-                    primary_src,
-                    primary_dst,
-                    drawn.fence.as_ref().map(|f| f.as_fd()),
-                    damage_clips.as_ref(),
-                )?;
+            let picture = Picture {
+                picture: drawn.picture.clone(),
+                crop,
+                place,
+                transform: self.transform,
+                alpha: u16::MAX,
+                coding: YuvCoding::default(),
+                ready: drawn.fence.as_ref(),
+                damage: &damage,
+            };
+            let Err(err) = self.submit(card, &picture, &overlays, cursor_at) else {
                 break;
-            }
-            if self.try_submit_planes(
-                &drawn.fb,
-                primary_src,
-                primary_dst,
-                drawn.fence.as_ref().map(|f| f.as_fd()),
-                damage_clips.as_ref(),
-                &overlays,
-                cursor_at,
-            ) {
-                break;
+            };
+            // The same frame can be shown a refresh later, planes and all.
+            if err.says_nothing() || (overlays.is_empty() && cursor_at.is_none()) {
+                return Err(err);
             }
             let graph = if overlays.is_empty() {
                 debug!(
                     output = %self.name,
-                    "cursor plane rejected by KMS; re-rendering frame with software cursor fallback"
+                    "the card refused the pointer's plane, so the pointer is drawn: {err}"
                 );
                 cursor_at = None;
                 frame.compile_without_planes(state)
@@ -1156,14 +1052,13 @@ impl KmsOutputPresenter {
                 debug!(
                     output = %self.name,
                     overlay_count = overlays.len(),
-                    "KMS atomic test rejected overlay planes; falling back to GLES3 composition"
+                    "the card refused the overlay planes, so the windows are drawn: {err}"
                 );
                 overlays.clear();
                 frame.compile_without_overlays(state)
             };
-            drop(drawn);
-            drawn = self.draw_into(state, renderer, &slot, &graph)?;
-            damage_clips = None;
+            drawn = self.draw_into(card, state, renderer, &slot, &graph)?;
+            damage.clear();
         }
 
         self.swapchain.submitted(&slot);
@@ -1171,18 +1066,8 @@ impl KmsOutputPresenter {
         self.last_async_flip = false;
         self.frame_submitted(
             PresentedFrame {
-                fb: drawn.fb,
-                primary_src,
-                primary_dst,
                 _backing: PresentedBacking::Composited(slot),
-                _overlays: overlays
-                    .into_iter()
-                    .map(|o| PresentedOverlay {
-                        _fb: o.fb,
-                        _buffer: o.buffer,
-                    })
-                    .collect(),
-                _damage_clips: damage_clips,
+                _overlays: overlays.into_iter().map(|o| o.buffer).collect(),
                 rendered: frame.rendered,
             },
             false,
@@ -1198,6 +1083,7 @@ impl KmsOutputPresenter {
     /// Draws `graph` into `slot`: what changed since its picture, or all of it.
     fn draw_into(
         &mut self,
+        card: &mut Card,
         state: &mut PoiseState,
         renderer: &mut ScreenRenderer<'_>,
         slot: &Slot<GbmBuffer>,
@@ -1211,16 +1097,10 @@ impl KmsOutputPresenter {
         let size = Size::<i32, Physical>::from((fb_w as i32, fb_h as i32));
         let fence =
             self.render_graph_into_swapchain(state, renderer, &mut dmabuf, graph, size, age)?;
-        let fb = self
-            .exporter
-            .add_framebuffer(
-                self.surface.device_fd(),
-                ExportBuffer::Allocator(slot),
-                true,
-            )
-            .map_err(|e| format!("swapchain fb export failed: {e}"))?
-            .ok_or_else(|| "swapchain fb export returned None".to_string())?;
-        Ok(Drawn { fb, fence })
+        let picture = card
+            .framebuffer(&dmabuf, true)
+            .map_err(|e| format!("the card does not show the swapchain's buffer: {e}"))?;
+        Ok(Drawn { picture, fence })
     }
 
     /// The kernel took the frame: nothing is left to draw until its refresh.
@@ -1228,7 +1108,6 @@ impl KmsOutputPresenter {
         self.last_overlay_count = frame._overlays.len();
         self.pending_frame = Some(frame);
         self.pending_was_direct_scanout = direct;
-        self.vblank_pending = true;
         self.power.committed();
         self.stats
             .record_submit(Instant::now(), monotonic_now(), direct);

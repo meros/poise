@@ -5,14 +5,15 @@ use std::path::Path;
 use std::time::Instant;
 
 use calloop::LoopHandle;
+use poise_buffer::CardFile;
+use poise_kms::Card;
 use poise_types::{AdaptiveSync, OutputModeInfo, OutputTransform};
-use smithay::backend::drm::DrmDevice;
 use smithay::reexports::drm::control::{
-    Device as ControlDevice, Mode, ResourceHandles, connector, crtc, property,
+    Device as ControlDevice, Mode, PlaneType, ResourceHandles, connector, crtc, property,
 };
 use tracing::{info, warn};
 
-use super::{DrmRuntime, backlight, edid, link, scanout};
+use super::{DrmRuntime, backlight, edid, link};
 use crate::drm::backlight::NitsBacklight;
 use crate::drm::hdr::{ConnectorHdrState, DEFAULT_SDR_WHITE_NITS, DisplayHdr, PretendHdr};
 use crate::drm::link::LinkFix;
@@ -20,6 +21,7 @@ use crate::drm::output::{
     ModeCandidate, connector_name, mode_refresh_mhz, resolve_output_scale, select_mode_index,
 };
 use crate::drm::scanout::KmsOutputPresenter;
+use crate::drm::screen::{Planes, Screen};
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan, Reread, TestRefusal};
 use crate::quirks::CardQuirks;
 use crate::state::PoiseState;
@@ -48,7 +50,11 @@ impl DrmRuntime {
         let Some(gpu) = self.gpus.get_mut(&dev_id) else {
             return;
         };
-        let Ok(res_handles) = gpu.drm.resource_handles() else {
+        // A dock brings connectors with it.
+        if let Err(err) = gpu.card.rescan() {
+            warn!(?dev_id, "the card does not say what it has now: {err}");
+        }
+        let Ok(res_handles) = gpu.file.resource_handles() else {
             warn!(
                 ?dev_id,
                 "failed to read DRM resource handles during hotplug scan"
@@ -65,7 +71,7 @@ impl DrmRuntime {
         let mut bad_links = Vec::new();
         let pretend_bad = std::mem::take(&mut self.test_bad_links);
         for &conn_handle in res_handles.connectors() {
-            let Ok(info) = gpu.drm.get_connector(conn_handle, true) else {
+            let Ok(info) = gpu.file.get_connector(conn_handle, true) else {
                 continue;
             };
             if info.state() != connector::State::Connected {
@@ -74,7 +80,7 @@ impl DrmRuntime {
             connected_now.insert(conn_handle);
             let name = connector_name(&info);
             if pretend_bad.contains(&name)
-                || object_property(&gpu.drm, conn_handle, "link-status")
+                || object_property(&gpu.file, conn_handle, "link-status")
                     .is_some_and(|status| status != link::GOOD)
             {
                 bad_links.push(conn_handle);
@@ -91,9 +97,10 @@ impl DrmRuntime {
                 warn!(output = %name, "connected output reported no usable DRM modes");
                 continue;
             }
-            let edid = connector_edid(&gpu.drm, conn_handle);
+            let edid = connector_edid(&gpu.file, conn_handle);
             let mut head = describe_connector(
-                &gpu.drm,
+                &gpu.file,
+                &gpu.card,
                 &res_handles,
                 conn_handle,
                 &info,
@@ -150,11 +157,12 @@ impl DrmRuntime {
                 continue;
             };
             if let Some(crtc_handle) = gpu.connector_to_crtc.remove(&conn)
-                && let Some(presenter) = gpu.outputs.remove(&crtc_handle)
+                && let Some(mut presenter) = gpu.outputs.remove(&crtc_handle)
             {
                 // It comes back as it was asked to be, not as dark as a failed power-on left it.
                 state.report_output_power(presenter.output_id, presenter.power.wanted());
-                let _ = presenter.surface.clear();
+                let _ = presenter.screen.turn_off(&mut gpu.card);
+                gpu.card.give_up(presenter.screen.crtc);
                 self.gamma_tables.remove(&presenter.output_id);
             }
             info!(output = %meta.name, "hot-unplugged DRM connector");
@@ -219,7 +227,7 @@ impl DrmRuntime {
         let Some(presenter) = crtc.and_then(|c| gpu.outputs.get_mut(c)) else {
             return;
         };
-        let mode = mode_info(&presenter.mode);
+        let mode = mode_info(&presenter.screen.mode);
         match presenter.link.went_bad(Instant::now()) {
             None => return,
             Some(LinkFix::SetAgain) => {
@@ -310,7 +318,7 @@ impl DrmRuntime {
                 .filter_map(|p| self.locate_connector(&p.name))
                 .filter(|(d, c)| d == dev && gpu.connector_to_crtc.contains_key(c))
                 .count();
-            let free = gpu.drm.crtcs().len() - gpu.outputs.len() + freed;
+            let free = gpu.card.screens().count() - gpu.outputs.len() + freed;
             if *count > free {
                 return Err(format!("not enough CRTCs ({count} needed, {free} free)"));
             }
@@ -323,7 +331,7 @@ impl DrmRuntime {
                 && presenter.transform != p.transform
             {
                 presenter
-                    .test_transform(p.transform)
+                    .test_transform(&mut gpu.card, p.transform)
                     .map_err(|e| format!("{}: {e}", p.name))?;
             }
         }
@@ -336,9 +344,10 @@ impl DrmRuntime {
             if let Some((dev, conn)) = self.locate_connector(&p.name)
                 && let Some(gpu) = self.gpus.get_mut(&dev)
                 && let Some(crtc) = gpu.connector_to_crtc.remove(&conn)
-                && let Some(presenter) = gpu.outputs.remove(&crtc)
+                && let Some(mut presenter) = gpu.outputs.remove(&crtc)
             {
-                let _ = presenter.surface.clear();
+                let _ = presenter.screen.turn_off(&mut gpu.card);
+                gpu.card.give_up(presenter.screen.crtc);
                 self.gamma_tables.remove(&presenter.output_id);
                 to_disable.push(p.name.clone());
             }
@@ -384,7 +393,7 @@ impl DrmRuntime {
             for p in gpu.outputs.values_mut() {
                 let backlight = gpu
                     .connectors
-                    .get(&p.connector)
+                    .get(&p.screen.connector)
                     .and_then(|m| m.backlight.as_ref());
                 if p.sdr_brightness.is_none()
                     && let Some(bl) = backlight
@@ -409,21 +418,22 @@ impl DrmRuntime {
         let presenter = gpu.outputs.get_mut(&crtc).ok_or("presenter gone")?;
         let backlight = gpu
             .connectors
-            .get(&presenter.connector)
+            .get(&presenter.screen.connector)
             .and_then(|m| m.backlight.as_ref());
         configure_hdr(presenter, state, p, backlight);
         configure_overlays(presenter, p, gpu.quirks);
         presenter.test_refusal = refusal;
-        let meta = gpu.connectors.get(&presenter.connector);
+        let meta = gpu.connectors.get(&presenter.screen.connector);
         let modes = meta.map_or(&[][..], |m| &m.modes);
         let mut p = p.clone();
+        let card = &mut gpu.card;
         // It keeps the mode it has when none of the others is taken.
         state.settle_mode(&mut p, strict, |p| {
             let mode = find_kms_mode(modes, &p.mode).ok_or("mode not available")?;
-            if presenter.mode == mode {
+            if presenter.screen.mode == mode {
                 Ok(())
             } else {
-                presenter.update_mode(mode, p.scale as f32)
+                presenter.update_mode(card, mode, p.scale as f32)
             }
         })?;
         let p = &p;
@@ -447,11 +457,11 @@ impl DrmRuntime {
         let refusal = self.test_refusal(state, &p.name);
         let gpu = self.gpus.get_mut(&dev).ok_or("gpu gone")?;
         let res_handles = gpu
-            .drm
+            .file
             .resource_handles()
             .map_err(|e| format!("resource handles: {e}"))?;
         let info = gpu
-            .drm
+            .file
             .get_connector(conn, false)
             .map_err(|e| format!("connector: {e}"))?;
         let used: HashSet<crtc::Handle> = gpu.outputs.keys().copied().collect();
@@ -459,13 +469,13 @@ impl DrmRuntime {
         // Poise's frame, and moving the connector to another CRTC would need a modeset.
         let current = info
             .current_encoder()
-            .and_then(|e| gpu.drm.get_encoder(e).ok())
+            .and_then(|e| gpu.file.get_encoder(e).ok())
             .and_then(|e| e.crtc())
             .filter(|c| !used.contains(c));
         let crtc_handle = current
             .or_else(|| {
                 info.encoders().iter().find_map(|&enc_handle| {
-                    let enc = gpu.drm.get_encoder(enc_handle).ok()?;
+                    let enc = gpu.file.get_encoder(enc_handle).ok()?;
                     res_handles
                         .filter_crtcs(enc.possible_crtcs())
                         .into_iter()
@@ -477,27 +487,15 @@ impl DrmRuntime {
         let kms_mode = |p: &HeadPlan| {
             find_kms_mode(modes, &p.mode).ok_or_else(|| "mode not available".to_string())
         };
-        let surface = gpu
-            .drm
-            .create_surface(crtc_handle, kms_mode(p)?, &[conn])
-            .map_err(|e| format!("create surface: {e}"))?;
         let mut p = p.clone();
-        let settled = state.settle_mode(&mut p, false, |p| {
-            scanout::test_mode(&surface, kms_mode(p)?, refusal)
-        });
-        if let Err(err) = settled {
-            // The first frame tries the last one again, now and then.
-            warn!(output = %p.name, "{err}; the screen may stay dark");
-        }
-        let (p, mode) = (&p, kms_mode(&p)?);
+        let taken: Vec<&Planes> = gpu.outputs.values().map(|o| &o.screen.planes).collect();
+        let planes = Planes::claim(&gpu.card, crtc_handle, &taken)
+            .ok_or("the card has no free plane for the screen")?;
+        let screen = Screen::new(crtc_handle, conn, planes, kms_mode(&p)?);
         let gamma_size = gpu
-            .drm
+            .file
             .get_crtc(crtc_handle)
             .map_or(0, |c| c.gamma_length());
-        let cursor_size = (gpu.drm.cursor_size().w, gpu.drm.cursor_size().h);
-        let import_node = gpu.render_node.or(Some(gpu.node));
-        let gbm = gpu.gbm.clone();
-        let split = gpu.split;
         let renderer_formats = gpu.screen_formats();
         let cfg = state.output_mgmt.heads.get(&p.name).and_then(|h| {
             state
@@ -508,31 +506,36 @@ impl DrmRuntime {
         let hw_cursor = cfg.as_ref().is_none_or(|c| c.hardware_cursor);
 
         let mut presenter = KmsOutputPresenter::new(
-            surface,
-            crtc_handle,
-            conn,
-            mode,
-            poise_types::OutputId(0),
+            &gpu.card,
+            gpu.file.clone(),
+            screen,
             p.name.clone(),
             p.scale as f32,
-            direct_scanout,
-            hw_cursor,
-            gbm,
-            split,
-            import_node,
+            (direct_scanout, hw_cursor),
+            gpu.gbm.clone(),
             &renderer_formats,
-            cursor_size,
+            gpu.cursor_size,
         );
         presenter.test_refusal = refusal;
+        let card = &mut gpu.card;
+        let settled = state.settle_mode(&mut p, false, |p| {
+            presenter.update_mode(card, kms_mode(p)?, p.scale as f32)
+        });
+        let p = &p;
+        if let Err(err) = settled {
+            // The first frame tries the last one again, now and then.
+            warn!(output = %p.name, "{err}; the screen may stay dark");
+            presenter.take_mode(kms_mode(p)?, p.scale as f32);
+        }
         presenter.vrr.configure(p.adaptive_sync);
         if p.transform != OutputTransform::Normal {
-            presenter.test_transform(p.transform)?;
+            presenter.test_transform(card, p.transform)?;
             presenter.set_transform(p.transform);
         }
         let pretend = self.pretend_hdr;
         let meta = gpu.connectors.get(&conn);
         presenter.hdr = ConnectorHdrState::probe(
-            &gpu.drm,
+            &gpu.file,
             conn,
             pretend
                 .map(|_| PretendHdr::display())
@@ -672,7 +675,7 @@ pub(super) fn object_property_handle<D: ControlDevice>(
     })
 }
 
-fn connector_edid(drm: &DrmDevice, conn: connector::Handle) -> Option<Vec<u8>> {
+fn connector_edid(drm: &CardFile, conn: connector::Handle) -> Option<Vec<u8>> {
     object_property(drm, conn, "EDID")
         .filter(|&blob| blob != 0)
         .and_then(|blob| drm.get_property_blob(blob).ok())
@@ -730,8 +733,10 @@ pub(super) fn mode_info(mode: &Mode) -> OutputModeInfo {
 }
 
 /// Build the head description of a connected connector (modes, EDID identity, caps).
+#[allow(clippy::too_many_arguments)]
 fn describe_connector(
-    drm: &DrmDevice,
+    drm: &CardFile,
+    card: &Card,
     res: &ResourceHandles,
     conn: connector::Handle,
     info: &connector::Info,
@@ -764,17 +769,10 @@ fn describe_connector(
         .filter_map(|&e| drm.get_encoder(e).ok())
         .flat_map(|enc| res.filter_crtcs(enc.possible_crtcs()))
         .collect();
-    let rotation = crtcs.iter().any(|c| {
-        drm.planes(c).is_ok_and(|planes| {
-            planes.primary.iter().any(|p| {
-                drm.get_properties(p.handle).is_ok_and(|props| {
-                    props.as_props_and_values().0.iter().any(|h| {
-                        drm.get_property(*h)
-                            .is_ok_and(|i| i.name().to_str() == Ok("rotation"))
-                    })
-                })
-            })
-        })
+    let mut primary = card.planes().filter(|p| p.kind == PlaneType::Primary);
+    let rotation = primary.any(|p| {
+        crtcs.iter().any(|c| p.crtcs.contains(c))
+            && object_property(drm, p.id, "rotation").is_some()
     });
     let gamma_size = crtcs
         .first()

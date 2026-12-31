@@ -7,9 +7,11 @@
 
 use std::time::{Duration, Instant};
 
+use poise_kms::Card;
 use poise_types::AdaptiveSync;
-use smithay::backend::drm::DrmSurface;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
+
+use super::screen::Screen;
 
 /// How long a pointer move may wait for the content's next frame while the rate varies: one frame
 /// at 30 Hz, about the longest a panel goes without a refresh, so waiting costs no extra one.
@@ -62,21 +64,18 @@ impl Vrr {
 
     /// Put the wanted state into the frame about to be committed. Returns `true` when VRR was
     /// turned on or off. A refusal leaves the output at its fixed rate, never dark.
-    pub fn update(&mut self, surface: &DrmSurface, name: &str, covered: bool) -> bool {
+    pub fn update(
+        &mut self,
+        screen: &mut Screen,
+        card: &mut Card,
+        name: &str,
+        covered: bool,
+    ) -> bool {
         let on = self.wants(covered);
-        if surface.vrr_enabled() != on {
-            let modeset_anyway = surface.commit_pending();
-            match surface.use_vrr(on) {
-                // Entering fullscreen must not blank the screen for a modeset.
-                Ok(())
-                    if on
-                        && self.setting != AdaptiveSync::Always
-                        && !modeset_anyway
-                        && surface.commit_pending() =>
-                {
-                    info!(output = %name, "adaptive sync would need a modeset; it stays off");
-                    self.refuse(surface, name);
-                }
+        if screen.vrr() != on {
+            // Entering fullscreen must not blank the screen for a mode set.
+            let may_set_mode = !on || self.setting == AdaptiveSync::Always;
+            match screen.set_vrr(card, on, may_set_mode) {
                 Ok(()) => debug!(output = %name, on, "adaptive sync"),
                 Err(err) if on => {
                     warn!(output = %name, "adaptive sync refused, the rate stays fixed: {err}");
@@ -85,27 +84,23 @@ impl Vrr {
                 Err(err) => debug!(output = %name, "adaptive sync does not turn off: {err}"),
             }
         }
-        let was = std::mem::replace(&mut self.active, surface.vrr_enabled());
+        let was = std::mem::replace(&mut self.active, screen.vrr());
         was != self.active
     }
 
     /// A frame failed to commit (not busy). If VRR was on, it may be the reason: the next try goes
     /// without it. Returns `true` when it was turned off.
-    pub fn commit_failed(&mut self, surface: &DrmSurface, name: &str) -> bool {
+    pub fn commit_failed(&mut self, screen: &mut Screen, card: &mut Card, name: &str) -> bool {
         if !self.active {
             return false;
         }
         warn!(output = %name, "a frame failed with adaptive sync on; trying without it");
-        self.refuse(surface, name);
-        self.active = surface.vrr_enabled();
-        !self.active
-    }
-
-    fn refuse(&mut self, surface: &DrmSurface, name: &str) {
         self.refused = true;
-        if let Err(err) = surface.use_vrr(false) {
+        if let Err(err) = screen.set_vrr(card, false, true) {
             warn!(output = %name, "adaptive sync does not turn off: {err}");
         }
+        self.active = screen.vrr();
+        !self.active
     }
 
     /// A frame with new content was submitted at `now`.

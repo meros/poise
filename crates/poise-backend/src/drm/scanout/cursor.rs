@@ -2,12 +2,13 @@
 
 use std::time::Instant;
 
-use poise_buffer::{CardFile, Format as DrmFormat, Fourcc, GbmBuffer, GbmBufferFlags, Modifier};
+use poise_buffer::dmabuf::{Dmabuf, DmabufFlags, Plane};
+use poise_buffer::{CardFile, Format, Fourcc, Modifier};
+use poise_kms::{Card, Refusal};
 use poise_math::{Rect, SdrPlaneEncoder};
 use poise_render::CursorDescriptor;
 use poise_render::gles::ImportedTexture;
 use poise_types::OutputTransform;
-use smithay::backend::drm::gbm::framebuffer_from_bo;
 use smithay::backend::renderer::ImportMem;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::input::pointer::{CursorIcon, CursorImageStatus};
@@ -15,51 +16,39 @@ use smithay::reexports::drm::control::Device as ControlDevice;
 use smithay::utils::Size;
 use tracing::{trace, warn};
 
-use super::framebuffer::{KmsFramebuffer, SharedFramebuffer};
 use super::{KmsOutputPresenter, PresentOutcome};
 use crate::desktop_compat::monotonic_now;
+use crate::drm::health::FrameError;
 use crate::state::PoiseState;
 use crate::xcursor::{LoadedCursor, ThemedPointer, resize_image};
 
-pub(super) struct CursorPlaneBuffer {
-    /// `None` under `poise-host`: the framebuffer holds the buffer, and a GEM handle kept on the
-    /// shared KMS file would outlive a killed Poise.
-    _bo: Option<GbmBuffer>,
-    pub(super) fb: KmsFramebuffer,
-    pub(super) width: u32,
-    pub(super) height: u32,
-}
-
-/// An ARGB8888 cursor image as a framebuffer on the shared KMS file, from a dumb buffer whose
-/// handle is closed once the framebuffer holds it.
-fn shared_cursor(
-    drm: &CardFile,
-    w: u32,
-    h: u32,
-    argb: &[u8],
-) -> std::io::Result<SharedFramebuffer> {
+/// A picture of the pointer, 32 bits a pixel, in memory that every card can show. The file keeps no
+/// handle of it: one on the file that `poise-host` keeps would outlive a killed Poise.
+fn cursor_buffer(file: &CardFile, size: (u32, u32), argb: &[u8]) -> std::io::Result<Dmabuf> {
     use smithay::reexports::drm::buffer::Buffer as _;
-    let mut db = drm.create_dumb_buffer((w, h), Fourcc::Argb8888, 32)?;
+    let mut memory = file.create_dumb_buffer(size, Fourcc::Argb8888, 32)?;
+    let stride = memory.pitch();
     let filled = (|| {
-        let pitch = db.pitch() as usize;
-        let row = w as usize * 4;
-        let mut map = drm.map_dumb_buffer(&mut db)?;
-        for (y, src) in argb.chunks_exact(row).take(h as usize).enumerate() {
-            map[y * pitch..y * pitch + row].copy_from_slice(src);
+        let row = size.0 as usize * 4;
+        let mut map = file.map_dumb_buffer(&mut memory)?;
+        for (to, from) in map.chunks_mut(stride as usize).zip(argb.chunks_exact(row)) {
+            to[..row].copy_from_slice(from);
         }
         Ok::<_, std::io::Error>(())
     })();
-    // Legacy AddFB with depth 32 and 32 bits per pixel is ARGB8888.
-    let fb = filled.and_then(|()| ControlDevice::add_framebuffer(drm, &db, 32, 32));
-    let _ = drm.destroy_dumb_buffer(db);
-    Ok(SharedFramebuffer {
-        fb: fb?,
-        format: DrmFormat {
-            code: Fourcc::Argb8888,
-            modifier: Modifier::Linear,
-        },
-        drm: drm.clone(),
-    })
+    let flags = (libc::O_CLOEXEC | libc::O_RDWR) as u32;
+    let exported = filled.and_then(|()| file.buffer_to_prime_fd(memory.handle(), flags));
+    let _ = file.destroy_dumb_buffer(memory);
+    let plane = Plane {
+        fd: exported?,
+        offset: 0,
+        stride,
+    };
+    let format = Format {
+        code: Fourcc::Argb8888,
+        modifier: Modifier::Invalid,
+    };
+    Dmabuf::new(vec![plane], size, format, DmabufFlags::empty(), file.node())
 }
 
 impl KmsOutputPresenter {
@@ -88,17 +77,18 @@ impl KmsOutputPresenter {
     /// GLES3 composition.
     pub(super) fn try_cursor_only_update(
         &mut self,
+        card: &mut Card,
         state: &PoiseState,
         output_rect: Rect,
-    ) -> Option<PresentOutcome> {
+    ) -> Result<Option<PresentOutcome>, FrameError> {
         if self.active_frame.is_none()
             || !self.hardware_cursor_enabled
-            || self.cursor_plane.is_none()
+            || self.screen.planes.cursor.is_none()
             || self.last_overlay_count > 0
             || self.transform != OutputTransform::Normal
-            || self.surface.commit_pending()
+            || self.screen.sets_mode(card)
         {
-            return None;
+            return Ok(None);
         }
 
         let cursor_desc = self.resolve_cursor_descriptor(state);
@@ -116,13 +106,14 @@ impl KmsOutputPresenter {
             } else if cursor_desc.size.0 <= self.cursor_size.0
                 && cursor_desc.size.1 <= self.cursor_size.1
             {
-                if self.ensure_cursor_framebuffer(state).is_err() || self.cursor_fb.is_none() {
-                    return None;
+                if self.ensure_cursor_framebuffer(card, state).is_err() || self.cursor_fb.is_none()
+                {
+                    return Ok(None);
                 }
                 Some(cursor_desc.plane_position(output_rect, scale))
             } else {
                 // Cursor exceeds hardware plane dimensions -> software cursor composite required.
-                return None;
+                return Ok(None);
             }
         };
 
@@ -130,23 +121,21 @@ impl KmsOutputPresenter {
         // no KMS flip is needed at all!
         if cursor_geom.is_none() && !self.last_hardware_cursor {
             self.cursor_dirty = false;
-            return Some(PresentOutcome::WaitingVBlank);
+            return Ok(Some(PresentOutcome::WaitingVBlank));
         }
 
-        let active = self.active_frame.as_ref()?;
-        if !self.try_submit_planes(
-            &active.fb,
-            active.primary_src,
-            active.primary_dst,
-            None,
-            None,
-            &[],
-            cursor_geom,
-        ) {
-            return None;
+        let pointer = self.pointer_at(cursor_geom);
+        match self.screen.point(card, pointer.as_ref()) {
+            Ok(commit) => self.flip = Some(commit),
+            // It says nothing of the pointer, which goes there a refresh later.
+            Err(refusal @ (Refusal::Busy | Refusal::Away)) => {
+                return Err(FrameError::Refused {
+                    refusal,
+                    sets_mode: false,
+                });
+            }
+            Err(_) => return Ok(None),
         }
-
-        self.vblank_pending = true;
         self.pending_was_direct_scanout = self.last_direct_scanout;
         self.ready_fence = None;
         self.stats
@@ -158,7 +147,7 @@ impl KmsOutputPresenter {
             hw_cursor = self.last_hardware_cursor,
             "cursor-only KMS plane flip submitted (zero GLES3 work)"
         );
-        Some(PresentOutcome::CursorOnly)
+        Ok(Some(PresentOutcome::CursorOnly))
     }
 
     /// Upload (and cache) the active Xcursor image as a GLES `ImportedTexture` for software-cursor
@@ -195,8 +184,12 @@ impl KmsOutputPresenter {
         }
     }
 
-    /// Ensure the dedicated DRM cursor plane has an uploaded `GbmFramebuffer` matching `state.cursor_status`.
-    pub(super) fn ensure_cursor_framebuffer(&mut self, state: &PoiseState) -> Result<(), String> {
+    /// Ensure the dedicated DRM cursor plane has a picture matching `state.cursor_status`.
+    pub(super) fn ensure_cursor_framebuffer(
+        &mut self,
+        card: &mut Card,
+        state: &PoiseState,
+    ) -> Result<(), String> {
         let (cw, ch) = self.cursor_size;
         let Some(pointer) = software_pointer(state) else {
             return Ok(());
@@ -236,49 +229,12 @@ impl KmsOutputPresenter {
             )
             .encode_argb8888(&mut argb_pixels);
         }
-        if self.exporter.split {
-            // A dumb buffer on the KMS file; its handle is closed once the framebuffer holds it.
-            let fb = shared_cursor(self.surface.device_fd(), cw, ch, &argb_pixels)
-                .map_err(|e| format!("failed to make the cursor framebuffer: {e}"))?;
-            self.cursor_fb = Some(CursorPlaneBuffer {
-                _bo: None,
-                fb: KmsFramebuffer::Shared(fb),
-                width: cw,
-                height: ch,
-            });
-            self.cursor_signature = Some(signature);
-            return Ok(());
-        }
-        let mut bo = self
-            .gbm
-            .create_buffer_object::<()>(
-                cw,
-                ch,
-                Fourcc::Argb8888,
-                GbmBufferFlags::CURSOR | GbmBufferFlags::WRITE,
-            )
-            .or_else(|_| {
-                self.gbm.create_buffer_object::<()>(
-                    cw,
-                    ch,
-                    Fourcc::Argb8888,
-                    GbmBufferFlags::SCANOUT | GbmBufferFlags::WRITE,
-                )
-            })
-            .map_err(|e| format!("failed to allocate cursor GBM BO: {e}"))?;
-
-        bo.write(&argb_pixels)
-            .map_err(|e| format!("failed to upload cursor pixels: {e}"))?;
-        let gbm_buf = GbmBuffer::new(bo, true, self.gbm.node());
-        let fb = framebuffer_from_bo(self.surface.device_fd(), &gbm_buf, false)
-            .map_err(|e| format!("failed to create cursor DRM fb: {e}"))?;
-
-        self.cursor_fb = Some(CursorPlaneBuffer {
-            _bo: Some(gbm_buf),
-            fb: KmsFramebuffer::Gbm(fb),
-            width: cw,
-            height: ch,
-        });
+        let buffer = cursor_buffer(&self.file, (cw, ch), &argb_pixels)
+            .map_err(|e| format!("no buffer for the cursor: {e}"))?;
+        let shown = card
+            .framebuffer(&buffer, false)
+            .map_err(|e| format!("the card does not show the cursor's buffer: {e}"))?;
+        self.cursor_fb = Some((shown, (cw, ch)));
         self.cursor_signature = Some(signature);
         Ok(())
     }

@@ -11,19 +11,21 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use calloop::RegistrationToken;
+use calloop::generic::Generic;
+use calloop::{Interest, Mode as PollMode, PostAction, RegistrationToken};
 use poise_buffer::{
     Allocator, CardFile, DrmNode, Fence, FormatSet, GbmAllocator, GbmBufferFlags, GbmDevice,
     Layouts, Modifier, NodeType,
 };
+use poise_kms::{Card, DrmCard};
 use poise_render::gles::{GlesRenderBackend, WallpaperWaker};
 use poise_render::{RendererPreference, RendererSelectionReport, VulkanDevicePreference};
-use smithay::backend::drm::DrmDevice;
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::renderer::ImportDma;
 use smithay::backend::renderer::gles::{GlesRenderer, ffi};
 use smithay::backend::session::Session;
-use smithay::reexports::drm::control::{connector, crtc};
+use smithay::reexports::drm::control::{PlaneType, connector, crtc};
+use smithay::reexports::drm::{Device as _, DriverCapability};
 use smithay::reexports::rustix::fs::OFlags;
 use tracing::{debug, error, info, warn};
 
@@ -45,13 +47,15 @@ const VULKAN_RETRY_AFTER: Duration = Duration::from_secs(60);
 pub(super) struct GpuDevice {
     pub(super) node: DrmNode,
     pub(super) render_node: Option<DrmNode>,
-    pub(super) drm: DrmDevice,
+    /// The card's screens, planes and framebuffers. Nothing else makes buffers on its file.
+    pub(super) card: Card,
+    /// The same file, for what does not go through `card`: connectors, gamma, HDR.
+    pub(super) file: CardFile,
+    pub(super) cursor_size: (u32, u32),
     pub(super) quirks: CardQuirks,
-    /// Allocates and renders: on the KMS file, or under `poise-host` on Poise's own render file.
+    /// Allocates and renders, on Poise's own file. The card's may be shared with `poise-host`, where
+    /// a driver screen would outlive a killed Poise.
     pub(super) gbm: GbmDevice,
-    /// Under `poise-host`: `gbm` is on Poise's own file, and nothing but framebuffers goes on the
-    /// shared KMS file (no GBM device there: its driver screen would outlive a killed Poise).
-    pub(super) split: bool,
     pub(super) renderer: GlesRenderer,
     pub(super) gles_backend: GlesRenderBackend,
     /// Draws the screens and captures when `auto` or `--renderer vulkan` leads to it. GLES
@@ -66,7 +70,7 @@ pub(super) struct GpuDevice {
     pub(super) connector_to_crtc: HashMap<connector::Handle, crtc::Handle>,
     /// Every connected connector (lit or not).
     pub(super) connectors: HashMap<connector::Handle, ConnectorMeta>,
-    pub(super) notifier_token: RegistrationToken,
+    pub(super) events_token: RegistrationToken,
     /// The finish fence of the last frame it got, of any output.
     pub(super) last_drawn: Option<Fence>,
 }
@@ -120,14 +124,12 @@ impl GpuDevice {
     fn prove_vulkan(&self, scene: &mut VulkanScene) -> Result<(), String> {
         let formats = self.draws.intersection(&scene.formats().1);
         let mut kinds = Vec::new();
-        for crtc in self.drm.crtcs() {
-            for plane in self.drm.planes(crtc).iter().flat_map(|p| &p.primary) {
-                let sdr = Layouts::for_screen(&plane.formats, &formats);
-                let hdr = Layouts::for_hdr(&plane.formats, &formats);
-                for kind in [sdr].into_iter().chain(hdr) {
-                    if !kinds.contains(&kind) {
-                        kinds.push(kind);
-                    }
+        for plane in self.card.planes().filter(|p| p.kind == PlaneType::Primary) {
+            let sdr = Layouts::for_screen(&plane.formats, &formats);
+            let hdr = Layouts::for_hdr(&plane.formats, &formats);
+            for kind in [sdr].into_iter().chain(hdr) {
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
                 }
             }
         }
@@ -236,24 +238,32 @@ impl DrmRuntime {
         }
         if hosted {
             // The host makes no framebuffers, so any on the shared file are the last Poise's.
-            // Smithay cannot start beside them (it reads properties of every framebuffer of the
-            // file, and framebuffers have none), and each holds the dead Poise's memory.
+            // Each holds the dead Poise's memory.
             release_foreign_framebuffers(&drm_fd, path);
         }
 
-        // A takeover keeps the CRTCs lit with the last Poise's frame; Smithay then reads the
-        // kernel's mode as current, so the same mode needs no modeset.
-        let (drm, notifier) = match DrmDevice::new(drm_fd.clone(), rt.takeover.is_none()) {
-            Ok(pair) => pair,
+        let driver = driver_of(&drm_fd);
+        let card = DrmCard::new(drm_fd.clone()).and_then(|kernel| Card::new(Box::new(kernel)));
+        let mut card = match card {
+            Ok(card) => card,
             Err(err) => {
-                warn!(path = %path.display(), "failed to initialize DrmDevice: {err}");
+                let why = no_use(path, &driver, &err);
+                warn!("{why}");
+                rt.unusable_cards.push(why);
                 return Ok(());
             }
         };
+        // A takeover keeps the screens lit with the last Poise's frame until the first flip. After
+        // another program the screens start dark.
+        if rt.takeover.is_none()
+            && let Err(err) = card.clear_unknown(&[])
+        {
+            warn!(path = %path.display(), "the screens cannot be turned off first: {err}");
+        }
 
-        // Under the host, everything that renders lives on a file of this process, so the kernel
-        // frees it when Poise dies; the shared KMS file only gets framebuffers.
-        let opened = if hosted {
+        // Everything that renders lives on a file of this process, so the kernel frees it when Poise
+        // dies; the card's file only gets framebuffers.
+        let opened =
             open_render_file(&node, &drm_fd, true).and_then(|(own_file, on_render_node)| {
                 let (gbm, mut renderer) = open_gles(&own_file)?;
                 if !on_render_node || !is_software_gl(&gl_name(&mut renderer)) {
@@ -264,10 +274,7 @@ impl DrmRuntime {
                 drop((renderer, gbm));
                 let (own_file, _) = open_render_file(&node, &drm_fd, false)?;
                 open_gles(&own_file).map(|(gbm, renderer)| (own_file, gbm, renderer))
-            })
-        } else {
-            open_gles(&drm_fd).map(|(gbm, renderer)| (drm_fd.clone(), gbm, renderer))
-        };
+            });
         let (own_file, gbm, renderer) = match opened {
             Ok(opened) => opened,
             Err(err) => {
@@ -281,29 +288,32 @@ impl DrmRuntime {
         let render_node = node.node_with_type(NodeType::Render).and_then(Result::ok);
 
         let rt_weak = Rc::downgrade(self_rc);
-        let notifier_token =
-            match rt
-                .loop_handle
-                .insert_source(notifier, move |event, metadata, state| {
-                    if let Some(rt) = rt_weak.upgrade() {
-                        rt.borrow_mut()
-                            .handle_drm_event(state, dev_id, event, *metadata);
-                    }
-                }) {
-                Ok(tok) => tok,
-                Err(err) => {
-                    error!(path = %path.display(), "failed to register DrmDeviceNotifier: {err}");
-                    return Ok(());
-                }
-            };
+        let events = Generic::new(drm_fd.clone(), Interest::READ, PollMode::Level);
+        let events = rt.loop_handle.insert_source(events, move |_, _, state| {
+            if let Some(rt) = rt_weak.upgrade() {
+                rt.borrow_mut().handle_kms_events(state, dev_id);
+            }
+            Ok(PostAction::Continue)
+        });
+        let events_token = match events {
+            Ok(token) => token,
+            Err(err) => {
+                error!(path = %path.display(), "cannot wait for the card's events: {err}");
+                return Ok(());
+            }
+        };
 
-        let driver = driver_of(&drm_fd);
+        // As large as the hardware's plane; 64 where the driver does not say.
+        let size = |of| drm_fd.get_driver_capability(of).map_or(64, |v| v as u32);
+        let cursor_size = (
+            size(DriverCapability::CursorWidth),
+            size(DriverCapability::CursorHeight),
+        );
         info!(
             path = %path.display(),
             driver,
-            atomic = drm.is_atomic(),
-            cursor_w = drm.cursor_size().w,
-            cursor_h = drm.cursor_size().h,
+            cursor_w = cursor_size.0,
+            cursor_h = cursor_size.1,
             formats = reads.len(),
             "initialized DRM/KMS + GBM + GLES3 GPU device"
         );
@@ -327,10 +337,11 @@ impl DrmRuntime {
         let gpu = GpuDevice {
             node,
             render_node,
-            drm,
+            card,
+            file: drm_fd,
+            cursor_size,
             quirks: CardQuirks::of(&driver),
             gbm,
-            split: hosted,
             renderer,
             gles_backend,
             vulkan: None,
@@ -341,7 +352,7 @@ impl DrmRuntime {
             outputs: HashMap::new(),
             connector_to_crtc: HashMap::new(),
             connectors: HashMap::new(),
-            notifier_token,
+            events_token,
         };
         rt.gpus.insert(dev_id, gpu);
 
@@ -465,15 +476,10 @@ impl DrmRuntime {
 
         // Collect primary-plane scanout formats across CRTCs.
         let mut scanout_formats = Vec::new();
-        for &crtc_handle in gpu.drm.crtcs() {
-            if let Ok(planes) = gpu.drm.planes(&crtc_handle) {
-                for p in &planes.primary {
-                    for fmt in p.formats.iter() {
-                        if client_formats.contains(fmt) && !scanout_formats.contains(fmt) {
-                            scanout_formats.push(*fmt);
-                        }
-                    }
-                }
+        let planes = gpu.card.planes().filter(|p| p.kind == PlaneType::Primary);
+        for fmt in planes.flat_map(|p| p.formats.iter()) {
+            if client_formats.contains(fmt) && !scanout_formats.contains(fmt) {
+                scanout_formats.push(*fmt);
             }
         }
 
@@ -504,7 +510,7 @@ impl DrmRuntime {
         let Some(gpu) = self.gpus.remove(&dev_id) else {
             return;
         };
-        self.loop_handle.remove(gpu.notifier_token);
+        self.loop_handle.remove(gpu.events_token);
         if self.primary_gpu_id == Some(dev_id)
             && let Some((restore, token)) = self.gpu_restore.take()
         {
@@ -527,6 +533,20 @@ impl DrmRuntime {
         self.process_output_requests(state);
         info!(?dev_id, "removed DRM GPU device");
     }
+}
+
+/// Why a card is passed over, for the log and the console.
+fn no_use(path: &Path, driver: &str, why: &std::io::Error) -> String {
+    format!(
+        "Poise cannot use the graphics card {} ({driver}): it needs a driver with atomic commits ({why})",
+        path.display()
+    )
+}
+
+/// What Poise ends with at its start, if it has to: no card can be used, and some cannot be `because`.
+/// Without any card it waits for one.
+pub(super) fn no_card(usable: usize, because: &[String]) -> Option<String> {
+    (usable == 0 && !because.is_empty()).then(|| because.join("; "))
 }
 
 /// A file of this process on the GPU of `node`, for GBM and EGL: the render node, or where there is
@@ -620,4 +640,21 @@ fn device_allowed(allowlist: &[PathBuf], path: &Path) -> bool {
     }
     let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     allowlist.contains(&resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_without_atomic_commits_ends_poise_only_when_it_is_the_only_one() {
+        let err = std::io::Error::from_raw_os_error(95);
+        let why = no_use(Path::new("/dev/dri/card7"), "ancient", &err);
+        assert_eq!(no_card(1, std::slice::from_ref(&why)), None);
+        assert_eq!(no_card(0, &[]), None, "one may still be plugged in");
+        let told = no_card(0, &[why]).expect("it ends");
+        for part in ["/dev/dri/card7", "ancient", "atomic commits", "os error 95"] {
+            assert!(told.contains(part), "{told}");
+        }
+    }
 }

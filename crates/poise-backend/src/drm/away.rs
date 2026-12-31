@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use calloop::{LoopHandle, RegistrationToken};
 use smithay::backend::egl::EGLContext;
 use smithay::backend::renderer::Renderer;
+use smithay::reexports::drm::Device as _;
 use tracing::{debug, info, warn};
 
 use super::gpus::GpuDevice;
@@ -29,8 +30,10 @@ impl DrmRuntime {
         self.paused_at = Some(Instant::now());
         self.emergency.reset();
         self.libinput.suspend();
-        for gpu in self.gpus.values_mut() {
-            gpu.drm.pause();
+        for gpu in self.gpus.values_mut().filter(|g| g.file.took_master()) {
+            if let Err(err) = gpu.file.release_master_lock() {
+                warn!("giving the screens to the next session failed: {err}");
+            }
         }
         self.release_gpu_memory(state);
         if let Some((restore, _)) = &mut self.gpu_restore {
@@ -64,11 +67,23 @@ impl DrmRuntime {
                 // No retry here: in a login session logind takes the card back, once, and does not
                 // say when that fails. The kernel refuses Poise (EACCES); only releasing and taking the
                 // device anew could help.
-                if let Err(err) = gpu.drm.activate(true) {
+                if gpu.file.took_master()
+                    && let Err(err) = gpu.file.acquire_master_lock()
+                {
                     warn!(?dev_id, "failed to reactivate DRM device: {err}");
                 }
+                // The other session may have left anything there.
+                for &crtc in gpu.outputs.keys() {
+                    gpu.card.give_up(crtc);
+                }
+                if let Err(err) = gpu.card.forget() {
+                    warn!(?dev_id, "the card does not say what it shows: {err}");
+                }
+                if let Err(err) = gpu.card.clear_unknown(&[]) {
+                    warn!(?dev_id, "the screens cannot be turned off first: {err}");
+                }
                 for presenter in gpu.outputs.values_mut() {
-                    presenter.reset_after_vt_switch();
+                    presenter.reset_after_vt_switch(&gpu.card);
                 }
             }
             let t2 = Instant::now();
@@ -184,6 +199,8 @@ impl DrmRuntime {
             for presenter in gpu.outputs.values_mut() {
                 presenter.swapchain.free_buffers();
             }
+            // The kernel keeps a buffer for as long as it has a framebuffer.
+            gpu.card.sweep();
         }
         Some(started.elapsed())
     }
@@ -325,7 +342,7 @@ impl DrmRuntime {
     pub(super) fn primary_gpu_memory(&self) -> Option<GpuMemory> {
         use std::os::fd::{AsFd, AsRawFd};
         let gpu = self.gpus.get(&self.primary_gpu_id?)?;
-        GpuMemory::of_process(gpu.drm.device_fd().as_fd().as_raw_fd())
+        GpuMemory::of_process(gpu.file.as_fd().as_raw_fd())
     }
 
     /// Whether drawing waits for the helper.

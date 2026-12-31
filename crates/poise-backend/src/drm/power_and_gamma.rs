@@ -60,8 +60,14 @@ impl DrmRuntime {
             }
         }
         let mut went_dark = false;
-        for p in self.presenters_mut() {
-            match p.turn_off_if_due() {
+        let screens = self.gpus.values_mut().flat_map(|gpu| {
+            let card = &mut gpu.card;
+            gpu.outputs
+                .values_mut()
+                .map(move |p| (p.turn_off_if_due(card), p))
+        });
+        for (dark, p) in screens {
+            match dark {
                 Ok(false) => {}
                 Ok(true) => {
                     info!(output = %p.name, "output powered off");
@@ -174,7 +180,7 @@ impl DrmRuntime {
             })
             .ok_or("output not lit")?;
         let size = gpu
-            .drm
+            .file
             .get_crtc(crtc)
             .map_err(|e| e.to_string())?
             .gamma_length() as usize;
@@ -194,13 +200,13 @@ impl DrmRuntime {
         };
         let (r, rest) = table.split_at(size);
         let (g, b) = rest.split_at(size);
-        gpu.drm.set_gamma(crtc, r, g, b).map_err(|e| e.to_string())
+        gpu.file.set_gamma(crtc, r, g, b).map_err(|e| e.to_string())
     }
 
     /// Before a VT switch: whoever draws next gets an SDR screen.
     pub(super) fn leave_hdr(&mut self) {
         for p in self.presenters_mut() {
-            p.hdr.leave(p.surface.device_fd(), p.connector);
+            p.hdr.leave(&p.file, p.screen.connector);
             p.needs_redraw |= p.hdr.is_dirty();
         }
     }
