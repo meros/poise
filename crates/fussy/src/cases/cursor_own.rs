@@ -32,7 +32,7 @@ fn run(s: &mut Stage) -> Outcome {
             Tile::new(Rect::new(20.0 + x, 90.0 + y, 160.0, 60.0), GREY, name)
         })
         .collect();
-    s.tiles(window, tiles.clone());
+    s.tiles(app, window, tiles.clone());
     let mut surfaces = Vec::new();
     for size in [33, 24, 200] {
         let surface = s[app].surface();

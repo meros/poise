@@ -77,7 +77,7 @@ fn run(s: &mut Stage) -> Outcome {
         let last = s[app].of(field, "preedit_string").last();
         last.is_some_and(|e| e.text(0) == half && e.int(1) == bytes)
     })?;
-    s.write(window, &format!("before {half} after"));
+    s.write(app, window, &format!("before {half} after"));
     s[method].call(ime, "commit_string", vec![A::S(whole)]);
     let serial = s[method].count(ime, "done") as u32;
     s[method].call(ime, "commit", vec![A::U(serial)]);
@@ -88,7 +88,7 @@ fn run(s: &mut Stage) -> Outcome {
     let order: Vec<_> = s[app].events.iter().filter(|e| e.object == field).collect();
     let after = order.last().is_some_and(|e| e.name == "done");
     s.check("Each part ends with a \"done\"", after)?;
-    s.write(window, &format!("before {whole} after"));
+    s.write(app, window, &format!("before {whole} after"));
 
     s[app].call(field, "disable", vec![]);
     s[app].call(field, "commit", vec![]);

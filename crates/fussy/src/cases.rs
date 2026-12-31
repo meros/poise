@@ -4,8 +4,10 @@ use crate::case::{Case, Group};
 
 mod activation;
 mod asks;
+mod blur;
 mod clipboard;
 mod clipboard_manager;
+mod colours;
 mod content_type;
 mod cursor_own;
 mod cursor_shapes;
@@ -14,10 +16,15 @@ mod dialog;
 mod drag;
 mod dragged_by_app;
 mod foreign_parent;
+mod fractional_scale;
+mod frames;
 mod gestures;
 mod hung;
 mod idle_inhibit;
+mod lock;
 mod notify_actions;
+mod panels;
+mod parts;
 mod pen;
 mod pointer_confine;
 mod pointer_lock;
@@ -35,6 +42,8 @@ mod virtual_keyboard;
 mod virtual_pointer;
 mod window_icon;
 mod window_returns;
+
+pub use lock::unlock_when_gone;
 
 /// In the order of the window: by group, the hardest to try first.
 pub static ALL: &[&Case] = &[
@@ -81,6 +90,24 @@ pub static ALL: &[&Case] = &[
     &clipboard::SLOW,
     &clipboard::PRIMARY,
     &clipboard_manager::CASE,
+    &fractional_scale::CASE,
+    &parts::VIEWPORT,
+    &frames::HIDDEN,
+    &frames::SHOWN,
+    &frames::TEARING,
+    &colours::HDR,
+    &colours::DESCRIPTIONS,
+    &colours::REPRESENTATION,
+    &panels::BAR,
+    &panels::OVERLAY,
+    &panels::WALLPAPER,
+    &panels::KEYBOARD,
+    &lock::CASE,
+    &blur::CASE,
+    &parts::SUBSURFACES,
+    &parts::PIXEL,
+    &parts::ALPHA,
+    &parts::TURNED,
     &notify_actions::CASE,
 ];
 

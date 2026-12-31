@@ -49,7 +49,7 @@ fn run(s: &mut Stage) -> Outcome {
             Tile::new(rect, BLUE, &id.to_string())
         };
         let tiles = now.iter().map(tile).collect();
-        s.tiles(window, tiles);
+        s.tiles(app, window, tiles);
         s.pump()?;
     }
     s.check(

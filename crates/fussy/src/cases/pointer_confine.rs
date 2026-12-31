@@ -22,7 +22,7 @@ fn run(s: &mut Stage) -> Outcome {
     let app = s.app("game")?;
     let pointer = s.pointer(app)?;
     let window = s.window(app, "A strategy game", "Click in the blue box.")?;
-    s.tiles(window, vec![Tile::new(BOX, BLUE, "Click here")]);
+    s.tiles(app, window, vec![Tile::new(BOX, BLUE, "Click here")]);
     let from = s.presses(app).len();
     s.person(
         "Click in the blue box.",
@@ -46,7 +46,7 @@ fn run(s: &mut Stage) -> Outcome {
     s.expect("The pointer is kept in the box", |s| {
         s[app].count(confined, "confined") > 0
     })?;
-    s.write(window, "Try to leave the box in every direction.");
+    s.write(app, window, "Try to leave the box in every direction.");
     let since = s[app].count(pointer, "motion");
     // The four sides that were reached.
     let sides = move |s: &Stage| -> usize {
@@ -80,7 +80,7 @@ fn run(s: &mut Stage) -> Outcome {
     s.check("It never was outside", inside)?;
     s[app].call(confined, "destroy", vec![]);
     s.settle(app)?;
-    s.write(window, "The pointer is free. Leave the box.");
+    s.write(app, window, "The pointer is free. Leave the box.");
     s.person(
         "Leave the box.",
         |s| {

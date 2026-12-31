@@ -62,7 +62,7 @@ fn two(s: &mut Stage, title: &str) -> Outcome<Two> {
     let second = s.window(to, title, "")?;
     let from = s.app("source")?;
     let first = s.window(from, "Drag from here", "")?;
-    s.tiles(first, vec![Tile::new(BOX, BLUE, "Drag me")]);
+    s.tiles(from, first, vec![Tile::new(BOX, BLUE, "Drag me")]);
     let drop = device(s, to)?;
     if s.has_hands() {
         // While something is dragged nobody can look for it.
@@ -205,7 +205,7 @@ fn cancelled(s: &mut Stage) -> Outcome {
     })?;
     s.check("Nothing was dropped", s[to].count(two.drop, "drop") == 0)?;
 
-    s.write(two.first, "Once more. It goes away by itself.");
+    s.write(from, two.first, "Once more. It goes away by itself.");
     let (source, serial) = press(s, &two, ask, &["text/plain"])?;
     start(s, &two, source, serial)?;
     over(s, &two, ask)?;

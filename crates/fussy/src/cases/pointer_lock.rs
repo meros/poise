@@ -63,6 +63,7 @@ fn run(s: &mut Stage) -> Outcome {
             .sum()
     };
     s.write(
+        app,
         window,
         "The pointer is held. Move the mouse: it comes free after a moment.",
     );
@@ -88,7 +89,7 @@ fn run(s: &mut Stage) -> Outcome {
     s[app].call(window.surface, "commit", vec![]);
     s[app].call(lock, "destroy", vec![]);
     s.settle(app)?;
-    s.write(window, "The pointer is free. Move it once more.");
+    s.write(app, window, "The pointer is free. Move it once more.");
     s.person(
         "Move the mouse once more.",
         |s| {

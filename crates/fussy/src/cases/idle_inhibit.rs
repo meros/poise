@@ -40,7 +40,7 @@ fn run(s: &mut Stage) -> Outcome {
     let manager = s.global(app, "zwp_idle_inhibit_manager_v1")?;
     let args = vec![A::O(window.surface)];
     let inhibitor = s[app].call(manager, "create_inhibitor", args);
-    s.write(window, "Playing. Do not touch anything.");
+    s.write(app, window, "Playing. Do not touch anything.");
     s.expect("A video that starts ends the idleness", |s| !is_idle(s))?;
     // Version 2 has a second kind, for a program that wants to know whether somebody is there.
     let hands = s[app].globals["ext_idle_notifier_v1"][0].1 >= 2;
@@ -53,6 +53,6 @@ fn run(s: &mut Stage) -> Outcome {
         })?;
     }
     s[app].call(inhibitor, "destroy", vec![]);
-    s.write(window, "Over. Do not touch anything.");
+    s.write(app, window, "Over. Do not touch anything.");
     s.expect("When it is over, the computer becomes idle again", is_idle)
 }

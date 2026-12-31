@@ -27,7 +27,7 @@ fn run(s: &mut Stage) -> Outcome {
         (3, "game"),
         (0, "nothing special"),
     ] {
-        s.write(window, &format!("Now it is: {name}."));
+        s.write(app, window, &format!("Now it is: {name}."));
         s[app].call(kind, "set_content_type", vec![A::U(value)]);
         s.next_frame(app, window, &format!("It is shown as: {name}"))?;
     }

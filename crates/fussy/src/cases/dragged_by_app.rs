@@ -42,7 +42,7 @@ fn moved(s: &mut Stage) -> Outcome {
     let app = s.app("app")?;
     let window = s.window(app, "", "")?;
     let bar = Rect::new(0.0, 0.0, 4000.0, 40.0);
-    s.tiles(window, vec![Tile::new(bar, BLUE, "")]);
+    s.tiles(app, window, vec![Tile::new(bar, BLUE, "")]);
     let press = held(s, app, window, "Drag the blue bar.")?;
     let seat = s.global(app, "wl_seat")?;
     s[app].call(window.role, "move", vec![A::O(seat), A::U(press)]);
@@ -52,9 +52,9 @@ fn moved(s: &mut Stage) -> Outcome {
 fn resized(s: &mut Stage) -> Outcome {
     let app = s.app("app")?;
     let window = s.window(app, "Drag the corner", "")?;
-    let (w, h) = s.size_of(window);
+    let (w, h) = s.size_of(app, window);
     let corner = Rect::new(w as f32 - 40.0, h as f32 - 40.0, 40.0, 40.0);
-    s.tiles(window, vec![Tile::new(corner, BLUE, "")]);
+    s.tiles(app, window, vec![Tile::new(corner, BLUE, "")]);
     let ask = "Drag the blue box in the lower right corner.";
     let press = held(s, app, window, ask)?;
     let seat = s.global(app, "wl_seat")?;

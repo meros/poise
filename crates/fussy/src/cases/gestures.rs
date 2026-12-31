@@ -32,13 +32,14 @@ fn run(s: &mut Stage) -> Outcome {
     let last = s[app].of(pinch, "update").last();
     let last = last.map_or(1.0, |e| e.fixed(3));
     s.check("It says how much larger or smaller", last > 0.0)?;
-    s.write(window, "Swipe with three fingers.");
+    s.write(app, window, "Swipe with three fingers.");
     s.by_person(
         "Swipe with three fingers. If the desktop takes that, use four.",
         "A swipe arrives, with its start, its steps and its end",
         |s| s[app].count(swipe, "update") > 0 && s[app].count(swipe, "end") > 0,
     )?;
     s.write(
+        app,
         window,
         "Rest three fingers on the touchpad, then lift them.",
     );
