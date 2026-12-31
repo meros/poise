@@ -653,3 +653,30 @@ fn night_light_stays() {
         app.roundtrip();
     }
 }
+
+/// A token object goes over a switch as it was: one that made its token stays used, and one that
+/// has not still can.
+#[test]
+fn activation_tokens_go_on_after_a_switch() {
+    let desk = HostedDesk::start();
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let _window = app.window("app");
+    let seat = app.global("wl_seat");
+    let manager = app.global("xdg_activation_v1");
+    let used = app.call(manager, "get_activation_token", vec![]);
+    app.call(used, "commit", vec![]);
+    let word = app.expect(used, "done").text(0);
+    let open = app.call(manager, "get_activation_token", vec![]);
+    app.call(open, "set_serial", vec![A::U(1), A::O(seat)]);
+    app.roundtrip();
+    desk.kill_and_wait();
+    app.roundtrip();
+    assert_eq!(app.count(used, "done"), 1, "it hears nothing twice");
+    assert_eq!(app.count(open, "done"), 0);
+    app.call(open, "commit", vec![]);
+    let next = app.expect(open, "done").text(0);
+    assert!(!next.is_empty() && next != word);
+    app.call(used, "destroy", vec![]);
+    app.call(open, "destroy", vec![]);
+    app.roundtrip();
+}
