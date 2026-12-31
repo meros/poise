@@ -331,20 +331,26 @@ impl PoiseState {
     /// The surfaces that make up the picture of `window` and where they lie in it, from the bottom
     /// up. Empty before the window has drawn.
     pub(crate) fn window_surfaces(&self, window: WindowId) -> Vec<(SurfaceId, Rect)> {
+        self.window_picture(window).0
+    }
+
+    /// [`Self::window_surfaces`], and how large the window's own surface is.
+    pub(crate) fn window_picture(&self, window: WindowId) -> (Vec<(SurfaceId, Rect)>, (f32, f32)) {
+        let nothing = (Vec::new(), (0.0, 0.0));
         let Some(root) = self.window_surface_id(window) else {
-            return Vec::new();
+            return nothing;
         };
         let shown = self.scene.surfaces.get(root).and_then(|s| s.shown(false));
         let Some((buffer, placement)) = shown else {
-            return Vec::new();
+            return nothing;
         };
         let content = placement.content_bounds(buffer);
-        let mut surfaces = vec![(root, Rect::new(0.0, 0.0, content.w, content.h))];
-        surfaces.extend(
-            (self.subsurface_rects(root).into_iter())
-                .map(|(sid, r)| (sid, Rect::new(r.x - content.x, r.y - content.y, r.w, r.h))),
-        );
-        surfaces
+        let (mut surfaces, below) = self.subsurface_rects(root);
+        for (_, r) in &mut surfaces {
+            *r = Rect::new(r.x - content.x, r.y - content.y, r.w, r.h);
+        }
+        surfaces.insert(below, (root, Rect::new(0.0, 0.0, content.w, content.h)));
+        (surfaces, (content.w, content.h))
     }
 
     /// Ensure `wl_surface` has an assigned `SurfaceId` in `SceneGraph::surfaces`.

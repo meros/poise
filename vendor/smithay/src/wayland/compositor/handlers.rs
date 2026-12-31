@@ -24,7 +24,7 @@ use super::{
     cache::Cacheable,
     tree::{Location, PrivateSurfaceData},
     AlreadyHasRole, BufferAssignment, CompositorHandler, CompositorState, Damage, Rectangle, RectangleKind,
-    RegionAttributes, SurfaceAttributes,
+    RegionAttributes, SurfaceAttributes, SurfaceData,
 };
 
 use tracing::trace;
@@ -546,9 +546,13 @@ impl Cacheable for SubsurfaceCachedState {
     fn merge_into(self, _into: &mut Self, _dh: &DisplayHandle) {}
 }
 
-/// In the state of a surface: the new places of its subsurfaces.
+/// In the state of a surface: the new places of its subsurfaces, and their new order.
 #[derive(Debug, Default)]
-pub(crate) struct SubsurfacePlaces(Vec<(Weak<WlSurface>, Point<i32, Logical>)>);
+pub(crate) struct SubsurfacePlaces {
+    places: Vec<(Weak<WlSurface>, Point<i32, Logical>)>,
+    /// From the bottom up, with the surface itself.
+    order: Option<Vec<Weak<WlSurface>>>,
+}
 
 impl SubsurfacePlaces {
     /// `subsurface` goes to `location` with the next commit of `parent`.
@@ -559,20 +563,31 @@ impl SubsurfacePlaces {
         });
     }
 
+    /// `order` counts from the next commit of the surface with `states` on.
+    pub(super) fn put_order(states: &SurfaceData, order: Vec<Weak<WlSurface>>) {
+        states.cached_state.get::<Self>().pending().order = Some(order);
+    }
+
     fn set(&mut self, subsurface: Weak<WlSurface>, location: Point<i32, Logical>) {
-        match self.0.iter_mut().find(|(s, _)| *s == subsurface) {
+        match self.places.iter_mut().find(|(s, _)| *s == subsurface) {
             Some(place) => place.1 = location,
-            None => self.0.push((subsurface, location)),
+            None => self.places.push((subsurface, location)),
         }
     }
 
-    /// A state of `parent` was applied: its subsurfaces go where it says.
+    /// A state of `parent` was applied: its subsurfaces go where it says, in the order it says.
     pub(super) fn apply(parent: &WlSurface) {
-        let places = PrivateSurfaceData::with_states(parent, |states| {
+        let state = PrivateSurfaceData::with_states(parent, |states| {
             (states.cached_state.has::<Self>())
                 .then(|| std::mem::take(states.cached_state.get::<Self>().current()))
         });
-        for (subsurface, location) in places.into_iter().flat_map(|places| places.0) {
+        let Some(Self { places, order }) = state else {
+            return;
+        };
+        if let Some(order) = order {
+            PrivateSurfaceData::apply_order(parent, &order);
+        }
+        for (subsurface, location) in places {
             let Ok(subsurface) = subsurface.upgrade() else {
                 continue;
             };
@@ -596,8 +611,11 @@ impl Cacheable for SubsurfacePlaces {
     }
 
     fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
-        for (subsurface, location) in self.0 {
+        for (subsurface, location) in self.places {
             into.set(subsurface, location);
+        }
+        if self.order.is_some() {
+            into.order = self.order;
         }
     }
 }

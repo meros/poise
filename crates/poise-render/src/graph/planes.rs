@@ -9,7 +9,7 @@ use poise_scene::{BufferHandle, ResolvedNode, SceneGraph, SceneNodeId, SceneNode
 use poise_types::OutputTransform;
 
 use super::DrawOp;
-use super::culling::{clip_rect_cuts, node_visible_on_output};
+use super::culling::{clip_rect_cuts, node_visible_on_output, opaque_occluder_rect, rect_covers};
 use super::emit::{crossfade_op, drawn_small};
 
 /// Hardware & policy capabilities for a KMS output, supplied by `poise-backend` without
@@ -334,7 +334,7 @@ pub(crate) fn analyze_direct_scanout(
     let last_surface = paint_list
         .iter()
         .rposition(|n| n.surface_id().is_some() && node_visible_on_output(n, output_rect));
-    let foreground: Vec<&ResolvedNode> = paint_list
+    let mut foreground: Vec<&ResolvedNode> = paint_list
         .iter()
         .enumerate()
         .filter(|(_, n)| node_visible_on_output(n, output_rect))
@@ -346,6 +346,17 @@ pub(crate) fn analyze_direct_scanout(
         })
         .map(|(_, n)| n)
         .collect();
+
+    // Nor does what an opaque surface over all of the output hides: a window under its own video.
+    if foreground.len() > 1 {
+        let inv_scale = 1.0 / caps.scale.clamp(0.25, 8.0);
+        let hides_all = |n: &&ResolvedNode| {
+            opaque_occluder_rect(n, output_rect, inv_scale)
+                .is_some_and(|r| rect_covers(r, output_rect))
+        };
+        let top = foreground.iter().rposition(hides_all).unwrap_or(0);
+        foreground.drain(..top);
+    }
 
     if foreground.is_empty() {
         return Err(ScanoutDemotionReason::NoFullscreenCandidate);
@@ -507,14 +518,40 @@ fn collect_descendant_subsurfaces(
     }
 }
 
+/// Whether `node` is a part of a window that lies below the window's own surface.
+fn is_below_parent(scene: &SceneGraph, node: &ResolvedNode) -> bool {
+    matches!(
+        node.kind,
+        SceneNodeKind::SurfaceInstance { .. } | SceneNodeKind::CrossfadeSurface { .. }
+    ) && scene.get(node.id).is_some_and(|n| n.below_parent)
+}
+
+/// The place in `paint_list` of the surface that `paint_list[idx]` lies below as a part of it, when
+/// one clip cuts both: then that one's group draws it.
+pub(super) fn clipped_with(
+    scene: &SceneGraph,
+    paint_list: &[ResolvedNode],
+    idx: usize,
+) -> Option<usize> {
+    if !is_below_parent(scene, &paint_list[idx]) {
+        return None;
+    }
+    let parent = scene.get(paint_list[idx].id)?.parent?;
+    let above = paint_list[idx..].iter().position(|n| n.id == parent)?;
+    let parent = &paint_list[idx + above];
+    (parent.needs_offscreen_clip && parent.clip.is_some()).then_some(idx + above)
+}
+
 /// Pull matching subsurface `SurfaceInstance` nodes into an `OffscreenGroup` pass so they render
-/// into the shared offscreen FBO and clip once through the parent's $C^2$ squircle clip.
+/// into the shared offscreen FBO and clip once through the parent's $C^2$ squircle clip. The
+/// parent's own `op` goes between those below it and those above.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn collect_subsurface_group_ops(
     scene: &SceneGraph,
     parent_surface: SurfaceId,
     paint_list: &[ResolvedNode],
     parent_idx: usize,
+    op: DrawOp,
     culled: &[bool],
     overlay_node_indices: &HashSet<usize>,
     consumed_by_group: &mut HashSet<usize>,
@@ -524,9 +561,18 @@ pub(super) fn collect_subsurface_group_ops(
     let mut sub_ids = poise_scene::SurfaceSet::default();
     collect_descendant_subsurfaces(scene, parent_surface, &mut sub_ids);
     if sub_ids.is_empty() {
+        group_ops.push(op);
         return;
     }
-    for (idx, sub_node) in paint_list.iter().enumerate().skip(parent_idx + 1) {
+    let mut own = Some(op);
+    for (idx, sub_node) in paint_list.iter().enumerate() {
+        if idx == parent_idx {
+            group_ops.extend(own.take());
+            continue;
+        }
+        if idx < parent_idx && !is_below_parent(scene, sub_node) {
+            continue;
+        }
         if culled[idx] || overlay_node_indices.contains(&idx) || consumed_by_group.contains(&idx) {
             continue;
         }

@@ -228,6 +228,9 @@ pub struct SceneNode {
     /// or the window that the node follows (`SceneGraph::set_part`).
     pub clip_rect: Option<Rect>,
     pub z_index: i32,
+    /// It lies below its parent, with everything in it, and not above it as other children do: a
+    /// part of a window that its app puts below the window.
+    pub below_parent: bool,
     pub visible: bool,
     /// When `Some`, this node is only drawn on the output covering this rectangle (used so a
     /// workspace moved past its output's edge does not bleed onto a neighbour).

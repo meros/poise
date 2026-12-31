@@ -812,7 +812,9 @@ fn a_refusal_tells_subsurfaces_from_layer_surfaces() {
                 namespace: "osd".to_owned(),
             },
         };
-        scene.add_node(scene.root, kind, output);
+        // Beside the first one, so that both show.
+        let at = Rect::new(id as f32 - 1.0, 0.0, 1280.0, 720.0);
+        scene.add_node(scene.root, kind, at);
         match RenderGraph::compile(&scene, output, vec![output])
             .kms_plan
             .primary
@@ -824,6 +826,63 @@ fn a_refusal_tells_subsurfaces_from_layer_surfaces() {
     assert_eq!(add(1, Some(1)), "direct");
     assert_eq!(add(2, Some(1)), "subsurfaces");
     assert_eq!(add(3, None), "layer_surface");
+}
+
+/// A part of a window below the window is drawn first, and not at all where nobody sees it.
+#[test]
+fn a_part_below_its_window_is_drawn_before_it() {
+    let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
+    let mut scene = SceneGraph::new();
+    let add = |scene: &mut SceneGraph, parent, id: u64| {
+        let surface = scene.surfaces.create_surface();
+        let buffer = BufferHandle {
+            id,
+            generation: 1,
+            width: 640,
+            height: 360,
+            opaque: true,
+            turn: OutputTransform::Normal,
+        };
+        scene
+            .surfaces
+            .commit_buffer(surface, Some(buffer), Vec::new());
+        let kind = SceneNodeKind::SurfaceInstance {
+            surface,
+            window: None,
+            use_frozen_snapshot: false,
+        };
+        (
+            scene.add_node(parent, kind, Rect::new(0.0, 0.0, 640.0, 360.0)),
+            surface,
+        )
+    };
+    let root = scene.root;
+    let (window, _) = add(&mut scene, root, 1);
+    let (part, _) = add(&mut scene, window, 2);
+    let (above, _) = add(&mut scene, window, 3);
+    scene.get_mut(above).expect("above").local_rect.x = 320.0;
+    let drawn = |scene: &SceneGraph| -> Vec<SceneNodeId> {
+        let graph = RenderGraph::compile(scene, output, vec![output]);
+        let ops = graph.passes.iter().find_map(|p| match &p.kind {
+            PassKind::MainComposite { ops } => Some(ops.clone()),
+            _ => None,
+        });
+        let id = |op: &DrawOp| match op {
+            DrawOp::Surface { node_id, .. } => Some(*node_id),
+            _ => None,
+        };
+        ops.expect("a pass").iter().filter_map(id).collect()
+    };
+    assert_eq!(drawn(&scene), [part, above], "the part hides the window");
+    let _ = scene.commit_damage_diff();
+    scene.damage.take_clipped(output);
+
+    scene.get_mut(part).expect("part").below_parent = true;
+    let _ = scene.commit_damage_diff();
+    assert!(scene.damage.is_dirty(), "a new order is drawn");
+    assert_eq!(drawn(&scene), [window, above], "the window hides the part");
+    scene.get_mut(part).expect("part").local_rect.y = 10.0;
+    assert_eq!(drawn(&scene), [part, window, above]);
 }
 
 /// Chrome and mpv draw in a format with alpha and say that all of the window is opaque.
@@ -900,6 +959,35 @@ fn an_opaque_region_is_enough_for_direct_scanout() {
         plan(&scene),
         PrimaryPlanePlan::DirectScanout { .. }
     ));
+
+    // An opaque part of the window that covers it is all that shows: that one goes to the plane.
+    let part = scene.surfaces.create_surface();
+    let picture = BufferHandle {
+        id: 77,
+        width: 1440,
+        height: 900,
+        opaque: true,
+        generation: 1,
+        turn: OutputTransform::Normal,
+    };
+    scene
+        .surfaces
+        .commit_buffer(part, Some(picture), Vec::new());
+    let kind = SceneNodeKind::SurfaceInstance {
+        surface: part,
+        window: None,
+        use_frozen_snapshot: false,
+    };
+    let part_node = scene.add_node(scene.root, kind, output);
+    scene.get_mut(part_node).expect("part").z_index = 2;
+    match plan(&scene) {
+        PrimaryPlanePlan::DirectScanout { surface, .. } => assert_eq!(surface, part),
+        other => panic!("{other:?}"),
+    }
+    let smaller = Rect::new(0.0, 0.0, 1440.0, 899.0);
+    scene.get_mut(part_node).expect("part").local_rect = smaller;
+    assert_eq!(plan(&scene), two, "the window's last row shows");
+    scene.remove_node(part_node);
 
     // The region says nothing about a frozen picture of the window.
     if let SceneNodeKind::SurfaceInstance {

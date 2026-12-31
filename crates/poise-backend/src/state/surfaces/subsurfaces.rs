@@ -5,7 +5,7 @@ use poise_scene::{SceneGraph, SceneNode, SceneNodeId, SceneNodeKind, SurfaceId};
 use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{
-    SubsurfaceCachedState, SurfaceData, TraversalAction, with_surface_tree_downward,
+    SubsurfaceCachedState, SurfaceData, TraversalAction, with_surface_tree_upward,
 };
 use wayland_server::Resource;
 
@@ -17,6 +17,7 @@ pub struct TrackedSubsurface {
     pub surface_id: SurfaceId,
     pub scene_node: SceneNodeId,
     pub offset: Point,
+    /// How many surfaces it lies above the root surface, or below it when less than 0.
     pub z_order: i32,
     /// A subsurface that it is in has no picture, so this one does not show either.
     pub hidden: bool,
@@ -28,6 +29,7 @@ pub(crate) struct SubsurfaceUpdate {
     node_id: SceneNodeId,
     rect: Rect,
     z_index: i32,
+    below_parent: bool,
     visible: bool,
 }
 
@@ -120,6 +122,7 @@ pub(super) fn subsurface_update(
         node_id: sub.scene_node,
         rect,
         z_index: p.z_index + sub.z_order,
+        below_parent: sub.z_order < 0,
         visible: vis,
     })
 }
@@ -129,6 +132,7 @@ pub(super) fn subsurface_unchanged(scene: &SceneGraph, u: &SubsurfaceUpdate) -> 
     scene.get(u.node_id).is_some_and(|node| {
         node.local_rect.approx_eq(u.rect, 1e-4)
             && node.z_index == u.z_index
+            && node.below_parent == u.below_parent
             && node.visible == u.visible
             && (node.opacity - 1.0).abs() <= 1e-5
             && node.only_output.is_none()
@@ -155,6 +159,7 @@ pub(super) fn apply_subsurface_updates(scene: &mut SceneGraph, updates: &[Subsur
         if let Some(node) = scene.get_mut(u.node_id) {
             node.local_rect = u.rect;
             node.z_index = u.z_index;
+            node.below_parent = u.below_parent;
             node.visible = u.visible;
             node.opacity = 1.0;
             node.only_output = None;
@@ -177,20 +182,23 @@ impl PoiseState {
             .unwrap_or((0.0, 0.0))
     }
 
-    /// The subsurfaces of `root` from the bottom up, each with its place in the root surface.
-    pub(crate) fn subsurface_rects(&self, root: SurfaceId) -> Vec<(SurfaceId, Rect)> {
+    /// The subsurfaces of `root` from the bottom up, each with its place in the root surface, and how
+    /// many of them lie below that.
+    pub(crate) fn subsurface_rects(&self, root: SurfaceId) -> (Vec<(SurfaceId, Rect)>, usize) {
         let mut subs: Vec<&TrackedSubsurface> = (self.subsurfaces.values())
             .filter(|s| s.parent_surface == root)
             .collect();
         subs.sort_by_key(|s| s.z_order);
-        subs.iter()
-            .filter(|s| !s.hidden)
-            .map(|s| {
-                let (w, h) = self.subsurface_size(s.surface_id);
-                (s.surface_id, Rect::new(s.offset.x, s.offset.y, w, h))
-            })
-            .filter(|(_, r)| !r.is_empty())
-            .collect()
+        subs.retain(|s| {
+            let (w, h) = self.subsurface_size(s.surface_id);
+            !s.hidden && w > 0.0 && h > 0.0
+        });
+        let place = |s: &&TrackedSubsurface| {
+            let (w, h) = self.subsurface_size(s.surface_id);
+            (s.surface_id, Rect::new(s.offset.x, s.offset.y, w, h))
+        };
+        let below = subs.partition_point(|s| s.z_order < 0);
+        (subs.iter().map(place).collect(), below)
     }
 
     /// Place each subsurface's node in its parent surface's node. Compared first: a frame in which
@@ -241,8 +249,10 @@ impl PoiseState {
             let state = states.data_map.get::<RendererSurfaceStateUserData>();
             state.is_some_and(|s| s.lock().is_ok_and(|s| s.buffer().is_some()))
         };
+        // From the bottom up.
         let mut collected: Vec<(WlSurface, (Point, bool))> = Vec::new();
-        with_surface_tree_downward(
+        let mut below_root = 0;
+        with_surface_tree_upward(
             root_surface,
             (Point::ZERO, false),
             |surf, states, above| match place(surf, states, above) {
@@ -254,9 +264,9 @@ impl PoiseState {
                 None => TraversalAction::SkipChildren,
             },
             |surf, states, above| {
-                if surf != root_surface
-                    && let Some(place) = place(surf, states, above)
-                {
+                if surf == root_surface {
+                    below_root = collected.len();
+                } else if let Some(place) = place(surf, states, above) {
                     collected.push((surf.clone(), place));
                 }
             },
@@ -279,7 +289,8 @@ impl PoiseState {
             active_child_sids.push(child_sid);
 
             if let Some(p_node) = parent_scene_node {
-                let z_order = (idx as i32) + 1;
+                let place = idx as i32 - below_root as i32;
+                let z_order = if place < 0 { place } else { place + 1 };
                 if let Some(existing) = self.subsurfaces.get_mut(&child_sid) {
                     // Its parent may have moved it without a new picture.
                     let was = (existing.offset, existing.z_order, existing.hidden);

@@ -320,11 +320,11 @@ impl PoiseState {
         let mut at = 0;
         for view in asked {
             let window = view.window;
-            let surfaces = self.window_surfaces(window);
-            let Some(&(_, content)) = surfaces.first() else {
+            let (surfaces, size) = self.window_picture(window);
+            if surfaces.is_empty() {
                 continue;
-            };
-            let Some(place) = Placement::new(view, (content.w, content.h), host.rect) else {
+            }
+            let Some(place) = Placement::new(view, size, host.rect) else {
                 continue;
             };
             // Views lie in the order of their nodes. What is no longer in that order, or went with

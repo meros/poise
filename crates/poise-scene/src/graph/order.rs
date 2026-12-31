@@ -93,6 +93,7 @@ pub(super) struct Touched {
     pub(super) generation: u64,
     pub(super) parent: Option<SceneNodeId>,
     pub(super) z_index: i32,
+    pub(super) below_parent: bool,
     pub(super) shows: bool,
     pub(super) children: u64,
 }
@@ -302,6 +303,7 @@ impl SceneGraph {
             };
             if node.parent != t.parent
                 || node.z_index != t.z_index
+                || node.below_parent != t.below_parent
                 || node.shows() != t.shows
                 || children_key(&node.children) != t.children
                 || t.id == self.root
@@ -696,6 +698,23 @@ impl SceneGraph {
         } = inherited;
         let ancestor_clips = group_clips.as_ref().unwrap_or(parent_clips);
 
+        // Children paint by height, in the order they were added within one height: first those that
+        // lie below this node, then itself, then the others.
+        let first = walk.level.len();
+        let children = node.children.iter().filter_map(|c| self.nodes.get(c));
+        let shown = children.filter(|c| c.shows());
+        walk.level.extend(shown.map(|c| (c.z_index, c)));
+        let level = &mut walk.level[first..];
+        let height = |(z, c): &(i32, &SceneNode)| (!c.below_parent, *z);
+        if !level.is_sorted_by_key(height) {
+            level.sort_by_key(height);
+        }
+        let below = first + level.partition_point(|(_, c)| c.below_parent);
+        for at in first..below {
+            let (_, child) = walk.level[at];
+            self.walk_node(child, inherited, ancestor_clips, walk);
+        }
+
         if !matches!(node.kind, SceneNodeKind::Root | SceneNodeKind::Group { .. }) {
             let node_rev = self.node_rev(id);
             let surface_rev = kind_surface(&node.kind).map_or(0, |s| self.surfaces.rev(s));
@@ -784,16 +803,7 @@ impl SceneGraph {
             }
         }
 
-        // Children paint by height, in the order they were added within one height.
-        let first = walk.level.len();
-        let children = node.children.iter().filter_map(|c| self.nodes.get(c));
-        let shown = children.filter(|c| c.shows());
-        walk.level.extend(shown.map(|c| (c.z_index, c)));
-        let level = &mut walk.level[first..];
-        if !level.is_sorted_by_key(|(z, _)| *z) {
-            level.sort_by_key(|(z, _)| *z);
-        }
-        for at in first..walk.level.len() {
+        for at in below..walk.level.len() {
             let (_, child) = walk.level[at];
             self.walk_node(child, inherited, ancestor_clips, walk);
         }

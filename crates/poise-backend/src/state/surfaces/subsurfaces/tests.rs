@@ -17,6 +17,7 @@ fn reference(scene: &mut SceneGraph, subsurfaces: &poise_scene::SurfaceMap<Track
         {
             node.local_rect = u.rect;
             node.z_index = u.z_index;
+            node.below_parent = u.below_parent;
             node.visible = u.visible;
             node.opacity = 1.0;
             node.only_output = None;
@@ -24,7 +25,10 @@ fn reference(scene: &mut SceneGraph, subsurfaces: &poise_scene::SurfaceMap<Track
     }
 }
 
-fn placed(scene: &SceneGraph) -> Vec<(SceneNodeId, [f32; 4], i32, bool, f32, bool)> {
+/// A node, its rectangle, its height and whether it lies below its parent, and how it shows.
+type Placed = (SceneNodeId, [f32; 4], (i32, bool), bool, f32, bool);
+
+fn placed(scene: &SceneGraph) -> Vec<Placed> {
     scene
         .nodes
         .values()
@@ -33,7 +37,7 @@ fn placed(scene: &SceneGraph) -> Vec<(SceneNodeId, [f32; 4], i32, bool, f32, boo
             (
                 n.id,
                 [r.x, r.y, r.w, r.h],
-                n.z_index,
+                (n.z_index, n.below_parent),
                 n.visible,
                 n.opacity,
                 n.only_output.is_some(),

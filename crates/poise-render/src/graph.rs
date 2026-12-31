@@ -566,10 +566,7 @@ impl RenderGraph {
             rec.records.reserve(paint_list.len());
         }
         for (node_idx, node) in paint_list.iter().enumerate() {
-            let drawn = !(culled[node_idx]
-                || overlay_node_indices.contains(&node_idx)
-                || emit.consumed_by_group.contains(&node_idx)
-                || !node_visible_on_output(node, output_rect));
+            let drawn = emit.draws(node_idx);
             let (ops, passes) = (emit.ops.len(), emit.passes.len());
             if drawn {
                 let had_xray = emit.xray_blur.is_some();
