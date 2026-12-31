@@ -57,6 +57,10 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   monitor that was just unplugged, stopped Poise, and without `poise-host` the whole session. Now at most the app that
   sent one is closed. If an app still ends Poise twice in a row, `poise-host` closes that app and keeps the session; this
   part works after your next login. See [when a build is bad](LIVE_SWITCH.md#when-a-build-is-bad).
+- **Poise's own code now drives the screens,** in place of Smithay's. Tried on virtual screens and on one Intel laptop
+  with two screens. Not tried: NVIDIA and AMD cards, and sleep and wake on a real screen. If a screen stays dark, press
+  Ctrl+Alt+F2, log in and run `WAYLAND_DISPLAY=wayland-1 poise-host ctl back`, which returns to the build before with
+  your apps open.
 - **Graphics cards need atomic commits:** Poise no longer runs on drivers without them, such as `radeon` for old AMD
   cards. It then ends with a sentence that names the card, and the login screen comes back. How to check yours:
   [HARDWARE.md](HARDWARE.md#support).
