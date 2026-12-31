@@ -24,6 +24,8 @@ fussy acts as the apps that are hard to please, and says what the compositor or 
   fussy list [--json]         the cases, and whether each can run here
   fussy run NAME...           run cases by name or by group, or `all`
   fussy compare A.json B.json what differs between two runs with --json
+  fussy session -- COMMAND    a shell or a terminal on buses of its own, for the cases that play a
+                              service of the system: Wi-Fi, Bluetooth, the battery, passwords
 
 For `run`:
   --json                      everything that happened, as JSON
@@ -54,6 +56,10 @@ fn main() -> ExitCode {
         Some((&"list", rest)) => list(rest),
         Some((&"run", rest)) => run_cases(rest),
         Some((&"compare", rest)) => compare(rest),
+        Some((&"session", rest)) => {
+            let rest = rest.strip_prefix(&["--"]).unwrap_or(rest);
+            fussy::private_session::run(rest)
+        }
         // For fussy itself: a case that locks the screen or makes it dark starts it.
         Some((&guard::COMMAND, [what])) if guard::wait_and_undo(what) => Ok(0),
         Some((other, _)) => Err(format!(
@@ -81,7 +87,8 @@ fn list(args: &[&str]) -> Result<u8, String> {
         ["--json"] => true,
         _ => return Err("list takes only --json.".into()),
     };
-    let offers = Offers::look(fussy::offers::display().as_deref(), None);
+    let offers = Offers::look(fussy::offers::display().as_deref(), None)
+        .and_system(fussy::offers::system().as_deref());
     let mut text = String::new();
     let mut all = Vec::new();
     let mut group = None;
@@ -165,7 +172,8 @@ fn run_cases(args: &[&str]) -> Result<u8, String> {
             }
         }
     }
-    let offers = Offers::look(options.display.as_deref(), None);
+    let offers =
+        Offers::look(options.display.as_deref(), None).and_system(options.system.as_deref());
     let mut reports = Vec::new();
     for case in chosen {
         let report = watched(case, &offers, &options);

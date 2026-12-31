@@ -1,6 +1,7 @@
 //! D-Bus for the cases: calls and signals of any service, each written down as it happens.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,51 @@ impl Bus {
         let connection =
             made.map_err(|e| Stop::NotOffered(format!("There is no session bus ({e}).")))?;
         Ok(Self { connection, record })
+    }
+
+    /// The system bus of `fussy session`, where a case plays a service of the system.
+    ///
+    /// # Errors
+    /// There is none, or it is not such a bus: the real one is never touched.
+    pub fn system(address: Option<&str>, record: Record, answer: Duration) -> Outcome<Self> {
+        let no = || {
+            Stop::NotOffered(
+                "This case only runs in a session that `fussy session` started.".into(),
+            )
+        };
+        let address = address.ok_or_else(no)?;
+        if !names(Some(address)).iter().any(|n| n == PRIVATE) {
+            return Err(no());
+        }
+        Self::session(Some(address), record, answer)
+    }
+
+    /// Call a method whose answer can take long, since somebody has to do something first.
+    pub fn call_later<B>(&self, place: Place<'_>, method: &'static str, body: B) -> Later
+    where
+        B: Serialize + DynamicType + Send + 'static,
+    {
+        let Place(service, path, interface) = place;
+        let name = short(interface, method);
+        self.record
+            .line(Way::Sent, WHO, &name, &shown(path, method, &body));
+        let answer = Later::default();
+        let into = answer.clone();
+        let (connection, record) = (self.connection.clone(), self.record.clone());
+        let [service, path, interface] = [service, path, interface].map(str::to_owned);
+        // It ends with the connection.
+        std::thread::spawn(move || {
+            let of = Some(service.as_str());
+            let came =
+                connection.call_method(of, path.as_str(), Some(interface.as_str()), method, &body);
+            let came = came.map_err(|e| e.to_string());
+            // Not what is in it: it can be a password.
+            let how = came.as_ref().err().map_or("answered", |_| "refused");
+            let why = came.as_ref().err().cloned().unwrap_or_default();
+            record.line(Way::Came, WHO, &format!("{name} {how}"), &why);
+            *into.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(came);
+        });
+        answer
     }
 
     /// Call a method, and wait for its answer.
@@ -149,6 +195,46 @@ impl Bus {
 impl Drop for Bus {
     fn drop(&mut self) {
         let _ = self.connection.clone().close();
+    }
+}
+
+/// Who has this name on a system bus says that the bus is made up, and belongs to `fussy session`.
+pub const PRIVATE: &str = "io.github.meros.Fussy.Private";
+
+/// An answer that is on its way: the message, or why there is none.
+#[derive(Clone, Default)]
+pub struct Later(Arc<Mutex<Option<Result<Message, String>>>>);
+
+impl Later {
+    #[must_use]
+    pub fn get(&self) -> Option<Result<Message, String>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// The answer to a call, which is only known later. Who serves the call awaits it.
+#[derive(Clone, Default)]
+pub struct Promise(Arc<Mutex<(Option<bool>, Option<Waker>)>>);
+
+impl Promise {
+    pub fn keep(&self, answer: bool) {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.0 = Some(answer);
+        if let Some(waker) = slot.1.take() {
+            waker.wake();
+        }
+    }
+
+    pub async fn kept(&self) -> bool {
+        std::future::poll_fn(|cx| {
+            let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            slot.1 = Some(cx.waker().clone());
+            slot.0.map_or(Poll::Pending, Poll::Ready)
+        })
+        .await
     }
 }
 

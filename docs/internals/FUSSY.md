@@ -42,10 +42,39 @@ it by itself after a limit, and is left out of `all` and of "Run all shown". Not
 nothing needs root.
 
 `lock` locks the screen, so it has three ways out: any key or click, a limit of ten seconds, and another
-process that unlocks when `fussy` dies.
+process that unlocks when `fussy` dies. `output-power` makes the screen dark for three seconds, and the same
+process guards that.
 
 `--test-session` says that nobody uses the session. `fussy` then moves the pointer and types by itself, and
 `all` has every case. Do not use it in your own session.
+
+## Play a service of the system
+
+Some cases are about Wi-Fi passwords, Bluetooth headphones, an empty battery, a program that wants an
+administrator, or sleep. `fussy` plays NetworkManager, BlueZ, UPower, polkit and logind for them, on a system bus
+that it has made. They never touch the real one, and are "Not offered" anywhere else.
+
+```sh
+fussy session -- sway --config test.conf         # a compositor, on a session bus and a system bus of its own
+fussy run wifi-password --wait 60                # in a terminal there
+```
+
+Start the shell that you want to try in there too. A service is only there while its case runs. A program that
+stops without its service is started while the case waits for it, and `--limit 30` makes that half a minute.
+
+Type anything where a password is asked for, but not your own. `fussy` does not write down what it gets.
+
+`fussy session` gives a program other buses and nothing more. A shell may reach the computer in other ways: by
+a socket in `/run`, as a fingerprint or face service has, or by files in `/sys`. Some shells only trust services
+that run as root. A box solves both, since `/run` is empty in it and you are its root:
+
+```sh
+bwrap --dev-bind / / --tmpfs /run --ro-bind "$(realpath /run/current-system)" /run/current-system \
+  --unshare-user --uid 0 --gid 0 --unshare-pid --proc /proc --setenv XDG_RUNTIME_DIR /run \
+  fussy session -- ...
+```
+
+The line with `/run/current-system` is for NixOS.
 
 ## Compare Poise with sway
 
@@ -84,10 +113,16 @@ The function gets a `Stage` (`fussy/src/stage.rs`):
   and a "No" in the window. In a test session nobody looks, and that becomes a note.
 - `looks` is for places in a window that have a known colour. In a test session `fussy` takes a picture of the
   screen and compares them. Otherwise it asks, with the "Yes" and the "No" in a window of their own.
+- `judge_desktop` asks whether the shell looks right, for a case without a window.
+- `bus` is the session bus: `call`, `listen` for signals, and `serve` with `own` to offer something. `system_bus` is
+  that of `fussy session`. `need` waits for the program of the shell that the case is about.
 - `panel` makes a bar, a wallpaper or a launcher, and `draw_own` shows a picture that the case makes.
 
 A case ends at the first thing that is not so, and its connections and windows go with it. What breaks a real
 client library, such as an event for an object that the app never saw, fails every case.
+
+The cases about D-Bus have their tests in `fussy/tests/`, against a made-up desktop that does it right and ones that
+do not. A case has to tell them apart.
 
 A protocol that is new to `fussy` needs a line in `fussy/src/protocols.rs`.
 

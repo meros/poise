@@ -82,7 +82,10 @@ pub fn open() -> Result<(), String> {
     let display = crate::offers::display().ok_or("There is no compositor: WAYLAND_DISPLAY is not set. The commands still work, see fussy --help.")?;
     let socket = std::os::unix::net::UnixStream::connect(&display)
         .map_err(|e| format!("{}: {e}", display.display()))?;
-    let mut ui = Ui::new(RawClient::on(socket), Offers::look(Some(&display), None))?;
+    let mut ui = Ui::new(
+        RawClient::on(socket),
+        Offers::look(Some(&display), None).and_system(crate::offers::system().as_deref()),
+    )?;
     while !ui.done {
         ui.turn();
     }
@@ -440,7 +443,8 @@ impl Ui {
             return;
         };
         // A panel may have started since.
-        self.offers = Offers::look(crate::offers::display().as_deref(), None);
+        self.offers = Offers::look(crate::offers::display().as_deref(), None)
+            .and_system(crate::offers::system().as_deref());
         self.choose(case.name);
         self.reports.remove(case.name);
         let (record, cancel) = (Record::default(), Arc::new(AtomicBool::new(false)));
