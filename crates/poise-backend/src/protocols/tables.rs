@@ -3,10 +3,9 @@
 //! `globals` lists the interface of every global; everything else follows from those. A global that
 //! is missing here is hidden from apps by the host, and fails a test in `poise-harness`.
 
-use std::collections::BTreeMap;
-
 use poise_host::rules::annotate;
-use poise_host::table::{ArgType, Interface, Kind, Message};
+use poise_host::table::Interface;
+use poise_wire::describe;
 use smithay::reexports::wayland_protocols::ext::background_effect::v1::server::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
 use smithay::reexports::wayland_protocols::ext::data_control::v1::server::ext_data_control_manager_v1::ExtDataControlManagerV1;
 use smithay::reexports::wayland_protocols::ext::foreign_toplevel_list::v1::server::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
@@ -52,9 +51,7 @@ use smithay::reexports::wayland_protocols_wlr::output_management::v1::server::zw
 use smithay::reexports::wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 use smithay::reexports::wayland_protocols_wlr::virtual_pointer::v1::server::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
 use smithay::reexports::wayland_server::Resource;
-use smithay::reexports::wayland_server::backend::protocol::{
-    AllowNull, ArgumentType, Interface as WaylandInterface, MessageDesc,
-};
+use smithay::reexports::wayland_server::backend::protocol::Interface as WaylandInterface;
 use smithay::reexports::wayland_server::protocol::{
     wl_compositor::WlCompositor, wl_data_device_manager::WlDataDeviceManager, wl_output::WlOutput,
     wl_seat::WlSeat, wl_shm::WlShm, wl_subcompositor::WlSubcompositor,
@@ -127,52 +124,14 @@ pub fn globals() -> Vec<&'static WaylandInterface> {
 /// Every interface that an app can reach from the globals, with the rules for a replay.
 #[must_use]
 pub fn interfaces() -> Vec<Interface> {
-    let mut found: BTreeMap<&str, Interface> = BTreeMap::new();
-    let mut todo = globals();
-    while let Some(i) = todo.pop() {
-        // The host brings these itself.
-        let core = matches!(
-            i.name,
-            "wl_display" | "wl_registry" | "wl_callback" | "<anonymous>"
-        );
-        if core || found.contains_key(i.name) {
-            continue;
-        }
-        for m in i.requests.iter().chain(i.events) {
-            todo.extend(m.child_interface);
-            todo.extend(m.arg_interfaces);
-        }
-        let mut interface = Interface {
-            name: i.name.to_owned(),
-            version: i.version,
-            requests: i.requests.iter().map(message).collect(),
-            events: i.events.iter().map(message).collect(),
-            ..Interface::default()
-        };
-        annotate(&mut interface);
-        found.insert(i.name, interface);
-    }
-    found.into_values().collect()
-}
-
-fn message(m: &MessageDesc) -> Message {
-    let arg = |a: &ArgumentType| match a {
-        ArgumentType::Int | ArgumentType::Uint | ArgumentType::Fixed => ArgType::Word,
-        ArgumentType::Str(_) => ArgType::Str,
-        ArgumentType::Object(AllowNull::Yes) => ArgType::NullableObject,
-        ArgumentType::Object(AllowNull::No) => ArgType::Object,
-        ArgumentType::NewId => ArgType::NewId,
-        ArgumentType::Array => ArgType::Array,
-        ArgumentType::Fd => ArgType::Fd,
-    };
-    Message {
-        name: m.name.to_owned(),
-        args: m.signature.iter().map(arg).collect(),
-        since: m.since,
-        destructor: m.is_destructor,
-        child: m.child_interface.map(|c| c.name.to_owned()),
-        kind: Kind::default(),
-    }
+    describe::reachable(globals())
+        .into_values()
+        .map(|i| {
+            let mut interface = describe::interface(i);
+            annotate(&mut interface);
+            interface
+        })
+        .collect()
 }
 
 #[cfg(test)]

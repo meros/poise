@@ -62,6 +62,11 @@ class CheckCrateDeps(unittest.TestCase):
             self.assertIn(f"{crate} -> poise-smithay", errors({crate: ["poise-smithay"]})[0])
         self.assertEqual(errors({"poise-look-retro": ["dev:poise-smithay"]}), [])
 
+    def test_fussy_stays_an_outsider(self):
+        self.assertEqual(errors({"poise-wire": [], "fussy": ["poise-wire"]}), [])
+        self.assertIn("from outside", errors({"poise-types": [], "fussy": ["poise-types"]})[0])
+        self.assertEqual(errors({"fussy": [], "poise-harness": ["fussy"]}), [])
+
     def test_a_layout_knows_its_windows_and_nothing_around_them(self):
         fine = """
             use std::fmt;

@@ -2,17 +2,19 @@
 """The licence texts of what is compiled into Poise, for a package to bring along.
 
   dist/licences.py > THIRD_PARTY_LICENCES.txt     in the checkout, after `cargo fetch`
+  LICENCES_OF=fussy dist/licences.py              of another program than Poise's own
 
 Reads what cargo resolved (or the output of `cargo metadata` in the file named as argument). Takes
 the crates that end up in the programs: no build scripts, macros or test helpers.
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-PROGRAMS = {"poise-compositor", "poisectl", "poise-host", "poise-portal"}
+PROGRAMS = set(os.environ.get("LICENCES_OF", "poise-compositor poisectl poise-host poise-portal").split())
 NAMES = ("license", "licence", "copying", "notice", "copyright", "unlicense")
 
 
@@ -66,7 +68,7 @@ def main():
         if not found:
             by = ", ".join(package.get("authors") or [package.get("repository") or "not said"])
             without.append(f"{name}: {package.get('license') or 'not said'}, by {by}")
-    print("Poise is built from the packages below. Each keeps its own licence.\n")
+    print("This is built from the packages below. Each keeps its own licence.\n")
     for package in packages:
         print(f"  {package['name']} {package['version']}: {package.get('license') or 'see below'}")
     if without:

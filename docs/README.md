@@ -51,6 +51,7 @@ Start with [CONTRIBUTING.md](../CONTRIBUTING.md) and [Architecture](internals/AR
 | [Quirks](internals/QUIRKS.md) | What drivers, screens and apps get wrong, and what holds each |
 | [Icon](internals/ICON.md) | What it means, its grid, colours and files |
 | [Testing](internals/TESTING.md) | What to run when, and running Poise without a screen |
+| [fussy](internals/FUSSY.md) | A test client that acts as the awkward apps do, on any compositor |
 
 ## Writing these pages
 

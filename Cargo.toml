@@ -22,11 +22,13 @@ members = [
     "crates/poise-backend",
     "crates/poise-compositor",
     "crates/poisectl",
+    "crates/poise-wire",
     "crates/poise-host",
     "crates/poise-portal",
     "crates/poise-harness",
     "crates/poise-bench",
     "crates/poise-testkit",
+    "crates/fussy",
 ]
 # Not a member: its lints, its tests and what they need stay out of ours (vendor/smithay/UPSTREAM.md).
 exclude = ["vendor/smithay"]
@@ -60,8 +62,10 @@ poise-shell = { path = "crates/poise-shell" }
 poise-desktop = { path = "crates/poise-desktop" }
 poise-wm = { path = "crates/poise-wm" }
 poise-scene = { path = "crates/poise-scene" }
+poise-wire = { path = "crates/poise-wire" }
 poise-host = { path = "crates/poise-host" }
 poise-harness = { path = "crates/poise-harness" }
+fussy = { path = "crates/fussy" }
 poise-look-edge = { path = "crates/poise-look-edge" }
 poise-look-retro = { path = "crates/poise-look-retro" }
 poise-input = { path = "crates/poise-input" }
@@ -123,7 +127,7 @@ swayipc-types = "2"
 # Tier 3 XWayland harness test client (pure-Rust X11 connection).
 x11rb = { version = "0.13", default-features = false }
 libc = "0.2"
-# D-Bus, for poise-portal alone: Poise itself speaks none.
+# D-Bus, for poise-portal and fussy: Poise itself speaks none.
 zbus = "5"
 async-channel = "2"
 libseat = { version = "0.2", default-features = false }

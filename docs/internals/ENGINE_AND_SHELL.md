@@ -119,8 +119,11 @@ Two dependency rules keep the contracts real. `dev/check-crate-deps.py` checks t
 `nix flake check`:
 
 1. The engine's crates (`poise-math`, `poise-types`, `poise-buffer`, `poise-kms`, `poise-scene`,
-   `poise-shell`, `poise-input`, `poise-render`, `poise-backend`, `poise-host`) depend on no workspace crate outside this list.
+   `poise-shell`, `poise-input`, `poise-render`, `poise-backend`, `poise-wire`, `poise-host`) depend on no
+   workspace crate outside this list.
 2. A window manager and a look never reach each other, not even through a third crate.
+
+[`fussy`](FUSSY.md), which tests Poise from outside, may use `poise-wire` alone.
 
 The same script holds [layouts](LAYOUT_ENGINE.md) to the few types they may use.
 
