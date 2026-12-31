@@ -1,7 +1,8 @@
 //! What stands around the pictures of an overview: names, lines, the mark, the search field.
 
-use poise_desktop::{Align, Overview, PictureLabel, SearchField, WindowPlate};
+use poise_desktop::{Align, MatchName, Overview, PictureLabel, SearchField, WindowPlate};
 use poise_math::Point;
+use poise_scene::About;
 
 use crate::OutputInfo;
 use crate::paint::{Canvas, Grid, Px, Tools, px};
@@ -38,7 +39,14 @@ pub(crate) fn draw(out: &mut Vec<Want>, tools: Tools<'_>, output: &OutputInfo, o
         plus(&mut c, place);
     }
     if let Some(search) = &o.search {
+        c.about = Some(About::Typed);
         field(&mut c, search);
+        c.about = None;
+    }
+    for name in &o.names {
+        c.about = Some(About::Window(name.window));
+        draw_name(&mut c, name);
+        c.about = None;
     }
     for asks in &o.asking {
         // A line in the colour of what is wrong, and a square at its corner.
@@ -50,9 +58,12 @@ pub(crate) fn draw(out: &mut Vec<Want>, tools: Tools<'_>, output: &OutputInfo, o
         c.fill(inside, c.t.urgent);
     }
     if let Some(plate) = &o.plate {
+        c.about = Some(About::Window(plate.window));
         draw_plate(&mut c, plate);
+        c.about = None;
     }
     if let Some(mark) = o.mark {
+        c.about = o.search.as_ref().map(|_| About::Typed);
         let r = c.on(mark).inset(-5 * line);
         c.ring(r, line, [c.t.line; 4]);
         c.ring(r.inset(line), line, [c.t.highlight; 4]);
@@ -128,6 +139,21 @@ fn draw_label(c: &mut Canvas<'_>, label: &PictureLabel) {
         c.fill(at, c.t.face);
         c.stamp(at, PIN, c.t.ink);
     }
+}
+
+/// The title of a window that was found, on its picture.
+fn draw_name(c: &mut Canvas<'_>, name: &MatchName) {
+    let at = c.on(name.rect);
+    let inside = c.outline(at);
+    c.fill(inside, c.t.face);
+    let title = c.on(name.title_at);
+    let (high, ink) = (c.size.row.min(inside.h), c.t.ink);
+    c.text(
+        title.middle(title.w, high),
+        &name.title,
+        Some(name.window),
+        ink,
+    );
 }
 
 /// The title of a window on a plate, and the words as buttons.

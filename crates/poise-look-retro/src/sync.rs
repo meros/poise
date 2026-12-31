@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use poise_desktop::{ItemKey, Part, SpaceId};
 use poise_math::{Mat4, Rect};
-use poise_scene::{HitTag, SceneGraph, SceneNodeId, SceneNodeKind};
+use poise_scene::{About, HitTag, SceneGraph, SceneNodeId, SceneNodeKind};
 use poise_types::{OutputId, WindowId};
 
 /// What a node stands for, stable from one frame to the next.
@@ -61,6 +61,8 @@ pub(crate) struct Want {
     pub tag: Option<Tag>,
     /// Its height among its siblings; without one, above those before it.
     pub z: Option<i32>,
+    /// What it tells about, for shared pictures.
+    pub about: Option<About>,
 }
 
 impl Tag {
@@ -91,6 +93,7 @@ impl Want {
             clip_rect: None,
             tag: None,
             z: None,
+            about: None,
         }
     }
 }
@@ -147,6 +150,7 @@ impl Synced {
                             node.clip_rect = want.clip_rect;
                             node.z_index = z;
                             node.hit = hit;
+                            node.about = want.about;
                         }
                         // `commit_damage_diff` finds what moved, in world space.
                         held.z = z;
@@ -167,6 +171,7 @@ impl Synced {
                         node.clip_rect = want.clip_rect;
                         node.z_index = z;
                         node.hit = hit;
+                        node.about = want.about;
                     }
                     self.writes += 1;
                     self.held.insert(

@@ -16,8 +16,8 @@
 mod system;
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use cosmic_text::{
     Buffer, CacheKey, FontSystem, Metrics, Shaping, SubpixelBin, SwashCache, SwashContent, Wrap,
@@ -127,7 +127,26 @@ pub struct GlyphAtlas {
     /// What [`GlyphAtlas::line_height`] found, by font and size: every title bar asks on every
     /// draw. A desktop has a handful of them.
     line_heights: Vec<(TextFont, f32, f32)>,
+    /// The lines that were shaped, by their text. Every frame draws the same few again, and one
+    /// that is cut is shaped several times to find where.
+    lines: HashMap<String, Vec<ShapedLine>>,
 }
+
+/// Where each glyph of a line goes, in pixels from its start.
+type LineGlyphs = Arc<[(i32, i32, CacheKey)]>;
+
+/// A line of text in one font, size and width: where each glyph goes, and how long it is.
+struct ShapedLine {
+    font: TextFont,
+    font_size: f32,
+    max_width: f32,
+    glyphs: LineGlyphs,
+    width: f32,
+}
+
+/// Not more texts than this are kept, and of each not more than [`MAX_WAYS`]: then they start over.
+const MAX_LINES: usize = 256;
+const MAX_WAYS: usize = 8;
 
 /// More sizes than this at once are not a desktop's; they start over.
 const MAX_LINE_HEIGHTS: usize = 64;
@@ -188,6 +207,7 @@ impl GlyphAtlas {
                 height,
             }),
             line_heights: Vec::new(),
+            lines: HashMap::new(),
         }
     }
 
@@ -252,6 +272,7 @@ impl GlyphAtlas {
         self.font_system = font_system;
         self.text_style = text_style;
         self.line_heights.clear();
+        self.lines.clear();
         self.swash_cache = SwashCache::new();
         self.settings_generation = Some(generation);
         self.reset_atlas();
@@ -328,31 +349,8 @@ impl GlyphAtlas {
             return (Vec::new(), 0.0, line_height);
         }
 
-        let buf = self.shape_truncated_line(text, font, max_width_px, font_size, line_height);
         let pixel = font.render == TextRender::Pixel;
-        let Some(run) = buf.layout_runs().next() else {
-            return (Vec::new(), 0.0, line_height);
-        };
-        let total_w = run.line_w;
-        let line_y = run.line_y;
-
-        // Collect physical glyph descriptors first to avoid borrowing `buf` while mutating atlas.
-        let physical_glyphs: Vec<(i32, i32, CacheKey)> = run
-            .glyphs
-            .iter()
-            .map(|g| {
-                let mut phys = g.physical((0.0, line_y), 1.0);
-                if pixel {
-                    // Whole pixels: round the position and drop the subpixel offset.
-                    let x = (phys.x as f32 + phys.cache_key.x_bin.as_float()).round() as i32;
-                    let y = (phys.y as f32 + phys.cache_key.y_bin.as_float()).round() as i32;
-                    phys.cache_key.x_bin = SubpixelBin::Zero;
-                    phys.cache_key.y_bin = SubpixelBin::Zero;
-                    (phys.x, phys.y) = (x, y);
-                }
-                (phys.x, phys.y, phys.cache_key)
-            })
-            .collect();
+        let (physical_glyphs, total_w) = self.shaped_line(text, font, max_width_px, font_size);
 
         // Ensure every glyph fits in the current atlas generation. If packing triggers a reset
         // mid-run, retry once cleanly so all returned UVs belong to the same atlas state.
@@ -364,7 +362,7 @@ impl GlyphAtlas {
             let atlas_w = self.width as f32;
             let atlas_h = self.height as f32;
 
-            for &(px_x, px_y, key) in &physical_glyphs {
+            for &(px_x, px_y, key) in physical_glyphs.iter() {
                 let entry = self.get_or_rasterize(key, pixel);
                 if self.generation != start_gen {
                     reset_happened = true;
@@ -395,6 +393,61 @@ impl GlyphAtlas {
         }
 
         (Vec::new(), total_w, line_height)
+    }
+
+    /// The glyphs of `text`, cut with `…` to `max_width`, and how wide they are: as shaped before,
+    /// if it was.
+    fn shaped_line(
+        &mut self,
+        text: &str,
+        font: &TextFont,
+        max_width: f32,
+        font_size: f32,
+    ) -> (LineGlyphs, f32) {
+        let known = self.lines.get(text).and_then(|ways| {
+            ways.iter().find(|line| {
+                line.font_size == font_size && line.max_width == max_width && line.font == *font
+            })
+        });
+        if let Some(line) = known {
+            return (Arc::clone(&line.glyphs), line.width);
+        }
+        let line_height = (font_size * 1.25).ceil().max(font_size + 2.0);
+        let buf = self.shape_truncated_line(text, font, max_width, font_size, line_height);
+        let pixel = font.render == TextRender::Pixel;
+        let (glyphs, width) = buf.layout_runs().next().map_or_else(
+            || (Arc::default(), 0.0),
+            |run| {
+                let glyphs = run.glyphs.iter().map(|g| {
+                    let mut phys = g.physical((0.0, run.line_y), 1.0);
+                    if pixel {
+                        // Whole pixels: round the position and drop the subpixel offset.
+                        let x = (phys.x as f32 + phys.cache_key.x_bin.as_float()).round() as i32;
+                        let y = (phys.y as f32 + phys.cache_key.y_bin.as_float()).round() as i32;
+                        phys.cache_key.x_bin = SubpixelBin::Zero;
+                        phys.cache_key.y_bin = SubpixelBin::Zero;
+                        (phys.x, phys.y) = (x, y);
+                    }
+                    (phys.x, phys.y, phys.cache_key)
+                });
+                (glyphs.collect(), run.line_w)
+            },
+        );
+        if self.lines.len() >= MAX_LINES && !self.lines.contains_key(text) {
+            self.lines.clear();
+        }
+        let ways = self.lines.entry(text.to_string()).or_default();
+        if ways.len() == MAX_WAYS {
+            ways.clear();
+        }
+        ways.push(ShapedLine {
+            font: font.clone(),
+            font_size,
+            max_width,
+            glyphs: Arc::clone(&glyphs),
+            width,
+        });
+        (glyphs, width)
     }
 
     fn shape_single_line(

@@ -85,6 +85,21 @@ Start typing, and windows that do not match fade. Poise looks for each word in t
 app, in any order. The mark goes to a match, the arrows go only between matches, and Enter goes to
 the marked one. Escape clears the field first, then closes the overview.
 
+The [windows that are put away](#windows-that-are-put-away) are filtered too. Enter on one of them
+brings it to the workspace you were on, floating, as a click does.
+
+**Every match has its name on its picture,** at the bottom or, where another window covers that,
+higher. A name stays in its place while you type, is cut to the width of its picture, and never
+covers another name. A match behind a tab has its name at the tab, and a picture that is too small
+for a name has one only while it is marked. In the row, the plate of the marked window has its name.
+The names look like the labels below the workspaces, also when a panel
+[gives those a style](SETTINGS.md#the-parts-beside-the-windows). With
+[reduced motion](SETTINGS.md#reduced-motion) they are there at once.
+
+**While you share your screen,** people see neither the field nor the mark while you type. A
+[private window](PRIVATE_WINDOWS.md) has no name there. It also never fades, on your own screen
+neither, so that a share does not tell whether it matched.
+
 The field takes plain characters only: input methods do not work in it.
 
 ## Move windows

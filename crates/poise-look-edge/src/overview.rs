@@ -4,13 +4,13 @@
 use std::collections::BTreeMap;
 
 use poise_desktop::{
-    Align, Desktop, Motion, Overview, PictureLabel, SearchField, SpaceId, WindowPlate,
+    Align, Desktop, MatchName, Motion, Overview, PictureLabel, SearchField, SpaceId, WindowPlate,
 };
 use poise_math::{Point, Rect, SpringConfig, Srgba};
 use poise_scene::{
-    NodeView, SceneGraph, SceneNodeId, Transition, part_fill_on, part_line, part_surface,
+    About, NodeView, SceneGraph, SceneNodeId, Transition, part_fill_on, part_line, part_surface,
 };
-use poise_types::{LayerEffects, OutputId, StyledPart};
+use poise_types::{LayerEffects, OutputId, StyledPart, WindowId};
 
 use crate::edge::{Draw, GROUP, pin_sign};
 use crate::reconciler::{SceneReconciler, is_seen, node_view};
@@ -50,6 +50,15 @@ struct LabelNodes {
     pin: [Option<SceneNodeId>; 4],
 }
 
+/// The name of a window that was found: what it stands on, its edge and the title, in a group that
+/// fades and goes along with the picture.
+#[derive(Debug, Clone)]
+struct NameNodes {
+    group: SceneNodeId,
+    rect: Rect,
+    parts: [Option<SceneNodeId>; 3],
+}
+
 /// One output's overview as drawn.
 #[derive(Debug, Clone)]
 struct Drawn {
@@ -64,6 +73,9 @@ struct Drawn {
     /// What the plate of a window stands on, its edge, the title, and for each word its button and
     /// the word.
     plate: Vec<Option<SceneNodeId>>,
+    names: BTreeMap<WindowId, NameNodes>,
+    /// Names of windows that are not found any more, while they fade.
+    names_fading: Vec<SceneNodeId>,
     /// The line, the dot and the edge of the dot, for each window that asks for attention.
     asking: Vec<Option<SceneNodeId>>,
     mark: Option<SceneNodeId>,
@@ -157,6 +169,8 @@ impl SceneReconciler {
                 outlines: BTreeMap::new(),
                 search: [None; 5],
                 plate: Vec::new(),
+                names: BTreeMap::new(),
+                names_fading: Vec::new(),
                 asking: Vec::new(),
                 mark: None,
                 mark_to: None,
@@ -222,6 +236,7 @@ impl SceneReconciler {
 
         self.draw_search(overview.search.as_ref(), drawn, glass, scene);
         self.draw_plate(overview.plate.as_ref(), drawn, glass, scene);
+        self.draw_names(&overview.names, drawn, how, scene, now_ms);
         self.draw_asking(&overview.asking, drawn, glide, scene);
 
         let mark = overview.mark.unwrap_or(rect).expand(MARK_GAP + MARK);
@@ -252,6 +267,9 @@ impl SceneReconciler {
                 overview.mark.is_some(),
                 spring,
             );
+        if let Some(id) = drawn.mark {
+            scene.set_about(id, overview.search.as_ref().map(|_| About::Typed));
+        }
     }
 
     /// The quiet lines: each light on dark, or dark on light, with its opposite around it, so that
@@ -346,7 +364,8 @@ impl SceneReconciler {
             Self::words(note, style.text_soft, &regular, size, note_at),
         ];
         for (piece, slot) in pieces.into_iter().zip(&mut drawn.search) {
-            piece.put(scene, drawn.front, slot, true, None);
+            let id = piece.put(scene, drawn.front, slot, true, None);
+            scene.set_about(id, Some(About::Typed));
         }
     }
 
@@ -386,6 +405,83 @@ impl SceneReconciler {
             }
         }
         put_all(pieces, &mut drawn.plate, drawn.front, None, scene);
+        for id in drawn.plate.iter().flatten() {
+            scene.set_about(*id, plate.map(|p| About::Window(p.window)));
+        }
+    }
+
+    /// The titles of what was found, each on its picture: as the plate is, with thinner letters and
+    /// without glass, which each of many would have to blur for itself. They fade in where they
+    /// stand, and go along with a picture that moves.
+    fn draw_names(
+        &self,
+        names: &[MatchName],
+        drawn: &mut Drawn,
+        how: Transition,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) {
+        drawn.names_fading.retain(|id| {
+            let goes_on = !scene.node_view_settled(*id);
+            if !goes_on {
+                scene.remove_node(*id);
+            }
+            goes_on
+        });
+        let gone = NodeView {
+            opacity: 0.0,
+            ..NodeView::REST
+        };
+        let fading = &mut drawn.names_fading;
+        drawn.names.retain(|window, nodes| {
+            let stays = names.iter().any(|n| n.window == *window);
+            if !stays && how == Transition::Jump {
+                scene.remove_node(nodes.group);
+            } else if !stays {
+                scene.move_view(nodes.group, gone, nodes.rect.center(), how, now_ms);
+                fading.push(nodes.group);
+            }
+            stays
+        });
+        if names.is_empty() {
+            return;
+        }
+        let mut style = self.style(StyledPart::OverviewLabel);
+        // What an app draws may be white or black: it does not show through.
+        style.fill.a = 1.0;
+        let (font, size) = (style.plain_font(), style.font_size);
+        for name in names {
+            let rect = name.rect;
+            let nodes = drawn.names.entry(name.window).or_insert_with(|| {
+                let group = scene.add_node(drawn.front, GROUP, rect);
+                scene.set_about(group, Some(About::Window(name.window)));
+                scene.move_view(group, gone, rect.center(), Transition::Jump, now_ms);
+                NameNodes {
+                    group,
+                    rect,
+                    parts: [None; 3],
+                }
+            });
+            if nodes.rect != rect {
+                let (from, to) = (nodes.rect.center(), rect.center());
+                let by = Point::new(from.x - to.x, from.y - to.y);
+                scene.shift_view(nodes.group, by, how);
+                if let Some(n) = scene.get_mut(nodes.group) {
+                    n.local_rect = rect;
+                }
+                nodes.rect = rect;
+            }
+            scene.move_view(nodes.group, NodeView::REST, rect.center(), how, now_ms);
+            let pieces = [
+                Draw::part(part_surface(&style, None, rect), rect, 0),
+                Draw::part(part_line(&style, rect), rect, 1),
+                Self::words(&name.title, style.text, &font, size, name.title_at)
+                    .naming(Some(name.window)),
+            ];
+            for (piece, slot) in pieces.into_iter().zip(&mut nodes.parts) {
+                piece.put(scene, nodes.group, slot, true, None);
+            }
+        }
     }
 
     /// A line around each, and a dot at its corner: it reads without the colour too.

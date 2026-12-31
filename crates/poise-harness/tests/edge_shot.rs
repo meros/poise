@@ -1135,3 +1135,128 @@ fn the_overview_with_windows_put_away() {
     settle(&mut clients);
     shoot("8-twelve");
 }
+
+/// What typing finds in the overview (docs/OVERVIEW.md), with the same config, dark and light: a few
+/// windows, one of them behind a tab, one in front of others and three put away, and then thirty.
+#[test]
+#[ignore = "draws pictures of a given config; see the module docs"]
+fn the_names_of_what_is_found() {
+    let var = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name}")));
+    let dir = var("POISE_EDGE_SHOT_DIR");
+    std::fs::create_dir_all(&dir).expect("the folder for the pictures");
+    let mut config = poise_config::PoiseConfig::load_file(var("POISE_EDGE_SHOT_CONFIG"))
+        .expect("load the config");
+    config.startup_exec.clear();
+    config.startup_exec_always.clear();
+    config.xwayland = poise_config::XwaylandMode::Disable;
+    poise_render::font::configure_fonts(poise_render::font::FontSettings {
+        source: poise_render::font::FontSource::System,
+        description: config.appearance.font.clone(),
+    });
+    let comp = HeadlessCompositor::start_with_gles(1440, 900, config, true);
+    let mut clients: Vec<(WaylandTestClient, [u8; 3], [u8; 3])> = Vec::new();
+    let settle = |clients: &mut Vec<(WaylandTestClient, [u8; 3], [u8; 3])>| {
+        for _ in 0..3 {
+            for (client, paper, ink) in clients.iter_mut() {
+                client.pump(Duration::from_millis(5));
+                draw_text(client, *paper, *ink);
+            }
+            for _ in 0..30 {
+                comp.tick_ms(16.0);
+            }
+        }
+    };
+    let run = |line: &str| {
+        let reply = comp.run_command(line);
+        assert!(reply.contains("\"success\": true"), "{line}: {reply}");
+    };
+    let shoot = |name: &str| {
+        let out = dir.join(format!("names-{name}.png"));
+        comp.capture_png(&out);
+        eprintln!("{}", out.display());
+    };
+    const COLOURS: [([u8; 3], [u8; 3]); 5] = [
+        ([40, 40, 40], [168, 153, 132]),
+        ([250, 249, 246], [60, 90, 140]),
+        ([29, 32, 33], [104, 157, 106]),
+        ([242, 229, 188], [80, 73, 69]),
+        ([38, 60, 70], [131, 165, 152]),
+    ];
+    let open = |clients: &mut Vec<_>, title: &str| {
+        let (paper, ink) = COLOURS[clients.len() % COLOURS.len()];
+        let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+        client.open_toplevel(title, title);
+        clients.push((client, paper, ink));
+        settle(clients);
+    };
+    let type_in = |keys: &[u32]| {
+        for key in keys {
+            run(&format!("poise_key {key} 1"));
+            run(&format!("poise_key {key} 0"));
+        }
+    };
+    let both = |clients: &mut Vec<_>, name: &str| {
+        for tone in ["dark", "light"] {
+            let line = if tone == "dark" { "#504945" } else { "#d5c4a1" };
+            run(&format!(
+                "client.unfocused {line} {line} #a89984 {line} {line}"
+            ));
+            settle(clients);
+            shoot(&format!("{name}-{tone}"));
+        }
+    };
+    run("workspace 1");
+    open(&mut clients, "Letter to the tax office");
+    open(&mut clients, "Terminal");
+    open(&mut clients, "Letters, 2026");
+    run("workspace 2");
+    open(&mut clients, "Letters - Mail");
+    run("layout tabbed");
+    open(&mut clients, "Calendar");
+    run("workspace 3");
+    open(&mut clients, "Editor: letter.md");
+    open(&mut clients, "Letter of thanks");
+    run("floating enable, resize set 620 420, move position 700 430");
+    for (title, (w, h)) in [
+        ("Letter scan", (420, 560)),
+        ("Music", (900, 560)),
+        ("Old letters", (700, 620)),
+    ] {
+        open(&mut clients, title);
+        run(&format!("floating enable, resize set {w} {h}"));
+        settle(&mut clients);
+        run("move scratchpad");
+    }
+    run("workspace 1");
+    settle(&mut clients);
+    run("poise_overview open");
+    settle(&mut clients);
+    // `let`, and then to the row.
+    type_in(&[38, 18, 20]);
+    both(&mut clients, "few");
+    type_in(&[108]);
+    settle(&mut clients);
+    shoot("row-marked");
+    run("poise_style label.overview \"fill #1d3557e6; text #f1faee; radius 4; line #a8dadc 1\"");
+    settle(&mut clients);
+    shoot("styled");
+    run("poise_style reset");
+    run("poise_overview close");
+    clients.clear();
+    comp.tick_ms(1000.0);
+    for i in 0..30 {
+        if i % 3 == 0 {
+            run(&format!("workspace {}", i / 3 + 1));
+        }
+        const WHAT: [&str; 5] = ["Letter", "Log of the build", "Notes", "Mail", "Reader"];
+        open(&mut clients, &format!("{} {}", WHAT[i % 5], i + 1));
+        if i % 3 == 1 {
+            run("splitv");
+        }
+    }
+    run("poise_overview open");
+    settle(&mut clients);
+    // `e` finds most of them.
+    type_in(&[18]);
+    both(&mut clients, "many");
+}

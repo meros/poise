@@ -30,14 +30,15 @@
 //! shows from the scratchpad is in the picture of its workspace, and not here.
 
 pub mod grid;
+mod names;
 mod shelf;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_config::{InputAction, Keymap};
 use poise_desktop::{
-    Align, Camera, Desktop, Item, ItemKey, Motion, Overview, PictureLabel, PlateWord, SearchField,
-    Shown, Space, SpaceId, View, WindowPlate,
+    Align, Camera, Desktop, Item, ItemKey, MatchName, Motion, Overview, PictureLabel, PlateWord,
+    SearchField, Shown, Space, SpaceId, View, WindowPlate,
 };
 use poise_input::Modifiers;
 use poise_math::{Point, Rect, Size};
@@ -52,6 +53,7 @@ use crate::fingers::{Ends, Fingers};
 use crate::pointer::window_drawn_at;
 use crate::stage::Place;
 use grid::{Extent, Grid, between};
+use names::Spot;
 use shelf::Shelf;
 pub(crate) use shelf::grip;
 
@@ -223,6 +225,8 @@ pub struct Arranged {
     /// The places of those that ask for attention.
     pub(crate) asking: Vec<Rect>,
     pub(crate) plate: Option<Plate>,
+    /// What those that were found are called, on their pictures.
+    pub(crate) names: Vec<MatchName>,
     /// Which place of the grid each workspace has.
     places: BTreeMap<OutputId, Places>,
     /// What is marked: another one when what was is gone.
@@ -527,6 +531,9 @@ impl OverviewMode {
             let node = (wm.window_to_node.get(&w)).filter(|n| !wm.is_scratchpad_hidden(**n))?;
             Some((wm.workspace_of(*node)?, wm.window_title(w)?, w))
         });
+        // Its title is left out of a share, where that would tell that it was found.
+        let marked =
+            marked.filter(|(.., w)| self.found.is_none() || !wm.privacy_of(*w).is_private());
         let words = wm.outputs.keys().flat_map(|&o| wm.workspaces_on_output(o));
         let labels: Vec<Words> = words
             .filter_map(|id| {
@@ -572,6 +579,8 @@ impl OverviewMode {
 
     /// Find the windows for what was typed. When the marked one is not among them, the first that
     /// is gets the mark: on the workspace the user came from, or else in the order of the pictures.
+    /// While one types it goes to a private one only when nothing else is found: a share shows
+    /// where it is by what it is not on (docs/PRIVATE_WINDOWS.md).
     fn find(&mut self, wm: &WmState) {
         let found = (!self.typed.trim().is_empty()).then(|| {
             let typed = self.typed.to_lowercase();
@@ -579,14 +588,18 @@ impl OverviewMode {
             let is_found = |w: &&WindowId| finds(&words, wm, **w);
             wm.window_to_node.keys().filter(is_found).copied().collect()
         });
-        if found != self.found {
+        let news = found != self.found;
+        if news {
             self.found = found;
             self.label_changes += 1;
         }
         let Some(found) = &self.found else {
             return;
         };
-        if self.marked_window().is_some_and(|w| found.contains(&w)) {
+        let private = |w: WindowId| wm.privacy_of(w).is_private();
+        let gives_way =
+            |w: WindowId| news && private(w) && found.iter().any(|other| !private(*other));
+        if (self.marked_window()).is_some_and(|w| found.contains(&w) && !gives_way(w)) {
             return;
         }
         let spaces = wm.outputs.keys().flat_map(|&o| wm.workspaces_on_output(o));
@@ -597,13 +610,13 @@ impl OverviewMode {
             let rect = wm.containers.get(&node)?.rect;
             if wm.is_scratchpad_hidden(node) {
                 let at = wm.put_away().position(|top| top == wm.toplevel(node))?;
-                return Some((true, spaces.len() + at, 0, 0, *w));
+                return Some((private(*w), true, spaces.len() + at, 0, 0, *w));
             }
             let at = spaces.iter().position(|s| *s == ws)?;
             let away = wm.active_workspace_id() != Some(ws);
-            Some((away, at, rect.y as i32, rect.x as i32, *w))
+            Some((private(*w), away, at, rect.y as i32, rect.x as i32, *w))
         };
-        self.marked = (found.iter().filter_map(place).min()).map(|p| Target::Window(p.4));
+        self.marked = (found.iter().filter_map(place).min()).map(|p| Target::Window(p.5));
     }
 
     /// Show the workspaces of every output as pictures: `desktop` has each space where it is
@@ -626,6 +639,7 @@ impl OverviewMode {
         let under = wm.tiled_drag().and_then(TiledDrag::over);
         let t = self.progress.clamp(0.0, 1.0);
         let mut shelves: Vec<(OutputId, Shelf)> = Vec::new();
+        let mut spots: Vec<Spot> = Vec::new();
         for (&output, info) in &wm.outputs {
             let front = info.active_workspace;
             if !is_shown_on(output, wm) {
@@ -677,7 +691,8 @@ impl OverviewMode {
                 let picture =
                     self.show_picture(desktop, wm, &grid, (ws, i, front), (rect, motion), joins);
                 now.pictures.extend(picture);
-                self.add_tiles(&mut now.tiles, desktop, wm, &grid, (ws, i), output);
+                let tiles = (&mut now.tiles, &mut spots);
+                self.add_tiles(tiles, desktop, wm, &grid, (ws, i), output);
                 let empty = !(desktop.placements()).any(|p| {
                     p.shown == Shown::Normal && p.space.is_some_and(|s| WorkspaceId::from(s) == ws)
                 });
@@ -770,6 +785,12 @@ impl OverviewMode {
                         }
                     };
                     if let Some(window) = window {
+                        if found.is_some() {
+                            spots.push(Spot {
+                                out: shelf::NAME_OUT,
+                                ..Spot::new(window, at)
+                            });
+                        }
                         now.tiles.push(Tile {
                             target: Target::Window(window),
                             output,
@@ -810,6 +831,7 @@ impl OverviewMode {
                 plate: None,
                 asking,
                 search,
+                names: Vec::new(),
             });
         }
         now.marked = self.marked;
@@ -847,8 +869,15 @@ impl OverviewMode {
         {
             now.plate = self.show_plate(desktop, wm, &shelves, &now.tiles, window, texts);
         }
+        self.name_found(&mut now, desktop, wm, spots, texts);
         if let Some(found) = &self.found {
-            let nodes = found.iter().filter_map(|w| wm.window_to_node.get(w));
+            // A private one does not fade: a share would show whether its title has what was typed.
+            let private = |w: &WindowId| wm.privacy_of(*w).is_private();
+            let stays: BTreeSet<WindowId> = (wm.window_to_node.keys())
+                .filter(|w| found.contains(w) || private(w))
+                .copied()
+                .collect();
+            let nodes = stays.iter().filter_map(|w| wm.window_to_node.get(w));
             let space = |n: &NodeId| {
                 let top = wm.toplevel(*n);
                 if wm.is_scratchpad_hidden(top) {
@@ -867,7 +896,7 @@ impl OverviewMode {
             }
             for item in &mut desktop.items {
                 if let Item::Window(p) = item
-                    && !found.contains(&p.window)
+                    && !stays.contains(&p.window)
                     && p.space.is_some_and(is_lit)
                 {
                     p.view = Some(View {
@@ -952,6 +981,60 @@ impl OverviewMode {
             enter_from: Some(if joins && !self.closing { view } else { near }),
             picture: Some(put.rect.expand(PICTURE_EDGE / far.scale)),
         });
+    }
+
+    /// Write on each picture of what was found what it is called. The marked one of those that are
+    /// put away has that on its plate.
+    fn name_found(
+        &self,
+        now: &mut Arranged,
+        desktop: &mut Desktop,
+        wm: &WmState,
+        mut spots: Vec<Spot>,
+        texts: Texts<'_>,
+    ) {
+        if spots.is_empty() {
+            return;
+        }
+        let plate = now.plate.as_ref().map(|p| p.window);
+        let carried = wm.tiled_drag().map(TiledDrag::window);
+        spots.retain(|s| Some(s.window) != plate && Some(s.window) != carried);
+        let pad = texts.label.padding.clamp(4.0, 10.0) + 2.0;
+        let high = (texts.label.font_size * 1.25).ceil() + 4.0;
+        let mut titles = Vec::with_capacity(spots.len());
+        for spot in &mut spots {
+            let node = wm.window_to_node.get(&spot.window);
+            let app = || Some(wm.containers.get(node?)?.as_leaf()?.app_id.as_str());
+            let title = wm
+                .window_title(spot.window)
+                .filter(|t| !t.trim().is_empty());
+            let title = title.or_else(app).unwrap_or_default();
+            spot.wide = match title {
+                "" => 0.0,
+                title => texts.width(title, false) + 2.0 * pad,
+            };
+            spot.marked = now.marked.and_then(Target::window) == Some(spot.window);
+            spot.private = wm.privacy_of(spot.window).is_private();
+            titles.push(title);
+        }
+        let output_of = |w: WindowId| now.tile(Some(Target::Window(w))).map(|t| t.output);
+        for overview in &mut desktop.overviews {
+            let here = |s: &Spot| output_of(s.window) == Some(overview.output);
+            let places = names::place(&spots, here, high, overview.rect);
+            overview.names = (spots.iter().zip(&titles).zip(places))
+                .filter_map(|((spot, title), rect)| {
+                    let rect = rect?;
+                    Some(MatchName {
+                        window: spot.window,
+                        rect,
+                        title_at: Rect::new(rect.x + pad, rect.y, rect.w - 2.0 * pad, rect.h),
+                        title: (*title).to_string(),
+                    })
+                })
+                .collect();
+        }
+        let all = desktop.overviews.iter().flat_map(|o| &o.names);
+        now.names = all.cloned().collect();
     }
 
     /// The plate of `window` when it is marked and put away.
@@ -1067,7 +1150,7 @@ impl OverviewMode {
     /// What of workspace `ws` can be marked, by rows from the top and then from the left.
     fn add_tiles(
         &self,
-        tiles: &mut Vec<Tile>,
+        (tiles, spots): (&mut Vec<Tile>, &mut Vec<Spot>),
         desktop: &Desktop,
         wm: &WmState,
         grid: &Grid,
@@ -1076,7 +1159,11 @@ impl OverviewMode {
     ) {
         let (picture, camera) = (grid.pictures[i], grid.far(i));
         let first = tiles.len();
-        for p in desktop.placements() {
+        let in_picture = |space: SpaceId, place: Rect| {
+            let seen = camera.scrolled(-scroll_in_picture(space, ws, wm));
+            seen.rect_to_screen(place).intersection(picture)
+        };
+        for (n, p) in desktop.placements().enumerate() {
             let Some(space) = p.space.filter(|s| WorkspaceId::from(*s) == ws) else {
                 continue;
             };
@@ -1092,13 +1179,22 @@ impl OverviewMode {
             let Some(place) = place else {
                 continue;
             };
-            let drawn = camera
-                .scrolled(-scroll_in_picture(space, ws, wm))
-                .rect_to_screen(place);
-            if let Some(rect) = drawn.intersection(picture)
+            if let Some(rect) = in_picture(space, place)
                 && rect.w >= 1.0
                 && rect.h >= 1.0
             {
+                if self.found.is_some() {
+                    let above = desktop.placements().skip(n + 1).filter_map(|over| {
+                        let space = over.space.filter(|s| WorkspaceId::from(*s) == ws)?;
+                        let over = (over.shown == Shown::Normal).then(|| over.place())?;
+                        in_picture(space, over)?.intersection(rect)
+                    });
+                    spots.push(Spot {
+                        above: above.collect(),
+                        is_title: p.shown != Shown::Normal,
+                        ..Spot::new(p.window, rect)
+                    });
+                }
                 tiles.push(Tile {
                     target: Target::Window(p.window),
                     output,

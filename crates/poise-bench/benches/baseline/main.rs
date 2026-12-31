@@ -66,6 +66,7 @@ bindsym Mod4+o poise_overview
 // evdev key codes
 const KEY_1: u32 = 2;
 const KEY_2: u32 = 3;
+const KEY_W: u32 = 17;
 const KEY_O: u32 = 24;
 const KEY_S: u32 = 31;
 const KEY_F: u32 = 33;
@@ -80,6 +81,8 @@ const BTN_LEFT: u32 = 0x110;
 
 /// Windows on workspace 1, all visible, as columns x rows.
 const GRIDS: [(usize, usize); 3] = [(1, 1), (5, 2), (8, 5)];
+/// Only with `--windows 30`: as many as somebody may find by typing.
+const THIRTY: (usize, usize) = (6, 5);
 const STEADY: f64 = 0.05;
 /// The gate compares the median of this many runs or more: one run can hit a stall of the machine.
 const GATE_RUNS: usize = 3;
@@ -163,7 +166,8 @@ impl Options {
         let wanted = move |(columns, rows): &(usize, usize)| {
             self.windows.is_none_or(|windows| windows == columns * rows)
         };
-        GRIDS.into_iter().filter(wanted)
+        let more = (self.windows == Some(THIRTY.0 * THIRTY.1)).then_some(THIRTY);
+        GRIDS.into_iter().filter(wanted).chain(more)
     }
 }
 
@@ -788,7 +792,15 @@ impl Scene<'_> {
             input.binding(KEY_O);
         });
         self.overview_to_frame(4 * scale);
-        if !wanted("overview_live") && !wanted("overview_video") {
+        if ![
+            "overview_live",
+            "overview_video",
+            "overview_typed_live",
+            "overview_typed_video",
+        ]
+        .into_iter()
+        .any(wanted)
+        {
             return;
         }
         self.input.binding(KEY_O);
@@ -801,6 +813,19 @@ impl Scene<'_> {
         self.cost("overview_video", 60 * scale, FRAME, |app, _, _| {
             app.commit(0)
         });
+        // Every window is called `w` and a number, so all of them are found and have a name.
+        let tap = |comp: &Compositor, key: u32| {
+            comp.command(&format!("poise_key {key} 1"));
+            comp.command(&format!("poise_key {key} 0"));
+        };
+        tap(self.comp, KEY_W);
+        self.cost("overview_typed_live", 60 * scale, FRAME, |app, _, _| {
+            windows.clone().for_each(|index| app.commit(index));
+        });
+        self.cost("overview_typed_video", 60 * scale, FRAME, |app, _, _| {
+            app.commit(0)
+        });
+        tap(self.comp, KEY_ESC);
         self.input.binding(KEY_O);
         settle(self.app);
     }
@@ -1400,7 +1425,7 @@ fn main() -> ExitCode {
             other => {
                 eprintln!("unknown argument {other}");
                 eprintln!(
-                    "usage: baseline [--runs N] [--quick] [--windows 1|10|40] [--renderer recording|gles|both|vulkan|compare] [--wallpaper FILE] [--device gpu|software] [--save FILE [--merge] [--allow-noisy]] [--against FILE] [--soak MINUTES]"
+                    "usage: baseline [--runs N] [--quick] [--windows 1|10|30|40] [--renderer recording|gles|both|vulkan|compare] [--wallpaper FILE] [--device gpu|software] [--save FILE [--merge] [--allow-noisy]] [--against FILE] [--soak MINUTES]"
                 );
                 return ExitCode::FAILURE;
             }

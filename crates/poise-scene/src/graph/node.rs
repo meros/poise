@@ -234,6 +234,18 @@ pub struct SceneNode {
     pub only_output: Option<Rect>,
     /// Who a pointer hit on this node belongs to (contract 1). Not drawn, so it damages nothing.
     pub hit: HitTag,
+    /// What it and everything under it tells about, for shared pictures ([`crate::Covers`]). Not
+    /// drawn either.
+    pub about: Option<About>,
+}
+
+/// What a part that Poise draws tells whoever sees it, beyond its own words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum About {
+    /// This window: where it may not be seen, the part is left out.
+    Window(WindowId),
+    /// What the user types, and what that finds: it is in no share.
+    Typed,
 }
 
 impl SceneNode {

@@ -28,8 +28,8 @@ pub use cover::Covers;
 pub use damage::{DamageTracker, NodeDamageState};
 pub use frame::{Corner, Geometry, Hold, Part, PartShape};
 pub use graph::{
-    CrossfadeParams, HeavySides, HitTag, ResolvedClip, ResolvedGlass, ResolvedNode, RoundedRect,
-    SceneGraph, SceneNode, SceneNodeId, SceneNodeKind, SceneOverride, ViewCut,
+    About, CrossfadeParams, HeavySides, HitTag, ResolvedClip, ResolvedGlass, ResolvedNode,
+    RoundedRect, SceneGraph, SceneNode, SceneNodeId, SceneNodeKind, SceneOverride, ViewCut,
 };
 pub use lock::{SESSION_LOCK_NAMESPACE, session_lock_fade_overrides, session_lock_overrides};
 pub use motion::{NodeView, Transition, VelocityTracker};
