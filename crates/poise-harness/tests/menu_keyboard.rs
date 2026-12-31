@@ -1,6 +1,7 @@
 //! A menu that an app opened with a grab (`xdg_popup.grab`) has the keyboard, the innermost one
 //! first, for as long as what it hangs from would have it. Closing it gives the keyboard back.
 
+use poise_config::PoiseConfig;
 use poise_harness::HeadlessCompositor;
 use poise_harness::common::{lock, run, unlock};
 use poise_harness::raw_client::{A, RawClient, Window};
@@ -129,6 +130,39 @@ fn a_menu_in_a_menu_has_the_keyboard_and_gives_it_back() {
     assert_eq!(app.has_keys(), Some(first.surface));
     app.c.close_window(first);
     assert_eq!(app.has_keys(), Some(window.surface));
+}
+
+/// Panels hear nothing of a menu, and Poise's own shortcuts work in it.
+#[test]
+fn the_window_of_a_menu_stays_the_focused_one() {
+    const KEY_M: u32 = 50;
+    const SUPER: u32 = 125;
+    let config = PoiseConfig::from_sway_config("bindsym Mod4+m mark --toggle hit\n");
+    let comp = HeadlessCompositor::start_with_config(1280, 720, config);
+    let mut app = App::open(&comp, "app");
+    let window = app.w;
+    let mut events = comp.ipc();
+    let reply = events.subscribe(&["window"]).expect("subscribe");
+    assert!(reply.contains("true"), "{reply}");
+    // The first event after `what`, which itself makes none, is that of the shortcut.
+    let mut shortcut_after = |what: &str| {
+        for (key, down) in [(SUPER, 1), (KEY_M, 1), (KEY_M, 0), (SUPER, 0)] {
+            run(&comp, &format!("poise_key {key} {down}"));
+        }
+        let event = events.next_event().expect("an event");
+        let event: serde_json::Value = serde_json::from_slice(&event.payload).expect("JSON");
+        assert_eq!(event["change"], "mark", "{what}: {event}");
+        assert_eq!(event["container"]["focused"], true, "{what}: {event}");
+    };
+    let menu = app.menu(window);
+    assert_eq!(app.has_keys(), Some(menu.surface));
+    shortcut_after("a menu opens");
+    assert_eq!(app.has_keys(), Some(menu.surface));
+    app.c.close_window(menu);
+    assert_eq!(app.has_keys(), Some(window.surface));
+    shortcut_after("a menu closes");
+    let keys = app.c.of(app.keyboard, "key");
+    assert_eq!(keys.filter(|e| e.word(2) == KEY_M).count(), 0);
 }
 
 #[test]

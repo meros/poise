@@ -247,6 +247,8 @@ focus takes it along; one that opens fullscreen on another output does not take 
   minimise it into the scratchpad, on every workspace. In sway both requests change nothing, as they
   do here for a tile. `wm_capabilities` says which of them works.
 - Taskbars see a window that is hidden in the scratchpad as minimised.
+- A menu that asks for it (`xdg_positioner.set_reactive`) keeps inside the screen when its window moves. In sway it
+  keeps its place at the window.
 - An app that asks to draw its own title bar may do so everywhere. In sway only a floating one may,
   so its size changes when it starts to float.
 

@@ -34,12 +34,6 @@ tests = [
 
 [[group]]
 result = "fails"
-issue = 381
-why = "A menu that asks to stay on the screen keeps its place when its window moves."
-tests = ["XdgPopupTest.when_parent_surface_is_moved_a_reactive_popup_is_moved"]
-
-[[group]]
-result = "fails"
 issue = 382
 why = "A floating window keeps its size when its app draws another."
 tests = [
