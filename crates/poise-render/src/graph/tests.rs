@@ -391,6 +391,59 @@ fn front_to_back_occlusion_culling_skips_covered_nodes_and_preserves_blur_backdr
     );
 }
 
+/// A window that changes its size hides what is below it all the way, as the two pictures fill its
+/// frame. Unless something shows through one of them.
+#[test]
+fn a_fade_between_opaque_pictures_hides_what_is_below() {
+    let output = Rect::new(0.0, 0.0, 640.0, 360.0);
+    let picture = |id, (width, height), opaque| BufferHandle {
+        id,
+        generation: id,
+        width,
+        height,
+        opaque,
+    };
+    for (old, new, says_opaque, hidden) in [
+        (true, true, false, 1),
+        (false, true, false, 0),
+        (true, false, false, 0),
+        // A format with alpha, and a client that says that nothing shows through.
+        (true, false, true, 1),
+    ] {
+        let mut scene = SceneGraph::new();
+        let color = LinearRgba::new(0.1, 0.2, 0.3, 1.0);
+        scene.add_node(scene.root, SceneNodeKind::SolidRect { color }, output);
+        let surface = scene.surfaces.create_surface();
+        // Smaller than its frame, as its client has not drawn all of it yet.
+        let shown = picture(2, (320, 360), new);
+        (scene.surfaces).commit_buffer(surface, Some(shown), Vec::new());
+        if says_opaque {
+            let all = vec![poise_scene::InputRegionOp::Add(output)];
+            scene.surfaces.set_opaque_region(surface, all);
+        }
+        let params = Box::new(poise_scene::CrossfadeParams {
+            old_buffer: picture(1, (200, 100), old),
+            old_src_rect: None,
+            old_logical_size: (200.0, 100.0),
+            blend: 0.5,
+        });
+        let kind = SceneNodeKind::CrossfadeSurface {
+            surface,
+            window: None,
+            params,
+        };
+        let node = scene.add_node(scene.root, kind, output);
+        scene.get_mut(node).unwrap().z_index = 10;
+        let caps = KmsCapabilities {
+            direct_scanout_enabled: false,
+            ..KmsCapabilities::default()
+        };
+        let graph = RenderGraph::compile_for_output(&scene, output, vec![output], caps, None);
+        let what = (old, new, says_opaque);
+        assert_eq!(graph.culled_nodes, hidden, "{what:?}");
+    }
+}
+
 /// An opening window damages its shadow, its lines, its content and the windows it moves,
 /// many rectangles inside a few larger ones. Over 8 they reach the renderer as one
 /// bounding box (`physical_damage_rects`), so a frame draws one slice: dropping the inner

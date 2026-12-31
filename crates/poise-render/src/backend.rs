@@ -176,7 +176,7 @@ pub struct FrameStats {
     pub partial_damage_active: bool,
     /// Damage slices drawn grown by a blur's reach, with the pixels around them put back.
     pub blur_band_slices: usize,
-    /// Pixels of the wallpaper that were not drawn, as a window's blurred copy of it covers them.
+    /// Pixels that were not drawn, as something opaque covers them: of each thing that lies there.
     pub hidden_pixels: u64,
     /// Number of GPU draw calls emitted for text runs (batched: 1 per text run).
     pub text_draw_calls: usize,

@@ -1,5 +1,5 @@
-//! The wallpaper is not drawn where a tiled window's blurred copy of it covers it. The picture must
-//! be the same to the bit as with all of it drawn, on SDR and HDR outputs. Glass blurs
+//! What an opaque window, or a tiled window's blurred copy of the wallpaper, covers is not drawn below
+//! it. The picture must be the same to the bit as with all of it drawn, on SDR and HDR outputs. Glass blurs
 //! only a margin around it, which must look as with all of the output blurred.
 
 use std::collections::BTreeMap;
@@ -246,9 +246,12 @@ fn same_picture(stage: &Stage, gpus: &mut [VulkanRenderBackend; 2]) -> f32 {
         .collect::<Vec<_>>();
     assert!(
         wrong.is_empty(),
-        "{} pixels differ, the first at {:?}",
+        "{} pixels differ, x {:?} to {:?}, y {:?} to {:?}",
         wrong.len(),
-        wrong[0]
+        wrong.iter().map(|p| p.0).min(),
+        wrong.iter().map(|p| p.0).max(),
+        wrong.iter().map(|p| p.1).min(),
+        wrong.iter().map(|p| p.1).max(),
     );
     stats.hidden_pixels as f32 / (all.width * all.height) as f32
 }
@@ -285,7 +288,8 @@ fn a_floating_window_blurs_what_is_really_below() {
             let mut stage = Stage::new(layer, 1.0, color.clone());
             stage.window(FLOATING, false);
             stage.window(RIGHT, true);
-            assert_eq!(same_picture(&stage, &mut gpus), 0.0);
+            // What the blur reads is there, or it would show.
+            same_picture(&stage, &mut gpus);
         }
     }
 }
@@ -359,7 +363,7 @@ fn half_off_the_screen_faded_zoomed_and_at_night() {
             stage.place(&left, LEFT, 1.0);
             stage.place(&right, RIGHT, 0.6);
             let share = same_picture(&stage, &mut gpus);
-            assert!((0.3..0.5).contains(&share), "{share}");
+            assert!(share > 0.3, "{share}");
 
             // As in the overview.
             stage.place(&right, RIGHT, 1.0);
@@ -437,6 +441,98 @@ fn glass_shows_the_same_with_a_small_margin() {
                 let most = off.fold(0.0, f32::max);
                 assert!(most <= 1.1 / 255.0, "off by {most} at {scale}: {material}");
             }
+        }
+    }
+}
+
+/// An opaque window goes from its tile over the whole output and back, fading from one picture to the
+/// other, over or under a glass bar. Drawn as a screen does, every frame is the same to the bit as
+/// with all of it drawn, and much of what is below is left out.
+#[test]
+fn an_opaque_window_that_changes_its_size() {
+    for (over_bar, radius, scale) in [(true, 14.0, 1.0), (false, 14.0, 1.5), (true, 0.0, 1.5)] {
+        let [mut all, mut some] = backends(true);
+        for color in outputs() {
+            let mut stage = Stage::new(true, scale, color);
+            stage.window(LEFT, true);
+            stage.bar();
+            let surface = stage.surface(PICTURE, OUT);
+            let params = |blend| {
+                Box::new(poise_scene::CrossfadeParams {
+                    old_buffer: BufferHandle {
+                        id: PICTURE,
+                        width: 640,
+                        height: 400,
+                        opaque: true,
+                        generation: 1,
+                    },
+                    // Not as large as the frame at the end: its last pixels repeat.
+                    old_src_rect: Some(Rect::new(0.0, 0.0, 308.0, 346.0)),
+                    old_logical_size: (308.0, 346.0),
+                    blend,
+                })
+            };
+            let kind = |blend| SceneNodeKind::CrossfadeSurface {
+                surface,
+                window: None,
+                params: params(blend),
+            };
+            let node = stage.scene.add_node(stage.scene.root, kind(0.0), RIGHT);
+            {
+                let node = stage.scene.get_mut(node).unwrap();
+                node.z_index = if over_bar { 900 } else { 100 };
+                node.clip = (radius > 0.0).then(|| Squircle::smooth(radius));
+            }
+            let _ = stage.scene.commit_damage_diff();
+            for gpu in [&mut all, &mut some] {
+                gpu.render_rgba(&stage.graph(vec![OUT])).unwrap();
+            }
+            let mut most = 0;
+            for i in 0..20 {
+                // Out and back, at fractions of a pixel.
+                let t = 1.0 - (i as f32 / 9.5 - 1.0).abs();
+                let to = |a: f32, b: f32| a + (b - a) * t;
+                let at = Rect::new(
+                    to(RIGHT.x, OUT.x),
+                    to(RIGHT.y, OUT.y),
+                    to(RIGHT.w, OUT.w),
+                    to(RIGHT.h, OUT.h),
+                );
+                let place = stage.scene.get_mut(node).unwrap();
+                place.local_rect = at;
+                place.kind = kind(i as f32 / 20.0);
+                let damage = stage.scene.commit_damage_diff();
+                let graph = stage.graph(damage);
+                let (_, want) = all.render_rgba_with_age(&graph, 1).unwrap();
+                let (stats, got) = some.render_rgba_with_age(&graph, 1).unwrap();
+                if want.data != got.data {
+                    let off: Vec<_> = (want.data.chunks_exact(4).zip(got.data.chunks_exact(4)))
+                        .enumerate()
+                        .filter(|(_, (a, b))| a != b)
+                        .map(|(n, (a, b))| {
+                            let by = (0..4).map(|c| a[c].abs_diff(b[c])).max().unwrap();
+                            (n as u32 % want.width, n as u32 / want.width, by)
+                        })
+                        .collect();
+                    let range = |v: fn(&(u32, u32, u8)) -> u32| {
+                        (
+                            off.iter().map(v).min().unwrap(),
+                            off.iter().map(v).max().unwrap(),
+                        )
+                    };
+                    panic!(
+                        "frame {i}, over {over_bar}, scale {scale}, window {at:?}: {} pixels, x {:?}, y {:?}, by {:?}",
+                        off.len(),
+                        range(|p| p.0),
+                        range(|p| p.1),
+                        range(|p| p.2.into())
+                    );
+                }
+                most = most.max(stats.hidden_pixels);
+            }
+            assert_eq!(some.validation_messages(), Some(0));
+            let pixels = (OUT.w * OUT.h * scale * scale) as u64;
+            assert!(most > pixels / 2, "only {most} of {pixels} left out");
         }
     }
 }

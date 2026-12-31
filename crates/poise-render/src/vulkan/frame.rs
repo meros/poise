@@ -30,7 +30,7 @@ use crate::geometry::{
     quad_local_units, quad_transform, rect_to_gl_scissor, snap_to_pixels, texture_quad_transform,
 };
 use crate::graph::{CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, SceneSpace};
-use hidden::Below;
+use hidden::{Shown, within};
 use surfaces::SurfaceDraw;
 
 pub(super) use copies::{copy_rgb, decode_texture, fill_from};
@@ -365,21 +365,23 @@ impl FrameContext<'_> {
             Load::Clear(clear)
         };
         rec.open(self.dev, scene, load, limits.scissor(canvas.size));
-        let below = (xray == Some(false) && !self.draws_hidden)
+        let has_texture = |id| self.textures.contains_key(&id);
+        let shown = (!self.draws_hidden)
             .then(|| {
                 graph.passes.iter().find_map(|pass| match &pass.kind {
-                    PassKind::MainComposite { ops } => Some(hidden::below_windows(ops, canvas)),
+                    PassKind::MainComposite { ops } => {
+                        hidden::shown(ops, canvas, xray == Some(false), has_texture)
+                    }
                     _ => None,
                 })
             })
-            .flatten()
             .flatten();
-        if let Some(below) = &below {
-            stats.hidden_pixels += below.hidden(limits, canvas);
-        }
         if let Some(wallpaper) = self.wallpaper {
-            if let Some(below) = &below {
-                for piece in below.within(limits) {
+            if let Some(shown) = &shown {
+                let [w, h] = canvas.size_f32();
+                let whole = Rect::new(0.0, 0.0, w, h);
+                stats.hidden_pixels += Shown::hidden(&shown.below, whole, limits);
+                for piece in within(&shown.below, limits) {
                     rec.scissor(self.dev, piece.scissor(canvas.size));
                     self.draw_wallpaper(rec, canvas, colors, wallpaper, 1.0)?;
                 }
@@ -417,7 +419,7 @@ impl FrameContext<'_> {
                         graph.output_rect,
                         limits,
                         xray,
-                        below.as_ref(),
+                        shown.as_ref(),
                         stats,
                     )?;
                 }
@@ -448,7 +450,7 @@ impl FrameContext<'_> {
         output_rect: Rect,
         mut limits: Limits,
         mut draw_xray: bool,
-        below: Option<&Below>,
+        shown: Option<&Shown>,
         stats: &mut FrameStats,
     ) -> Result<(), RenderError> {
         for (i, op) in ops.iter().enumerate() {
@@ -499,8 +501,9 @@ impl FrameContext<'_> {
             if outside(limits.slice) {
                 continue;
             }
-            if let Some(below) = below.filter(|below| i < below.ops) {
-                for piece in below.within(limits) {
+            if let Some((whole, pieces)) = shown.and_then(|shown| shown.of(i)) {
+                stats.hidden_pixels += Shown::hidden(pieces, *whole, limits);
+                for piece in within(pieces, limits) {
                     rec.scissor(self.dev, piece.scissor(canvas.size));
                     self.draw_op(rec, op, canvas, colors, output_rect, piece, stats)?;
                 }

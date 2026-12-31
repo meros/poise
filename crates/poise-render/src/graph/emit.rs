@@ -475,13 +475,16 @@ pub(super) fn crossfade_op(
     opacity: f32,
     clip: Option<Squircle>,
 ) -> DrawOp {
+    let mut new_buffer = node.buffer.unwrap_or(params.old_buffer);
+    // As with a format without alpha: its client says that nothing shows through.
+    new_buffer.opaque |= node.opaque;
     DrawOp::CrossfadeSurface {
         node_id: node.id,
         surface,
         old_buffer: params.old_buffer,
         old_src_rect: params.old_src_rect,
         old_logical_size: params.old_logical_size,
-        new_buffer: node.buffer.unwrap_or(params.old_buffer),
+        new_buffer,
         new_src_rect: node.src_rect,
         new_logical_size: (node.draw_rect.w.max(1.0), node.draw_rect.h.max(1.0)),
         local_rect: node.local_rect,
