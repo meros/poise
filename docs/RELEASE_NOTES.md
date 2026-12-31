@@ -20,7 +20,11 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 ## Not released yet
 
 - **Alt+Tab:** `bindsym Mod1+Tab poise_window_switcher next` goes to the window you used last, on any workspace or
-  screen, and another tap returns. It has no default key. [How it works](SETTINGS.md#the-window-switcher)
+  screen, and another tap returns. Hold `Alt` and your windows show in a row with live pictures. With `next workspace`
+  only those of this workspace do, and with `next stay` the row needs no held key. It has no default key.
+  [How it works](SETTINGS.md#the-window-switcher)
+- **Small pictures of terminals keep up:** An app that draws in shared memory, as many terminals do, could stand still in
+  the overview while it went on in its window.
 - **Names on what you find in the overview:** When you type, every match shows its name on its picture. A shared screen
   no longer shows what you type there, nor whether a private window matches. See
   [OVERVIEW.md](OVERVIEW.md#type-to-filter).

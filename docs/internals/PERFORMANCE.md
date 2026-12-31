@@ -67,6 +67,10 @@ graphics memory.
 - **Vulkan** has metrics that start with `vulkan_`. `just baseline` does not measure them. `--renderer vulkan`
   does, and its counts then decide like the others.
 
+`--scene window_row` is for a look by hand and not a part of the baseline: it times each frame while the row of
+`Alt+Tab` opens and steps, with eleven windows that fill the screen. `--size 3840x2160` gives any scene another
+screen. Take times only on a computer with nothing else to do.
+
 ## When it fails
 
 - A count fails when it is more than 10 % above the baseline, with a little extra room for very small ones. It

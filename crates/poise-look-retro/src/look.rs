@@ -4,7 +4,7 @@ use std::any::Any;
 use std::collections::BTreeMap;
 
 use poise_desktop::{
-    Desktop, Look, LookMetrics, Motion, Panels, PartAt, Shown, Space, Surroundings, View,
+    Desktop, Look, LookMetrics, Motion, Panels, PartAt, PickMark, Shown, Space, Surroundings, View,
 };
 use poise_math::{Point, Srgba};
 use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
@@ -53,6 +53,16 @@ impl RetroLook {
 
 impl Look for RetroLook {
     /// The look's own: a panel's style (`poise_style`) would make another look of it.
+    fn mark(&self) -> PickMark {
+        let c = self.theme.active;
+        PickMark {
+            color: Srgba::from_u8(c.0, c.1, c.2, 255).to_linear(),
+            width: 3.0,
+            gap: 2.0,
+            radius: 0.0,
+        }
+    }
+
     fn style(&self, part: StyledPart) -> PartStyle {
         let theme = &self.theme;
         let srgb = |c: Rgb| Srgba::from_u8(c.0, c.1, c.2, 255);

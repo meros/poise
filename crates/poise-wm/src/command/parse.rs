@@ -15,7 +15,7 @@ use super::words::{
 use super::{
     Amount, Beyond, CursorWarp, Direction, FocusLayer, LayoutChoice, LayoutToggle,
     OutputPowerAction, ParseCommandError, PositionTarget, ResizeEdge, SplitOrientation, SwapTarget,
-    Unit, WmCommand,
+    Unit, WindowRow, WmCommand,
 };
 use crate::gaps::{GapChange, parse_gap};
 use crate::glass::LayerEffectsError;
@@ -239,13 +239,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
                 "Expected 'poise_workspace_switcher next|prev'".to_string(),
             )),
         },
-        "poise_window_switcher" => match rest.as_slice() {
-            ["next"] => Ok(WmCommand::StepWindowSwitcher { back: false }),
-            ["prev"] => Ok(WmCommand::StepWindowSwitcher { back: true }),
-            _ => Err(ParseCommandError::Invalid(
-                "Expected 'poise_window_switcher next|prev'".to_string(),
-            )),
-        },
+        "poise_window_switcher" => parse_window_switcher(&rest),
         "poise_workspace_title" => parse_workspace_title(&rest),
         "poise_pin" => crate::pins::parse_pin(&rest)
             .map(WmCommand::Pin)
@@ -493,6 +487,30 @@ fn parse_part_style(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
         selector: selector.to_string(),
         items,
     })
+}
+
+/// The words after the direction may come in any order.
+fn parse_window_switcher(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    let wrong = || {
+        ParseCommandError::Invalid(
+            "Expected 'poise_window_switcher next|prev [workspace] [stay]'".to_string(),
+        )
+    };
+    let (direction, words) = rest.split_first().ok_or_else(wrong)?;
+    let back = match *direction {
+        "next" => false,
+        "prev" => true,
+        _ => return Err(wrong()),
+    };
+    let mut row = WindowRow::default();
+    for word in words {
+        match *word {
+            "workspace" => row.workspace = true,
+            "stay" => row.stay = true,
+            _ => return Err(wrong()),
+        }
+    }
+    Ok(WmCommand::StepWindowSwitcher { back, row })
 }
 
 fn parse_workspace_title(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {

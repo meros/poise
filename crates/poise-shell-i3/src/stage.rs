@@ -38,7 +38,7 @@ use crate::overview::{
 };
 use crate::swipe::{SwipeKey, WorkspaceSwipe};
 use crate::switcher::{Click, Held, Switcher, SwitcherKey};
-use crate::window_switcher::WindowSwitcher;
+use crate::window_switcher::{Opening, WindowSwitcher};
 
 /// The space of a window that the pointer carries over other places than the WM's: no workspace has
 /// it.
@@ -55,7 +55,7 @@ pub enum Arrangement {
     Swipe,
     /// As pictures.
     Pictures,
-    /// In the row of the switcher.
+    /// In the row of the switcher, or below the row of windows.
     Row,
 }
 
@@ -133,7 +133,8 @@ pub struct Stage {
     switcher: Option<Switcher>,
     /// The one that ended last, until everything is in its place, and whether that has been drawn.
     row_leaves: Option<(Switcher, bool)>,
-    /// The switcher of windows ([`crate::window_switcher`]). It shows nothing.
+    /// The switcher of windows ([`crate::window_switcher`]). Its row is drawn beside the desktop
+    /// ([`crate::window_row`]), which stays as it is.
     windows: Option<WindowSwitcher>,
     begun: u64,
     start: Option<Start>,
@@ -166,7 +167,16 @@ impl Stage {
     /// Whether keys and the pointer mean what they do on the desktop. Else they are the stage's.
     #[must_use]
     pub const fn on_desktop(&self) -> bool {
-        self.overview.is_none() && self.switcher.is_none()
+        self.overview.is_none() && self.switcher.is_none() && !self.shows_windows()
+    }
+
+    /// The row of windows is on the screen.
+    #[must_use]
+    pub const fn shows_windows(&self) -> bool {
+        match &self.windows {
+            Some(windows) => windows.shows(),
+            None => false,
+        }
     }
 
     /// The switcher is up.
@@ -179,7 +189,7 @@ impl Stage {
     pub fn arrangement(&self) -> Arrangement {
         if self.overview.is_some() {
             Arrangement::Pictures
-        } else if self.switcher.is_some() {
+        } else if self.switcher.is_some() || self.shows_windows() {
             Arrangement::Row
         } else if self.held_swipe().is_some() {
             Arrangement::Swipe
@@ -197,7 +207,7 @@ impl Stage {
     pub const fn mode_name(&self) -> &'static str {
         if self.overview.is_some() {
             "overview"
-        } else if self.switcher.is_some() {
+        } else if self.switcher.is_some() || self.shows_windows() {
             "switcher"
         } else {
             "normal"
@@ -338,20 +348,38 @@ impl Stage {
         self.windows.as_ref()
     }
 
-    /// As [`Self::step_switcher`], for the one of windows. It opens only on the desktop.
-    pub fn step_window_switcher(&mut self, back: bool, held: Held, wm: &WmState) -> bool {
+    /// As [`Self::step_switcher`], for the one of windows. It opens only on the desktop, and only
+    /// with an `opening`.
+    pub fn step_window_switcher(
+        &mut self,
+        back: bool,
+        opening: Option<Opening>,
+        wm: &WmState,
+    ) -> bool {
         if let Some(windows) = &mut self.windows {
             windows.step(back);
         } else if !back && self.on_desktop() {
-            self.windows = WindowSwitcher::open(wm, held);
+            self.windows = opening.and_then(|opening| WindowSwitcher::open(wm, opening));
         }
         self.windows.is_some()
     }
 
+    /// Show the row of windows, when the user has held the modifier for long enough.
+    pub fn show_window_row(&mut self, now_ms: u64) -> bool {
+        (self.windows.as_mut()).is_some_and(|windows| windows.show_when_due(now_ms))
+    }
+
+    /// Pick `window` in the row of windows.
+    pub fn pick_window(&mut self, window: WindowId) {
+        if let Some(windows) = &mut self.windows {
+            windows.pick(window);
+        }
+    }
+
     /// As [`Self::keep_switcher_up`], for the one of windows.
-    pub fn keep_window_switcher_up(&mut self, wm: &WmState) -> Option<Held> {
+    pub fn keep_window_switcher_up(&mut self, wm: &WmState) -> Option<&WindowSwitcher> {
         self.windows.take_if(|windows| !windows.keep_up(wm));
-        self.windows.as_ref().map(WindowSwitcher::held)
+        self.windows.as_ref()
     }
 
     /// As [`Self::end_switcher`], for the one of windows.

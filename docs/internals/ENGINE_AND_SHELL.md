@@ -509,15 +509,26 @@ overview exclude each other: while one is up, the other does not open.
 ### The window switcher
 
 The window switcher (`poise-shell-i3/src/window_switcher.rs`) shares the held modifiers, the check for a release
-and the capture of keys with the switcher, and the stage keeps the two and the overview apart. It draws nothing.
+and the capture of keys with the switcher, and the stage keeps the two and the overview apart. A tap draws nothing.
 
 - **The order is its own** (`poise-wm/src/recent.rs`), not `focus_seq`. That one decides which tab shows and what
   gets the focus next, so it changes at once, also for a window that opens without the focus or the neighbour of
   one that closed. In this one a window counts once somebody worked in it.
-- **No timer runs.** After every event the shell says what has the focus (`WmState::see_focus`), and how long a
+- **No timer runs for the order.** After every event the shell says what has the focus (`WmState::see_focus`), and how long a
   window had it is worked out when it loses it.
 - **The plan gives the keyboard to nobody** while the modifier is held. The app would hear Alt go down and up
   with nothing in between, and many open their menu bar then.
+
+Its row of pictures (`poise-shell-i3/src/window_row.rs`) shows when a timer of 170 ms runs out, or with the second
+step. From then on the stage says that the desktop is not shown: the pins go, and the pointer is the row's.
+
+- **It is made as pins are:** the shell draws the plates and names the windows (`ShellView`), and the engine draws
+  them, sends their frame callbacks and covers them in a share. A plate is about its window (`About::Window`), so a
+  share leaves out that of a private one.
+- **Only what is in sight has nodes.** A window out of sight, on its way there or not, is no view, so its app sleeps.
+- **A step moves two groups for each picture** and draws two plates anew. With reduced motion the groups jump, and
+  only the fade is left.
+- **The first copies** share the budget below, so eleven large windows open over a few frames without a late one.
 
 ### Budgets
 
@@ -533,6 +544,6 @@ Drawn far below its size straight from the full picture, a window flickers and i
 because most of its pixels are never read. A window drawn below half its size therefore gets a small copy
 (`poise-render/src/copies.rs`), renewed in the same frame as the window's own picture.
 
-Opening the overview needs a first copy of every window at once. A frame makes first copies of at most 12
+Opening the overview or the row of windows needs a first copy of every window at once. A frame makes first copies of at most 12
 million pixels, nearest first, and until its turn a window is drawn from its full picture. The renderer
 keeps 64 MB of copies, and more while they are in use.

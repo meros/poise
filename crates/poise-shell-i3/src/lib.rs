@@ -43,6 +43,7 @@ pub mod stage;
 pub mod swipe;
 pub mod switcher;
 pub mod system_menu;
+pub(crate) mod window_row;
 pub mod window_switcher;
 
 pub use bindings::{KeyContext, KeyDecision, KeyId, KeyReadings, KeySource, resolve_keymap};
@@ -108,6 +109,10 @@ pub struct ShellI3 {
     config_notice: config_notice::ConfigNotice,
     /// The pins on the screen.
     pins: pins::PinBoard,
+    /// The row of windows used last, as drawn.
+    window_row: window_row::RowBoard,
+    /// The windows that both show, for the engine to draw.
+    views: Vec<poise_shell::ShellView>,
     /// What `GET_CONFIG` answers: the loaded file's text ([`config::config_text`]).
     pub config_raw: String,
     /// The key and switch bindings, with every key under the name presses are read as.
@@ -175,6 +180,8 @@ impl ShellI3 {
             ),
             config_report,
             pins: pins::PinBoard::default(),
+            window_row: window_row::RowBoard::default(),
+            views: Vec::new(),
             look: make_look(&config.appearance, animate_layout),
             last_look: None,
             presence: Presence::default(),

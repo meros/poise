@@ -50,7 +50,12 @@ impl Shell for ShellI3 {
         self.update_shortcut_question(frame.world.locked());
         self.make_room_for_panels(scene);
         let drew = self.draw_desktop(frame.world, frame.held, scene, frame.now_ms);
-        self.draw_pins(frame.world, scene) | drew
+        let pins = self.draw_pins(frame.world, scene);
+        let row = self.draw_window_row(frame.world, scene);
+        self.views.clear();
+        self.views.extend_from_slice(self.pins.views());
+        self.views.extend_from_slice(self.window_row.views());
+        row | pins | drew
     }
 
     fn overrides(&self, frame: &Frame<'_>) -> Vec<SceneOverride> {
@@ -73,7 +78,7 @@ impl Shell for ShellI3 {
     }
 
     fn window_views(&self) -> &[ShellView] {
-        self.pins.views()
+        &self.views
     }
 
     fn drawn(&self, _scene: &SceneGraph, _now_ms: u64) -> Drawn {
@@ -82,7 +87,8 @@ impl Shell for ShellI3 {
             // The stage draws until the look has the spaces at rest.
             animating: self.look.has_running_effects()
                 || self.stage.is_settling()
-                || self.pins.is_leaving(),
+                || self.pins.is_leaving()
+                || self.window_row.is_leaving(),
             overlay: !self.stage.on_desktop(),
         }
     }
@@ -172,6 +178,10 @@ impl ShellI3 {
             }
             Event::Timer(crate::pins::PIN_TIMER) => {
                 self.pin_timer_due(eng.now_ms(), fx);
+                Handled::No
+            }
+            Event::Timer(crate::window_switcher::ROW_TIMER) => {
+                self.window_row_due(eng.now_ms(), fx);
                 Handled::No
             }
             Event::PointerMotion { at, to_focus, .. } => {

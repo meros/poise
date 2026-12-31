@@ -125,6 +125,7 @@ mod vulkan_renderer;
 mod vulkan_window_gpu;
 mod wayland_core;
 mod window_capture;
+mod window_row;
 mod window_switcher;
 mod window_views;
 mod workspace_switch;

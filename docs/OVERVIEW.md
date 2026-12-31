@@ -158,8 +158,32 @@ bindsym Mod1+Tab poise_window_switcher next
 bindsym Mod1+Shift+Tab poise_window_switcher prev
 ```
 
-It finds windows on other workspaces and screens, behind tabs and below a fullscreen window. Nothing
-is drawn for it yet. [SETTINGS.md](SETTINGS.md#the-window-switcher) has the rest.
+It finds windows on other workspaces and screens, behind tabs and below a fullscreen window.
+
+Hold `Alt` for a moment, or press `Tab` again, and the windows appear in a row, the last used first. Their
+pictures are live. The one in the middle is where you go when you let go of `Alt`: below it are its title,
+the key of its workspace, its app and its place in the row, and whether it is behind a tab or on another
+screen. A click on a picture goes there, and `Escape` takes you nowhere. A tap shows nothing.
+
+With `workspace` after `next` the row has only the windows of this workspace. With `stay` it stays without a
+held key: `Tab` moves, `Enter` goes, `Escape` cancels.
+
+```
+bindsym Mod1+grave poise_window_switcher next workspace
+bindsym Mod4+w poise_window_switcher next stay
+```
+
+[SETTINGS.md](SETTINGS.md#the-window-switcher) has the rest.
+
+## The same rules everywhere
+
+The overview and the two switchers work alike:
+
+- While you hold a key the order is by last use, and letting go takes you to the marked one.
+- `Escape` takes you back to where you started.
+- Letters filter in the overview. While a key is held they do not.
+- The line around the marked one and the name below it look the same, and follow your
+  [colours](SETTINGS.md#the-parts-beside-the-windows).
 
 ## For panels and scripts
 

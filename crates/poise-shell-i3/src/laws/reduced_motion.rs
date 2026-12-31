@@ -1,5 +1,6 @@
 //! With `poise_reduced_motion on` nothing moves by itself, whatever one does: a window, a workspace,
-//! the overview and a pin are in their place in the frame after. The hand still moves what it holds.
+//! the overview, a picture in the row of windows and a pin are in their place in the frame after. The
+//! hand still moves what it holds, and the row fades, for which nothing moves.
 
 use poise_scene::BufferHandle;
 use poise_types::WindowId;
@@ -36,6 +37,11 @@ impl Rig {
         self.eng.settle(&mut self.shell, &mut fx);
     }
 
+    /// The row of windows is there, or gone: that it fades is no movement.
+    fn end_fade(&mut self) {
+        self.shell.window_row.end_fade(&mut self.eng.scene);
+    }
+
     /// Whether something is on its way without a hand on it.
     fn glides(&self) -> bool {
         let look = self.shell.edge().expect("the edge look");
@@ -48,6 +54,7 @@ impl Rig {
         let mut see = |rig: &mut Self, what, change: &dyn Fn(&mut Self)| {
             rig.rest();
             change(rig);
+            rig.end_fade();
             rig.frame(0.008);
             if rig.glides() {
                 found.push(what);
@@ -85,7 +92,13 @@ impl Rig {
             r.say("move scratchpad");
         });
         see(self, "it comes out", &|r| r.say("scratchpad show"));
+        see(self, "a step in the row", &|r| {
+            r.command(STAY);
+            r.rest();
+            r.command("poise_window_switcher prev");
+        });
         see(self, "a window closes", &|r| {
+            r.key(Modifiers::NONE, "escape");
             r.command("workspace 2");
             r.rest();
             r.command("kill");
@@ -119,7 +132,7 @@ fn two() -> Rig {
 #[test]
 fn nothing_glides_with_it_on_and_all_does_again_with_it_off() {
     let usual = two().what_glides();
-    assert_eq!(usual.len(), 20, "the test sees too little: {usual:?}");
+    assert_eq!(usual.len(), 21, "the test sees too little: {usual:?}");
 
     let mut rig = two();
     rig.say("poise_reduced_motion on");
@@ -217,6 +230,7 @@ proptest! {
         let reloads = |step: &Step| matches!(step, Step::Command(at) if COMMANDS[*at] == "reload");
         for step in steps.iter().filter(|step| !reloads(step)) {
             rig.step(step);
+            rig.end_fade();
             rig.frame(0.008);
             prop_assert!(!rig.eng.scene.has_active_animations(), "after {step:?}");
         }

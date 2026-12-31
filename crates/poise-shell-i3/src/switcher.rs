@@ -25,6 +25,7 @@ use crate::ShellI3;
 use crate::bindings::KeyEvent;
 use crate::overview::{key_of, name_of, workspace_keys};
 use crate::stage::Place;
+use crate::window_switcher::RowKey;
 
 /// How large every workspace in the row is.
 const SCALE: f32 = 0.8;
@@ -363,18 +364,23 @@ fn whole(screen: Rect) -> Camera {
     }
 }
 
+/// What the app `id` is called.
+pub(crate) fn app_name(id: &str) -> &str {
+    match id {
+        "" => "window",
+        "Alacritty" => "Terminal",
+        // An installed web app is `chrome-<32 letters>-Default`.
+        "google-chrome" => "Chrome",
+        id if id.starts_with("chrome-") => "Chrome",
+        id => id,
+    }
+}
+
 /// The apps on a workspace, each once and at most three.
 fn names_of<'a>(app_ids: impl Iterator<Item = &'a str>) -> String {
     let mut names: Vec<&str> = Vec::new();
     for id in app_ids {
-        let name = match id {
-            "" => "window",
-            "Alacritty" => "Terminal",
-            // An installed web app is `chrome-<32 letters>-Default`.
-            "google-chrome" => "Chrome",
-            id if id.starts_with("chrome-") => "Chrome",
-            id => id,
-        };
+        let name = app_name(id);
         if !names.contains(&name) {
             names.push(name);
         }
@@ -427,8 +433,8 @@ impl ShellI3 {
         }
     }
 
-    /// A key while this switcher or that of the windows is up: they are all its own. `false` when it is not up, or the key
-    /// comes up.
+    /// A key while this switcher or that of the windows is up: they are all its own. `false` when it
+    /// is not up, or the key comes up.
     pub(crate) fn switcher_key(
         &mut self,
         eng: &mut dyn Engine,
@@ -447,6 +453,15 @@ impl ShellI3 {
         if is("escape") {
             self.stage.end_switcher(false, &self.wm);
             self.stage.end_window_switcher(false, &self.wm);
+            return true;
+        }
+        if let Some(does) = readings().find_map(|r| self.stage.window_switcher()?.key(r)) {
+            match does {
+                RowKey::Step { back } => {
+                    self.stage.step_window_switcher(back, None, &self.wm);
+                }
+                RowKey::Go => self.leave_window_switcher(eng, true, fx),
+            }
             return true;
         }
         if is("p") && !windows {

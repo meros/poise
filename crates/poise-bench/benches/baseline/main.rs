@@ -10,6 +10,7 @@
 mod client;
 mod gpu;
 mod probe;
+mod row;
 mod window_view;
 
 use std::collections::BTreeMap;
@@ -37,8 +38,12 @@ use probe::{CountingAllocator, Probe, Usage};
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-pub const WIDTH: u32 = 1920;
-pub const HEIGHT: u32 = 1080;
+/// `--size`: the screen, for a scene by hand. The baselines are for the usual one.
+static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+
+pub fn screen() -> (u32, u32) {
+    SIZE.get().copied().unwrap_or((1920, 1080))
+}
 
 /// Spelled out, so that a new default does not move the baselines.
 const CONFIG: &str = r#"
@@ -199,8 +204,8 @@ impl Compositor {
         let dir = TempDir::new().expect("temp dir");
         // No stop flag: with one, the headless loop polls it every 20 ms.
         let cfg = HeadlessConfig {
-            width: WIDTH,
-            height: HEIGHT,
+            width: screen().0,
+            height: screen().1,
             shell: poise_shell_i3::ShellI3::factory(parse_sway_config(&config_text()), None),
             wayland_socket_path: Some(dir.path().join("wayland")),
             ipc_socket: dir.path().join("sway.sock"),
@@ -906,8 +911,8 @@ impl Scene<'_> {
                 Duration::from_millis(1),
                 |_, input, i| {
                     let t = i as f64 / 1000.0 * std::f64::consts::TAU;
-                    let x = (0.5 + 0.48 * (2.0 * t).sin()) * f64::from(WIDTH);
-                    let y = (0.5 + 0.48 * (3.0 * t).sin()) * f64::from(HEIGHT);
+                    let x = (0.5 + 0.48 * (2.0 * t).sin()) * f64::from(screen().0);
+                    let y = (0.5 + 0.48 * (3.0 * t).sin()) * f64::from(screen().1);
                     input.motion(x as u32, y as u32);
                 },
             );
@@ -1056,6 +1061,14 @@ fn idle(options: Options, metrics: &mut Metrics) {
 fn measure_once(options: Options) -> Metrics {
     let mut metrics = Metrics::new();
     let recording = options.renderers.contains(&Renderer::Recording);
+    if ONLY.get().is_some_and(|only| only == row::NAME) {
+        for &renderer in options.renderers {
+            if let Err(why) = attempt(|| row::measure(options, renderer, &mut metrics)) {
+                fail(&mut metrics, row::NAME, &why);
+            }
+        }
+        return metrics;
+    }
     for &renderer in options.renderers {
         for grid in options.grids() {
             let heap_base = probe::heap_live();
@@ -1395,6 +1408,14 @@ fn main() -> ExitCode {
             "--quick" => (runs, idle_secs, quick) = (1, 3, true),
             "--windows" => windows = Some(value().parse().expect("--windows: a number")),
             "--scene" => ONLY.set(value()).expect("--scene once"),
+            "--size" => {
+                let (w, h) = value()
+                    .split_once('x')
+                    .map(|(w, h)| (w.parse(), h.parse()))
+                    .expect("--size: WxH");
+                SIZE.set((w.expect("a width"), h.expect("a height")))
+                    .expect("--size once");
+            }
             "--wallpaper" => WALLPAPER.set(value()).expect("--wallpaper once"),
             "--rest" => rest = Some(value().parse().expect("--rest: seconds")),
             "--without-instructions" => without_instructions = true,
@@ -1425,7 +1446,7 @@ fn main() -> ExitCode {
             other => {
                 eprintln!("unknown argument {other}");
                 eprintln!(
-                    "usage: baseline [--runs N] [--quick] [--windows 1|10|30|40] [--renderer recording|gles|both|vulkan|compare] [--wallpaper FILE] [--device gpu|software] [--save FILE [--merge] [--allow-noisy]] [--against FILE] [--soak MINUTES]"
+                    "usage: baseline [--runs N] [--quick] [--windows 1|10|30|40] [--renderer recording|gles|both|vulkan|compare] [--size WxH] [--wallpaper FILE] [--device gpu|software] [--save FILE [--merge] [--allow-noisy]] [--against FILE] [--soak MINUTES]"
                 );
                 return ExitCode::FAILURE;
             }

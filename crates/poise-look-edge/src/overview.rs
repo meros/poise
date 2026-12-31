@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 
 use poise_desktop::{
-    Align, Desktop, MatchName, Motion, Overview, PictureLabel, SearchField, SpaceId, WindowPlate,
+    Align, Desktop, MatchName, Motion, Overview, PickMark, PictureLabel, SearchField, SpaceId,
+    WindowPlate,
 };
 use poise_math::{Point, Rect, SpringConfig, Srgba};
 use poise_scene::{
@@ -100,6 +101,16 @@ impl OverviewState {
 }
 
 impl SceneReconciler {
+    /// The line around the picked one, here and in what the shell draws.
+    pub(crate) fn pick_mark(&self) -> PickMark {
+        PickMark {
+            color: self.ring_color(),
+            width: MARK,
+            gap: MARK_GAP,
+            radius: self.config.corner_radius * 0.5,
+        }
+    }
+
     /// Draw what stands around the pictures of every output that shows its workspaces so.
     pub(crate) fn draw_overviews(
         &mut self,
@@ -257,9 +268,9 @@ impl SceneReconciler {
             Transition::Spring(spring) if marked_before => Some(spring),
             _ => None,
         };
-        let radius = self.config.corner_radius * 0.5 + MARK_GAP + MARK;
-        Draw::outline(self.ring_color(), MARK, mark, 1)
-            .round(radius)
+        let line = self.pick_mark();
+        Draw::outline(line.color, line.width, mark, 1)
+            .round(line.radius + line.gap + line.width)
             .put(
                 scene,
                 drawn.front,

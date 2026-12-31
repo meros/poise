@@ -1,5 +1,6 @@
 //! The window switcher (`poise_window_switcher`): a tap goes to the window used last, and only
-//! letting go of the modifier goes there. Nothing is drawn for it.
+//! letting go of the modifier goes there. Nothing is drawn for a tap; what shows when the key is held
+//! is tested in `window_row.rs`.
 
 use std::time::Duration;
 
@@ -141,14 +142,20 @@ fn nothing_is_focused_or_drawn_until_the_modifier_comes_up() {
     let before = desk.look();
     desk.key(ALT, true);
     desk.press(TAB);
-    desk.press(TAB);
-    desk.rest();
+    desk.comp.tick_ms(150.0);
     let state = desk.look();
     assert!(desk.is_up());
     assert_eq!(desk.here(), "app3");
-    for what in ["windows", "texts", "mode"] {
+    for what in ["windows", "texts", "mode", "window_row"] {
         assert_eq!(state[what], before[what], "{what}");
     }
+    // Held for longer it shows where to go, and still goes nowhere.
+    desk.press(TAB);
+    desk.rest();
+    let state = desk.look();
+    assert_eq!(desk.here(), "app3");
+    assert_eq!(state["windows"], before["windows"]);
+    assert_eq!(state["mode"], "switcher");
     // Shift turns the direction round.
     desk.key(SHIFT, true);
     desk.press(TAB);
