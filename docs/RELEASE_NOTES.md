@@ -19,6 +19,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **Alt+Tab:** `bindsym Mod1+Tab poise_window_switcher next` goes to the window you used last, on any workspace or
+  screen, and another tap returns. It has no default key. [How it works](SETTINGS.md#the-window-switcher)
 - **Bars hear about a new workspace:** A new workspace sends the `workspace` event `init`, as in sway. Bars that wait for
   it, like the one of Dux Shell (DankMaterialShell), now show each workspace at once.
 - **An app can no longer end Poise with a bad request:** Some requests with a wrong size, format or object, or about a

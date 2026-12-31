@@ -227,7 +227,7 @@ fn only_key_with(keymap: &xkb::Keymap, sym: xkb::Keysym) -> Option<xkb::Keycode>
 }
 
 /// Holding a key repeats window management and launch bindings, but not toggles of Poise's own
-/// overlays, a step of the switcher, VT switches, a config reload, or a workspace that goes to another output: that is one
+/// overlays, a step of a switcher, VT switches, a config reload, or a workspace that goes to another output: that is one
 /// step for one press, and a key held a little long would send it past the output next to it.
 /// `once_now` adds commands that are one step now.
 fn repeats(action: &InputAction, once_now: impl Fn(&WmCommand) -> bool) -> bool {
@@ -237,6 +237,7 @@ fn repeats(action: &InputAction, once_now: impl Fn(&WmCommand) -> bool) -> bool 
             WmCommand::ReloadConfig
                 | WmCommand::MoveWorkspaceToOutput(_)
                 | WmCommand::StepSwitcher { .. }
+                | WmCommand::StepWindowSwitcher { .. }
         ) || once_now(command)
     };
     match action {
@@ -606,6 +607,14 @@ impl ShellI3 {
             };
             self.route_key(key.id, key.readings, key.pressed, &cx)
         };
+        // An app in a window gets it. A modifier alone says nothing yet.
+        if key.pressed
+            && decision.forward
+            && !eng.world().seat().layer_keys
+            && !crate::app_shortcuts::is_modifier(&key.readings.text.key)
+        {
+            self.wm.focus_is_used(eng.now_ms());
+        }
         if decision.toggle_inhibitor {
             fx.push(Effect::ToggleShortcutsInhibitor);
         }

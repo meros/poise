@@ -34,9 +34,10 @@ const SUPER: Modifiers = Modifiers {
 };
 const TOGGLE: &str = "poise_overview";
 const STEP: &str = "poise_workspace_switcher next";
+const STEP_WINDOWS: &str = "poise_window_switcher next";
 
 /// What the user can say with keys, each on one of [`KEYS`].
-const COMMANDS: [&str; 33] = [
+const COMMANDS: [&str; 35] = [
     TOGGLE,
     "workspace 1",
     "workspace 2",
@@ -70,8 +71,10 @@ const COMMANDS: [&str; 33] = [
     "poise_pin tuck",
     "workspace 3",
     "workspace 4",
+    STEP_WINDOWS,
+    "poise_window_switcher prev",
 ];
-const KEYS: &str = "abcdefghijklmnopqrstuvwxyz0123456";
+const KEYS: &str = "abcdefghijklmnopqrstuvwxyz012345678";
 /// More than the strip around a floating window that resizes it.
 const STRIP: f32 = 8.0;
 
@@ -363,12 +366,18 @@ impl Rig {
         }
     }
 
-    /// The overview and the switcher are never up together, and the switcher is up only while the
+    /// The overview and the two switchers are never up together, and a switcher is up only while the
     /// user holds it there and can see it.
     fn check_modes(&self) {
         let stage = &self.shell.stage;
         if stage.shows_row() {
             assert!(stage.overview().is_none(), "one at a time");
+            assert!(stage.window_switcher().is_none(), "one at a time");
+        }
+        if stage.window_switcher().is_some() {
+            assert!(stage.overview().is_none(), "one at a time");
+        }
+        if stage.shows_row() || stage.window_switcher().is_some() {
             assert!(self.eng.world.modifiers(KeyId::SEAT).has(SUPER));
             assert!(!self.eng.world.locked());
         }
@@ -660,11 +669,11 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
     let command =
         |name: &str| Step::Command(COMMANDS.iter().position(|c| *c == name).expect("known"));
     // The switcher comes up, also over the overview on its way in or out, and stays.
-    let switcher = (any::<bool>(), any::<bool>()).prop_map(move |(overview, moves)| {
+    let switcher = (any::<[bool; 3]>()).prop_map(move |[overview, moves, windows]| {
         let mut steps = vec![Step::Hold(true)];
         steps.extend(overview.then(|| command(TOGGLE)));
         steps.extend(moves.then_some(Step::Frame));
-        steps.push(command(STEP));
+        steps.push(command(if windows { STEP_WINDOWS } else { STEP }));
         steps
     });
     let some = prop_oneof![
@@ -961,6 +970,28 @@ mod cases {
         rig.open();
         rig.rest();
         rig
+    }
+
+    /// Letting go where one started goes nowhere, and the window has the keyboard again at once.
+    #[test]
+    fn the_window_switcher_gives_the_keyboard_back() {
+        let mut rig = two();
+        let there = rig.shell.wm.focused_window().expect("a window");
+        let focus = |rig: &mut Rig| rig.shell.plan(&rig.eng.world, rig.eng.now).focus;
+        for step in ["focus left", "focus right"] {
+            rig.rest();
+            rig.command(step);
+        }
+        rig.rest();
+        rig.hold_super(true);
+        rig.command(STEP_WINDOWS);
+        assert_eq!(focus(&mut rig), poise_shell::Focus::None);
+        rig.command("poise_window_switcher prev");
+        rig.eng.world.set_modifiers(KeyId::SEAT, Modifiers::NONE);
+        let mut fx = Effects::new();
+        let _ = (rig.shell).event(&mut rig.eng, &Event::ModifiersChanged, &mut fx);
+        assert!(fx.drain().any(|effect| matches!(effect, Effect::Redraw)));
+        assert_eq!(focus(&mut rig), poise_shell::Focus::Window(there));
     }
 
     /// The overview closed, and everything is still on its way back: the edge that is held then

@@ -239,6 +239,13 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
                 "Expected 'poise_workspace_switcher next|prev'".to_string(),
             )),
         },
+        "poise_window_switcher" => match rest.as_slice() {
+            ["next"] => Ok(WmCommand::StepWindowSwitcher { back: false }),
+            ["prev"] => Ok(WmCommand::StepWindowSwitcher { back: true }),
+            _ => Err(ParseCommandError::Invalid(
+                "Expected 'poise_window_switcher next|prev'".to_string(),
+            )),
+        },
         "poise_workspace_title" => parse_workspace_title(&rest),
         "poise_pin" => crate::pins::parse_pin(&rest)
             .map(WmCommand::Pin)

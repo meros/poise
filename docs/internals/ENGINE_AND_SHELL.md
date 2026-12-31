@@ -494,6 +494,19 @@ is up. The engine also reports when a virtual keyboard changes its modifiers wit
 held-back input, or another workspace shown by something else ends it without a switch. The switcher and the
 overview exclude each other: while one is up, the other does not open.
 
+### The window switcher
+
+The window switcher (`poise-shell-i3/src/window_switcher.rs`) shares the held modifiers, the check for a release
+and the capture of keys with the switcher, and the stage keeps the two and the overview apart. It draws nothing.
+
+- **The order is its own** (`poise-wm/src/recent.rs`), not `focus_seq`. That one decides which tab shows and what
+  gets the focus next, so it changes at once, also for a window that opens without the focus or the neighbour of
+  one that closed. In this one a window counts once somebody worked in it.
+- **No timer runs.** After every event the shell says what has the focus (`WmState::see_focus`), and how long a
+  window had it is worked out when it loses it.
+- **The plan gives the keyboard to nobody** while the modifier is held. The app would hear Alt go down and up
+  with nothing in between, and many open their menu bar then.
+
 ### Budgets
 
 - **Apps are told nothing.** A drop tells the windows whose size it changes, as any move does.

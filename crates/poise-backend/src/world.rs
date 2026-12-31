@@ -93,6 +93,9 @@ impl PoiseState {
         self.world.set_focused_output(self.focused_output());
         self.world
             .set_layer_focus(self.focused_layer_surface.is_some());
+        let keys_to = self.input_protocols.keyboard_focus.as_ref();
+        let layer_keys = keys_to.is_some_and(|s| self.layer_surfaces.contains_key(&s.id()));
+        self.world.set_layer_keys(layer_keys);
         let grabbed = self.seat.get_pointer().is_some_and(|p| p.is_grabbed())
             || self.active_pointer_constraint().is_some();
         self.world.set_pointer_grabbed(grabbed);

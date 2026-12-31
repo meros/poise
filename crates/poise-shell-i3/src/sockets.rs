@@ -203,6 +203,10 @@ impl ShellI3 {
                     "pinned": self.wm.is_workspace_pinned(s.picked()),
                 })
             }),
+            "window_switcher": self.stage.window_switcher().map(|s| {
+                json!({ "picked": s.picked().map(WindowId::raw) })
+            }),
+            "windows_used": self.wm.windows_used_last().map(WindowId::raw).collect::<Vec<_>>(),
             "swipe": self.stage.swipe_state().map(|(shift, held)| json!({
                 "shift": shift,
                 "held": held,

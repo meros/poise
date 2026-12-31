@@ -74,6 +74,9 @@ pub struct WmSession {
     pub last_active: Option<Vec<(OutputRef, WorkspaceId)>>,
     #[serde(default)]
     pub pins: crate::pins::Pins,
+    /// The last used one first. An older Poise does not say.
+    #[serde(default)]
+    pub recent_windows: Vec<WindowId>,
 }
 
 impl WmState {
@@ -116,6 +119,7 @@ impl WmState {
                     .collect(),
             ),
             pins: self.pins.clone(),
+            recent_windows: self.recent_for_session(),
         }
     }
 
@@ -210,6 +214,9 @@ impl WmState {
         self.previous_workspace = session.previous_workspace;
         self.previous_workspace_id = None;
         self.pins = session.pins;
+        let recent = session.recent_windows.into_iter();
+        let there = recent.filter(|w| self.window_to_node.contains_key(w));
+        self.recent = crate::recent::Recent::new(there);
 
         self.focused_output = session.focused_output;
         self.focused_node = session.focused_node;

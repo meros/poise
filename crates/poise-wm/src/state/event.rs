@@ -76,6 +76,10 @@ pub enum WmEvent {
     SwitcherStepped {
         back: bool,
     },
+    /// `poise_window_switcher` was run.
+    WindowSwitcherStepped {
+        back: bool,
+    },
     /// The overview opened or closed, by whatever way.
     OverviewShown(bool),
     /// `poise_workspace_title` gave the workspace another title.

@@ -35,13 +35,15 @@ impl ShellI3 {
     ) -> Handled {
         self.wm.pointer = Some(at);
         let mut quiet = std::mem::take(&mut self.pointer_quiet);
-        if to_focus {
+        // While the user goes to a window by keys, the mouse moves the focus nowhere else.
+        if to_focus || self.stage.window_switcher().is_some() {
             // What is under it now is nothing that the next motion of the mouse enters.
             let output = output_at(eng, at);
             self.pointer_over = (self.in_sight_at(eng.scene(), at), output);
             self.pointer_over_at = Some(at);
             quiet = true;
-        } else {
+        }
+        if !to_focus {
             self.ai.record_human_input(eng.now_ms());
         }
         if self.hold_moves(eng, at, fx) {
@@ -195,13 +197,21 @@ impl ShellI3 {
             return Handled::No;
         }
         self.mouse_down(button);
+        self.give_up_window_switcher(fx);
         // Another button changes nothing while something is held.
         if !self.owner.is_free() {
             return Handled::Yes;
         }
         let on = On::Nothing;
         self.hold(Owner::Press { button, at, on }, fx);
-        if self.press(eng, button, at, modifiers, fx) {
+        let taken = self.press(eng, button, at, modifiers, fx);
+        if self.stage.on_desktop()
+            && let Some(window) = self.window_at(eng.scene(), at)
+            && self.wm.focused_window() == Some(window)
+        {
+            self.wm.focus_is_used(eng.now_ms());
+        }
+        if taken {
             return Handled::Yes;
         }
         self.hold(Owner::Free, fx);

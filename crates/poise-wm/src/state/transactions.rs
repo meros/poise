@@ -214,6 +214,7 @@ impl WmState {
             seam_grip: None,
             seam_before: None,
             clock_ms: self.clock_ms,
+            recent: self.recent.clone(),
         }
     }
 

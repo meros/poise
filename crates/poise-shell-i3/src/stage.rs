@@ -38,6 +38,7 @@ use crate::overview::{
 };
 use crate::swipe::{SwipeKey, WorkspaceSwipe};
 use crate::switcher::{Click, Held, Switcher, SwitcherKey};
+use crate::window_switcher::WindowSwitcher;
 
 /// The space of a window that the pointer carries over other places than the WM's: no workspace has
 /// it.
@@ -132,6 +133,8 @@ pub struct Stage {
     switcher: Option<Switcher>,
     /// The one that ended last, until everything is in its place, and whether that has been drawn.
     row_leaves: Option<(Switcher, bool)>,
+    /// The switcher of windows ([`crate::window_switcher`]). It shows nothing.
+    windows: Option<WindowSwitcher>,
     begun: u64,
     start: Option<Start>,
     /// The WM's build and the arrangement that were drawn last.
@@ -250,12 +253,12 @@ impl Stage {
         }
     }
 
-    /// Settling open, or closing, when it is not so already. While the switcher is up this does
-    /// nothing: one of the two has the screen until it ends.
+    /// Settling open, or closing, when it is not so already. While a switcher is up this does
+    /// nothing: one of them has the screen until it ends.
     fn set_overview(&mut self, open: bool) {
         if !open {
             self.close_overview();
-        } else if self.on_desktop() {
+        } else if self.on_desktop() && self.windows.is_none() {
             self.open_overview(OverviewMode::default());
         }
     }
@@ -286,6 +289,7 @@ impl Stage {
     pub fn close(&mut self) {
         self.close_overview();
         self.end_row(false);
+        self.windows = None;
     }
 
     fn close_overview(&mut self) {
@@ -303,7 +307,7 @@ impl Stage {
             switcher.step(back);
             return true;
         }
-        let opens = !back && self.overview.is_none();
+        let opens = !back && self.overview.is_none() && self.windows.is_none();
         let Some(switcher) = opens.then(|| Switcher::open(wm, held)).flatten() else {
             return false;
         };
@@ -326,6 +330,34 @@ impl Stage {
         let target = self.switcher.as_ref().and_then(|s| s.target(wm));
         self.end_row(go);
         target.filter(|_| go).into_iter().collect()
+    }
+
+    /// The switcher of windows, while it is up.
+    #[must_use]
+    pub const fn window_switcher(&self) -> Option<&WindowSwitcher> {
+        self.windows.as_ref()
+    }
+
+    /// As [`Self::step_switcher`], for the one of windows. It opens only on the desktop.
+    pub fn step_window_switcher(&mut self, back: bool, held: Held, wm: &WmState) -> bool {
+        if let Some(windows) = &mut self.windows {
+            windows.step(back);
+        } else if !back && self.on_desktop() {
+            self.windows = WindowSwitcher::open(wm, held);
+        }
+        self.windows.is_some()
+    }
+
+    /// As [`Self::keep_switcher_up`], for the one of windows.
+    pub fn keep_window_switcher_up(&mut self, wm: &WmState) -> Option<Held> {
+        self.windows.take_if(|windows| !windows.keep_up(wm));
+        self.windows.as_ref().map(WindowSwitcher::held)
+    }
+
+    /// As [`Self::end_switcher`], for the one of windows.
+    pub fn end_window_switcher(&mut self, go: bool, wm: &WmState) -> Vec<WmCommand> {
+        let ended = self.windows.take().filter(|_| go);
+        ended.and_then(|w| w.target(wm)).into_iter().collect()
     }
 
     /// What pins the workspace that the switcher has in the middle, or unpins it.
@@ -520,12 +552,12 @@ impl Stage {
     }
 
     /// Whether `what` can follow a swipe now. `None`: that is not the stage's to say. Nothing does
-    /// while the keys have the workspaces in the switcher.
+    /// while the keys have a switcher up.
     #[must_use]
     pub const fn can_follow(&self, what: Follow) -> Option<bool> {
         match what {
-            Follow::Overview => Some(self.switcher.is_none()),
-            Follow::Workspace => Some(self.on_desktop()),
+            Follow::Overview => Some(self.switcher.is_none() && self.windows.is_none()),
+            Follow::Workspace => Some(self.on_desktop() && self.windows.is_none()),
             Follow::Strip => None,
         }
     }

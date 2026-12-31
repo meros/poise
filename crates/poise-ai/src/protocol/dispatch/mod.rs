@@ -235,6 +235,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::ToggleOverview
         | WmCommand::ShowOverview(_)
         | WmCommand::StepSwitcher { .. }
+        | WmCommand::StepWindowSwitcher { .. }
         | WmCommand::SetWorkspaceTitle { .. }
         | WmCommand::Pin(_)
         | WmCommand::PutAwayMarks { .. }
