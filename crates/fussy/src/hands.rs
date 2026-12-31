@@ -1,23 +1,30 @@
-//! A pointer of its own, for a session that nobody uses: it finds a window as a hand would, by moving
-//! until the window says where the pointer is.
+//! A pointer and a keyboard of its own, for a session that nobody uses. The pointer finds a window as
+//! a hand would, by moving until the window says where it is.
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Instant;
 
 use crate::case::{Outcome, Stop};
 use crate::client::{A, RawClient, Window};
+use crate::keymap;
 use crate::stage::{App, Stage};
 
 /// The whole desktop is so many steps wide and high for this pointer.
 const STEPS: u32 = 100_000;
 /// `BTN_LEFT` in linux/input-event-codes.h.
 const LEFT: u32 = 0x110;
+/// Bits of the modifiers in every keymap that xkb makes from a layout.
+const SHIFT: u32 = 1;
+const LOGO: u32 = 1 << 6;
 
 pub struct Hands {
     client: RawClient,
     pointer: u32,
+    /// None when the compositor lets no app type.
+    keyboard: Option<u32>,
     start: Instant,
     /// How wide and high the desktop is in points, once known.
     desktop: Option<(f64, f64)>,
@@ -39,9 +46,13 @@ impl Hands {
         let manager = client.global("zwlr_virtual_pointer_manager_v1");
         let seat = client.global("wl_seat");
         let pointer = client.call(manager, "create_virtual_pointer", vec![A::O(seat)]);
+        let keyboard = known(&client, "zwp_virtual_keyboard_manager_v1")
+            .then(|| keyboard(&mut client, seat, &keymap::layout("us")))
+            .flatten();
         client.try_roundtrip().then(|| Self {
             client,
             pointer,
+            keyboard,
             start: Instant::now(),
             desktop: None,
             corners: HashMap::new(),
@@ -70,6 +81,19 @@ impl Hands {
         let args = vec![step(x), step(y), A::U(STEPS), A::U(STEPS)];
         self.send("motion_absolute", args);
     }
+}
+
+/// A `zwp_virtual_keyboard_v1` with a keymap.
+pub fn keyboard(client: &mut RawClient, seat: u32, keymap: &str) -> Option<u32> {
+    let mut file = tempfile::tempfile().ok()?;
+    file.write_all(keymap.as_bytes()).ok()?;
+    file.write_all(&[0]).ok()?;
+    let manager = client.global("zwp_virtual_keyboard_manager_v1");
+    let keyboard = client.call(manager, "create_virtual_keyboard", vec![A::O(seat)]);
+    let size = u32::try_from(keymap.len() + 1).ok()?;
+    let args = vec![A::U(1), A::Fd(file.into()), A::U(size)];
+    client.call(keyboard, "keymap", args);
+    Some(keyboard)
 }
 
 impl Stage {
@@ -191,6 +215,60 @@ impl Stage {
         if let Some(hands) = &mut self.hands {
             hands.send("motion", vec![A::F(dx), A::F(dy)]);
         }
+    }
+
+    /// Press a key (its number in linux/input-event-codes.h) and let it go, with Shift or the logo
+    /// key held.
+    pub fn type_key(&mut self, code: u32, shift: bool, logo: bool) {
+        let Some(hands) = &mut self.hands else { return };
+        let Some(keyboard) = hands.keyboard else {
+            return;
+        };
+        let held = (u32::from(shift) * SHIFT) | (u32::from(logo) * LOGO);
+        let mods = |held| vec![A::U(held), A::U(0), A::U(0), A::U(0)];
+        // The key as well as its meaning: some shortcuts look at one, some at the other.
+        let holder = if logo { 125 } else { 42 };
+        let now = hands.start.elapsed().as_millis() as u32;
+        let key = |code: u32, down: bool| vec![A::U(now), A::U(code), A::U(u32::from(down))];
+        if held != 0 {
+            hands.client.call(keyboard, "key", key(holder, true));
+            hands.client.call(keyboard, "modifiers", mods(held));
+        }
+        hands.client.call(keyboard, "key", key(code, true));
+        hands.client.call(keyboard, "key", key(code, false));
+        if held != 0 {
+            hands.client.call(keyboard, "key", key(holder, false));
+            hands.client.call(keyboard, "modifiers", mods(0));
+        }
+        hands.client.try_roundtrip();
+    }
+
+    /// Turn a wheel by so many notches, down if above zero.
+    pub fn turn_wheel(&mut self, notches: i32) {
+        let Some(hands) = &mut self.hands else { return };
+        let (pointer, now) = (hands.pointer, hands.start.elapsed().as_millis() as u32);
+        let far = A::F(15.0 * f64::from(notches));
+        let turn = vec![A::U(now), A::U(0), far, A::I(notches)];
+        hands.client.call(pointer, "axis_source", vec![A::U(0)]);
+        hands.client.call(pointer, "axis_discrete", turn);
+        hands.client.call(pointer, "frame", vec![]);
+        hands.client.try_roundtrip();
+    }
+
+    /// Have a pointer for a moment, also in a session that somebody uses: for the cases that say so.
+    ///
+    /// # Errors
+    /// The compositor lets no app move the pointer.
+    pub fn take_pointer(&mut self) -> Outcome {
+        if self.hands.is_none() {
+            self.hands = self.options.display.as_deref().and_then(Hands::connect);
+        }
+        if self.hands.is_none() {
+            return Err(Stop::NotOffered(
+                "This compositor lets no app move the pointer.".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Press the left button and let it go.

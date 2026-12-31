@@ -66,7 +66,33 @@ struct Drawn {
     colour: u32,
     title: String,
     text: String,
+    marks: Vec<Tile>,
 }
+
+/// A coloured box in a window, with a word in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tile {
+    pub rect: Rect,
+    pub colour: u32,
+    pub text: String,
+}
+
+impl Tile {
+    #[must_use]
+    pub fn new(rect: Rect, colour: u32, text: &str) -> Self {
+        Self {
+            rect,
+            colour,
+            text: text.to_owned(),
+        }
+    }
+}
+
+/// Colours for tiles.
+pub const BLUE: u32 = 0xff3f_74c0;
+pub const GREEN: u32 = 0xff2e_7d4f;
+pub const RED: u32 = 0xffa8_4238;
+pub const GREY: u32 = 0xff4a_5564;
 
 /// The size of a window when the compositor leaves it to the app.
 const SIZE: (i32, i32) = (480, 300);
@@ -80,6 +106,7 @@ pub struct Stage {
     apps: Vec<RawClient>,
     /// The pointer of each app, once asked for.
     pointers: Vec<Option<u32>>,
+    keyboards: Vec<Option<u32>>,
     drawn: Vec<Drawn>,
     /// Popups and what they belong to.
     parents: Vec<(App, Window, Window)>,
@@ -110,6 +137,7 @@ impl Stage {
             cancel,
             apps: Vec::new(),
             pointers: Vec::new(),
+            keyboards: Vec::new(),
             drawn: Vec::new(),
             parents: Vec::new(),
             hands,
@@ -137,6 +165,7 @@ impl Stage {
         }
         self.apps.push(client);
         self.pointers.push(None);
+        self.keyboards.push(None);
         Ok(App(self.apps.len() - 1))
     }
 
@@ -174,6 +203,62 @@ impl Stage {
         let pointer = self[app].call(seat, "get_pointer", vec![]);
         self.pointers[app.0] = Some(pointer);
         Ok(pointer)
+    }
+
+    /// The `wl_keyboard` of an app.
+    ///
+    /// # Errors
+    /// No keyboard is connected.
+    pub fn keyboard(&mut self, app: App) -> Outcome<u32> {
+        if let Some(keyboard) = self.keyboards[app.0] {
+            return Ok(keyboard);
+        }
+        let seat = self.global(app, "wl_seat")?;
+        let has = |s: &Self| {
+            let last = s[app].of(seat, "capabilities").last();
+            last.is_some_and(|e| e.word(0) & 2 != 0)
+        };
+        if !self.pump_until(self.options.answer.min(Duration::from_secs(2)), has)? {
+            return Err(Stop::NeedsPerson(
+                "Connect a keyboard: the seat has none.".into(),
+            ));
+        }
+        let keyboard = self[app].call(seat, "get_keyboard", vec![]);
+        self.keyboards[app.0] = Some(keyboard);
+        self.settle(app)?;
+        Ok(keyboard)
+    }
+
+    /// Whether what is typed goes to this window.
+    #[must_use]
+    pub fn has_focus(&self, app: App, window: Window) -> bool {
+        let Some(keyboard) = self.keyboards[app.0] else {
+            return false;
+        };
+        let mut events = self[app].events.iter().rev();
+        let last = events.find(|e| e.object == keyboard && matches!(&*e.name, "enter" | "leave"));
+        last.is_some_and(|e| e.name == "enter" && e.word(1) == window.surface)
+    }
+
+    /// Give a window the keyboard: most get it as they open, and otherwise somebody clicks.
+    ///
+    /// # Errors
+    /// It does not get it.
+    pub fn focus(&mut self, app: App, window: Window) -> Outcome {
+        self.keyboard(app)?;
+        if self.pump_until(Duration::from_millis(500), |s| s.has_focus(app, window))? {
+            return Ok(());
+        }
+        self.person(
+            "Click in the window.",
+            |s| {
+                s.point_at(app, window, (30.0, 30.0))?;
+                s.click();
+                Ok(())
+            },
+            "The window gets the keyboard",
+            |s| s.has_focus(app, window),
+        )
     }
 
     // ---- Windows ------------------------------------------------------------------------------
@@ -252,6 +337,7 @@ impl Stage {
             colour: COLOURS[app.0 % COLOURS.len()],
             title: title.to_owned(),
             text: text.to_owned(),
+            marks: Vec::new(),
         });
         self.follow();
         self.settle(app)
@@ -264,6 +350,109 @@ impl Stage {
             d.size = (0, 0);
         }
         self.follow();
+    }
+
+    /// Coloured boxes in a window, in place of those it has.
+    pub fn tiles(&mut self, window: Window, marks: Vec<Tile>) {
+        if let Some(d) = self.drawn.iter_mut().find(|d| d.window.xdg == window.xdg)
+            && d.marks != marks
+        {
+            d.marks = marks;
+            d.size = (0, 0);
+        }
+        self.follow();
+    }
+
+    /// The tile that was clicked last, since `from` presses.
+    #[must_use]
+    pub fn clicked(&self, app: App, window: Window, from: usize) -> Option<usize> {
+        let presses = self.presses(app);
+        let (x, y) = *presses.get(from..)?.last()?;
+        let d = self.drawn.iter().find(|d| d.window.xdg == window.xdg)?;
+        d.marks.iter().position(|t| t.rect.contains(x, y))
+    }
+
+    /// Where the left button went down, each time.
+    #[must_use]
+    pub fn presses(&self, app: App) -> Vec<(f32, f32)> {
+        let Some(pointer) = self.pointers[app.0] else {
+            return Vec::new();
+        };
+        let (mut at, mut all) = ((0.0, 0.0), Vec::new());
+        for e in self[app].events.iter().filter(|e| e.object == pointer) {
+            match &*e.name {
+                "enter" => at = (e.fixed(2) as f32, e.fixed(3) as f32),
+                "motion" => at = (e.fixed(1) as f32, e.fixed(2) as f32),
+                "button" if e.word(3) == 1 => all.push(at),
+                _ => {}
+            }
+        }
+        all
+    }
+
+    /// Ask a person whether it looks right: they click one of two boxes in the window. In a test
+    /// session nobody looks, and that is a note.
+    ///
+    /// # Errors
+    /// It does not look right, or nobody said.
+    pub fn judge(&mut self, app: App, window: Window, question: &str) -> Outcome {
+        self.judge_with(app, window, question, |_| Ok(()))
+    }
+
+    /// [`Self::judge`], and `meanwhile` goes on as long as nobody has answered.
+    ///
+    /// # Errors
+    /// It does not look right, or nobody said.
+    pub fn judge_with(
+        &mut self,
+        app: App,
+        window: Window,
+        question: &str,
+        mut meanwhile: impl FnMut(&mut Self) -> Outcome,
+    ) -> Outcome {
+        if self.hands.is_some() {
+            meanwhile(self)?;
+            self.note(format!("Nobody looked: {question}"));
+            return Ok(());
+        }
+        if self.options.person.is_zero() {
+            return Err(Stop::NeedsPerson(question.to_owned()));
+        }
+        self.pointer(app)?;
+        let from = self.presses(app).len();
+        let ask = format!("{question} Click \"Yes\" or \"No\" in the window.");
+        self.record.ask(Some(&ask));
+        let before = self.drawn.iter().find(|d| d.window.xdg == window.xdg);
+        let before = before.map(|d| d.marks.clone()).unwrap_or_default();
+        let until = Instant::now() + self.options.person;
+        let mut answer = None;
+        while answer.is_none() && Instant::now() < until {
+            let bottom = self.size_of(window).1 as f32 - 60.0;
+            let mut tiles = vec![
+                Tile::new(Rect::new(20.0, bottom, 120.0, 40.0), GREEN, "Yes"),
+                Tile::new(Rect::new(156.0, bottom, 120.0, 40.0), RED, "No"),
+            ];
+            tiles.extend(before.iter().cloned());
+            self.tiles(window, tiles);
+            meanwhile(self)?;
+            self.pump()?;
+            answer = self.clicked(app, window, from).filter(|i| *i < 2);
+        }
+        self.record.ask(None);
+        self.tiles(window, before);
+        match answer {
+            Some(0) => {
+                self.record
+                    .step(Mark::Passed, format!("Somebody said yes: {question}"));
+                Ok(())
+            }
+            Some(_) => {
+                self.record
+                    .step(Mark::Failed, format!("Somebody said no: {question}"));
+                Err(Stop::Failed(format!("Somebody said no: {question}")))
+            }
+            None => Err(Stop::NeedsPerson(question.to_owned())),
+        }
     }
 
     /// Take a window or a popup away.
@@ -296,7 +485,7 @@ impl Stage {
             if wanted == d.size {
                 continue;
             }
-            let picture = picture(wanted, d.colour, &d.title, &d.text);
+            let picture = picture(wanted, d);
             let (app, surface) = (d.app, d.window.surface);
             self.drawn[i].size = wanted;
             self[app].draw_pixels(surface, wanted.0, wanted.1, &picture);
@@ -375,6 +564,20 @@ impl Stage {
     pub fn expect(&mut self, what: &str, done: impl FnMut(&Self) -> bool) -> Outcome {
         let came = self.pump_until(self.options.answer, done)?;
         self.check(what, came)
+    }
+
+    /// This must not happen, as far as a wait of `limit` can tell. `what` says what is so instead.
+    ///
+    /// # Errors
+    /// It happened.
+    pub fn never(
+        &mut self,
+        what: &str,
+        limit: Duration,
+        happened: impl FnMut(&Self) -> bool,
+    ) -> Outcome {
+        let came = self.pump_until(limit, happened)?;
+        self.check(what, !came)
     }
 
     fn expect_quietly(&mut self, what: &str, done: impl FnMut(&Self) -> bool) -> Outcome {
@@ -457,16 +660,15 @@ impl Stage {
     #[must_use]
     pub fn pointer_at(&self, app: App) -> Option<(u32, f64, f64)> {
         let pointer = self.pointers[app.0]?;
-        let fixed = |w: u32| f64::from(w as i32) / 256.0;
         let mut place = None;
         for e in self[app].events.iter().rev() {
             if e.object != pointer {
                 continue;
             }
             match &*e.name {
-                "motion" if place.is_none() => place = Some((fixed(e.word(1)), fixed(e.word(2)))),
+                "motion" if place.is_none() => place = Some((e.fixed(1), e.fixed(2))),
                 "enter" => {
-                    let (x, y) = place.unwrap_or((fixed(e.word(2)), fixed(e.word(3))));
+                    let (x, y) = place.unwrap_or((e.fixed(2), e.fixed(3)));
                     return Some((e.word(1), x, y));
                 }
                 "leave" => return None,
@@ -502,8 +704,8 @@ fn ended(client: &RawClient) -> Stop {
 }
 
 /// A plain window: its title, and what to do in it.
-fn picture((w, h): (i32, i32), colour: u32, title: &str, text: &str) -> Vec<u32> {
-    let mut canvas = Canvas::new(w as usize, h as usize, 1.0, colour);
+fn picture((w, h): (i32, i32), d: &Drawn) -> Vec<u32> {
+    let mut canvas = Canvas::new(w as usize, h as usize, 1.0, d.colour);
     let mut painter = painter();
     let edge = 0x40ff_ffff;
     let (fw, fh) = (w as f32, h as f32);
@@ -522,11 +724,20 @@ fn picture((w, h): (i32, i32), colour: u32, title: &str, text: &str) -> Vec<u32>
     };
     let margin = if h < 80 { 10.0 } else { 20.0 };
     let room = Some((fw - 2.0 * margin).max(10.0));
-    let below = canvas.text(&mut painter, (margin, margin), title, style, room);
+    let below = canvas.text(&mut painter, (margin, margin), &d.title, style, room);
     style.size = 14.0;
     style.bold = false;
     style.colour = 0xffd8_e2ec;
     let place = (margin, margin + below + 8.0);
-    canvas.text(&mut painter, place, text, style, room);
+    canvas.text(&mut painter, place, &d.text, style, room);
+    for tile in &d.marks {
+        canvas.fill(tile.rect, 5.0, tile.colour);
+        let (tw, th) = painter.measure(&tile.text, style, None, 1.0);
+        let at = (
+            tile.rect.x + (tile.rect.w - tw) / 2.0,
+            tile.rect.y + (tile.rect.h - th) / 2.0,
+        );
+        canvas.text(&mut painter, at, &tile.text, style, None);
+    }
     canvas.pixels
 }
