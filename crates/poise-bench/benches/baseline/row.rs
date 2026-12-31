@@ -22,6 +22,7 @@ struct Seen {
     at: Instant,
     usage: Usage,
     gpu: Option<Gpu>,
+    waited: Duration,
 }
 
 struct Row<'a> {
@@ -35,6 +36,7 @@ impl Row<'_> {
             at: Instant::now(),
             usage: self.comp.probe.read(),
             gpu: Gpu::read(),
+            waited: self.comp.probe.waited(),
         }
     }
 
@@ -95,8 +97,26 @@ fn put(metrics: &mut Metrics, renderer: Renderer, what: &str, samples: &[Vec<See
         }
         let shown = &seen[1..seen.len() - 1];
         frames += shown.len();
-        let gaps = shown.windows(2).map(|w| w[1].at - w[0].at);
-        late += gaps.filter(|gap| *gap > FRAME * 3 / 2).count();
+        for (i, pair) in shown.windows(2).enumerate() {
+            let gap = pair[1].at - pair[0].at;
+            if gap <= FRAME * 3 / 2 {
+                continue;
+            }
+            late += 1;
+            let used = pair[1].usage.since(pair[0].usage).cpu_ns as f64 / 1e6;
+            let waited = ms(pair[1].waited - pair[0].waited);
+            let drawn = match (&pair[0].gpu, &pair[1].gpu) {
+                (Some(a), Some(b)) => b.busy_us_since(a) / 1e3,
+                _ => 0.0,
+            };
+            eprintln!(
+                "late: {what}, frame {} of {}: {:.1} ms after the last one, cpu {used:.1}, gpu \
+                 {drawn:.1}, no core for {waited:.1}",
+                i + 2,
+                shown.len(),
+                ms(gap)
+            );
+        }
     }
     add("first_frame_ms", quantile(&mut first, 0.5));
     add("first_frame_ms_most", quantile(&mut first, 1.0));

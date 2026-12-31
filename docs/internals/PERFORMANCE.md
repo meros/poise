@@ -69,7 +69,18 @@ graphics memory.
 
 `--scene window_row` is for a look by hand and not a part of the baseline: it times each frame while the row of
 `Alt+Tab` opens and steps, with eleven windows that fill the screen. `--size 3840x2160` gives any scene another
-screen. Take times only on a computer with nothing else to do.
+screen. Take times only on a computer with nothing else to do. For each frame that came late it says why: the
+work of the CPU, the work of the GPU, and how long Poise was ready to run while other programs had the cores.
+
+The most that one frame took while the row opened, on a laptop with an Intel Core Ultra 7 258V, GLES:
+
+| Screen | CPU | GPU | Late at 60 Hz |
+| --- | --- | --- | --- |
+| 2560x1440 | 4 ms | 9 ms | 0 of 24 openings |
+| 2880x1800 | 9 ms | 12 ms | 2 frames in 24 openings |
+| 3840x2160 | 28 ms | 20 ms | 1 frame in 18 openings |
+
+The first opening after a start also reads the fonts and makes the textures: up to 30 ms of CPU in one frame.
 
 ## When it fails
 
