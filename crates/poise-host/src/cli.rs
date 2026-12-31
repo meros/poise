@@ -22,7 +22,7 @@ poise-host: owns the connections of all apps, so that Poise can restart under th
 
 USAGE:
   poise-host [OPTIONS] -- <poise> [ARGS]
-  poise-host ctl status | switch [-- <poise> [ARGS]] | back | vt <n> | session away|back
+  poise-host ctl status | switch [-- <poise> [ARGS]] | back | vt <n> | session away|back [--untold]
 
   ctl talks to the host of $WAYLAND_DISPLAY (or --admin-socket <path> before ctl): `switch` starts
   a new Poise (without a command: the one the host was started with, looked up again, so a
@@ -31,7 +31,8 @@ USAGE:
   and answer when it has run for as long as the probation; if it fails before, the old one comes
   back by itself. A locked screen stays locked. A switch is refused in the moment before a lock
   holds, while another one runs, and when the new build rejects the config. `vt` switches VT,
-  `session` acts as if the session went away or came back (test seats only).
+  `session` acts as if the session went away or came back (test seats only). With --untold the
+  devices are taken as in a console switch that nobody hears of.
 
 OPTIONS:
   --socket <name>        Wayland socket name or path (default: the first free wayland-<n>)
@@ -184,8 +185,11 @@ fn ctl(socket: Option<PathBuf>, args: &[String]) -> Result<bool, String> {
             serde_json::json!({"cmd": "vt", "vt": vt})
         }
         Some("session") => match args.get(1).map(String::as_str) {
-            Some("away") => serde_json::json!({"cmd": "session", "active": false}),
-            Some("back") => serde_json::json!({"cmd": "session", "active": true}),
+            Some(to @ ("away" | "back")) => serde_json::json!({
+                "cmd": "session",
+                "active": to == "back",
+                "untold": args.get(2).is_some_and(|a| a == "--untold"),
+            }),
             _ => return Err("session needs away or back".into()),
         },
         _ => return Err("ctl needs status, switch, back, vt or session".into()),

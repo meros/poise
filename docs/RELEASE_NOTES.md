@@ -19,6 +19,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **Keyboard and mouse no longer stay dead after a quick console switch:** When you went to a text console and back within
+  a moment, mostly right after a sleep, Poise could lose every keyboard, mouse and touchpad until it was started again.
+  Now it notices and opens them again by itself. It needs no new login.
 - **Alt+Tab:** `bindsym Mod1+Tab poise_window_switcher next` goes to the window you used last, on any workspace or
   screen, and another tap returns. Hold `Alt` and your windows show in a row with live pictures. With `next workspace`
   only those of this workspace do, and with `next stay` the row needs no held key. It has no default key.

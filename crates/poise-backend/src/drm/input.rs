@@ -1,5 +1,7 @@
 //! What libinput reports: devices that come and go, and their events for the state.
 
+use std::time::Instant;
+
 use poise_math::Point;
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, ButtonState, Event as InputEventTrait, GestureBeginEvent,
@@ -14,7 +16,7 @@ use smithay::backend::session::Session;
 use smithay::reexports::input::{self as libinput_rs, DeviceCapability};
 use tracing::{debug, error, info, warn};
 
-use super::{DrmRuntime, libinput_config};
+use super::{DrmRuntime, libinput_config, untold};
 use crate::input_devices::{NewDevice, Scroll};
 use crate::keys::PhysicalKey;
 use crate::safety;
@@ -171,10 +173,14 @@ impl DrmRuntime {
                     state.keyboard_leds.state(),
                 );
                 self.add_screen_device(state, &device);
+                self.untold
+                    .added(device.sysname(), untold::place_of(device.sysname()));
                 self.input_devices.push((device, id));
             }
             SmithayInputEvent::DeviceRemoved { device } => {
                 debug!(device = %device.name(), "libinput device removed");
+                self.untold
+                    .removed(device.sysname(), self.session_active, Instant::now());
                 state.world_device_removed(&device);
                 if let Some(id) = self.input_device_id(&device) {
                     state.input_device_removed(id);

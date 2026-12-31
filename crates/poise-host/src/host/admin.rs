@@ -85,7 +85,11 @@ impl Host {
         match (&mut self.seat, active) {
             (None, _) => json!({"ok": false, "error": "the host does not own the seat"}),
             (_, None) => json!({"ok": false, "error": "session needs away or back"}),
-            (Some(seat), Some(active)) => match seat.simulate(active) {
+            (Some(seat), Some(active)) => match if request["untold"] == true {
+                seat.simulate_untold(active)
+            } else {
+                seat.simulate(active)
+            } {
                 Ok(()) => json!({"ok": true}),
                 Err(e) => json!({"ok": false, "error": e}),
             },

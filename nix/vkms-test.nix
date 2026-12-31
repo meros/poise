@@ -14,11 +14,21 @@ pkgs.testers.runNixOSTest {
     # vkms takes its screens from configfs since 6.19.
     boot.kernelPackages = pkgs.linuxPackages_latest;
     hardware.graphics.enable = true;
+    # The keyboard that dev/run-vkms-hosted.sh makes, on the seat of the virtual card.
+    hardware.uinput.enable = true;
+    services.udev.extraRules = ''
+      SUBSYSTEM=="input", ATTRS{name}=="poise test keyboard", TAG+="seat", ENV{ID_SEAT}="seat-vkms"
+    '';
+    environment.variables.VKMS_KEYBOARD = "1";
 
     users.users.alice = {
       isNormalUser = true;
       uid = 1000;
-      extraGroups = [ "video" ];
+      extraGroups = [
+        "video"
+        "input"
+        "uinput"
+      ];
     };
     # What the scripts start. They skip a check when its program is missing, so the test below
     # looks for that.

@@ -137,7 +137,11 @@ scripts that way for each commit on `main`.
 
 It checks that each screen has its own CRTC and shows frames, that the pointer alone draws new ones, and that
 nothing timed out or crashed. Drawing is in software. It does not cover a real driver's formats and timing,
-console switches, suspend or input devices.
+suspend, or logind's own console switches.
+
+In the virtual machine `run-vkms-hosted` also has a keyboard (`VKMS_KEYBOARD=1`). It takes the keyboard and the card away,
+with and without a word to Poise, also while Poise stands still. **Do not set `VKMS_KEYBOARD` on your own computer:** the
+keyboard would type into your session.
 
 ## Beside your own session
 

@@ -73,6 +73,22 @@ impl CardFile {
         self.0.master
     }
 
+    /// Whether this open file has the DRM master lock now, whoever took it.
+    #[must_use]
+    #[expect(
+        deprecated,
+        reason = "a token is for the card itself, not for a render node"
+    )]
+    pub fn is_master(&self) -> bool {
+        // Only a master may let in others, and letting in oneself changes nothing. `EACCES` is the
+        // kernel's word for not being one; any other failure comes after that check.
+        let asked = self
+            .generate_auth_token()
+            .and_then(|own| self.authenticate_auth_token(own));
+        asked.err().and_then(|err| err.raw_os_error())
+            != Some(rustix::io::Errno::ACCESS.raw_os_error())
+    }
+
     /// A reference that does not keep the file open.
     #[must_use]
     pub fn downgrade(&self) -> WeakCardFile {

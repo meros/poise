@@ -25,6 +25,18 @@ impl AsFd for Card<'_> {
 impl drm::Device for Card<'_> {}
 impl ControlDevice for Card<'_> {}
 
+/// Drop or take DRM master, as logind does at a console switch. For test seats.
+///
+/// # Errors
+/// The kernel refused.
+pub fn set_master(fd: BorrowedFd<'_>, master: bool) -> io::Result<()> {
+    if master {
+        Card(fd).acquire_master_lock()
+    } else {
+        Card(fd).release_master_lock()
+    }
+}
+
 /// What [`planes_off`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dark {

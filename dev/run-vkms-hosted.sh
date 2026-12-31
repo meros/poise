@@ -18,7 +18,9 @@
 # anyone); --no-libinput; a private XDG_RUNTIME_DIR and config; no systemd session.
 #
 # Environment: POISE_BIN (use this build and the programs beside it), POISE_PROFILE (debug|release,
-# default release), VKMS_SEAT, VKMS_OUT, VKMS_TIMEOUT.
+# default release), VKMS_SEAT, VKMS_OUT, VKMS_TIMEOUT. VKMS_KEYBOARD=1 makes a keyboard with uinput and
+# takes it away as logind does; only in a virtual machine (nix/vkms-test.nix), where a udev rule puts
+# it on $VKMS_SEAT. Without that rule your own session would get it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -119,12 +121,29 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
+# A keyboard, until its input ends.
+INPUT=(--no-libinput)
+if [[ "${VKMS_KEYBOARD:-}" == 1 ]]; then
+    INPUT=()
+    python3 - <<'EOF3' &
+import fcntl, os, struct, time
+fd = os.open("/dev/uinput", os.O_WRONLY)
+fcntl.ioctl(fd, 0x40045564, 1)  # UI_SET_EVBIT EV_KEY
+for key in range(1, 128):
+    fcntl.ioctl(fd, 0x40045565, key)  # UI_SET_KEYBIT
+fcntl.ioctl(fd, 0x405C5503, struct.pack("4H80sI", 3, 1, 1, 1, b"poise test keyboard", 0))  # UI_DEV_SETUP
+fcntl.ioctl(fd, 0x5501)  # UI_DEV_CREATE
+time.sleep(3600)
+EOF3
+    PIDS+=($!)
+fi
+
 # 4. Watch the card from outside, then start the host with Poise under it.
 "$WATCH" "$CARD" >"$OUT/kms.jsonl" 2>"$OUT/kms-watch.log" &
 PIDS+=($!)
 say "starting poise-host and poise on $CARD (logs: $OUT/host.log)"
 setsid timeout --kill-after=10 "$LIMIT" "$HOST" --seat --allow-device "$CARD" --udev-seat "$SEAT" \
-    --probation 0 --socket "$SOCKET" -- "$RUNS_AS" --drm --seat "$SEAT" --drm-device "$CARD" --no-libinput --no-startup \
+    --probation 0 --socket "$SOCKET" -- "$RUNS_AS" --drm --seat "$SEAT" --drm-device "$CARD" "${INPUT[@]}" --no-startup \
     --config "$CONFIG" --ipc-socket "$IPC_SOCK" --ai-socket "$AI_SOCK" "${EXTRA[@]}" \
     >"$OUT/host.log" 2>&1 </dev/null &
 HOST_PID=$!
@@ -283,6 +302,67 @@ ipc output '*' bg '#402060' solid_color
 sleep 1
 check "session back with a stopped Poise: the same Poise is active and presents" \
     "[[ '$(status | jq -r .poise_pid)' == '$POISE' ]] && (($(presented) > frames)) && dump | jq -e '.backend.state.session_active == true' >/dev/null"
+# A switch that nobody hears of: logind revokes the devices, and is silent when our console is in
+# front again before it looks (crates/poise-backend/src/drm/untold.rs).
+if [[ "${VKMS_KEYBOARD:-}" == 1 ]]; then
+    untold() { timeout 5 "$HOST" --admin-socket "$ADMIN" ctl session "$1" --untold >/dev/null || fail "session $1 --untold"; }
+    told() { timeout 5 "$HOST" --admin-socket "$ADMIN" ctl session "$1" >/dev/null; }
+    keyboards() { timeout 5 "$CTL" -s "$IPC_SOCK" -r -t get_inputs | jq '[.[] | select(.name == "poise test keyboard")] | length'; }
+    pauses() { dump | jq .backend.state.session_pauses; }
+    comes_back() { # comes_back <label> <pauses before>: the keyboard and the picture, after one pause
+        for _ in $(seq 1 50); do (($(keyboards) == 1 && $(pauses) > $2)) && break; sleep 0.1; done
+        check "$1: the keyboard is back" "(($(keyboards) == 1)) && status | jq -e '.seat.inputs == 1' >/dev/null"
+        check "$1: Poise went away and came back once" "(($(pauses) == $2 + 1))"
+        local frames
+        frames="$(presented)"
+        ipc output '*' bg "#$(printf '%06x' $((RANDOM * 256)))" solid_color
+        sleep 1
+        check "$1: Poise presents" "(($(presented) > frames))"
+    }
+    for _ in $(seq 1 50); do (($(keyboards) == 1)) && break; sleep 0.1; done
+    check "Poise has the keyboard" "(($(keyboards) == 1))"
+    had="$(pauses)"
+    untold away
+    sleep 1
+    check "untold: away, the keyboard is gone and Poise waits for the card" "(($(keyboards) == 0 && $(pauses) == had))"
+    untold back
+    comes_back "untold" "$had"
+    # There and back while Poise stands still.
+    had="$(pauses)"
+    kill -STOP "$POISE"
+    untold away
+    untold back
+    sleep 2
+    kill -CONT "$POISE"
+    comes_back "untold, Poise held" "$had"
+    # The ordinary order: logind takes the devices, and the word follows.
+    had="$(pauses)"
+    untold away
+    told away
+    sleep 1
+    untold back
+    told back
+    comes_back "revoked, then told" "$had"
+    # The same while Poise is held through all of it.
+    had="$(pauses)"
+    kill -STOP "$POISE"
+    untold away
+    told away
+    sleep 1.5
+    untold back
+    told back
+    kill -CONT "$POISE"
+    comes_back "revoked, then told, Poise held" "$had"
+    # With dark screens, as while the lid is closed.
+    had="$(pauses)"
+    ipc output '*' power off
+    sleep 1
+    untold away
+    untold back
+    sleep 1
+    ipc output '*' power on
+    comes_back "untold, dark" "$had"
+fi
 echo "$away_from $(now_ms)" >>"$OUT/expected-dark.txt"
 
 # 7b. What commands set outlives a kill and a switch, on the screen too: another mode and scale
