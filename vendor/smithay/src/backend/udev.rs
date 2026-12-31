@@ -233,7 +233,7 @@ pub enum UdevEvent {
 /// Returns the path of the primary GPU device if any
 ///
 /// Might be used for filtering of [`UdevEvent::Added`] or for manual
-/// [`DrmDevice`](crate::backend::drm::DrmDevice) initialization.
+/// device initialization.
 pub fn primary_gpu<S: AsRef<str>>(seat: S) -> io::Result<Option<PathBuf>> {
     let mut enumerator = Enumerator::new()?;
     enumerator.match_subsystem("drm")?;
@@ -266,8 +266,7 @@ pub fn primary_gpu<S: AsRef<str>>(seat: S) -> io::Result<Option<PathBuf>> {
 
 /// Returns the paths of all available GPU devices
 ///
-/// Might be used for manual  [`DrmDevice`](crate::backend::drm::DrmDevice)
-/// initialization.
+/// Might be used for manual device initialization.
 pub fn all_gpus<S: AsRef<str>>(seat: S) -> io::Result<Vec<PathBuf>> {
     let mut enumerator = Enumerator::new()?;
     enumerator.match_subsystem("drm")?;

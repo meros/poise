@@ -1,6 +1,6 @@
 //! Pure per-output frame health accounting and the hard-wired emergency exit chord.
 //!
-//! Kept free of DRM/Smithay types so it is unit-testable without hardware.
+//! It knows of the kernel only `Refusal`, so all of it is tested without a card.
 
 use std::collections::BTreeMap;
 use std::fmt;

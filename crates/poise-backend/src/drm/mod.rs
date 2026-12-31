@@ -321,7 +321,7 @@ impl BackendLoopHooks for DrmHooks {
     }
 }
 
-/// Launch Poise on bare-metal hardware using Smithay DRM/KMS + `udev` + `libinput` + `libseat`.
+/// Launch Poise on bare-metal hardware using `poise-kms`, `udev` + `libinput` + `libseat`.
 pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     let own_socket = || match &cfg.wayland_socket {
         Some(name) => WaylandSocketSpec::Named(name.clone()),

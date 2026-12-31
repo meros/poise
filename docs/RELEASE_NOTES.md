@@ -57,6 +57,11 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   monitor that was just unplugged, stopped Poise, and without `poise-host` the whole session. Now at most the app that
   sent one is closed. If an app still ends Poise twice in a row, `poise-host` closes that app and keeps the session; this
   part works after your next login. See [when a build is bad](LIVE_SWITCH.md#when-a-build-is-bad).
+- **Graphics cards need atomic commits:** Poise no longer runs on drivers without them, such as `radeon` for old AMD
+  cards. It then ends with a sentence that names the card, and the login screen comes back. How to check yours:
+  [HARDWARE.md](HARDWARE.md#support).
+- **Mirrored screens show the right way round:** `output <name> transform flipped`, and the three others that mirror,
+  no longer show an unturned or wrongly turned picture on a real screen.
 - **Fewer screens that stay dark:** Some graphics cards accept a screen's resolution and then refuse the first picture,
   mostly with several large screens or a dock. Poise now tries simpler kinds of picture first, and then a lower
   resolution, until the screen lights up. The log says what was refused.

@@ -2051,7 +2051,6 @@ dependencies = [
  "cursor-icon",
  "downcast-rs",
  "drm",
- "drm-ffi",
  "drm-fourcc",
  "errno",
  "gbm",

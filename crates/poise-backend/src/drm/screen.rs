@@ -5,7 +5,7 @@
 //! driver takes no fence. Where it changes what has to be drawn, the caller gets it. The screen shows
 //! what it did then, and stays lit.
 //!
-//! Not in use yet ([#271](https://github.com/meros/poise/issues/271)). It knows no scene, renderer or app, so all of this is tested on the fake card of `poise-kms`.
+//! It knows no scene, renderer or app, so all of this is tested on the fake card of `poise-kms`.
 
 use std::os::fd::AsFd;
 use std::time::Duration;
