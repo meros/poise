@@ -2,6 +2,7 @@
 
 use poise_math::{Point, Rect};
 use poise_scene::{SceneGraph, SceneNode, SceneNodeId, SceneNodeKind, SurfaceId};
+use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{
     SubsurfaceCachedState, SurfaceData, TraversalAction, with_surface_tree_downward,
@@ -17,6 +18,8 @@ pub struct TrackedSubsurface {
     pub scene_node: SceneNodeId,
     pub offset: Point,
     pub z_order: i32,
+    /// A subsurface that it is in has no picture, so this one does not show either.
+    pub hidden: bool,
 }
 
 /// Where a subsurface's node goes, from its parent's node and its surface.
@@ -112,7 +115,7 @@ pub(super) fn subsurface_update(
             rect.h = place.bottom() - rect.y;
         }
     }
-    let vis = p.visible && w > 0.0 && h > 0.0;
+    let vis = p.visible && !sub.hidden && w > 0.0 && h > 0.0;
     Some(SubsurfaceUpdate {
         node_id: sub.scene_node,
         rect,
@@ -181,6 +184,7 @@ impl PoiseState {
             .collect();
         subs.sort_by_key(|s| s.z_order);
         subs.iter()
+            .filter(|s| !s.hidden)
             .map(|s| {
                 let (w, h) = self.subsurface_size(s.surface_id);
                 (s.surface_id, Rect::new(s.offset.x, s.offset.y, w, h))
@@ -221,36 +225,46 @@ impl PoiseState {
         // Where a surface's (0, 0) lies in the root surface: its parent's offset plus its own
         // `wl_subsurface.set_position`. Smithay hands the filter and the processor the value the
         // parent passed down, so both add the surface's own location to it.
-        // `None` until the parent's next commit puts a new subsurface there.
-        let own_offset = |surf: &WlSurface, states: &SurfaceData, parent_off: &Point| {
+        // `None` until the parent's next commit puts a new subsurface there. Beside it, whether one
+        // of those it is in has no picture.
+        let place = |surf: &WlSurface, states: &SurfaceData, above: &(Point, bool)| {
             if surf == root_surface {
-                return Some(*parent_off);
+                return Some(*above);
             }
+            let (parent_off, hidden) = above;
             let mut state = states.cached_state.get::<SubsurfaceCachedState>();
             let state = state.current();
             let (x, y) = (state.location.x as f32, state.location.y as f32);
-            (state.added).then(|| Point::new(parent_off.x + x, parent_off.y + y))
+            (state.added).then(|| (Point::new(parent_off.x + x, parent_off.y + y), *hidden))
         };
-        let mut collected: Vec<(WlSurface, Point)> = Vec::new();
+        let has_picture = |states: &SurfaceData| {
+            let state = states.data_map.get::<RendererSurfaceStateUserData>();
+            state.is_some_and(|s| s.lock().is_ok_and(|s| s.buffer().is_some()))
+        };
+        let mut collected: Vec<(WlSurface, (Point, bool))> = Vec::new();
         with_surface_tree_downward(
             root_surface,
-            Point::ZERO,
-            |surf, states, parent_off| {
-                own_offset(surf, states, parent_off)
-                    .map_or(TraversalAction::SkipChildren, TraversalAction::DoChildren)
+            (Point::ZERO, false),
+            |surf, states, above| match place(surf, states, above) {
+                Some((offset, hidden)) => {
+                    // A window without a picture is no window: its node says so for all in it.
+                    let hides = surf != root_surface && !has_picture(states);
+                    TraversalAction::DoChildren((offset, hidden || hides))
+                }
+                None => TraversalAction::SkipChildren,
             },
-            |surf, states, parent_off| {
+            |surf, states, above| {
                 if surf != root_surface
-                    && let Some(offset) = own_offset(surf, states, parent_off)
+                    && let Some(place) = place(surf, states, above)
                 {
-                    collected.push((surf.clone(), offset));
+                    collected.push((surf.clone(), place));
                 }
             },
             |_, _, _| true,
         );
 
         let mut active_child_sids = Vec::with_capacity(collected.len());
-        for (idx, (child_wl, offset)) in collected.into_iter().enumerate() {
+        for (idx, (child_wl, (offset, hidden))) in collected.into_iter().enumerate() {
             let child_sid = self.ensure_surface_id(&child_wl);
             self.sync_surface_attributes(&child_wl, child_sid);
             if self
@@ -268,9 +282,11 @@ impl PoiseState {
                 let z_order = (idx as i32) + 1;
                 if let Some(existing) = self.subsurfaces.get_mut(&child_sid) {
                     // Its parent may have moved it without a new picture.
-                    if existing.offset != offset || existing.z_order != z_order {
+                    let was = (existing.offset, existing.z_order, existing.hidden);
+                    if was != (offset, z_order, hidden) {
                         existing.offset = offset;
                         existing.z_order = z_order;
+                        existing.hidden = hidden;
                         self.scene_sync_pending = true;
                     }
                 } else {
@@ -291,6 +307,7 @@ impl PoiseState {
                             scene_node: node_id,
                             offset,
                             z_order,
+                            hidden,
                         },
                     );
                 }

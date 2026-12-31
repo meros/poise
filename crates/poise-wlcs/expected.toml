@@ -21,15 +21,6 @@ tests = [
 
 [[group]]
 result = "fails"
-issue = 379
-why = "A subsurface stays when the subsurface it is in is hidden. 8 to 11 are the subsurfaces."
-tests = [
-    "SurfaceInputRegions/SurfaceInputCombinations.unmapping_parent_stops_subsurface_getting_input/{8,9,10,11}",
-    "SurfaceInputRegions/SurfaceInputCombinations.input_falls_through_subsurface_when_parent_unmapped/{8,9,10,11}",
-]
-
-[[group]]
-result = "fails"
 issue = 382
 why = "A floating window keeps its size when its app draws another."
 tests = [

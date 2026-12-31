@@ -117,6 +117,7 @@ fn comparing_first_places_subsurfaces_as_before() {
                     scene_node: node,
                     offset: Point::new(next(100) as f32, next(100) as f32),
                     z_order: next(3) as i32 - 1,
+                    hidden: false,
                 },
             );
             // A subsurface may have subsurfaces of its own.

@@ -184,3 +184,41 @@ fn a_part_that_moves_under_the_pointer_hears_of_it() {
     desk.app.roundtrip();
     assert_eq!(desk.app.expect(pointer, "leave").word(1), part.surface);
 }
+
+/// The outer one takes its picture away: the ones in it go too, and come back with it as they were.
+#[test]
+fn a_part_of_a_part_goes_and_comes_with_the_outer_one() {
+    let mut desk = desk();
+    let outer = desk.part(desk.window, "set_desync");
+    desk.app.draw(outer.surface, 5, 5, GREY);
+    let middle = desk.part(outer.surface, "set_desync");
+    desk.app.draw(middle.surface, 5, 5, GREY);
+    let inner = desk.part(middle.surface, "set_desync");
+    desk.move_to(&inner, 10, 10);
+    desk.app.draw(inner.surface, 40, 40, RED);
+    for surface in [middle.surface, outer.surface, desk.window] {
+        desk.commit(surface);
+    }
+    assert_eq!(desk.red_at(), Some((10, 10)));
+    let seat = desk.app.global("wl_seat");
+    let pointer = desk.app.call(seat, "get_pointer", vec![]);
+    let mut hand = InputTestClient::connect(&desk.comp.wayland_socket);
+    hand.create_virtual_pointer();
+    run(&desk.comp, "poise_motion_abs 30 30");
+    desk.app.roundtrip();
+    assert_eq!(desk.app.expect(pointer, "enter").word(1), inner.surface);
+
+    for hidden in [&outer, &middle] {
+        let nothing = vec![A::O(0), A::I(0), A::I(0)];
+        desk.app.call(hidden.surface, "attach", nothing);
+        desk.commit(hidden.surface);
+        assert_eq!(desk.red_at(), None);
+        let under = desk.app.expect(pointer, "enter").word(1);
+        assert_eq!(under, desk.window, "the pointer goes on to the window");
+        // It draws while nobody sees it.
+        desk.app.draw(inner.surface, 40, 40, RED);
+        assert_eq!(desk.red_at(), None);
+        desk.app.draw(hidden.surface, 5, 5, GREY);
+        assert_eq!(desk.red_at(), Some((10, 10)));
+    }
+}
