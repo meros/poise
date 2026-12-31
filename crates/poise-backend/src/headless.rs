@@ -56,6 +56,9 @@ pub struct HeadlessConfig {
     pub manual_clock: bool,
     /// DRM render node to offer `linux-drm-syncobj-v1` on (plus linear DMA-BUFs), for tests.
     pub syncobj_device: Option<CardFile>,
+    /// Offer linear DMA-BUFs as on a card with this device number that can show them directly, for
+    /// tests.
+    pub scanout_device: Option<libc::dev_t>,
     /// Draw every frame with the GLES renderer on `llvmpipe`, uploading client buffers the way
     /// DRM does, and draw at most once per refresh (60 Hz) as DRM does, instead of recording the
     /// render graph whenever there is damage. For the baseline benchmark's renderer numbers.
@@ -96,6 +99,7 @@ impl Default for HeadlessConfig {
             enable_offscreen_gles: false,
             manual_clock: false,
             syncobj_device: None,
+            scanout_device: None,
             render_gles: false,
             gles_hardware: false,
             renderer: RendererPreference::Auto,
@@ -372,6 +376,18 @@ where
     }
     state.lock_fade.first_frame_limit = cfg.lock_first_frame_limit;
     state.screen_input.test_commands = cfg.test_screen_input;
+    if let Some(device) = cfg.scanout_device {
+        let linear = |code| Format {
+            code,
+            modifier: Modifier::Linear,
+        };
+        let formats = [Fourcc::Argb8888, Fourcc::Xrgb8888].map(linear);
+        state.init_dmabuf_for_card(
+            device,
+            &formats.into_iter().collect(),
+            vec![linear(Fourcc::Xrgb8888)],
+        )?;
+    }
     if let Some(device) = &cfg.syncobj_device {
         let format = Format {
             code: Fourcc::Argb8888,

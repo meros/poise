@@ -351,6 +351,16 @@ impl HeadlessCompositor {
         })
     }
 
+    /// Start with DMA-BUFs offered as on a card with this device number that can show some of them
+    /// directly.
+    pub fn start_with_scanout_device(device: libc::dev_t) -> Self {
+        Self::start_cfg(HeadlessConfig {
+            scanout_device: Some(device),
+            shell: poise_shell_i3::ShellI3::factory(Self::plain_config(), None),
+            ..HeadlessConfig::default()
+        })
+    }
+
     /// [`Self::start_with_syncobj`] with a clock that stands still between ticks.
     pub fn start_with_syncobj_and_manual_clock(device: CardFile, config: PoiseConfig) -> Self {
         Self::start_cfg(HeadlessConfig {

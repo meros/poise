@@ -25,6 +25,7 @@ mod config_errors;
 mod dark_screen;
 mod desktop_compat;
 mod disconnect_log;
+mod dmabuf_feedback;
 mod dmabuf_release;
 mod dmabuf_steady_imports;
 mod drag_and_copy;
