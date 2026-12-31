@@ -204,3 +204,40 @@ jobs:
         run: >-
           nix develop .#ci -c cargo nextest run --locked --workspace --no-fail-fast
           --partition slice:${{ matrix.part }}/6
+
+  wlcs:
+    name: WLCS
+    needs: changes
+    # On all code, not on some crates: windows, input and the scene decide the results too.
+    if: needs.changes.outputs.tests == 'all'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: *env
+    steps:
+      - *checkout
+      - *nix
+      - *names
+      - *satellite
+      - *tools
+      # What the tests were built with. It has no cache of its own.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *paths
+          key: tests-${{ steps.names.outputs.shell }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            tests-${{ steps.names.outputs.shell }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            tests-${{ steps.names.outputs.shell }}-${{ hashFiles('.cargo/config.toml') }}-
+      - *load
+      - name: Build
+        run: nix develop .#ci -c cargo build --locked -p poise-wlcs
+      - name: Run
+        run: nix develop .#ci -c dev/run-wlcs.sh
+        env:
+          WLCS_OUT: ${{ runner.temp }}/wlcs
+      - name: What each test printed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wlcs
+          path: ${{ runner.temp }}/wlcs
+          retention-days: 7

@@ -131,6 +131,7 @@ main() {
             --all-targets -- -D warnings
         step build in_shell cargo nextest run --locked --workspace --no-run
         step tests tests
+        step wlcs wlcs
     fi
     local took=$((SECONDS - started))
     if [[ $main_only == 1 ]]; then
@@ -184,6 +185,10 @@ tests() {
     # As on GitHub. More time before a wait counts as a hang: other work runs on this computer too.
     LP_NUM_THREADS=0 POISE_REQUIRE_XWAYLAND=1 POISE_TEST_TIMEOUT_SCALE=2 \
         in_shell cargo nextest run --locked --workspace --no-fail-fast
+}
+
+wlcs() {
+    LP_NUM_THREADS=0 POISE_TEST_TIMEOUT_SCALE=2 in_shell dev/run-wlcs.sh
 }
 
 limit_target() {
