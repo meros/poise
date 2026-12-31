@@ -628,6 +628,8 @@ fn a_blur_that_leaves_out_what_is_clear() {
 /// as nothing was drawn for a while. The picture at the new size is there from the first frame on.
 #[test]
 #[ignore = "a measurement, for a machine with a GPU"]
+// The number of the frame also says how far the change is.
+#[allow(clippy::needless_range_loop)]
 fn the_first_frames_after_a_resize() {
     const FRAMES: usize = 25;
     let color = ColorDescription::srgb();
