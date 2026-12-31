@@ -136,6 +136,43 @@ fn wlr_screencopy_region_and_copy_with_damage() {
     assert_bluish(&target.read_frame(), 40, 90);
 }
 
+/// What changes while a recorder handles a picture is in its next one, once (#387).
+#[test]
+fn a_recorder_gets_what_changed_between_two_pictures() {
+    let comp = HeadlessCompositor::start_with_gles(W, H, flat_config(), true);
+    let (mut left, _right) = two_tiles(&comp);
+    let mut recorder = CaptureClient::connect(&comp.wayland_socket);
+    let first = recorder.capture_wlr(None).expect("the first picture");
+    assert_reddish(&first, 40, 90);
+
+    left.commit_solid_shm_buffer(BLUE);
+    // Somebody else sees that it is on the screen.
+    let mut other = CaptureClient::connect(&comp.wayland_socket);
+    poise_harness::wait::wait_for("the blue window", || {
+        let seen = other.capture_wlr(None).expect("a picture");
+        let pixel = &seen.data[(90 * W as usize + 40) * 4..][..3];
+        pixel[2] > pixel[0]
+    });
+
+    let frame = recorder.wlr_request(false, None);
+    let target = recorder.create_shm_target(W, H, wl_shm::Format::Xrgb8888);
+    frame.copy_with_damage(&target.buffer);
+    assert!(
+        recorder.wait_until(|e| e.ready || e.failed),
+        "the change of before counts"
+    );
+    assert!(recorder.state.events.ready, "frame failed");
+    assert!(!recorder.state.events.damage.is_empty(), "it says where");
+    assert_bluish(&target.read_frame(), 40, 90);
+
+    let frame = recorder.wlr_request(false, None);
+    frame.copy_with_damage(&target.buffer);
+    assert!(
+        !recorder.holds_within(Duration::from_millis(250), |e| e.ready || e.failed),
+        "it counts once"
+    );
+}
+
 #[test]
 fn ext_image_copy_capture_output_and_toplevel_sources() {
     let comp = HeadlessCompositor::start_with_gles(W, H, flat_config(), true);

@@ -189,7 +189,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, WlrFrameData> for PoiseState {
             );
             return;
         }
-        state.screencopy.pending.push(PendingCapture {
+        state.screencopy.ask(PendingCapture {
             target: PendingTarget::Wlr {
                 frame: resource.clone(),
                 with_damage,
@@ -208,8 +208,15 @@ impl Dispatch<ZwlrScreencopyFrameV1, WlrFrameData> for PoiseState {
         resource: &ZwlrScreencopyFrameV1,
         _data: &WlrFrameData,
     ) {
-        state.screencopy.pending.retain(
-            |p| !matches!(&p.target, PendingTarget::Wlr { frame, .. } if frame == resource),
-        );
+        let of = |p: &PendingCapture| matches!(&p.target, PendingTarget::Wlr { frame, .. } if frame == resource);
+        let pending = &mut state.screencopy.pending;
+        let Some(p) = pending.iter().position(of).map(|i| pending.remove(i)) else {
+            return;
+        };
+        // The client gave up waiting. What it has not seen counts for its next one.
+        if p.is_stream() {
+            let damage = p.damage.clone();
+            state.screencopy.count_since(&p, damage, 0);
+        }
     }
 }
