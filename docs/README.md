@@ -7,6 +7,7 @@ New here? Start with the [README](../README.md), then [Install](INSTALL.md).
 | Page | For |
 | --- | --- |
 | [Install](INSTALL.md) | Installing, trying it in a window, logging in, updating and going back |
+| [Try it from a USB stick](USB_IMAGE.md) | Trying Poise on another computer, such as one with Windows, without changing it |
 | [Sway compatibility](SWAY_PARITY.md) | What works as in sway, and what differs |
 | [Troubleshooting](TROUBLESHOOTING.md) | Ways out of a frozen screen, logs, common problems |
 
