@@ -16,8 +16,8 @@ use poise_wm::WindowRule;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Window,
-    WindowClass,
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _, CreateWindowAux,
+    EventMask, GrabMode, GrabStatus, PropMode, Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -265,6 +265,22 @@ impl X11Client {
         found
     }
 
+    /// Press and release A until `win` is the one that gets the press.
+    fn expect_key_on(&self, comp: &HeadlessCompositor, win: Window) {
+        wait_for("a key in an X11 window", Duration::from_secs(10), || {
+            comp.run_command("poise_key 30 1");
+            comp.run_command("poise_key 30 0");
+            std::thread::sleep(Duration::from_millis(50));
+            let mut got = None;
+            while let Some(ev) = self.conn.poll_for_event().unwrap() {
+                if let Event::KeyPress(key) = ev {
+                    got = (key.event == win).then_some(());
+                }
+            }
+            got
+        });
+    }
+
     /// Wait until the X server reports keyboard focus entering `win`.
     fn wait_focus_in(&self, win: Window, timeout: Duration) -> bool {
         let mut patience = patience(timeout);
@@ -398,6 +414,23 @@ fn x11_clients_tile_float_match_criteria_and_take_focus() {
         "menu drawn at the position the client asked for"
     );
     assert_eq!(windows_in_tree(), before, "menus never join the i3 tree");
+    // The keyboard stays on its window, and goes to the menu when the app grabs it in X11, as Wine
+    // and GTK do.
+    let mask = EventMask::FOCUS_CHANGE | EventMask::STRUCTURE_NOTIFY | EventMask::KEY_PRESS;
+    let keys = ChangeWindowAttributesAux::new().event_mask(mask);
+    x.conn.change_window_attributes(main, &keys).unwrap();
+    let focus = x.conn.get_input_focus().unwrap().reply().unwrap().focus;
+    assert_eq!(focus, main, "an X11 menu leaves the focus on its window");
+    x.expect_key_on(&comp, main);
+    let (sync, now) = (GrabMode::ASYNC, x11rb::CURRENT_TIME);
+    let grab = x.conn.grab_keyboard(false, menu, now, sync, sync).unwrap();
+    assert_eq!(grab.reply().unwrap().status, GrabStatus::SUCCESS);
+    x.expect_key_on(&comp, menu);
+    x.conn.ungrab_keyboard(now).unwrap();
+    x.conn.flush().unwrap();
+    x.expect_key_on(&comp, main);
+    let (node, _) = x11_window(&comp, "PoiseX11Test").expect("the window");
+    assert!(node.focused, "its window is the focused one");
     x.conn.destroy_window(menu).unwrap();
     x.conn.flush().unwrap();
 
