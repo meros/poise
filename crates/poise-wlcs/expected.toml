@@ -1,0 +1,284 @@
+# What Poise does in the tests of WLCS that it does not pass, and why. dev/run-wlcs.sh compares each run
+# with this file: every test that is not here has to pass.
+#
+#   fails           It fails, for the reason given. With `issue` Poise is wrong and will be repaired; without,
+#                   Poise is as it should be, or the test cannot work here.
+#   does not apply  It needs a protocol that Poise does not offer. WLCS skips it.
+#   unsteady        It passes in one run and fails in the next.
+#
+# A name can hold `*`, and `{1,2}` for one of these. Each test belongs in one group only.
+
+# --- Faults of Poise ---
+
+[[group]]
+result = "fails"
+issue = 372
+why = "The app does not hear that the pointer left it when a move or a resize of its window starts."
+tests = ["XdgToplevelStableTest.pointer_leaves_surface_during_interactive_{move,resize}"]
+
+[[group]]
+result = "fails"
+issue = 376
+why = "A menu whose anchor has the size 0 is an error to Poise, and xdg-shell allows it."
+tests = ["XdgPopupTest.zero_size_anchor_rect_stable"]
+
+[[group]]
+result = "fails"
+issue = 378
+why = "A subsurface goes to its new place with its own commit, and not with its parent's."
+tests = [
+    "XdgShellStableSubsurfaces/SubsurfaceTest.desync_subsurface_moves_when_only_parent_committed/0",
+    "XdgShellStableSubsurfaces/SubsurfaceTest.subsurface_does_not_move_when_parent_not_committed/0",
+    "XdgShellStableSubsurfaces/SubsurfaceTest.subsurface_moves_out_from_under_input_device/0",
+    "XdgShellStableSubsurfaces/SubsurfaceTest.subsurface_moves_under_input_device_{once,twice}/0",
+    "XdgShellStableSubsurfaces/SubsurfaceMultilevelTest.subsurface_moves_after_both_sync_parent_and_grandparent_commit/0",
+    "XdgShellStableSubsurfaces/SubsurfaceMultilevelTest.subsurface_with_desync_parent_moves_when_only_parent_committed/0",
+]
+
+[[group]]
+result = "fails"
+issue = 379
+why = "A subsurface stays when the subsurface it is in is hidden. 8 to 11 are the subsurfaces."
+tests = [
+    "SurfaceInputRegions/SurfaceInputCombinations.unmapping_parent_stops_subsurface_getting_input/{8,9,10,11}",
+    "SurfaceInputRegions/SurfaceInputCombinations.input_falls_through_subsurface_when_parent_unmapped/{8,9,10,11}",
+]
+
+[[group]]
+result = "fails"
+issue = 380
+why = "An open menu does not get the keyboard focus."
+tests = ["XdgPopupStable/XdgPopupTest.grabbed_popup_gets_keyboard_focus/0"]
+
+[[group]]
+result = "fails"
+issue = 381
+why = "A menu that asks to stay on the screen keeps its place when its window moves."
+tests = ["XdgPopupTest.when_parent_surface_is_moved_a_reactive_popup_is_moved"]
+
+[[group]]
+result = "fails"
+issue = 382
+why = "A floating window keeps its size when its app draws another."
+tests = [
+    "ClientSurfaceEventsTest.surface_resizes_under_pointer",
+    "WpViewporterTest.all_minus_one_destination_unsets_destination_viewport",
+    "WpViewporterTest.all_minus_one_source_unsets_source_rect",
+    "WpViewporterTest.committing_new_destination_without_new_buffer_still_changes_size",
+    "WpViewporterTest.set_destination_sets_output_size",
+    "WpViewporterTest.when_buffer_is_scaled_{destination,source}_is_in_scaled_coordinates",
+    "WpViewporterTest.when_source_but_no_destination_set_window_has_src_size",
+]
+
+[[group]]
+result = "fails"
+issue = 383
+why = "The app makes a mistake that the protocol calls an error, and Poise does not say so, or names another object."
+tests = [
+    "Anchors/LayerSurfaceErrorsTest.specifying_zero_size_without_corresponding_anchors_is_an_error/*",
+    "FractionalScaleV1Test.duplicate_fractional_scales_throw_fractional_scale_exists",
+    "LayerSurfaceTest.specifying_{no,zero}_size_without_anchors_is_an_error",
+    "WpViewporterTest.assigning_a_viewport_to_a_surface_with_an_existing_viewport_is_an_error",
+    "WpViewporterTest.source_rectangle_out_of_buffer_bounds_raises_protocol_error",
+    "WpViewporterTest.when_destination_is_not_set_source_must_have_integer_size",
+    "XdgDecorationV1Test.destroying_toplevel_before_decoration_throws_orphaned",
+    "XdgSurfaceStableTest.attaching_buffer_to_unconfigured_xdg_surface_is_an_error",
+    "XdgSurfaceStableTest.creating_xdg_surface_from_wl_surface_with_*_is_an_error",
+]
+
+# --- WLCS asks for more than the protocol, or for something else ---
+
+[[group]]
+result = "fails"
+why = """
+WLCS wants the subsurface that it put on top not to get the pointer. That one is on top, so it does."""
+tests = ["XdgShellStableSubsurfaces/SubsurfaceTest.place_{above,below}_simple/0"]
+
+[[group]]
+result = "fails"
+why = """
+WLCS wants an answer before the app's first commit. xdg-shell has the app commit first, and Poise answers that \
+commit."""
+tests = [
+    "XdgDecorationV1Test.{set_mode_client,set_mode_server,unset_mode}_results_in_a_configure_event",
+    "XdgToplevelStableTest.wm_capabilities_are_sent",
+]
+
+[[group]]
+result = "fails"
+why = """
+A window that was hidden draws again at once. xdg-shell has it start over, with a first commit and a configure. \
+Poise also opens it as a new window, where it finds room, and WLCS looks for it at its old place."""
+tests = [
+    "SurfaceInputRegions/SurfaceInputCombinations.input_seen_after_surface_unmapped_and_remapped/{4,5,6,7}",
+    "SurfaceInputRegions/SurfaceInputCombinations.input_seen_by_subsurface_after_parent_unmapped_and_remapped/{4,5,6,7}",
+]
+
+[[group]]
+result = "fails"
+why = """
+A finger is on a surface that its app destroys, and WLCS wants a `wl_touch.up` at once. The protocol does not ask \
+for one before the finger is lifted."""
+tests = [
+    "AllSurfaceTypes/TouchTest.sends_touch_up_on_surface_destroy/{subsurface_at_x0_y0,subsurface_at_x7_y12}",
+    "AllSurfaceTypes/TouchTest.sends_touch_up_on_surface_destroy/{xdg_surface_stable,xdg_surface_stable_12_5_20_6}",
+]
+
+[[group]]
+result = "fails"
+why = """
+The app destroys the menu under the pointer. Poise sends `wl_pointer.leave` for it, and the app's own libwayland \
+drops an event about a surface that is gone. WLCS counts on it."""
+tests = ["XdgPopupStable/XdgPopupTest.popup_gives_up_pointer_focus_when_gone/0"]
+
+[[group]]
+result = "fails"
+why = """
+A press on the app's own window closes its menu, and the app gets the press too. WLCS wants no press after \
+`popup_done`. xdg-shell leaves to the compositor what closes a menu."""
+tests = ["XdgPopupStable/XdgPopupTest.does_not_get_popup_done_event_before_button_press/0"]
+
+[[group]]
+result = "fails"
+why = "WLCS wants an open menu to close when the app opens a window. xdg-shell leaves that to the compositor."
+tests = ["XdgPopupStable/XdgPopupTest.grabbed_popup_gets_done_event_when_new_toplevel_created/0"]
+
+[[group]]
+result = "fails"
+why = """
+WLCS wants a layer surface that takes the keyboard on demand to have it from the start. layer-shell leaves to the \
+compositor when it gets it."""
+tests = ["LayerSurfaceTest.can_lose_keyboard_focus_with_on_demand_keyboard_interactivity"]
+
+[[group]]
+result = "fails"
+why = """
+A taskbar asks for a minimised window to be maximised or fullscreen. WLCS wants that to bring it back. The protocol \
+has a request of its own for that, and Poise waits for it."""
+tests = ["ForeignToplevelHandleTest.gets_unminimized_when_{fullscreened,maximized}"]
+
+[[group]]
+result = "fails"
+why = """
+An app without the keyboard focus sets the clipboard. Poise takes the clipboard only from the app that has the \
+focus, so that no app can change it from behind."""
+tests = [
+    "CopyCutPaste.given_sink_has_focus_when_source_makes_offer_sink_sees_offer",
+    "PrimarySelection.sink_can_{listen,request}",
+    "PrimarySelection.source_{can_supply,sees}_request",
+]
+
+[[group]]
+result = "fails"
+why = """
+WLCS wants a virtual pointer to do nothing until its `frame`. The protocol says that a frame groups events, not that \
+they wait. Poise passes each on as it comes."""
+tests = ["VirtualPointerV1Test.if_frame_is_not_sent_client_sees_no_events"]
+
+[[group]]
+result = "fails"
+why = """
+The text field gets the focus before the input method has reached Poise: WLCS has not sent that request yet. An app \
+hears of text input only while an input method runs, as in sway."""
+tests = ["TextInputV3WithInputMethodV2Test.*"]
+
+# --- The test cannot work here ---
+
+[[group]]
+result = "fails"
+why = """
+Poise shows of a window what the app says is the window, and cuts off the shadow around it. WLCS points at that \
+shadow. These are the windows of which 12, 5, 20 and 6 pixels at the edges are shadow."""
+tests = [
+    "DefaultEdges/RegionSurfaceInputCombinations.input_inside_region_seen/{6,7,18,19,30,31,42,43}",
+    "MultiRectEdges/RegionSurfaceInputCombinations.input_inside_region_seen/{6,7,18,19,42,43,54,55}",
+    "SurfaceInputRegions/SurfaceInputCombinations.input_hits_parent_after_falling_through_subsurface/{6,7}",
+    "SurfaceInputRegions/SurfaceInputCombinations.input_seen_after_dragged_off_surface/{6,7}",
+]
+
+[[group]]
+result = "fails"
+why = """
+The test makes two windows and then places them. Poise's IPC does not say which surface a window has, so our library takes the newest first, and here that is the wrong one."""
+tests = ["ClientSurfaceEventsTest.surface_moves_over_surface_under_pointer"]
+
+[[group]]
+result = "fails"
+why = "The file behind a picture is too short. Poise notices when it reads the picture, and a headless one never does."
+tests = ["BadBufferTest.test_truncated_shm_file"]
+
+[[group]]
+result = "fails"
+why = """
+WLCS puts a layer surface at a place of its own. In Poise only the app decides where it is, with its anchors and \
+margins, and no command moves it."""
+tests = [
+    "Anchor/XdgPopupPositionerTest.layer_shell_popup_placed_correctly/*",
+    "AnchorRect/XdgPopupPositionerTest.layer_shell_popup_placed_correctly/*",
+    "ConstraintAdjustment{Flip,None,Resize,Slide}/XdgPopupPositionerTest.layer_shell_popup_placed_correctly/{1,2,3,4}",
+    "Default/XdgPopupPositionerTest.layer_shell_popup_placed_correctly/0",
+    "Gravity/XdgPopupPositionerTest.layer_shell_popup_placed_correctly/*",
+    "Layer/LayerSurfaceLayerTest.below_surface_can_not_be_raised_with_click/*",
+    "Layer/LayerSurfaceLayerTest.surface_can_be_moved_to_layer/{0,1,2,3,4,7,8}",
+    "Layer/LayerSurfaceLayerTest.surface_on_lower_layer_is_initially_placed_below/*",
+    "LayerShellPopup/XdgPopupTest.does_not_get_popup_done_event_before_button_press/0",
+    "LayerShellPopup/XdgPopupTest.grabbed_popup_gets_{done_event_when_new_toplevel_created,keyboard_focus}/0",
+    "LayerShellPopup/XdgPopupTest.grabbed_popups_get_done_events_in_correct_order/0",
+    "LayerShellPopup/XdgPopupTest.non_grabbed_popup_does_not_get_keyboard_focus/0",
+    "LayerShellPopup/XdgPopupTest.pointer_focus_goes_to_popup/0",
+    "LayerShellPopup/XdgPopupTest.popup_gives_up_pointer_focus_when_gone/0",
+]
+
+# --- It depends on the moment ---
+
+[[group]]
+result = "unsteady"
+why = """
+WLCS asks for a state and takes the next configure for the answer. Poise may be sending one just then for the size \
+that the new window got, and that one does not have the state yet. xdg-shell allows it."""
+tests = ["XdgToplevelStableConfigurationTest.window_can_{maximize,unmaximize,fullscreen,unfullscreen}_itself"]
+
+# --- Protocols that Poise does not offer ---
+
+[[group]]
+result = "does not apply"
+why = "xdg-shell v6, which the stable xdg-shell replaced."
+tests = [
+    "*/XdgPopupPositionerTest.xdg_shell_unstable_v6_popup_placed_correctly/*",
+    "AllSurfaceTypes/TouchTest.*/zxdg_surface_v6",
+    "TouchInputSubsurfaces/*",
+    "XdgPopupUnstableV6/*",
+    "XdgShellV6Subsurfaces/*",
+    "XdgSurfaceV6Test.*",
+    "XdgToplevelV6*",
+]
+
+[[group]]
+result = "does not apply"
+why = "wl_shell, which xdg-shell replaced."
+tests = ["AllSurfaceTypes/TouchTest.*/wl_shell_surface", "WlShellSubsurfaces/*"]
+
+[[group]]
+result = "does not apply"
+why = "The windows of wl_shell and of xdg-shell v6, which are the first four of each twelve."
+tests = [
+    "DefaultEdges/RegionSurfaceInputCombinations.*/{0,1,2,3,12,13,14,15,24,25,26,27,36,37,38,39}",
+    "MultiRectEdges/RegionSurfaceInputCombinations.*/{0,1,2,3,12,13,14,15,24,25,26,27,36,37,38,39,48,49,50,51}",
+    "SurfaceInputRegions/SurfaceInputCombinations.*/{0,1,2,3}",
+    "ToplevelInputRegions/ToplevelInputCombinations.*/{0,1,2,3}",
+]
+
+[[group]]
+result = "does not apply"
+why = "Version 2 of text-input, which version 3 replaced."
+tests = ["TextInputV2WithInputMethodV1Test.*"]
+
+[[group]]
+result = "does not apply"
+why = "GTK's own protocol for the primary selection, which Wayland's replaced."
+tests = ["GtkPrimarySelection.*"]
+
+[[group]]
+result = "does not apply"
+why = "WLCS tests itself here: that it skips a test."
+tests = ["SelfTest.*_is_xfail", "SelfTest.xfail_failure_is_noted"]

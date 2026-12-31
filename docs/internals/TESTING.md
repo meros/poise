@@ -122,6 +122,14 @@ test. The library places windows, moves the pointer and touches the screen throu
 nothing of it is copied into Poise, and nothing of this is in the package. No desktop is touched, and drawing is
 not tested, since the headless Poise only records what it would draw.
 
+`crates/poise-wlcs/expected.toml` names every test that does not pass, with the reason and, where Poise is wrong, the
+issue. The script compares each run with it and fails on any difference: a test that got worse, and one that got
+better while the file says it fails. So a change that repairs something takes its tests out of the file. A test may
+be called unsteady only with a reason why both answers are right.
+
+A test that fails: `WLCS_OUT=<folder>` keeps what each test printed. With `WAYLAND_DEBUG=1` that has all messages
+between WLCS and Poise.
+
 ## Virtual screens
 
 `dev/run-vkms.sh` runs the real `poise --drm`, with device discovery, KMS commits, buffers and page flips, on the

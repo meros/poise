@@ -3,6 +3,8 @@
 #
 #   dev/run-wlcs.sh [FILTER]        default: every test. A filter is GoogleTest's: 'SelfTest*:Xdg*-*V6*'
 #
+# It fails when a test does anything else than crates/poise-wlcs/expected.toml says, better or worse.
+#
 # Each test has a process, a Poise and sockets of its own, so nothing reaches your session, and a crash
 # ends one test. WLCS_JOBS is how many run at the same time, by default one for each processor. WLCS_OUT
 # keeps what each test printed there. WLCS_BIN is the program, by default the one of the flake's nixpkgs.
