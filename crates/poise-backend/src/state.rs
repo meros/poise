@@ -294,6 +294,11 @@ pub struct PoiseState {
     /// Which windows go with drags of their apps, and the last such drag (`app_drag.rs`).
     pub(crate) toplevel_drag: ToplevelDragState,
     pub(crate) app_drag: Option<crate::app_drag::AppDrag>,
+    /// What an app drags with the pointer in any other drag, and the serial of its grab.
+    pub(crate) plain_drag: Option<(
+        smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource,
+        smithay::utils::Serial,
+    )>,
     pub cursor_dirty: bool,
     /// A surface asked for a frame callback since callbacks were last answered without a
     /// frame. A backend that draws nothing answers them from a timer at the refresh rate.
@@ -635,6 +640,7 @@ impl PoiseState {
             dnd_icon: None,
             toplevel_drag,
             app_drag: None,
+            plain_drag: None,
             cursor_dirty: true,
             frame_callbacks_waiting: false,
             scene_sync_pending: false,
