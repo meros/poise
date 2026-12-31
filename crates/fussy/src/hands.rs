@@ -210,6 +210,26 @@ impl Stage {
         Ok(None)
     }
 
+    /// Move the pointer to a place on a window while something is dragged: then no app hears where
+    /// the pointer is, so [`Self::point_at`] has to have found the window before.
+    ///
+    /// # Errors
+    /// Nobody has looked for the window.
+    pub fn carry_to(&mut self, app: App, window: Window, (x, y): (f64, f64)) -> Outcome {
+        let corner = self.corner(app, window);
+        let desktop = self.hands.as_ref().and_then(|h| h.desktop);
+        let (Some(corner), Some((w, h))) = (corner, desktop) else {
+            return Err(Stop::Failed("It is not known where the window is.".into()));
+        };
+        let place = (corner.0 + x / w, corner.1 + y / h);
+        if let Some(hands) = &mut self.hands {
+            // In two steps, as a drag only begins with a movement.
+            hands.go((place.0 + 0.01, place.1 + 0.01));
+            hands.go(place);
+        }
+        self.settle(app)
+    }
+
     /// Move the pointer by so much, as a mouse does.
     pub fn push_pointer(&mut self, dx: f64, dy: f64) {
         if let Some(hands) = &mut self.hands {

@@ -18,4 +18,5 @@ pub mod protocols;
 pub mod record;
 pub mod run;
 pub mod stage;
+pub mod transfer;
 pub mod ui;

@@ -4,11 +4,14 @@ use crate::case::{Case, Group};
 
 mod activation;
 mod asks;
+mod clipboard;
+mod clipboard_manager;
 mod content_type;
 mod cursor_own;
 mod cursor_shapes;
 mod decoration;
 mod dialog;
+mod drag;
 mod dragged_by_app;
 mod foreign_parent;
 mod gestures;
@@ -71,6 +74,13 @@ pub static ALL: &[&Case] = &[
     &window_icon::CASE,
     &content_type::CASE,
     &foreign_parent::CASE,
+    &drag::TYPES,
+    &drag::CANCEL,
+    &drag::WINDOW,
+    &clipboard::LARGE,
+    &clipboard::SLOW,
+    &clipboard::PRIMARY,
+    &clipboard_manager::CASE,
     &notify_actions::CASE,
 ];
 

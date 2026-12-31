@@ -164,6 +164,41 @@ fn content_type() {
     passes("content-type");
 }
 
+#[test]
+fn drag_types() {
+    passes("drag-types");
+}
+
+#[test]
+fn drag_cancel() {
+    passes("drag-cancel");
+}
+
+#[test]
+fn drag_window() {
+    passes("drag-window");
+}
+
+#[test]
+fn clipboard_large() {
+    passes("clipboard-large");
+}
+
+#[test]
+fn clipboard_slow() {
+    passes("clipboard-slow");
+}
+
+#[test]
+fn clipboard_primary() {
+    passes("clipboard-primary");
+}
+
+#[test]
+fn clipboard_manager() {
+    passes("clipboard-manager");
+}
+
 /// The host and the relay know a protocol from Poise's tables; `fussy` has a list of its own.
 #[test]
 fn fussy_speaks_every_protocol_that_poise_does() {
