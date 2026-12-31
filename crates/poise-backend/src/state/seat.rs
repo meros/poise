@@ -24,6 +24,8 @@ impl PoiseState {
     /// 2. Topmost mapped `Overlay` or `Top` layer surface with `KeyboardInteractivity::Exclusive`
     /// 3. Explicitly clicked `OnDemand` layer surface (`focused_layer_surface`)
     /// 4. Focused `poise-wm` window
+    ///
+    /// A menu of the one it is gets the keys itself ([`Self::keys_go_to`]).
     pub fn refresh_keyboard_focus(&mut self) {
         if self.is_session_locked() {
             return;
@@ -93,6 +95,7 @@ impl PoiseState {
                 .and_then(|w| self.window_toplevels.get(&w))
                 .map(|t| t.wl_surface().clone())
         });
+        let target_surface = target_surface.map(|s| self.keys_go_to(s));
 
         let serial = SERIAL_COUNTER.next_serial();
         if let Some(keyboard) = self.seat.get_keyboard() {

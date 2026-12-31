@@ -24,6 +24,8 @@ fn run(s: &mut Stage) -> Outcome {
     let app = s.app("app")?;
     let pointer = s.pointer(app)?;
     s.pointer(other)?;
+    // It may have none, and the menus are worth trying then too.
+    let typed = s.keyboard(app).is_ok();
     let window = s.window(app, "An app with a menu", "Click here to open the menu.")?;
 
     s.person(
@@ -39,6 +41,9 @@ fn run(s: &mut Stage) -> Outcome {
     let first = menu(s, app, window, (40, 70), pointer);
     s.show(app, first, "Menu", "Click here for another one.")?;
     s.check("The menu opens and stays", is_open(s, app, first))?;
+    if typed {
+        s.note(keys_go_to(s, app, window, first, "menu"));
+    }
 
     s.person(
         "Click in the menu.",
@@ -64,6 +69,9 @@ fn run(s: &mut Stage) -> Outcome {
         "The second menu opens, and the first stays",
         is_open(s, app, first) && is_open(s, app, second),
     )?;
+    if typed {
+        s.note(keys_go_to(s, app, window, second, "inner menu"));
+    }
 
     s.person(
         "Click in the window called \"Another app\".",
@@ -88,6 +96,18 @@ fn run(s: &mut Stage) -> Outcome {
     s.close(app, second);
     s.close(app, first);
     s.settle(app)
+}
+
+/// Which has the keyboard. Xdg-shell gives it to the innermost menu, and sway leaves it on the window.
+fn keys_go_to(s: &Stage, app: App, window: Window, menu: Window, what: &str) -> String {
+    let at = if s.has_focus(app, menu) {
+        what
+    } else if s.has_focus(app, window) {
+        "window"
+    } else {
+        "neither"
+    };
+    format!("With the {what} open, the keyboard is on: {at}")
 }
 
 /// Whether a button was let go so many times.

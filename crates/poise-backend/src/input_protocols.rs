@@ -78,7 +78,8 @@ pub struct InputProtocolState {
     /// the pointer is locked (nested backend, tablets).
     pub last_absolute: Option<Point>,
     /// Keyboard focus as last reported by `SeatHandler::focus_changed` (the keyboard handle is
-    /// locked during that callback, so it cannot be queried there).
+    /// locked during that callback, so it cannot be queried there). While a menu has the keys, what
+    /// the menu hangs from.
     pub keyboard_focus: Option<WlSurface>,
     pub inhibitors: Vec<KeyboardShortcutsInhibitor>,
     /// Surfaces whose inhibitor the user suspended with the escape combo.
@@ -144,6 +145,9 @@ impl PoiseState {
     /// Called from `SeatHandler::focus_changed` (the keyboard handle is locked there: never call
     /// back into it from this method).
     pub fn on_keyboard_focus_changed(&mut self, focused: Option<&WlSurface>) {
+        // An open menu ends nothing that its window or panel holds.
+        let owner = focused.map(|s| self.keys_owner(s));
+        let focused = owner.as_ref();
         let previous = self.input_protocols.keyboard_focus.take();
         if let Some(prev) = &previous
             && focused != Some(prev)

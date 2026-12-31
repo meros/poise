@@ -675,6 +675,9 @@ impl PoiseState {
                 .is_some_and(|m| m.values().any(|e| e.lock_surface.wl_surface() == &surface))
             {
                 json!({ "kind": "lock", "alive": surface.is_alive() })
+            } else if let Some(popup) = self.popups.popups.get(&key) {
+                let window = popup.window.map(poise_types::WindowId::raw);
+                json!({ "kind": "popup", "window": window, "alive": surface.is_alive() })
             } else {
                 json!({ "kind": "other", "alive": surface.is_alive() })
             }

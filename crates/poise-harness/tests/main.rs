@@ -74,6 +74,7 @@ mod look_inside;
 mod look_retro;
 mod look_shot;
 mod loop_rules;
+mod menu_keyboard;
 mod mouse_bindings;
 mod moved_on_top;
 mod moving_wallpaper;
