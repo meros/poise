@@ -9,6 +9,7 @@ pub mod case;
 pub mod cases;
 pub mod client;
 pub mod compare;
+pub mod guard;
 pub mod hands;
 pub mod keymap;
 pub mod look;

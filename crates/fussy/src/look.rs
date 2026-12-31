@@ -94,6 +94,16 @@ fn swapped(format: u32) -> Option<bool> {
     }
 }
 
+impl Shot {
+    /// How many pixels have a colour.
+    #[must_use]
+    pub fn count(&self, colour: u32) -> usize {
+        let all = (0..self.height).flat_map(|y| (0..self.width).map(move |x| (x, y)));
+        all.filter(|(x, y)| is_near(self.at(*x, *y), colour))
+            .count()
+    }
+}
+
 #[must_use]
 pub fn is_near(a: u32, b: u32) -> bool {
     [16, 8, 0].iter().all(|shift| {

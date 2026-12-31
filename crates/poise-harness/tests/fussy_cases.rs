@@ -292,6 +292,46 @@ fn alpha() {
     looks_right("alpha");
 }
 
+#[test]
+fn capture_screen() {
+    looks_right("capture-screen");
+}
+
+#[test]
+fn capture_window() {
+    looks_right("capture-window");
+}
+
+#[test]
+fn screencopy() {
+    looks_right("screencopy");
+}
+
+#[test]
+fn window_list() {
+    passes("window-list");
+}
+
+#[test]
+fn sandbox() {
+    passes("sandbox");
+}
+
+#[test]
+fn outputs_test() {
+    passes("outputs-test");
+}
+
+#[test]
+fn night_colours() {
+    passes("night-colours");
+}
+
+#[test]
+fn window_view() {
+    looks_right("window-view");
+}
+
 /// The host and the relay know a protocol from Poise's tables; `fussy` has a list of its own.
 #[test]
 fn fussy_speaks_every_protocol_that_poise_does() {
@@ -322,8 +362,12 @@ fn every_case_is_tested_here() {
         "decoration-kde",
         "window-icon",
         "foreign-parent",
+        "workspace-list",
+        "output-power",
         // Poise draws such a picture the wrong way (#384).
         "turned-picture",
+        // Somebody has to allow it.
+        "global-shortcuts",
         // It needs a person, and a shell.
         "notify-actions",
     ];

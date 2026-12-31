@@ -452,7 +452,9 @@ impl RawClient {
             let gone = event.word(0);
             self.note(format!("delete_id {gone}"));
             let old = self.objects.remove(&gone);
-            assert!(old.is_some_and(|o| o.dead), "id {gone} is in use");
+            // An app cannot end an object without a destructor, so only the server does.
+            let over = |o: &Object| o.dead || o.iface.requests.iter().all(|r| !r.destructor);
+            assert!(old.is_some_and(|o| over(&o)), "id {gone} is in use");
             self.free.push(gone);
             return;
         }

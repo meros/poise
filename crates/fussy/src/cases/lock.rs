@@ -1,14 +1,11 @@
 //! A lock screen, with three ways out: a key or a click, a limit of ten seconds, and another
 //! process that unlocks when this one dies.
 
-use std::io::Read as _;
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt as _;
-use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use crate::case::{Case, Group, Need, Outcome, Stop};
-use crate::client::{A, RawClient, Window};
+use crate::client::{A, Window};
+use crate::guard::{Guard, Undo};
 use crate::stage::{App, Stage};
 
 pub static CASE: Case = Case {
@@ -32,7 +29,7 @@ fn run(s: &mut Stage) -> Outcome {
     s.keyboard(locker)?;
     s.pointer(locker)?;
     let manager = s.global(locker, "ext_session_lock_manager_v1")?;
-    let guard = guard();
+    let guard = Guard::start(Undo::Lock);
     let lock = s[locker].call(manager, "lock", vec![]);
     let locked = locked(s, (app, window), locker, lock);
     // Whatever happened: also when somebody stopped the case, or an answer was wrong.
@@ -50,9 +47,8 @@ fn run(s: &mut Stage) -> Outcome {
     }
     let free = (held || ended) && s[locker].try_roundtrip();
     // Otherwise it goes to work when this function ends, since its pipe breaks then.
-    if free && let Some(mut guard) = guard {
-        let _ = guard.kill();
-        let _ = guard.wait();
+    if free {
+        guard.done();
     }
     locked?;
     s.expect("The window has the keyboard again", |s| {
@@ -114,38 +110,4 @@ fn locked(s: &mut Stage, (app, window): (App, Window), locker: App, lock: u32) -
         "The time was over"
     });
     Ok(())
-}
-
-/// The other process. None in a test of Poise, which has no `fussy` to start.
-fn guard() -> Option<Child> {
-    let own = std::env::current_exe().ok()?;
-    if own.file_name()? != "fussy" {
-        return None;
-    }
-    let mut command = Command::new(own);
-    command.arg("unlock-when-gone").stdin(Stdio::piped());
-    // Ctrl+C in the terminal is not for it.
-    command.process_group(0).spawn().ok()
-}
-
-/// What the other process does: wait until the pipe from the first one breaks. A lock whose app
-/// has died can be taken over, and then ended.
-pub fn unlock_when_gone() {
-    let _ = std::io::stdin().read_to_end(&mut Vec::new());
-    for _ in 0..50 {
-        let socket = crate::offers::display().and_then(|d| UnixStream::connect(d).ok());
-        let Some(socket) = socket else { return };
-        let mut client = RawClient::on(socket);
-        if client.try_roundtrip() && client.globals.contains_key("ext_session_lock_manager_v1") {
-            let manager = client.global("ext_session_lock_manager_v1");
-            let lock = client.call(manager, "lock", vec![]);
-            client.wait(|c| c.count(lock, "locked") + c.count(lock, "finished") > 0);
-            if client.count(lock, "locked") > 0 {
-                client.call(lock, "unlock_and_destroy", vec![]);
-                client.try_roundtrip();
-                return;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
