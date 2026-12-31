@@ -398,6 +398,13 @@ impl PoiseState {
                 self.transactions.send(window, serial);
             }
         }
+        // A drag tells a new size in every frame: there the frames keep the pace.
+        if !plan.dragging {
+            for &(window, ..) in &resizes {
+                self.draws_at_once.insert(window);
+                may_draw.push(window);
+            }
+        }
         // After the configures, so that an app that draws on its callback has the new size by
         // then. And out now: what follows may draw a frame, and this need not wait for it.
         for window in may_draw {
@@ -420,14 +427,14 @@ impl PoiseState {
         let mut times = self.resize_times.borrow_mut();
         let asked = times.asked(self.change_began);
         for &(window, serial, new) in resizes {
+            let old = self.committed_size(window);
+            if old == new {
+                // It came back after a live switch, say: it has nothing to draw anew.
+                times.forget(window);
+                continue;
+            }
             let output = self.window_plan(window).and_then(|p| p.output);
-            times.told(
-                window,
-                output,
-                serial,
-                (self.committed_size(window), new),
-                asked,
-            );
+            times.told(window, output, serial, (old, new), asked);
         }
         times.flushed(asked, monotonic_now(), |w| {
             self.window_waits_for_callback(w)

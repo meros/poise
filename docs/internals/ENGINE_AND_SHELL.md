@@ -168,9 +168,10 @@ that repeats what the client already has is not waited for. While a change is he
 layout of that space whole.
 
 **Apps are told first.** The new size and scale leave Poise before the frame of the change is drawn. An
-app in a hidden tab or on another workspace may be waiting for a frame callback, so it gets one along with
-its new size, and one when it comes into view. That is at most one per change, and never sooner than one
-refresh after the last. The first configure of a window already has the scale of the output it opens on.
+app may be waiting for a frame callback, so it gets one along with its new size, or as soon as it asks for one
+before it has drawn that size. An app in a hidden tab or on another workspace also gets one when it comes into
+view. That is at most one per change, and never sooner than one refresh after the last. While the pointer
+drags a window, the screen's refreshes alone set the pace. The first configure of a window already has the scale of the output it opens on.
 
 **A new window takes space once it has content.** An app that opens a window and never draws leaves no
 gap. Its first configure has the size it will get. The windows beside it keep their place until they can

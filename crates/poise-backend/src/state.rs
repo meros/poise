@@ -368,6 +368,9 @@ pub struct PoiseState {
     /// When each window last had its callbacks answered ahead of a frame (`let_draw_now`), in
     /// `now_ms`.
     pub(crate) let_draw_at: std::collections::BTreeMap<WindowId, u64>,
+    /// The windows in sight that were told another size and may draw once ahead of a frame for it
+    /// ([`Self::let_draw_its_size`]).
+    pub(crate) draws_at_once: std::collections::BTreeSet<WindowId>,
     /// The windows that are filmed: what lets them draw at full speed out of sight.
     pub(crate) filmed: std::cell::RefCell<frame_callbacks::Filmed>,
     pub surface_to_window: HashMap<ObjectId, WindowId>,
@@ -664,6 +667,7 @@ impl PoiseState {
             change_began: std::time::Duration::ZERO,
             resize_times: std::cell::RefCell::default(),
             let_draw_at: std::collections::BTreeMap::new(),
+            draws_at_once: std::collections::BTreeSet::new(),
             filmed: std::cell::RefCell::default(),
             surface_to_window: HashMap::new(),
             surface_to_id: HashMap::new(),
