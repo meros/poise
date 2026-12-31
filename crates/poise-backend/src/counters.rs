@@ -5,6 +5,9 @@ use std::sync::atomic::AtomicU64;
 
 /// Frames drawn, on any output and backend.
 pub static FRAMES: AtomicU64 = AtomicU64::new(0);
+/// The longest frame of the headless backend, in microseconds: from its start until the GPU has drawn
+/// it. Whoever measures sets it back to 0.
+pub static LONGEST_FRAME_US: AtomicU64 = AtomicU64::new(0);
 /// Scene rebuilds: passes in which the look drew the desktop into the scene anew
 /// (`SceneReconciler::reconcile`). Since step 7a, `PoiseState::sync_scene` calls that only when
 /// something it reads changed, so a call that changes nothing does not count.

@@ -32,6 +32,7 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   [How it works](SETTINGS.md#the-window-switcher)
 - **Small pictures of terminals keep up:** An app that draws in shared memory, as many terminals do, could stand still in
   the overview while it went on in its window.
+- **The overview opens evenly:** With many large windows, a fast screen could miss a refresh as it opened.
 - **Names on what you find in the overview:** When you type, every match shows its name on its picture. A shared screen
   no longer shows what you type there, nor whether a private window matches. See
   [OVERVIEW.md](OVERVIEW.md#type-to-filter).

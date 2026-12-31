@@ -11,8 +11,8 @@ use buffer::buffer;
 use poise_math::Rect;
 use poise_render::copies::PIXELS_PER_FRAME;
 use poise_render::gles::OffscreenGlesRenderer;
-use poise_render::{KmsCapabilities, RenderGraph};
-use poise_scene::{NodeView, SceneGraph, SceneNodeKind, Transition};
+use poise_render::{KmsCapabilities, PassKind, RenderGraph};
+use poise_scene::{BufferHandle, NodeView, SceneGraph, SceneNodeKind, Transition};
 use poise_wm::WindowBlur;
 
 /// The laptop's panel and an external screen to its right, in logical pixels at scale 1.
@@ -126,7 +126,7 @@ fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
 
     let mut built = 0;
     for frames in 0.. {
-        assert!(frames < 9, "a frame builds one at least");
+        assert!(frames < 9, "each output builds one at least");
         let mut wait = 0;
         for g in [&laptop, &external] {
             let stats = gpu.render_frame(g, &textures).expect("render");
@@ -176,6 +176,190 @@ fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
         "over the budget after the overview: {after}"
     );
     gpu.textures = textures;
+}
+
+/// The overview, or the row of recent windows, opens again after every app has drawn: the copies of
+/// the last time are of old pictures. They are made again over a few frames, each in textures that
+/// the frame before it had, and until then each window shows its new picture.
+#[test]
+fn old_copies_are_not_all_made_in_one_frame() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    gpu.backend.set_fixed_time(Some(Instant::now()));
+    let mut scene = overview(&mut gpu, 1.0);
+    let mut closed = SceneGraph::new();
+    wallpaper(&mut closed, 1, LAPTOP);
+    let surfaces: Vec<_> = (graph(&scene, LAPTOP).passes.iter())
+        .filter_map(|pass| match &pass.kind {
+            PassKind::MipmapDownscale { source, .. } => Some(*source),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(surfaces.len(), 6);
+    let (w, h) = (LAPTOP.w as u32, LAPTOP.h as u32);
+
+    for (round, light) in [(1u64, 60), (2, 200)] {
+        for (i, surface) in surfaces.iter().enumerate() {
+            let id = 10 + i as u64;
+            flat(&mut gpu, id, (w, h), light);
+            let picture = BufferHandle {
+                generation: round + 1,
+                ..buffer(id, w, h, true)
+            };
+            (scene.surfaces).commit_buffer(*surface, Some(picture), vec![]);
+        }
+        let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
+        let opened = graph(&scene, LAPTOP);
+        let mut built = Vec::new();
+        loop {
+            assert!(built.len() < 9, "they are never done: {built:?}");
+            let made = gpu.backend().copy_textures_made();
+            let stats = gpu.render_frame(&opened, &textures).expect("render");
+            built.push(stats.mipmap_builds);
+            if stats.copies_wait_at.is_empty() {
+                assert_eq!(made, gpu.backend().copy_textures_made(), "round {round}");
+                break;
+            }
+        }
+        assert_eq!(built, [0, 1, 1, 1, 1, 1, 1], "round {round}");
+        gpu.render_frame(&graph(&closed, LAPTOP), &textures)
+            .expect("render");
+        gpu.textures = textures;
+    }
+}
+
+/// Three windows of 1200x1200 in small pictures, whose apps draw again as they come into sight. `new`
+/// uploads a picture, and `draw` draws a frame. How many copies the frames made: none in the first,
+/// which makes textures, and none beside the uploads, but every window has its copy in the end.
+fn copies_beside_uploads<G>(
+    gpu: &mut G,
+    mut new: impl FnMut(&mut G, u64, u32),
+    mut draw: impl FnMut(&mut G, &RenderGraph) -> usize,
+) -> Vec<usize> {
+    const SIDE: u32 = 1200;
+    let output = Rect::new(0.0, 0.0, 600.0, 200.0);
+    let mut scene = SceneGraph::new();
+    let mut windows = Vec::new();
+    for i in 0..3u64 {
+        let surface = scene.surfaces.create_surface();
+        let clone = SceneNodeKind::CloneNode {
+            source: surface,
+            window: None,
+            prefer_mipmapped: true,
+            cut: None,
+        };
+        scene.add_node(
+            scene.root,
+            clone,
+            Rect::new(i as f32 * 200.0, 0.0, 200.0, 200.0),
+        );
+        new(gpu, 10 + i, SIDE);
+        (scene.surfaces).commit_buffer(surface, Some(buffer(10 + i, SIDE, SIDE, true)), vec![]);
+        windows.push(surface);
+    }
+    // The first pictures go with frames that show none of them.
+    let closed = graph(&SceneGraph::new(), output);
+    for _ in 0..2 {
+        draw(gpu, &closed);
+    }
+    // The apps draw again for the second frame.
+    (0..5)
+        .map(|frame| {
+            if frame == 1 {
+                for (i, surface) in windows.iter().enumerate() {
+                    let id = 10 + i as u64;
+                    new(gpu, id, SIDE);
+                    let picture = BufferHandle {
+                        generation: 2,
+                        ..buffer(id, SIDE, SIDE, true)
+                    };
+                    (scene.surfaces).commit_buffer(*surface, Some(picture), vec![]);
+                }
+            }
+            draw(gpu, &graph(&scene, output))
+        })
+        .collect()
+}
+
+const BESIDE_UPLOADS: [usize; 5] = [0, 0, 3, 0, 0];
+
+#[test]
+fn copies_are_not_made_beside_uploads() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    gpu.backend.set_fixed_time(Some(Instant::now()));
+    let built = copies_beside_uploads(
+        &mut gpu,
+        |gpu, id, side| flat(gpu, id, (side, side), 90),
+        |gpu, graph| {
+            let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
+            let stats = gpu.render_frame(graph, &textures).expect("render");
+            gpu.textures = textures;
+            stats.mipmap_builds
+        },
+    );
+    assert_eq!(built, BESIDE_UPLOADS);
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn vulkan_copies_are_not_made_beside_uploads() {
+    use poise_render::{VulkanDevicePreference, VulkanRenderBackend};
+    let mut gpu = VulkanRenderBackend::new(VulkanDevicePreference::Software).expect("Lavapipe");
+    gpu.set_fixed_time(Some(Instant::now()));
+    let built = copies_beside_uploads(
+        &mut gpu,
+        |gpu, id, side| {
+            let (row, fourcc) = (side as usize * 4, poise_buffer::Fourcc::Argb8888);
+            let pixels = vec![90; row * side as usize];
+            gpu.upload_shm(id, fourcc, (side, side), row, &pixels, &[], true)
+                .expect("upload");
+        },
+        |gpu, graph| gpu.render_unread(graph).expect("render").mipmap_builds,
+    );
+    assert_eq!(built, BESIDE_UPLOADS);
+}
+
+/// While its copy waits, a window is drawn from its new picture and not from the copy of the old.
+#[test]
+fn a_window_whose_copy_waits_shows_its_new_picture() {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    gpu.backend.set_fixed_time(Some(Instant::now()));
+    const SIDE: u32 = 1200;
+    let output = Rect::new(0.0, 0.0, 400.0, 400.0);
+    let mut scene = SceneGraph::new();
+    let surface = scene.surfaces.create_surface();
+    let clone = SceneNodeKind::CloneNode {
+        source: surface,
+        window: None,
+        prefer_mipmapped: true,
+        cut: None,
+    };
+    scene.add_node(scene.root, clone, output);
+    let closed = SceneGraph::new();
+    let mut show = |light: u8, generation: u64| {
+        flat(&mut gpu, 7, (SIDE, SIDE), light);
+        let picture = BufferHandle {
+            generation,
+            ..buffer(7, SIDE, SIDE, true)
+        };
+        (scene.surfaces).commit_buffer(surface, Some(picture), vec![]);
+        let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
+        let opened = graph(&scene, output);
+        let first = gpu.render_frame(&opened, &textures).expect("render");
+        assert_eq!(first.mipmap_builds, 0);
+        assert_eq!(first.copies_wait_at.len(), 1);
+        // Nothing is drawn again, only read.
+        let caps = KmsCapabilities::default();
+        let still = RenderGraph::compile_for_output(&scene, output, vec![], caps, None);
+        let (_, seen) = gpu.render_rgba(&still, &textures).expect("read");
+        gpu.render_frame(&graph(&closed, output), &textures)
+            .expect("render");
+        gpu.textures = textures;
+        seen
+    };
+    show(60, 1);
+    let seen = show(200, 2);
+    let red = seen.data[(200 * 400 + 200) * 4];
+    assert!(red > 190, "the new picture, not the old one: {red}");
 }
 
 #[test]

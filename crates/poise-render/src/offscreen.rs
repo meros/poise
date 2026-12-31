@@ -8,12 +8,12 @@ use poise_buffer::Fourcc;
 use smithay::backend::egl::native::EGLSurfacelessDisplay;
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture, ffi};
-use smithay::backend::renderer::{Bind, ImportMem, Offscreen};
+use smithay::backend::renderer::{Bind, Offscreen};
 use smithay::utils::{Buffer as BufferCoord, Size, Transform};
 use tracing::info;
 
 use crate::backend::{FrameStats, RenderError};
-use crate::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderBackend, ImportedTexture};
+use crate::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderBackend, ImportedTexture, new_texture};
 use crate::graph::RenderGraph;
 use crate::png::RgbaFrame;
 
@@ -171,15 +171,8 @@ impl OffscreenGlesRenderer {
         height: u32,
         opaque: bool,
     ) -> Result<ImportedTexture, RenderError> {
-        let tex = self
-            .renderer
-            .import_memory(
-                rgba,
-                Fourcc::Abgr8888,
-                Size::from((width as i32, height as i32)),
-                false,
-            )
-            .map_err(|e| RenderError::Backend(format!("import_memory failed: {e}")))?;
+        let size = Size::from((width as i32, height as i32));
+        let tex = new_texture(&mut self.renderer, rgba, Fourcc::Abgr8888, size)?;
         Ok(ImportedTexture::from_2d(tex, opaque))
     }
 

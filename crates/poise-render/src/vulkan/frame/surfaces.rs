@@ -161,7 +161,10 @@ impl FrameContext<'_> {
             && fill_key.is_none()
             && SceneSpace::is_sdr_light(color_description)
             && (shown.0 < tw * 0.85 || shown.1 < th * 0.85)
-            && let Some(level) = self.pyramids.get(surface).and_then(|p| p.select(shown))
+            && let Some(pyramid) = self.pyramids.get(surface)
+            // The copy of an older picture stays until this one has its own.
+            && pyramid.picture == (buffer.id, buffer.generation)
+            && let Some(level) = pyramid.select(shown)
         {
             let uv = tex.source_uv(*src_rect);
             let opaque = tex.opaque || buffer.opaque;

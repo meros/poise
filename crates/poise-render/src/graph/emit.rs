@@ -73,6 +73,10 @@ pub(crate) struct Emitter<'s> {
     pub(crate) current_clip: Option<Rect>,
 }
 
+/// Less opaque than this, nothing is drawn: it would change a colour by less than anybody sees. The
+/// small copies of windows are made all the same, so that something can be made ready before it shows.
+const UNSEEN: f32 = 0.002;
+
 impl Emitter<'_> {
     /// `surface` is drawn from its copy at `at`.
     fn copy(&mut self, surface: SurfaceId, buffer: BufferHandle, place: Rect) {
@@ -98,7 +102,6 @@ impl Emitter<'_> {
         expand_damage_for_region(&mut self.expanded_damage, region, radius, self.output_rect);
     }
 
-    /// A pass that the main pass waits for.
     /// A pass that the main pass waits for.
     fn main_pass(&mut self, kind: PassKind) -> PassId {
         let id = PassId(self.pass_base + self.passes.len());
@@ -130,6 +133,11 @@ impl Emitter<'_> {
                 xray: true,
             });
             self.ops.push(DrawOp::XrayBlur { blur });
+        }
+
+        if node.opacity < UNSEEN {
+            self.emit_unseen(node);
+            return;
         }
 
         // Emit Liquid Glass pass before the surface if resolved glass is active.
@@ -277,6 +285,28 @@ impl Emitter<'_> {
                 }
             }
             SceneNodeKind::Root | SceneNodeKind::Group { .. } => {}
+        }
+    }
+
+    /// What a node needs that is not drawn yet.
+    fn emit_unseen(&mut self, node: &ResolvedNode) {
+        if let Some(source) = super::drawn_source(node) {
+            self.unique_sources.insert(source, ());
+        }
+        let Some(buffer) = node.buffer else {
+            return;
+        };
+        match &node.kind {
+            SceneNodeKind::CloneNode { source, .. } if clone_from_copy(node, self.scale) => {
+                self.copy(*source, buffer, node.world_bounds);
+            }
+            SceneNodeKind::SurfaceInstance { surface, .. }
+            | SceneNodeKind::LayerSurface { surface, .. }
+                if drawn_small(node, buffer) =>
+            {
+                self.copy(*surface, buffer, node.surface_bounds);
+            }
+            _ => {}
         }
     }
 

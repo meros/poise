@@ -203,6 +203,8 @@ impl VulkanRenderBackend {
         } else if parts.is_empty() {
             return Ok(());
         }
+        let pixels_of = |&(_, _, w, h): &(u32, u32, u32, u32)| u64::from(w) * u64::from(h);
+        self.uploaded += parts.iter().map(pixels_of).sum::<u64>();
         let dev = &self.dev;
         let Resources {
             recorder, textures, ..

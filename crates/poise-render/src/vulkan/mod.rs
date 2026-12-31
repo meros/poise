@@ -34,6 +34,7 @@ use poise_scene::SurfaceId;
 use tracing::info;
 
 use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
+use crate::copies::Wanted;
 use crate::font::GlyphAtlas;
 use crate::graph::{RenderGraph, ramp_texels};
 use crate::memory::GpuMemory;
@@ -150,6 +151,8 @@ struct Resources {
     memory: HashMap<MemoryKey, MemoryTarget>,
     pyramids: HashMap<SurfaceId, Pyramid>,
     spare: SpareImages,
+    /// The copies whose images are made after this frame.
+    next_copies: Vec<Wanted>,
     textures: HashMap<u64, Texture>,
     /// Client dmabufs seen lately. A client draws into a few buffers in turn, and each commit gives
     /// one of them a new id. A video that says another coding is another picture.
@@ -204,6 +207,8 @@ pub struct VulkanRenderBackend {
     draws_hidden: bool,
     blurs_all: bool,
     fixed_now: Option<Instant>,
+    /// Pixels that apps had uploaded since the last frame.
+    uploaded: u64,
     frame_seq: u64,
     xray_hits: u64,
     xray_misses: u64,
@@ -301,6 +306,7 @@ impl VulkanRenderBackend {
                 memory: HashMap::new(),
                 pyramids: HashMap::new(),
                 spare: SpareImages::default(),
+                next_copies: Vec::new(),
                 textures: HashMap::new(),
                 dmabufs: HashMap::new(),
                 screens: HashMap::new(),
@@ -317,6 +323,7 @@ impl VulkanRenderBackend {
             draws_hidden: false,
             blurs_all: false,
             fixed_now: None,
+            uploaded: 0,
             frame_seq: 0,
             xray_hits: 0,
             xray_misses: 0,
@@ -623,7 +630,9 @@ impl VulkanRenderBackend {
             renderer_kind: ActiveRendererKind::Vulkan,
             ..FrameStats::default()
         };
-        self.build_pyramids(graph, key.output.format, now, &mut stats)?;
+        // No frame comes after a capture, or a picture that is read back.
+        let once = look.capture || matches!(target, Target::Memory(_, Read::Back));
+        self.build_pyramids(graph, (key, once), now, &mut stats)?;
 
         let shown = self.shown_dmabufs(graph, now);
         self.make_rgb_copies(graph)?;
@@ -655,6 +664,7 @@ impl VulkanRenderBackend {
                     pool.finish(plan);
                 }
                 self.let_go_of_copied(&shown);
+                self.make_room_for_copies(key.output.format, now);
                 Ok((stats, fence))
             }
             Err(e) => {
@@ -879,6 +889,7 @@ impl VulkanRenderBackend {
             wallpaper_id,
             ramp,
             spare: _,
+            next_copies: _,
         } = self.res.as_mut().expect("resources live until drop");
         let pool = pools
             .iter_mut()

@@ -195,6 +195,53 @@ impl Outline {
             }),
         }
     }
+
+    /// The parts of the output around the empty inside of an outline, whose quad of `size` lies on it
+    /// by `transform`: what is drawn has all its pixels in them. The GPU would run the shader for
+    /// every pixel of a window to find that its inside stays as it is. `None` where the inside is too
+    /// small for four draws to pay, or lies askew.
+    pub fn around(
+        &self,
+        transform: &Mat4,
+        size: (f32, f32),
+        clip: Option<Squircle>,
+    ) -> Option<[Rect; 4]> {
+        const WORTH: f32 = 1_000_000.0;
+        // The edges are smoothed over a pixel.
+        const EDGE: f32 = 2.0;
+        if self.thickness <= 0.0 || size.0 * size.1 < WORTH || !transform.is_axis_aligned_2d() {
+            return None;
+        }
+        let heavy = self.heavy.map_or([0.0; 4], |heavy| heavy.by);
+        let widest = heavy.into_iter().fold(self.thickness, f32::max);
+        let wide = widest + clip.map_or(0.0, |c| c.radius);
+        let outer = transform.transform_rect_aabb(Rect::new(0.0, 0.0, size.0, size.1));
+        let inner = Rect::new(wide, wide, size.0 - 2.0 * wide, size.1 - 2.0 * wide);
+        if inner.w <= 0.0 || inner.h <= 0.0 {
+            return None;
+        }
+        let inner = transform.transform_rect_aabb(inner);
+        let (x0, y0) = ((inner.x + EDGE).ceil(), (inner.y + EDGE).ceil());
+        let (x1, y1) = (
+            (inner.right() - EDGE).floor(),
+            (inner.bottom() - EDGE).floor(),
+        );
+        if (x1 - x0) * (y1 - y0) < WORTH || x1 <= x0 {
+            return None;
+        }
+        let outer = Rect::new(
+            (outer.x - EDGE).floor(),
+            (outer.y - EDGE).floor(),
+            (outer.w + 2.0 * EDGE).ceil() + 1.0,
+            (outer.h + 2.0 * EDGE).ceil() + 1.0,
+        );
+        Some([
+            Rect::new(outer.x, outer.y, outer.w, y0 - outer.y),
+            Rect::new(outer.x, y1, outer.w, outer.bottom() - y1),
+            Rect::new(outer.x, y0, x0 - outer.x, y1 - y0),
+            Rect::new(x1, y0, outer.right() - x1, y1 - y0),
+        ])
+    }
 }
 
 /// Round each edge of a physical rect to the nearest whole pixel.
@@ -296,6 +343,17 @@ pub fn rect_to_gl_scissor(rect: Rect, out_w: i32, out_h: i32, flip_y: bool) -> O
     }
     let y = if flip_y { y0_top } else { out_h - y1_top };
     Some((x0, y, w, h))
+}
+
+/// What `part` leaves of the scissor in force. `None`: nothing.
+pub fn both_scissors(part: Scissor, scissor: Option<Scissor>) -> Option<Scissor> {
+    let Some(other) = scissor else {
+        return Some(part);
+    };
+    let (x, y) = (part.0.max(other.0), part.1.max(other.1));
+    let right = (part.0 + part.2).min(other.0 + other.2);
+    let top = (part.1 + part.3).min(other.1 + other.3);
+    (right > x && top > y).then_some((x, y, right - x, top - y))
 }
 
 /// The GL scissor for ops under `clip` (top-left physical pixels) inside the damage `slice`

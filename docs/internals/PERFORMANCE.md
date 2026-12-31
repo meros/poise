@@ -72,15 +72,30 @@ graphics memory.
 screen. Take times only on a computer with nothing else to do. For each frame that came late it says why: the
 work of the CPU, the work of the GPU, and how long Poise was ready to run while other programs had the cores.
 
-The most that one frame took while the row opened, on a laptop with an Intel Core Ultra 7 258V, GLES:
+`frame_ms_most` is the longest frame, from its start until the GPU has drawn it. The run fails when that is more than
+the 8.3 ms of a refresh at 120 Hz. The parts of the scene:
 
-| Screen | CPU | GPU | Late at 60 Hz |
-| --- | --- | --- | --- |
-| 2560x1440 | 4 ms | 9 ms | 0 of 24 openings |
-| 2880x1800 | 9 ms | 12 ms | 2 frames in 24 openings |
-| 3840x2160 | 28 ms | 20 ms | 1 frame in 18 openings |
+| Name | What it is | The limit holds |
+| --- | --- | --- |
+| `window_row` | The row shows, with new pictures of all windows | Yes |
+| `window_row_ever` | The same, for the first time after a start | Yes |
+| `window_row_step` | The row moves by one window | Yes |
+| `window_row_ready`, `window_row_ever_ready` | What is done before the row shows, while nothing moves | No |
+| `window_row_at_once` | `next stay`: apps that lose the focus draw in the same frames | No |
+| `window_row_tap` | A tap: no row, but two workspaces change places | No |
 
-The first opening after a start also reads the fonts and makes the textures: up to 30 ms of CPU in one frame.
+The longest frame at 2880x1800, on a calm laptop with an Intel Core Ultra 7 258V. Each number is one run, with six
+openings, or one for the first:
+
+| Name | GLES | Vulkan |
+| --- | --- | --- |
+| `window_row` | 7.7 and 7.3 ms | 7.4 ms |
+| `window_row_ever` | 10.4 and 6.6 ms | 7.9 ms |
+| `window_row_step` | 5.9 and 5.6 ms | 7.0 ms |
+| `window_row_at_once` | 10.9 and 11.2 ms | 14.3 ms |
+
+So there is little room, and one frame of a first opening was too long. The two things that make a frame long are an
+app's upload of a picture that fills the screen, 2 to 3 ms, and new memory from the kernel, now and then 20 ms.
 
 ## When it fails
 

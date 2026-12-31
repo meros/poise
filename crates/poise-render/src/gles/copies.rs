@@ -5,27 +5,35 @@ use std::collections::HashMap;
 use poise_math::{ColorPrimaries, Mat4};
 use smithay::backend::renderer::Texture;
 use smithay::backend::renderer::gles::ffi;
+use tracing::warn;
 
 use super::ImportedTexture;
 use super::pipeline::GlesPipeline;
 use super::pool::MipmapPyramid;
 use super::state_cache::CachedGl;
+use crate::OutputPoolKey;
 use crate::backend::FrameStats;
 use crate::copies::{self, Wanted};
 use crate::geometry::QuadShape;
 use crate::graph::RenderGraph;
 
 impl GlesPipeline {
-    /// Makes the small copies `graph` draws from, as many as one frame may (`copies.rs`).
+    /// Makes the small copies `graph` draws from, as many as one frame may (`copies.rs`). With
+    /// `once` no frame comes after this one, so none waits for its textures.
     pub(super) fn make_copies(
         &mut self,
         gl: &CachedGl<'_>,
-        graph: &RenderGraph,
+        (graph, pool_key, once, uploaded): (&RenderGraph, OutputPoolKey, bool, u64),
         textures: &HashMap<u64, ImportedTexture>,
         working_prim: &ColorPrimaries,
         stats: &mut FrameStats,
     ) {
         let mut missing = copies::wanted(graph);
+        let pool = self.output_pools.get_mut(&pool_key).expect("pool");
+        let shown = missing.iter().map(|w| w.of).collect();
+        let shown = std::mem::replace(&mut pool.copies_shown, shown);
+        let has_room = std::mem::take(&mut pool.copies_next);
+        let held = copies::hold_back(uploaded, &mut pool.copies_held);
         missing.retain(|w| {
             let Some(pyramid) = self.mipmap_cache.get_mut(&w.of) else {
                 return true;
@@ -37,15 +45,37 @@ impl GlesPipeline {
         if missing.is_empty() {
             return;
         }
-        let has_one = |of| self.mipmap_cache.contains_key(&of);
-        let (make, wait) = copies::choose(missing, graph.output_rect, has_one);
-        stats.copies_wait_at = wait.iter().map(|w| w.at).collect();
-        for want in make {
+        let was_shown = |of| shown.contains(&of) && self.mipmap_cache.contains_key(&of);
+        let has_room = |of| once || (!held && has_room.contains(&of));
+        let chosen = copies::choose(missing, graph.output_rect, was_shown, has_room);
+        stats.copies_wait_at = chosen.wait.iter().map(|w| w.at).collect();
+        self.next_copies = chosen.next().to_vec();
+        let pool = self.output_pools.get_mut(&pool_key).expect("pool");
+        pool.copies_next = self.next_copies.iter().map(|w| w.of).collect();
+        pool.copies_shown.retain(|of| !chosen.waits(*of));
+        for want in chosen.make {
             if let Some(texture) = textures.get(&want.picture.0)
                 && self.make_copy(gl, want, texture, working_prim)
             {
                 stats.mipmap_builds += 1;
             }
+        }
+    }
+
+    /// Makes the textures of the next frame's copies. After a frame, while the GPU draws it.
+    pub(super) fn make_room_for_copies(&mut self, gl: &CachedGl<'_>) {
+        let next = std::mem::take(&mut self.next_copies);
+        let of = |want: &Wanted| {
+            let last = self.mipmap_cache.get(&want.of).map(|p| p.sizes());
+            copies::own_sizes(want.size, last.unwrap_or_default())
+        };
+        let own: Vec<_> = next.iter().flat_map(of).collect();
+        let sizes = own.into_iter().chain(copies::between_sizes(&next));
+        if let Err(err) = self
+            .spare
+            .make_room(gl, (sizes, self.scene_format), self.now)
+        {
+            warn!("no textures for small copies: {err}");
         }
     }
 
@@ -65,7 +95,8 @@ impl GlesPipeline {
         }
 
         // The first copy, at half size: each of its pixels is the light of the four under it.
-        let (mut cur_w, mut cur_h) = ((src_w / 2).max(1), (src_h / 2).max(1));
+        let (half_size, more) = copies::steps((src_w as u32, src_h as u32));
+        let (mut cur_w, mut cur_h) = (half_size.0 as i32, half_size.1 as i32);
         // The old copy's textures hold the new one.
         if let Some(old) = self.mipmap_cache.remove(&want.of) {
             self.spare.give(old.levels, self.now);
@@ -118,9 +149,8 @@ impl GlesPipeline {
         let mut cur_tex = half.tex;
         let mut levels = vec![half];
 
-        while (cur_w > 32 || cur_h > 32) && levels.len() < 6 {
-            let next_w = (cur_w / 2).max(1);
-            let next_h = (cur_h / 2).max(1);
+        for step in more {
+            let (next_w, next_h) = (step.size.0 as i32, step.size.1 as i32);
             let Ok(horiz_tmp) = self.spare.take(gl, (next_w, cur_h), self.scene_format) else {
                 break;
             };
@@ -129,8 +159,15 @@ impl GlesPipeline {
                 break;
             };
 
-            let ratio_x = (cur_w as f32 / next_w as f32).max(1.0);
-            let ratio_y = (cur_h as f32 / next_h as f32).max(1.0);
+            let prog = &self.lanczos_prog;
+            let filter = |from: i32, to: i32| {
+                let (middle, taps) = copies::lanczos2(from as u32, to as u32);
+                // SAFETY: the program is in use, and the array has as many elements as the shader's.
+                unsafe {
+                    gl.Uniform1f(prog.u_middle, middle);
+                    gl.Uniform4fv(prog.u_taps, taps.len() as i32, taps.as_ptr().cast());
+                }
+            };
             unsafe {
                 gl.Disable(ffi::SCISSOR_TEST);
                 gl.Disable(ffi::BLEND);
@@ -144,7 +181,7 @@ impl GlesPipeline {
                 gl.Viewport(0, 0, next_w, cur_h);
                 gl.BindTexture(ffi::TEXTURE_2D, cur_tex);
                 gl.Uniform2f(self.lanczos_prog.u_texel_step, 1.0 / cur_w as f32, 0.0);
-                gl.Uniform1f(self.lanczos_prog.u_support, ratio_x);
+                filter(cur_w, next_w);
                 gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
 
                 // Vertical Lanczos-2 pass: (next_w, cur_h) -> (next_w, next_h)
@@ -152,7 +189,7 @@ impl GlesPipeline {
                 gl.Viewport(0, 0, next_w, next_h);
                 gl.BindTexture(ffi::TEXTURE_2D, horiz_tmp.tex);
                 gl.Uniform2f(self.lanczos_prog.u_texel_step, 0.0, 1.0 / cur_h as f32);
-                gl.Uniform1f(self.lanczos_prog.u_support, ratio_y);
+                filter(cur_h, next_h);
                 gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
             }
 

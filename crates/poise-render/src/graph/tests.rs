@@ -245,6 +245,48 @@ fn a_view_on_another_screen_leaves_a_window_its_direct_scanout() {
     assert_eq!(copies.count(), 1, "one small copy where the view is");
 }
 
+/// What is about to show gets its small copies, and nothing of it is drawn.
+#[test]
+fn what_is_too_faint_to_see_is_made_ready_only() {
+    let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
+    let mut scene = SceneGraph::new();
+    let source = scene.surfaces.create_surface();
+    let buffer = BufferHandle {
+        id: 1,
+        generation: 1,
+        width: 1280,
+        height: 720,
+        opaque: true,
+    };
+    (scene.surfaces).commit_buffer(source, Some(buffer), Vec::new());
+    let group = SceneNodeKind::Group {
+        offscreen_required: false,
+    };
+    let front = scene.add_node(scene.root, group, output);
+    let dim = SceneNodeKind::SolidRect {
+        color: LinearRgba::new(0.0, 0.0, 0.0, 1.0),
+    };
+    scene.add_node(front, dim, output);
+    let view = SceneNodeKind::CloneNode {
+        source,
+        window: None,
+        prefer_mipmapped: true,
+        cut: None,
+    };
+    scene.add_node(front, view, Rect::new(20.0, 20.0, 320.0, 180.0));
+    for (opacity, want) in [(0.0011, 0), (0.5, 2)] {
+        scene.get_mut(front).unwrap().opacity = opacity;
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        let copy = |p: &&RenderPass| matches!(p.kind, PassKind::MipmapDownscale { .. });
+        assert_eq!(graph.passes.iter().filter(copy).count(), 1, "{opacity}");
+        let drawn = graph.passes.iter().map(|p| match &p.kind {
+            PassKind::MainComposite { ops } => ops.len(),
+            _ => 0,
+        });
+        assert_eq!(drawn.sum::<usize>(), want, "{opacity}");
+    }
+}
+
 #[test]
 fn front_to_back_occlusion_culling_skips_covered_nodes_and_preserves_blur_backdrops() {
     let output = Rect::new(0.0, 0.0, 640.0, 360.0);

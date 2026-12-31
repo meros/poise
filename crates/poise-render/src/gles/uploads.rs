@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use poise_buffer::Fourcc;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture, ffi};
 use smithay::backend::renderer::{ImportMem, Texture};
-use smithay::utils::{Buffer, Rectangle};
+use smithay::utils::{Buffer, Rectangle, Size};
 use tracing::warn;
 
 use crate::backend::RenderError;
@@ -57,6 +57,40 @@ impl Kept {
 struct Uploads {
     kept: RefCell<Vec<Kept>>,
     made: Cell<usize>,
+    /// Pixels that apps had uploaded since the last frame.
+    pixels: Cell<u64>,
+}
+
+/// The uploads of the context of `renderer`: a handle of its own, as the renderer is lent to
+/// `with_context`. They stay on the thread that made them.
+fn uploads_of(renderer: &GlesRenderer) -> Option<Rc<Uploads>> {
+    let user_data = renderer.egl_context().user_data();
+    user_data.insert_if_missing(|| Rc::new(Uploads::default()));
+    user_data.get::<Rc<Uploads>>().cloned()
+}
+
+fn count(renderer: &GlesRenderer, bytes: usize) {
+    if let Some(uploads) = uploads_of(renderer) {
+        uploads.pixels.set(uploads.pixels.get() + bytes as u64 / 4);
+    }
+}
+
+/// How many pixels apps had uploaded since this was asked last.
+pub(super) fn take_uploaded(renderer: &GlesRenderer) -> u64 {
+    uploads_of(renderer).map_or(0, |u| u.pixels.take())
+}
+
+/// A texture of the picture `data` of an app, its rows without padding.
+pub fn new_texture(
+    renderer: &mut GlesRenderer,
+    data: &[u8],
+    fourcc: Fourcc,
+    size: Size<i32, Buffer>,
+) -> Result<GlesTexture, RenderError> {
+    count(renderer, data.len());
+    renderer
+        .import_memory(data, fourcc, size, false)
+        .map_err(|e| RenderError::Backend(format!("texture upload: {e}")))
 }
 
 /// Write the `damage` of `texture`. `data` is the whole picture, its rows without padding.
@@ -78,6 +112,7 @@ pub fn update_texture(
         .collect();
     let bytes = |r: &Rectangle<i32, Buffer>| r.size.w as usize * r.size.h as usize * 4;
     let total: usize = parts.iter().map(bytes).sum();
+    count(renderer, total);
     let format = match texture.format() {
         Some(Fourcc::Argb8888 | Fourcc::Xrgb8888) => Some(ffi::BGRA_EXT),
         Some(Fourcc::Abgr8888 | Fourcc::Xbgr8888) => Some(ffi::RGBA),
@@ -233,14 +268,7 @@ fn with_uploads<R>(
     renderer: &mut GlesRenderer,
     f: impl FnOnce(&ffi::Gles2, &Uploads) -> R,
 ) -> Result<Option<R>, RenderError> {
-    // A handle of its own to the context's user data: the renderer is lent to `with_context`.
-    let uploads = {
-        let user_data = renderer.egl_context().user_data();
-        user_data.insert_if_missing(|| Rc::new(Uploads::default()));
-        user_data.get::<Rc<Uploads>>().cloned()
-    };
-    // They stay on the thread that made them.
-    let Some(uploads) = uploads else {
+    let Some(uploads) = uploads_of(renderer) else {
         return Ok(None);
     };
     renderer

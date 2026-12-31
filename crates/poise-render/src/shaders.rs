@@ -914,7 +914,7 @@ pub const CROSSFADE_FETCH_NC_FRAG_SHADERS: [&str; 4] = crossfade_fetch_shaders!(
 );
 
 /// Separable Lanczos-2 downscale shader operating in linear `F16` space for alias-free
-/// clone thumbnails (Overview, PiP).
+/// clone thumbnails (Overview, PiP). `copies::lanczos2` works out where it reads.
 pub const LANCZOS2_DOWNSCALE_FRAG_SHADER: &str = r#"#version 300 es
 precision highp float;
 
@@ -922,43 +922,26 @@ in vec2 v_uv;
 
 uniform sampler2D u_tex;
 uniform vec2 u_texel_step; // (1.0 / src_w, 0.0) for horizontal pass, (0.0, 1.0 / src_h) for vertical
-uniform float u_support;   // downscale ratio (>= 1.0); kernel radius = 2.0 * u_support
+uniform float u_middle;    // the weight of the middle
+uniform vec4 u_taps[6];    // offset in source pixels and weight, on both sides; the first 0 ends them
 
 out vec4 frag_color;
 
-const float PI = 3.14159265358979323846;
-
-float sinc(float x) {
-    float ax = abs(x);
-    if (ax < 1e-5) {
-        return 1.0;
-    }
-    float px = PI * ax;
-    return sin(px) / px;
-}
-
-float lanczos2(float x) {
-    float ax = abs(x);
-    if (ax >= 2.0) {
-        return 0.0;
-    }
-    return sinc(ax) * sinc(ax * 0.5);
-}
-
 void main() {
-    float ratio = max(u_support, 1.0);
-    int radius = int(clamp(ceil(2.0 * ratio), 2.0, 8.0));
     vec4 sum = vec4(0.0);
-    float wsum = 0.0;
-    for (int i = -8; i <= 8; i++) {
-        if (i < -radius || i > radius) {
-            continue;
+    float wsum = u_middle;
+    if (u_middle != 0.0) {
+        sum = texture(u_tex, v_uv) * u_middle;
+    }
+    for (int i = 0; i < 6; i++) {
+        float w = u_taps[i].y;
+        if (w == 0.0) {
+            break;
         }
-        float offset = float(i);
-        float w = lanczos2(offset / ratio);
-        vec2 uv = clamp(v_uv + u_texel_step * offset, vec2(0.0), vec2(1.0));
-        sum += texture(u_tex, uv) * w;
-        wsum += w;
+        vec2 away = u_texel_step * u_taps[i].x;
+        sum += (texture(u_tex, clamp(v_uv - away, vec2(0.0), vec2(1.0)))
+            + texture(u_tex, clamp(v_uv + away, vec2(0.0), vec2(1.0)))) * w;
+        wsum += 2.0 * w;
     }
     vec4 res = sum / max(wsum, 1e-5);
     // Clamp minor negative ringing lobes in linear light while preserving HDR headroom > 1.0.

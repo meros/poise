@@ -532,7 +532,11 @@ step. From then on the stage says that the desktop is not shown: the pins go, an
 - **Only what is in sight has nodes.** A window out of sight, on its way there or not, is no view, so its app sleeps.
 - **A step moves two groups for each picture** and draws two plates anew. With reduced motion the groups jump, and
   only the fade is left.
-- **The first copies** share the budget below, so eleven large windows open over a few frames without a late one.
+- **It is made ready before it shows,** 110 ms after the key: it is there with an opacity so low that the renderer
+  draws nothing of it and makes only the [small copies](#small-copies). New memory for them can take the kernel longer
+  than a frame has, and the apps of the row wake up and draw. All that happens while nothing on the screen moves, and
+  most taps end sooner. With `stay`, or a second step before that, the row shows at once and the copies come one after
+  the other.
 
 ### Budgets
 
@@ -548,8 +552,16 @@ Drawn far below its size straight from the full picture, a window flickers and i
 because most of its pixels are never read. A window drawn below half its size therefore gets a small copy
 (`poise-render/src/copies.rs`), renewed in the same frame as the window's own picture.
 
-Opening the overview or the row of windows needs a first copy of every window at once. A frame makes first
-copies of at most 12 million pixels, nearest first, and until its turn a window is drawn from its full picture.
+Opening the overview or the row of windows needs a new copy of every window at once: a first one, or one that
+replaces the old picture's. So that no frame is late, they come one after the other:
+
+- **A frame copies at most 6 million pixels** for windows that come into sight, nearest first. That is one window
+  that fills a screen of 2880x1800. Until its turn a window is drawn from its full picture, which is as new.
+- **The frame before makes the textures** for a large window's copy, after it has given its own work to the GPU.
+- **A frame with many uploads makes no large copy.** Apps that draw in shared memory often all draw as they come into
+  sight. The next frame makes one whatever is uploaded, so an app that always draws holds nothing up.
+- **A window that was in sight never waits.** Its copy is made with its picture, at the app's own pace.
+
 The renderer keeps 64 MB of copies, and more while they are in use.
 
 The next copy of a window goes into the textures of the last one. To make a texture the kernel looks for memory in

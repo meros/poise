@@ -8,13 +8,13 @@ use poise_types::FontFamily;
 use smithay::backend::renderer::Texture;
 use smithay::backend::renderer::gles::ffi::types::GLuint;
 
-use super::Scissor;
+use super::{Scissor, apply_scissor};
 use crate::OutputPoolKey;
 use crate::backend::FrameStats;
 use crate::copies;
 use crate::geometry::{
-    Outline, QuadShape, picture_size, quad_local_units, quad_transform, shown_size,
-    texture_quad_transform, whole_shown,
+    Outline, QuadShape, both_scissors, picture_size, quad_local_units, quad_transform,
+    rect_to_gl_scissor, shown_size, texture_quad_transform, whole_shown,
 };
 use crate::gles::ImportedTexture;
 use crate::gles::pipeline::GlesPipeline;
@@ -239,18 +239,33 @@ impl GlesPipeline {
                 });
                 let (xform, qsize) = on.quad(*local_rect, *rect, *world_transform);
                 let phys_clip = on.quad_clip(*clip, world_transform);
-                self.draw_solid_squircle(
-                    gl,
-                    xform,
-                    qsize,
-                    on.color(*color),
-                    *opacity,
-                    phys_clip,
-                    *rim_highlight,
-                    Outline::of(*thickness, heavy, on.scale, world_transform),
-                    out_w,
-                    out_h,
-                );
+                let outline = Outline::of(*thickness, heavy, on.scale, world_transform);
+                let draw = || {
+                    self.draw_solid_squircle(
+                        gl,
+                        xform,
+                        qsize,
+                        on.color(*color),
+                        *opacity,
+                        phys_clip,
+                        *rim_highlight,
+                        outline,
+                        out_w,
+                        out_h,
+                    );
+                };
+                let Some(parts) = outline.around(&xform, qsize, phys_clip) else {
+                    return draw();
+                };
+                for part in parts {
+                    let part = rect_to_gl_scissor(part, out_w, out_h, false)
+                        .and_then(|part| both_scissors(part, scissor));
+                    if part.is_some() {
+                        apply_scissor(gl, part);
+                        draw();
+                    }
+                }
+                apply_scissor(gl, scissor);
             }
             DrawOp::Text {
                 rect,
@@ -548,6 +563,8 @@ impl GlesPipeline {
                 && fill_key.is_none()
                 && SceneSpace::is_sdr_light(color_description)
                 && let Some(pyramid) = self.mipmap_cache.get(surface)
+                // The copy of an older picture stays until this one has its own.
+                && pyramid.picture == (buffer.id, buffer.generation)
                 && (shown.0 < size.0 * 0.85 || shown.1 < size.1 * 0.85)
                 && let Some(lvl) = pyramid.select_level(shown.0, shown.1)
             {
