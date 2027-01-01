@@ -3,15 +3,7 @@
 # is no longer needed fails the check. Only a step that the plan allows to may add one.
 # `from -> to (tests)`: only the tests of `from` use `to`.
 
-# The tests of these two start from a whole window manager or a look.
+# The tests of this one start from a whole window manager or a look.
 poise-backend -> poise-config (tests)  # #434
 poise-backend -> poise-shell-i3 (tests)  # #434
 poise-backend -> poise-wm (tests)  # #434
-poise-render -> poise-config (tests)  # #434
-poise-render -> poise-desktop (tests)  # #434
-poise-render -> poise-look-edge (tests)  # #434
-poise-render -> poise-presence (tests)  # #434
-poise-render -> poise-shell (tests)  # #434
-poise-render -> poise-shell-i3 (tests)  # #434
-poise-render -> poise-testkit (tests)  # #434
-poise-render -> poise-wm (tests)  # #434

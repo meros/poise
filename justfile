@@ -13,10 +13,11 @@ test-core:
 # The render graph, and the golden pictures on Mesa's software drivers
 test-render:
     {{nextest}} -p poise-render --features gles,vulkan
+    {{nextest}} -p poise-shell-i3 --test pictures
 
 # Draw the golden pictures again
 update-goldens:
-    POISE_UPDATE_GOLDENS=1 {{nextest}} -p poise-render --features gles,vulkan --test render golden_frames::
+    POISE_UPDATE_GOLDENS=1 {{nextest}} -p poise-shell-i3 --test pictures golden_frames::
 
 # A whole Poise without a screen, with real Wayland clients
 test-harness:

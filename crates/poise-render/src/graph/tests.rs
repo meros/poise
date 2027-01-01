@@ -1,10 +1,7 @@
 //! Which passes a scene gives, what is left out, and what goes straight to the screen.
 
-use poise_look_edge::ReconcilerConfig;
 use poise_scene::SceneNodeKind;
-use poise_testkit::LookRig;
 use poise_types::OutputTransform;
-use poise_wm::WmState;
 
 use super::*;
 use crate::graph::culling::{MAX_EXPANDED_DAMAGE_RECTS, rect_covers};
@@ -125,74 +122,6 @@ fn clip_rect_emits_clip_ops_and_gates_direct_scanout() {
         DrawOp::Clip {
             rect: Some(Rect::new(0.0, 0.0, 320.0, 360.0))
         }
-    );
-}
-
-#[test]
-fn a_moved_workspace_is_clipped_to_its_own_output() {
-    let mut wm = WmState::new();
-    let out1 = Rect::new(0.0, 0.0, 1280.0, 720.0);
-    let out2 = Rect::new(1280.0, 0.0, 1280.0, 720.0);
-    wm.add_output("eDP-1", out1, 1.0);
-    let (w1, _) = wm.open_window("left", "Alacritty");
-    wm.add_output("DP-1", out2, 1.0);
-    let (_, res) = wm.run_commands("focus output DP-1");
-    assert!(res.iter().all(Result::is_ok), "focus DP-1");
-    let (w2, _) = wm.open_window("right", "Alacritty");
-    let (_, res) = wm.run_commands("fullscreen enable");
-    assert!(res.iter().all(Result::is_ok), "fullscreen on out2");
-
-    let mut scene = SceneGraph::new();
-    let mut reconciler = LookRig::new(ReconcilerConfig {
-        animate_layout: false,
-        ..ReconcilerConfig::default()
-    });
-    reconciler.reconcile(&wm, &mut scene, 0);
-
-    let s1 = reconciler.surface_for_window(w1).unwrap();
-    let s2 = reconciler.surface_for_window(w2).unwrap();
-    scene.surfaces.commit_buffer(
-        s1,
-        Some(BufferHandle {
-            id: 1,
-            generation: 1,
-            width: 1280,
-            height: 720,
-            opaque: true,
-            turn: OutputTransform::Normal,
-        }),
-        Vec::new(),
-    );
-    scene.surfaces.commit_buffer(
-        s2,
-        Some(BufferHandle {
-            id: 2,
-            generation: 1,
-            width: 1280,
-            height: 720,
-            opaque: true,
-            turn: OutputTransform::Normal,
-        }),
-        Vec::new(),
-    );
-
-    // Push workspace 1 right by +1061px so its world_bounds overlap out2 (1280..2560).
-    reconciler.moved.show(&wm, "1", 0.8, 0.85, 1061.0, 0.0);
-    reconciler.reconcile(&wm, &mut scene, 16);
-
-    let g1 = RenderGraph::compile(&scene, out1, vec![out1]);
-    let g2 = RenderGraph::compile(&scene, out2, vec![out2]);
-
-    let out1_has_s1 = g1.passes.iter().any(|p| match &p.kind {
-        PassKind::MainComposite { ops } => ops
-            .iter()
-            .any(|op| matches!(op, DrawOp::Surface { surface, .. } if *surface == s1)),
-        _ => false,
-    });
-    assert!(out1_has_s1, "ws 1 must still render on its own output");
-    assert!(
-        g2.direct_scanout,
-        "ws 1 spilling past out1's right edge must not bleed into out2 or break its direct scanout"
     );
 }
 
@@ -420,7 +349,7 @@ fn front_to_back_occlusion_culling_skips_covered_nodes_and_preserves_blur_backdr
         scene.root,
         SceneNodeKind::BackdropBlur {
             surface: blur_surf,
-            blur: poise_wm::WindowBlur::default(),
+            blur: poise_types::WindowBlur::default(),
             xray: false,
         },
         Rect::new(100.0, 80.0, 300.0, 200.0),
@@ -536,9 +465,9 @@ fn many_overlapping_blur_nodes_keep_damage_bounded() {
     // append a grown copy of every rectangle it met, doubling the list once per node.
     let output = Rect::new(0.0, 0.0, 1920.0, 1080.0);
     let mut scene = SceneGraph::new();
-    let blur = poise_wm::WindowBlur {
+    let blur = poise_types::WindowBlur {
         enabled: true,
-        ..poise_wm::WindowBlur::default()
+        ..poise_types::WindowBlur::default()
     };
     let reach = blur.reach();
     assert!(
@@ -1102,7 +1031,7 @@ mod moving_wallpaper {
             (scene.surfaces).commit_buffer(surface, Some(handle), Vec::new());
             let kind = SceneNodeKind::BackdropBlur {
                 surface,
-                blur: poise_wm::WindowBlur::default(),
+                blur: poise_types::WindowBlur::default(),
                 xray: false,
             };
             let node = scene.add_node(scene.root, kind, Rect::new(300.0, 200.0, 300.0, 200.0));

@@ -12,9 +12,9 @@ use poise_render::{
 use poise_scene::{
     BufferHandle, EffectShape, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceEffectShapeState,
 };
+use poise_types::LayerEffects;
 use poise_types::WindowBlur;
 use poise_types::{OutputTransform, SurfaceId};
-use poise_wm::LayerEffects;
 
 const OUT: Rect = Rect::new(0.0, 0.0, 640.0, 400.0);
 const BAR: Rect = Rect::new(0.0, 362.0, 640.0, 38.0);

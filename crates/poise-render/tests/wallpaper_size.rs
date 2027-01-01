@@ -16,7 +16,7 @@ use poise_render::RenderGraph;
 use poise_render::gles::{GlesRenderer, WallpaperSource};
 use poise_render::png::RgbaFrame;
 use poise_scene::SceneGraph;
-use poise_wm::wallpaper::Wallpaper;
+use poise_types::Wallpaper;
 use render_node::render_node;
 
 const EDP: (u32, u32) = (2880, 1800);

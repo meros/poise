@@ -16,7 +16,7 @@ use poise_render::png::RgbaFrame;
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{BufferHandle, CrossfadeParams, SceneGraph, SceneNodeId, SceneNodeKind};
 use poise_types::OutputTransform;
-use poise_wm::WindowBlur;
+use poise_types::WindowBlur;
 
 const W: u32 = 256;
 const H: u32 = 128;

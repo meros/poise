@@ -18,7 +18,7 @@ use poise_render::gles::target_allocations;
 use poise_render::png::RgbaFrame;
 use poise_render::{KmsCapabilities, RenderGraph, TargetFormat};
 use poise_scene::{EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
-use poise_wm::{LayerEffects, WindowBlur};
+use poise_types::{LayerEffects, WindowBlur};
 use worst_delta::worst_delta;
 
 const W: u32 = 640;

@@ -13,7 +13,7 @@ use poise_render::copies::PIXELS_PER_FRAME;
 use poise_render::gles::GlesRenderer;
 use poise_render::{KmsCapabilities, PassKind, RenderGraph};
 use poise_scene::{BufferHandle, NodeView, SceneGraph, SceneNodeKind, Transition};
-use poise_wm::WindowBlur;
+use poise_types::WindowBlur;
 
 /// The laptop's panel and an external screen to its right, in logical pixels at scale 1.
 const LAPTOP: Rect = Rect {

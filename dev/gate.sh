@@ -157,7 +157,7 @@ package() {
 
 # modules_with PATTERN: the names of the test files that hold it, as `a|b|c`.
 modules_with() {
-    grep -l "$1" crates/poise-render/tests/*.rs crates/poise-harness/tests/*.rs \
+    grep -l "$1" crates/poise-render/tests/*.rs crates/poise-shell-i3/tests/pictures/*.rs crates/poise-harness/tests/*.rs \
         | sed 's|.*/||; s|\.rs$||' | sort -u | paste -sd'|'
 }
 

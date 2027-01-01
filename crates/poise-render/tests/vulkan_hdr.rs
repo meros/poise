@@ -18,8 +18,8 @@ use poise_render::{
     ScanoutDemotionReason, VulkanRenderBackend,
 };
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
+use poise_types::LayerEffects;
 use poise_types::OutputTransform;
-use poise_wm::LayerEffects;
 
 fn make_solid_rgba(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
     let mut buf = Vec::with_capacity((width * height * 4) as usize);

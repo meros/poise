@@ -35,17 +35,9 @@ libloading = { workspace = true, optional = true }
 gl_generator = { workspace = true, optional = true }
 
 [dev-dependencies]
-poise-config = { workspace = true }
-poise-desktop = { workspace = true }
 libc = { workspace = true }
-poise-presence = { workspace = true }
-poise-shell = { workspace = true }
-poise-shell-i3 = { workspace = true }
-poise-look-edge = { workspace = true }
 poise-golden = { workspace = true }
-poise-testkit = { workspace = true }
 proptest = { workspace = true }
-poise-wm = { workspace = true, features = ["test-support"] }
 
 # One program for all test files: see tests/main.rs.
 [[test]]

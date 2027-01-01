@@ -13,7 +13,7 @@ use poise_math::Rect;
 use poise_render::gles::{GlesRenderer, GpuMemory};
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
-use poise_wm::{LayerEffects, WindowBlur};
+use poise_types::{LayerEffects, WindowBlur};
 
 const OUTPUT: Rect = Rect {
     x: 0.0,

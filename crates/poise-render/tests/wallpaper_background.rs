@@ -14,7 +14,7 @@ use poise_math::Rect;
 use poise_render::RenderGraph;
 use poise_render::gles::{GlesRenderer, WallpaperSource};
 use poise_scene::SceneGraph;
-use poise_wm::wallpaper::Wallpaper;
+use poise_types::Wallpaper;
 
 const OUT: (u32, u32) = (64, 40);
 /// Large enough that decoding takes far longer than the call that starts it.

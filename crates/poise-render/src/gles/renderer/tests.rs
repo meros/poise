@@ -3,7 +3,7 @@
 use poise_math::{LinearRgba, Oklch, Rect, Squircle};
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
 use poise_types::OutputTransform;
-use poise_wm::{LayerEffects, Wallpaper};
+use poise_types::{LayerEffects, Wallpaper};
 
 use super::*;
 use crate::wallpaper::WallpaperSource;
@@ -1002,7 +1002,7 @@ fn offscreen_per_output_fbo_pools_and_xray_cache_isolation() {
             scene.root,
             SceneNodeKind::BackdropBlur {
                 surface: blur_surf,
-                blur: poise_wm::WindowBlur::default(),
+                blur: poise_types::WindowBlur::default(),
                 xray: true,
             },
             Rect::new(out.x + 40.0, out.y + 40.0, 160.0, 100.0),
