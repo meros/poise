@@ -50,6 +50,7 @@ mod presentation;
 mod screens;
 mod security_context;
 mod serial;
+mod shell;
 mod surfaces;
 mod window_list;
 
@@ -67,6 +68,7 @@ pub use presentation::{Flip, Refresh, Shown};
 pub use screens::ScreenInfo;
 pub use security_context::Sandbox;
 pub use serial::Serial;
+pub use shell::{Adjust, Place, Positioner, Side};
 pub use surfaces::Surfaces;
 pub use wayland_server::backend::ClientId;
 

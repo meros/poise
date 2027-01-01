@@ -1,0 +1,38 @@
+set_fullscreen
+    toplevel 1280x720 fullscreen activated
+    configure
+set_fullscreen again
+    toplevel 1280x720 fullscreen activated
+    configure
+unset_fullscreen
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+unset_fullscreen again
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+set_maximized
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+unset_maximized
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+set_minimized
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+one size only
+a title and an app id
+another window asks for fullscreen before its first commit
+its first commit
+    bounds 0x0
+    can fullscreen
+    toplevel 1280x720 fullscreen activated
+    configure
+unset_fullscreen before its first picture
+    toplevel 630x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+set_maximized before its first picture
+    toplevel 630x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+set_minimized before its first picture
+    toplevel 630x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
