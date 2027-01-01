@@ -2,7 +2,7 @@
 //!
 //! - `zwlr_foreign_toplevel_management_v1` (waybar `wlr/taskbar`, rofi/fuzzel window switchers)
 //! - `wp_presentation` (video players, games, frame pacing)
-//! - `wp_tearing_control_v1` and `wp_content_type_v1` (games, mpv)
+//! - `wp_tearing_control_v1` (games, mpv)
 //! - `zwlr_data_control_v1` + `ext_data_control_v1` (wl-clipboard `--watch`, cliphist, clipman)
 //! - `xdg_wm_dialog_v1`
 //! - `wp_security_context_v1` (Flatpak): sandboxed clients cannot see privileged globals.
@@ -20,7 +20,6 @@ use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use smithay::wayland::compositor::with_states;
-use smithay::wayland::content_type::ContentTypeState;
 use smithay::wayland::presentation::{PresentationFeedbackCachedState, PresentationState, Refresh};
 use smithay::wayland::security_context::{
     SecurityContext, SecurityContextHandler, SecurityContextListenerSource, SecurityContextState,
@@ -35,7 +34,7 @@ use smithay::wayland::selection::wlr_data_control::{
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use smithay::wayland::shell::xdg::dialog::{XdgDialogHandler, XdgDialogState};
 use smithay::{
-    delegate_content_type, delegate_data_control, delegate_ext_data_control, delegate_presentation,
+    delegate_data_control, delegate_ext_data_control, delegate_presentation,
     delegate_security_context, delegate_xdg_dialog,
 };
 use tracing::{debug, info, warn};
@@ -85,7 +84,6 @@ const fn systemd_session_start() -> &'static str {
 /// Globals for desktop-ecosystem compatibility (see module docs).
 pub struct DesktopCompatState {
     pub presentation: PresentationState,
-    pub content_type: ContentTypeState,
     pub tearing_control: TearingControlState,
     pub wlr_data_control: WlrDataControlState,
     pub ext_data_control: ExtDataControlState,
@@ -112,7 +110,6 @@ impl DesktopCompatState {
         // No `xdg_toplevel_icon_v1`: Poise shows no icons.
         Self {
             presentation: PresentationState::new::<PoiseState>(dh, PRESENTATION_CLOCK),
-            content_type: ContentTypeState::new::<PoiseState>(dh),
             tearing_control: TearingControlState::new::<PoiseState>(dh),
             wlr_data_control: WlrDataControlState::new::<PoiseState, _>(
                 dh,
@@ -458,7 +455,6 @@ impl XdgDialogHandler for PoiseState {
 }
 
 delegate_presentation!(PoiseState);
-delegate_content_type!(PoiseState);
 delegate_tearing_control!(PoiseState);
 delegate_data_control!(PoiseState);
 delegate_ext_data_control!(PoiseState);

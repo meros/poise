@@ -11,10 +11,15 @@ use crate::{ClientEvent, ClientHost, Clients};
 
 /// The objects by their names, for this crate and for [`delegate!`](crate::delegate).
 pub mod wire {
+    pub use wayland_protocols::wp::content_type::v1::server::{
+        wp_content_type_manager_v1, wp_content_type_v1,
+    };
     pub use wayland_protocols::xdg::activation::v1::server::{
         xdg_activation_token_v1, xdg_activation_v1,
     };
 
+    pub use wp_content_type_manager_v1::WpContentTypeManagerV1;
+    pub use wp_content_type_v1::WpContentTypeV1;
     pub use xdg_activation_token_v1::XdgActivationTokenV1;
     pub use xdg_activation_v1::XdgActivationV1;
 }
@@ -66,9 +71,12 @@ macro_rules! interfaces {
 interfaces! {
     $
     globals {
+        WpContentTypeManagerV1,
         XdgActivationV1,
     }
     objects {
+        WpContentTypeManagerV1: Plain,
+        WpContentTypeV1: OfSurface,
         XdgActivationV1: Plain,
         XdgActivationTokenV1: Plain,
     }

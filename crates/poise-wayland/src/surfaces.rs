@@ -8,8 +8,16 @@ use wayland_server::backend::ObjectId;
 use wayland_server::protocol::wl_surface::WlSurface;
 
 #[derive(Debug)]
-pub(crate) struct Surface {
+struct Surface {
     object: WlSurface,
+    kept: Kept,
+}
+
+/// What the protocols keep of a surface. It goes with the surface.
+#[derive(Debug, Default)]
+pub(crate) struct Kept {
+    /// It has a `wp_content_type_v1`.
+    pub(crate) content_type: bool,
 }
 
 /// The surfaces that have a number.
@@ -29,15 +37,25 @@ pub struct Surfaces {
 impl Surfaces {
     /// The number of `surface`, a new one if it has none.
     pub fn name(&mut self, surface: &WlSurface) -> SurfaceId {
-        if let Some(id) = self.ids.get(&surface.id()) {
-            return *id;
-        }
-        self.last += 1;
-        let id = SurfaceId(self.last);
-        self.ids.insert(surface.id(), id);
-        let object = surface.clone();
-        self.all.insert(id, Surface { object });
-        id
+        self.entry(surface).0
+    }
+
+    /// The same, and what is kept of it.
+    pub(crate) fn entry(&mut self, surface: &WlSurface) -> (SurfaceId, &mut Kept) {
+        let id = *self.ids.entry(surface.id()).or_insert_with(|| {
+            self.last += 1;
+            SurfaceId(self.last)
+        });
+        let new = || Surface {
+            object: surface.clone(),
+            kept: Kept::default(),
+        };
+        (id, &mut self.all.entry(id).or_insert_with(new).kept)
+    }
+
+    /// What is kept of `id`. `None`: the surface is gone.
+    pub(crate) fn kept(&mut self, id: SurfaceId) -> Option<&mut Kept> {
+        Some(&mut self.all.get_mut(&id)?.kept)
     }
 
     /// The number of `surface`, if it has one.

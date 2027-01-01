@@ -57,7 +57,6 @@ pub(crate) use log_ignored_once;
 
 pub mod buffer;
 pub mod compositor;
-pub mod content_type;
 pub mod cursor_shape;
 pub mod dmabuf;
 #[cfg(feature = "backend_drm")]

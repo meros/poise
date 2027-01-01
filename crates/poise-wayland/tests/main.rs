@@ -2,5 +2,6 @@
 //! and the server share one thread, so nothing here waits for a time.
 
 mod activation;
+mod content_type;
 mod support;
 mod surfaces;

@@ -25,7 +25,6 @@ poise-backend: reexports::winit
 poise-backend: utils
 poise-backend: wayland::buffer
 poise-backend: wayland::compositor
-poise-backend: wayland::content_type
 poise-backend: wayland::cursor_shape
 poise-backend: wayland::dmabuf
 poise-backend: wayland::drm_syncobj

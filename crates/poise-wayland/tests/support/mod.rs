@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fussy::client::RawClient;
+use poise_types::SurfaceId;
 use poise_wayland::{ClientEvent, ClientHost, Clients};
 use smithay::wayland::compositor::{CompositorClientState, CompositorHandler, CompositorState};
 use wayland_server::backend::ClientData;
@@ -106,6 +107,18 @@ impl Dispatch<WlSeat, ()> for TestHost {
     }
 }
 
+/// The ways to take three things away: each of them first, and each second.
+pub const fn orders() -> [[usize; 3]; 6] {
+    [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ]
+}
+
 /// A server with its host. Everything happens when a test asks for it.
 pub struct Desk {
     display: Display<TestHost>,
@@ -193,6 +206,14 @@ impl Desk {
     pub fn crash(&mut self, app: RawClient) {
         drop(app);
         self.serve();
+    }
+
+    /// The number of the one surface that there is.
+    #[track_caller]
+    pub fn only_surface(&self) -> SurfaceId {
+        let all: Vec<_> = self.host.clients.surfaces.ids().collect();
+        assert_eq!(all.len(), 1, "{all:?}");
+        all[0]
     }
 
     /// What the host heard since the last time.

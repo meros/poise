@@ -34,6 +34,7 @@
 
 mod activation;
 mod clients;
+mod content_type;
 #[doc(hidden)]
 pub mod dispatch;
 pub mod event;
@@ -42,6 +43,7 @@ mod surfaces;
 
 pub use activation::Token;
 pub use clients::{ClientHost, Clients};
+pub use content_type::ContentType;
 pub use event::{ClientEvent, ShellEvent};
 pub use serial::Serial;
 pub use surfaces::Surfaces;

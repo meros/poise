@@ -49,6 +49,7 @@ impl<H: Host> Clients<H> {
         display
             .backend_handle()
             .set_default_max_buffer_size(UNREAD_BYTES);
+        announce::<wire::WpContentTypeManagerV1, H>(display);
         announce::<wire::XdgActivationV1, H>(display);
         Self {
             surfaces: Surfaces::default(),
