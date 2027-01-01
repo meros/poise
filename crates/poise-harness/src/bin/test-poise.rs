@@ -82,6 +82,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 config.appearance.look =
                     LookKind::parse(&look).ok_or(format!("unknown look {look}"))?;
             }
+            // Time stands still, also for idleness, but for `HostedDesk::tick`.
+            "--manual-clock" => cfg.manual_clock = true,
             "--second-output" => cfg.more_outputs = vec![("HEADLESS-2".into(), 800, 600)],
             // The screen that every touchscreen and pen belongs to.
             "--map-input" => {

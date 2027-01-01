@@ -257,6 +257,33 @@ impl HostedDesk {
         self.ipc().run_command(cmd).expect("run_command")
     }
 
+    /// Let `ms` pass for a Poise with `--manual-clock`.
+    ///
+    /// # Panics
+    /// Poise does not do it.
+    pub fn tick(&self, ms: u64) {
+        let reply = self.command(&format!("poise_tick {ms}"));
+        assert!(reply.contains("tick_ms"), "{reply}");
+    }
+
+    /// Wait until the host has what the next Poise needs to know. Poise saves it a moment after it
+    /// changed, and a kill before that loses the change.
+    ///
+    /// # Panics
+    /// That takes too long.
+    pub fn wait_until_saved(&self) {
+        let until = Instant::now() + LIMIT;
+        loop {
+            let dump: Value = serde_json::from_str(&self.inspect("dump")).expect("json");
+            let told = dump["host_is_told"].as_bool();
+            if told.expect("the dump says what the host knows") {
+                return;
+            }
+            assert!(Instant::now() < until, "the host is not told");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Look inside Poise ([`IpcClient::inspect`]).
     ///
     /// # Panics
