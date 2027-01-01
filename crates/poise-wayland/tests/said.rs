@@ -20,15 +20,26 @@ struct Extra {
     gone: Option<(&'static str, bool)>,
 }
 
-const EXTRAS: [Extra; 1] = [Extra {
-    manager: "wp_content_type_manager_v1",
-    get: "get_surface_content_type",
-    taken: 0,
-    say: "set_content_type",
-    args: || vec![A::U(2)],
-    change: |said| said.content = ContentType::Video,
-    gone: None,
-}];
+const EXTRAS: [Extra; 2] = [
+    Extra {
+        manager: "wp_content_type_manager_v1",
+        get: "get_surface_content_type",
+        taken: 0,
+        say: "set_content_type",
+        args: || vec![A::U(2)],
+        change: |said| said.content = ContentType::Video,
+        gone: None,
+    },
+    Extra {
+        manager: "wp_alpha_modifier_v1",
+        get: "get_surface",
+        taken: 0,
+        say: "set_multiplier",
+        args: || vec![A::U(0x7fff_ffff)],
+        change: |said| said.alpha = 0.5,
+        gone: Some(("wp_alpha_modifier_surface_v1 error 0", true)),
+    },
+];
 
 impl Extra {
     fn object(&self, app: &mut RawClient, surface: u32) -> u32 {

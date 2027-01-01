@@ -30,6 +30,7 @@ pub(crate) struct Kept {
 /// An object that a surface can have one of at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Only {
+    Alpha,
     ContentType,
 }
 

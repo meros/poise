@@ -36,6 +36,7 @@
 //! when it binds (`bound`). The host calls [`delegate!`] once and needs no other change for it.
 
 mod activation;
+mod alpha_modifier;
 mod capture;
 mod clients;
 mod content_type;

@@ -25,6 +25,9 @@ pub mod wire {
         ext_image_copy_capture_cursor_session_v1, ext_image_copy_capture_frame_v1,
         ext_image_copy_capture_manager_v1, ext_image_copy_capture_session_v1,
     };
+    pub use wayland_protocols::wp::alpha_modifier::v1::server::{
+        wp_alpha_modifier_surface_v1, wp_alpha_modifier_v1,
+    };
     pub use wayland_protocols::wp::content_type::v1::server::{
         wp_content_type_manager_v1, wp_content_type_v1,
     };
@@ -70,6 +73,8 @@ pub mod wire {
     pub use ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1;
     pub use ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
     pub use wl_output::WlOutput;
+    pub use wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1;
+    pub use wp_alpha_modifier_v1::WpAlphaModifierV1;
     pub use wp_content_type_manager_v1::WpContentTypeManagerV1;
     pub use wp_content_type_v1::WpContentTypeV1;
     pub use wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
@@ -159,6 +164,7 @@ interfaces! {
         ExtIdleNotifierV1,
         ExtImageCopyCaptureManagerV1,
         ExtOutputImageCaptureSourceManagerV1,
+        WpAlphaModifierV1,
         WpContentTypeManagerV1,
         WpFractionalScaleManagerV1,
         WpPresentation,
@@ -183,6 +189,8 @@ interfaces! {
         ExtImageCopyCaptureSessionV1: CaptureId,
         ExtOutputImageCaptureSourceManagerV1: Plain,
         WlOutput: OfScreen,
+        WpAlphaModifierSurfaceV1: OfSurface,
+        WpAlphaModifierV1: Plain,
         WpContentTypeManagerV1: Plain,
         WpContentTypeV1: OfSurface,
         WpFractionalScaleManagerV1: Plain,

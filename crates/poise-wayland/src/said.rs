@@ -9,9 +9,20 @@ use crate::surfaces::Only;
 use crate::{Clients, ContentType, Surfaces};
 
 /// What the app of a surface said of it. Each protocol has its part.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Said {
     pub content: ContentType,
+    /// How much of it shows, from 0 to 1, with everything that is drawn for it.
+    pub alpha: f32,
+}
+
+impl Default for Said {
+    fn default() -> Self {
+        Self {
+            content: ContentType::Unknown,
+            alpha: 1.0,
+        }
+    }
 }
 
 /// The copy has what changes with a commit until #292.
