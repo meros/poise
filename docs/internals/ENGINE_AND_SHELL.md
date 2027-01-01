@@ -272,7 +272,7 @@ Work is saved elsewhere:
 A panel can show a window live without ever getting a picture of it. It names the window, and Poise draws
 the window itself at that place in the panel. Nothing is copied for the panel, and the panel does not
 redraw when the window does. The protocol is `poise_window_view_v1`
-([`poise-window-view-v1.xml`](../../crates/poise-backend/protocols/poise-window-view-v1.xml)), and
+([`poise-window-view-v1.xml`](../../crates/poise-wayland/protocols/poise-window-view-v1.xml)), and
 [PANELS.md](../PANELS.md) covers the panel's side.
 
 - **The panel gives** the window's `ext-foreign-toplevel-list` identifier, a rectangle in its own surface,
@@ -299,7 +299,7 @@ shell that it goes into, and the engine draws, paces and covers them like those 
 
 An app can have keys that work while another window has the focus, such as push-to-talk. `poise-portal`
 asks for them with `poise_global_shortcuts_v1`
-([`poise-global-shortcuts-v1.xml`](../../crates/poise-backend/protocols/poise-global-shortcuts-v1.xml)).
+([`poise-global-shortcuts-v1.xml`](../../crates/poise-wayland/protocols/poise-global-shortcuts-v1.xml)).
 The engine only translates; the shell decides (`Event::ShortcutsAsked`, `Effect::TellShortcuts`).
 
 - **The config comes first.** A key that it binds is never an app's, in any mode. The app is told that the

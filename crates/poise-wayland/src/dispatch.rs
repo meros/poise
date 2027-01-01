@@ -11,6 +11,13 @@ use crate::{ClientEvent, ClientHost, Clients};
 
 /// The objects by their names, for this crate and for [`delegate!`](crate::delegate).
 pub mod wire {
+    pub use crate::own::effect_shape::{
+        wlrfx_background_effect_shape_manager_v1, wlrfx_background_effect_shape_v1,
+    };
+
+    pub use wayland_protocols::ext::background_effect::v1::server::{
+        ext_background_effect_manager_v1, ext_background_effect_surface_v1,
+    };
     pub use wayland_protocols::ext::foreign_toplevel_list::v1::server::{
         ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1,
     };
@@ -73,6 +80,8 @@ pub mod wire {
     };
     pub use wayland_server::protocol::wl_output;
 
+    pub use ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
+    pub use ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
     pub use ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
     pub use ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1;
     pub use ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
@@ -85,6 +94,8 @@ pub mod wire {
     pub use ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1;
     pub use ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
     pub use wl_output::WlOutput;
+    pub use wlrfx_background_effect_shape_manager_v1::WlrfxBackgroundEffectShapeManagerV1;
+    pub use wlrfx_background_effect_shape_v1::WlrfxBackgroundEffectShapeV1;
     pub use wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1;
     pub use wp_alpha_modifier_v1::WpAlphaModifierV1;
     pub use wp_color_management_output_v1::WpColorManagementOutputV1;
@@ -184,11 +195,13 @@ macro_rules! interfaces {
 interfaces! {
     $
     globals {
+        ExtBackgroundEffectManagerV1,
         ExtForeignToplevelImageCaptureSourceManagerV1,
         ExtForeignToplevelListV1,
         ExtIdleNotifierV1,
         ExtImageCopyCaptureManagerV1,
         ExtOutputImageCaptureSourceManagerV1,
+        WlrfxBackgroundEffectShapeManagerV1,
         WpAlphaModifierV1,
         WpColorManagerV1,
         WpColorRepresentationManagerV1,
@@ -205,6 +218,8 @@ interfaces! {
         ZxdgOutputManagerV1,
     }
     objects {
+        ExtBackgroundEffectManagerV1: Plain,
+        ExtBackgroundEffectSurfaceV1: OfSurface,
         ExtForeignToplevelHandleV1: OfWindow,
         ExtForeignToplevelImageCaptureSourceManagerV1: Plain,
         ExtForeignToplevelListV1: Plain,
@@ -217,6 +232,8 @@ interfaces! {
         ExtImageCopyCaptureSessionV1: CaptureId,
         ExtOutputImageCaptureSourceManagerV1: Plain,
         WlOutput: OfScreen,
+        WlrfxBackgroundEffectShapeManagerV1: Plain,
+        WlrfxBackgroundEffectShapeV1: OfSurface,
         WpAlphaModifierSurfaceV1: OfSurface,
         WpAlphaModifierV1: Plain,
         WpColorManagementOutputV1: OfScreen,

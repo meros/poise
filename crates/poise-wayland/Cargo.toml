@@ -20,6 +20,7 @@ rustix = { workspace = true, features = ["net"] }
 wayland-backend = { workspace = true }
 wayland-protocols = { workspace = true }
 wayland-protocols-wlr = { workspace = true }
+wayland-scanner = { workspace = true }
 wayland-server = { workspace = true }
 
 [dev-dependencies]

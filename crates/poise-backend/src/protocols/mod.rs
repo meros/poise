@@ -1,7 +1,5 @@
 //! The Wayland protocols that Smithay does not have, one file for each.
 
-pub mod background_effect;
-pub mod effect_shape;
 pub mod foreign_toplevel_management;
 pub mod global_shortcuts;
 pub mod layer_shell;

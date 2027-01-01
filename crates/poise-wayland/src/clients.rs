@@ -70,11 +70,13 @@ impl<H: Host> Clients<H> {
         display
             .backend_handle()
             .set_default_max_buffer_size(UNREAD_BYTES);
+        announce::<wire::ExtBackgroundEffectManagerV1, H>(display);
         announce::<wire::ExtForeignToplevelImageCaptureSourceManagerV1, H>(display);
         announce::<wire::ExtForeignToplevelListV1, H>(display);
         announce::<wire::ExtIdleNotifierV1, H>(display);
         announce::<wire::ExtImageCopyCaptureManagerV1, H>(display);
         announce::<wire::ExtOutputImageCaptureSourceManagerV1, H>(display);
+        announce::<wire::WlrfxBackgroundEffectShapeManagerV1, H>(display);
         announce::<wire::WpAlphaModifierV1, H>(display);
         announce::<wire::WpColorManagerV1, H>(display);
         announce::<wire::WpColorRepresentationManagerV1, H>(display);

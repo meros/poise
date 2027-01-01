@@ -33,9 +33,11 @@ pub(crate) struct Kept {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Only {
     Alpha,
+    Blur,
     Coding,
     Colors,
     ContentType,
+    Shapes,
     Tearing,
 }
 

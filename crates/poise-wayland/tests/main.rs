@@ -6,6 +6,7 @@ mod capture;
 mod color_management;
 mod color_representation;
 mod content_type;
+mod effects;
 mod fractional_scale;
 mod gamma_control;
 mod idle_inhibit;

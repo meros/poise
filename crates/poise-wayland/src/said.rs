@@ -1,8 +1,10 @@
 //! What apps say of a surface besides its picture, such as its colours. It counts from the surface's
 //! next commit on, and a part of a window waits with it for the window, as its picture does.
 
+use std::sync::Arc;
+
 use poise_math::{ColorDescription, RenderingIntent};
-use poise_types::SurfaceId;
+use poise_types::{EffectShape, InputRegionOp, SurfaceId};
 use smithay::wayland::compositor::{Cacheable, with_states};
 use wayland_server::DisplayHandle;
 
@@ -22,6 +24,10 @@ pub struct Said {
     pub colors: Option<(ColorDescription, RenderingIntent)>,
     /// How its picture is coded in the buffer.
     pub coding: Option<Coding>,
+    /// Behind which part of it there is a blur. `None`: the app did not say.
+    pub blur: Option<Arc<[InputRegionOp]>>,
+    /// Which parts of it are glass. `None`: the app did not say.
+    pub shapes: Option<Arc<[EffectShape]>>,
 }
 
 impl Default for Said {
@@ -32,6 +38,8 @@ impl Default for Said {
             alpha: 1.0,
             colors: None,
             coding: None,
+            blur: None,
+            shapes: None,
         }
     }
 }

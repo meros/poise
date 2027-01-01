@@ -7,7 +7,7 @@
 
 use poise_math::Rect;
 
-use crate::surface::{EffectShape, InputRegionOp, MAX_EFFECT_SHAPES};
+use poise_types::{EffectShape, InputRegionOp, MAX_EFFECT_SHAPES};
 
 /// More rects than this are taken as the one rect around them all: the work grows with the square
 /// of their number, and the client chooses it.

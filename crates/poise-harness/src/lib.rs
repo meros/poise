@@ -74,13 +74,13 @@ pub mod wlrfx_client {
         use wayland_client::backend as wayland_backend;
         use wayland_client::protocol::__interfaces::*;
         wayland_scanner::generate_interfaces!(
-            "../poise-backend/protocols/wlrfx-background-effect-shape-v1.xml"
+            "../poise-wayland/protocols/wlrfx-background-effect-shape-v1.xml"
         );
     }
     use self::__interfaces::*;
 
     wayland_scanner::generate_client_code!(
-        "../poise-backend/protocols/wlrfx-background-effect-shape-v1.xml"
+        "../poise-wayland/protocols/wlrfx-background-effect-shape-v1.xml"
     );
 }
 
@@ -96,12 +96,12 @@ pub mod window_view_client {
         use wayland_client::backend as wayland_backend;
         use wayland_client::protocol::__interfaces::*;
         wayland_scanner::generate_interfaces!(
-            "../poise-backend/protocols/poise-window-view-v1.xml"
+            "../poise-wayland/protocols/poise-window-view-v1.xml"
         );
     }
     use self::__interfaces::*;
 
-    wayland_scanner::generate_client_code!("../poise-backend/protocols/poise-window-view-v1.xml");
+    wayland_scanner::generate_client_code!("../poise-wayland/protocols/poise-window-view-v1.xml");
 }
 
 use window_view_client::poise_window_view_manager_v1::PoiseWindowViewManagerV1;
@@ -1044,8 +1044,13 @@ impl WaylandTestClient {
                 .expect("wlrfx_background_effect_shape_manager_v1 global")
                 .get_shape(surface, &qh, ())
         });
-        let wire = poise_scene::encode_wl_fixed_shapes(shapes, true);
-        shape_obj.set_feathered_shapes(wire);
+        let words = shapes.iter().flat_map(|s| {
+            let poise_math::Rect { x, y, w, h } = s.rect;
+            let [a, b, c, d] = s.radii;
+            [x, y, w, h, a, b, c, d, s.feather]
+        });
+        let fixed = words.map(|v| (v * 256.0).round() as i32);
+        shape_obj.set_feathered_shapes(fixed.flat_map(i32::to_ne_bytes).collect());
     }
 
     pub fn set_alpha_multiplier(&mut self, alpha: f32) {

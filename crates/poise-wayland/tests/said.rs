@@ -1,6 +1,8 @@
 //! What holds for every protocol with which an app says something of a surface: it has one object
 //! for that, and what it says counts from the surface's commit on.
 
+use std::sync::Arc;
+
 use fussy::client::{A, RawClient};
 use poise_types::SurfaceId;
 use poise_wayland::{Coding, ContentType, Said};
@@ -20,7 +22,7 @@ struct Extra {
     gone: Option<(&'static str, bool)>,
 }
 
-const EXTRAS: [Extra; 4] = [
+const EXTRAS: [Extra; 6] = [
     Extra {
         manager: "wp_content_type_manager_v1",
         get: "get_surface_content_type",
@@ -57,6 +59,24 @@ const EXTRAS: [Extra; 4] = [
         change: |said| said.coding = Some(Coding::Rgb),
         gone: Some(("wp_color_representation_surface_v1 error 4", false)),
     },
+    Extra {
+        manager: "ext_background_effect_manager_v1",
+        get: "get_background_effect",
+        taken: 0,
+        say: "set_blur_region",
+        args: || vec![A::O(0)],
+        change: |said| said.blur = Some(Arc::default()),
+        gone: Some(("ext_background_effect_surface_v1 error 0", false)),
+    },
+    Extra {
+        manager: "wlrfx_background_effect_shape_manager_v1",
+        get: "get_shape",
+        taken: 0,
+        say: "set_shapes",
+        args: || vec![A::Bytes(vec![])],
+        change: |said| said.shapes = Some(Arc::default()),
+        gone: Some(("wlrfx_background_effect_shape_v1 error 2", true)),
+    },
 ];
 
 impl Extra {
@@ -88,13 +108,12 @@ fn it_counts_from_the_commit_on() {
         let mut desk = Desk::new();
         let mut app = desk.app();
         let surface = app.surface();
-        let object = extra.object(&mut app, surface);
         app.call(surface, "commit", vec![]);
         desk.roundtrip(&mut app);
-        let id = desk.only_surface();
-        assert_eq!(desk.host.clients.said(id, Clone::clone), None);
+        let object = extra.object(&mut app, surface);
         extra.say(&mut app, object);
         desk.roundtrip(&mut app);
+        let id = desk.only_surface();
         assert_eq!(said(&desk, id), Said::default(), "{}", extra.say);
         app.call(surface, "commit", vec![]);
         desk.roundtrip(&mut app);

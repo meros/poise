@@ -45,8 +45,6 @@ use tracing::{debug, info, warn};
 
 use crate::desktop_compat::DesktopCompatState;
 use crate::input_protocols::InputProtocolState;
-use crate::protocols::background_effect::BackgroundEffectGlobalState;
-use crate::protocols::effect_shape::EffectShapeGlobalState;
 use crate::protocols::global_shortcuts::GlobalShortcuts;
 use crate::protocols::layer_shell::LayerShellGlobalState;
 use crate::protocols::toplevel_drag::ToplevelDragState;
@@ -197,8 +195,6 @@ pub struct PoiseState {
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
-    pub effect_shape_state: EffectShapeGlobalState,
-    pub background_effect_state: BackgroundEffectGlobalState,
     _window_view_state: WindowViewGlobalState,
     /// Windows that the scene draws inside the surfaces of clients.
     pub(crate) window_views: window_views::WindowViews,
@@ -494,8 +490,6 @@ impl PoiseState {
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&display_handle);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
-        let effect_shape_state = EffectShapeGlobalState::new::<Self>(&display_handle);
-        let background_effect_state = BackgroundEffectGlobalState::new(&display_handle);
         let window_view_state = WindowViewGlobalState::new(&display_handle);
         let global_shortcuts = GlobalShortcuts::new(&display_handle);
         let toplevel_drag = ToplevelDragState::new::<Self>(&display_handle);
@@ -562,8 +556,6 @@ impl PoiseState {
             seat_state,
             data_device_state,
             primary_selection_state,
-            effect_shape_state,
-            background_effect_state,
             _window_view_state: window_view_state,
             window_views: window_views::WindowViews::default(),
             global_shortcuts,

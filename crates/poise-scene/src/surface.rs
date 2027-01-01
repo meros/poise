@@ -1,10 +1,13 @@
 //! What the scene knows of a client's surface: its buffer, its regions and its last good picture.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use poise_math::{ColorDescription, Point, Rect, RenderingIntent};
-use poise_types::{OutputTransform, SurfaceId};
+use poise_types::{EffectShape, InputRegionOp, OutputTransform, SurfaceId};
 use serde::{Deserialize, Serialize};
+
+use crate::blur_region::blur_shapes;
 
 /// Backend-agnostic handle to an uploaded GPU texture or shm buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,103 +50,6 @@ impl BufferHandle {
     }
 }
 
-/// Protocol limit from `wlrfx-background-effect-shape-v1`.
-pub const MAX_EFFECT_SHAPES: usize = 16;
-
-/// One rounded rectangle in surface-local logical coordinates (`wlrfx-background-effect-shape-v1` v1/v2).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct EffectShape {
-    pub rect: Rect,
-    /// Corner radii clockwise from top-left: `[tl, tr, br, bl]`.
-    pub radii: [f32; 4],
-    /// Soft edge distance in surface-local logical pixels (`0.0` = hard edge; v2 feathered shapes).
-    pub feather: f32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EffectShapeDecodeError {
-    InvalidShapes,
-    TooManyShapes,
-}
-
-/// Decode a `wl_array` of `wl_fixed_t` (24.8 signed i32, host endianness) from
-/// `wlrfx_background_effect_shape_v1::{set_shapes, set_feathered_shapes}`.
-pub fn decode_wl_fixed_shapes(
-    bytes: &[u8],
-    feathered: bool,
-) -> Result<Vec<EffectShape>, EffectShapeDecodeError> {
-    let words_per_shape = if feathered { 9 } else { 8 };
-    let stride = words_per_shape * 4;
-    if bytes.len() % stride != 0 {
-        return Err(EffectShapeDecodeError::InvalidShapes);
-    }
-    let count = bytes.len() / stride;
-    if count > MAX_EFFECT_SHAPES {
-        return Err(EffectShapeDecodeError::TooManyShapes);
-    }
-
-    let mut out = Vec::with_capacity(count);
-    for chunk in bytes.chunks_exact(stride) {
-        let word = |idx: usize| -> f32 {
-            let off = idx * 4;
-            let raw =
-                i32::from_ne_bytes([chunk[off], chunk[off + 1], chunk[off + 2], chunk[off + 3]]);
-            (raw as f32) / 256.0
-        };
-        let x = word(0);
-        let y = word(1);
-        let w = word(2);
-        let h = word(3);
-        let r_tl = word(4);
-        let r_tr = word(5);
-        let r_br = word(6);
-        let r_bl = word(7);
-        let feather = if feathered { word(8) } else { 0.0 };
-
-        if w <= 0.0
-            || h <= 0.0
-            || r_tl < 0.0
-            || r_tr < 0.0
-            || r_br < 0.0
-            || r_bl < 0.0
-            || feather < 0.0
-        {
-            return Err(EffectShapeDecodeError::InvalidShapes);
-        }
-        let max_r = w.min(h) * 0.5;
-        out.push(EffectShape {
-            rect: Rect::new(x, y, w, h),
-            radii: [
-                r_tl.min(max_r),
-                r_tr.min(max_r),
-                r_br.min(max_r),
-                r_bl.min(max_r),
-            ],
-            feather,
-        });
-    }
-    Ok(out)
-}
-
-/// Encode `EffectShape`s into a `wl_array` of host-endian `wl_fixed_t` values.
-#[must_use]
-pub fn encode_wl_fixed_shapes(shapes: &[EffectShape], feathered: bool) -> Vec<u8> {
-    let words = if feathered { 9 } else { 8 };
-    let mut out = Vec::with_capacity(shapes.len() * words * 4);
-    let to_fixed = |v: f32| ((v * 256.0).round() as i32).to_ne_bytes();
-    for s in shapes {
-        for v in [
-            s.rect.x, s.rect.y, s.rect.w, s.rect.h, s.radii[0], s.radii[1], s.radii[2], s.radii[3],
-        ] {
-            out.extend_from_slice(&to_fixed(v));
-        }
-        if feathered {
-            out.extend_from_slice(&to_fixed(s.feather));
-        }
-    }
-    out
-}
-
 /// Double-buffered background-effect shape state attached to a `wl_surface`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub enum SurfaceEffectShapeState {
@@ -152,13 +58,6 @@ pub enum SurfaceEffectShapeState {
     Unset,
     /// Client supplied explicit shapes (an empty `Vec` explicitly disables background effects).
     Explicit(Vec<EffectShape>),
-}
-
-/// Single boolean add/subtract operation inside a Wayland `wl_region`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub enum InputRegionOp {
-    Add(Rect),
-    Subtract(Rect),
 }
 
 /// Double-buffered input region (`wl_surface.set_input_region`) in surface-local logical coordinates.
@@ -383,7 +282,9 @@ pub struct SurfaceSource {
     pub effect_shape: SurfaceEffectShapeState,
     /// Where the client wants a blur (`ext_background_effect_surface_v1`), in the coordinates of
     /// the surface and not cut to it. `None`: it has not said, which is not the same as nowhere.
-    pub blur_region: Option<std::sync::Arc<[EffectShape]>>,
+    pub blur_region: Option<Vec<EffectShape>>,
+    /// What [`Self::blur_region`] was made of.
+    blur_asked: Option<Arc<[InputRegionOp]>>,
     /// Optional `wlr-layer-shell` namespace (used to look up `layer_effects` glass materials).
     pub layer_namespace: Option<String>,
     /// Input hit-test region in surface-local logical coordinates (`wl_surface.set_input_region`).
@@ -424,6 +325,7 @@ impl SurfaceSource {
             alpha_multiplier: 1.0,
             effect_shape: SurfaceEffectShapeState::Unset,
             blur_region: None,
+            blur_asked: None,
             layer_namespace: None,
             input_region: InputRegion::Infinite,
             opaque_region: Vec::new(),
@@ -820,16 +722,17 @@ impl SurfaceStore {
         }
     }
 
-    /// See [`SurfaceSource::blur_region`].
-    pub fn set_blur_region(
-        &mut self,
-        id: SurfaceId,
-        region: Option<std::sync::Arc<[EffectShape]>>,
-    ) {
+    /// The client wants a blur in this region. See [`SurfaceSource::blur_region`].
+    pub fn set_blur_region(&mut self, id: SurfaceId, asked: Option<Arc<[InputRegionOp]>>) {
         let entry = self
             .sources
             .entry(id)
             .or_insert_with(|| SurfaceSource::new(id));
+        if entry.blur_asked == asked {
+            return;
+        }
+        let region = asked.as_deref().map(blur_shapes);
+        entry.blur_asked = asked;
         if entry.blur_region != region {
             entry.blur_region = region;
             self.bump(id);
@@ -1190,44 +1093,6 @@ mod tests {
         // Unpinned again: the snapshot follows commits.
         store.commit_buffer(surf, Some(frame(4)), vec![]);
         assert_eq!(store.get(surf).unwrap().frozen_snapshot, Some(frame(4)));
-    }
-
-    #[test]
-    fn decodes_and_validates_wlrfx_feathered_effect_shapes() {
-        let shapes = vec![EffectShape {
-            rect: Rect::new(10.5, 20.0, 200.0, 40.0),
-            radii: [18.0, 18.0, 18.0, 18.0],
-            feather: 6.25,
-        }];
-        let wire = encode_wl_fixed_shapes(&shapes, true);
-        assert_eq!(wire.len(), 9 * 4);
-        let decoded = decode_wl_fixed_shapes(&wire, true).expect("valid v2 wire");
-        assert_eq!(decoded.len(), 1);
-        assert!((decoded[0].rect.x - 10.5).abs() < 0.01);
-        assert!((decoded[0].feather - 6.25).abs() < 0.01);
-
-        // Radii larger than half the shorter side clamp cleanly.
-        let oversized = vec![EffectShape {
-            rect: Rect::new(0.0, 0.0, 100.0, 30.0),
-            radii: [99.0; 4],
-            feather: 0.0,
-        }];
-        let clamped = decode_wl_fixed_shapes(&encode_wl_fixed_shapes(&oversized, false), false)
-            .expect("clamps radius");
-        assert_eq!(clamped[0].radii, [15.0; 4]);
-
-        // More than 16 shapes -> TooManyShapes.
-        let many: Vec<EffectShape> = (0..17)
-            .map(|i| EffectShape {
-                rect: Rect::new(i as f32 * 20.0, 0.0, 10.0, 10.0),
-                radii: [2.0; 4],
-                feather: 0.0,
-            })
-            .collect();
-        assert_eq!(
-            decode_wl_fixed_shapes(&encode_wl_fixed_shapes(&many, false), false),
-            Err(EffectShapeDecodeError::TooManyShapes)
-        );
     }
 
     #[test]

@@ -37,6 +37,7 @@
 
 mod activation;
 mod alpha_modifier;
+mod background_effect;
 mod capture;
 mod clients;
 mod color_management;
@@ -44,13 +45,16 @@ mod color_representation;
 mod content_type;
 #[doc(hidden)]
 pub mod dispatch;
+mod effect_shape;
 pub mod event;
 mod fractional_scale;
 mod gamma_control;
 mod idle_inhibit;
 mod idle_notify;
 mod output_management;
+mod own;
 mod presentation;
+mod region;
 mod said;
 mod screens;
 mod security_context;
@@ -73,6 +77,7 @@ pub use event::{
 };
 pub use output_management::{Head, HeadState, HeadWish, LayoutId, LayoutResult, ModeWish};
 pub use presentation::{Flip, Refresh, Shown};
+pub use region::region_steps;
 pub use said::Said;
 pub use screens::ScreenInfo;
 pub use security_context::Sandbox;

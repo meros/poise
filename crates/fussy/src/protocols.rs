@@ -15,7 +15,7 @@ use wayland_protocols::xdg;
 use wayland_protocols_misc as misc;
 use wayland_protocols_wlr as wlr;
 
-/// The client code for a protocol whose XML is in `poise-backend/protocols/`.
+/// The client code for a protocol whose XML is in `poise-wayland/protocols/`.
 macro_rules! from_xml {
     ($module:ident, $xml:literal) => {
         mod $module {
@@ -40,15 +40,15 @@ macro_rules! from_xml {
 
 from_xml!(
     effect_shape,
-    "../poise-backend/protocols/wlrfx-background-effect-shape-v1.xml"
+    "../poise-wayland/protocols/wlrfx-background-effect-shape-v1.xml"
 );
 from_xml!(
     window_view,
-    "../poise-backend/protocols/poise-window-view-v1.xml"
+    "../poise-wayland/protocols/poise-window-view-v1.xml"
 );
 from_xml!(
     global_shortcuts,
-    "../poise-backend/protocols/poise-global-shortcuts-v1.xml"
+    "../poise-wayland/protocols/poise-global-shortcuts-v1.xml"
 );
 
 /// The interface of every global that a case may ask for. The rest follows from those.

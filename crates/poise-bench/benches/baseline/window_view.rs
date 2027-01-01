@@ -10,8 +10,8 @@ use wayland_client::protocol::*;
 pub mod __interfaces {
     use wayland_client::backend as wayland_backend;
     use wayland_client::protocol::__interfaces::*;
-    wayland_scanner::generate_interfaces!("../poise-backend/protocols/poise-window-view-v1.xml");
+    wayland_scanner::generate_interfaces!("../poise-wayland/protocols/poise-window-view-v1.xml");
 }
 use self::__interfaces::*;
 
-wayland_scanner::generate_client_code!("../poise-backend/protocols/poise-window-view-v1.xml");
+wayland_scanner::generate_client_code!("../poise-wayland/protocols/poise-window-view-v1.xml");

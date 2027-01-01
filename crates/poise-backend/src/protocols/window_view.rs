@@ -25,11 +25,13 @@ pub mod generated {
     pub mod __interfaces {
         use wayland_server::backend as wayland_backend;
         use wayland_server::protocol::__interfaces::*;
-        wayland_scanner::generate_interfaces!("protocols/poise-window-view-v1.xml");
+        wayland_scanner::generate_interfaces!(
+            "../poise-wayland/protocols/poise-window-view-v1.xml"
+        );
     }
     use self::__interfaces::*;
 
-    wayland_scanner::generate_server_code!("protocols/poise-window-view-v1.xml");
+    wayland_scanner::generate_server_code!("../poise-wayland/protocols/poise-window-view-v1.xml");
 }
 
 use generated::poise_window_view_manager_v1::{self as manager, PoiseWindowViewManagerV1};

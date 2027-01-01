@@ -3,17 +3,18 @@
 mod subsurfaces;
 
 use poise_math::Rect;
-use poise_scene::{BufferHandle, InputRegion, InputRegionOp, SceneNodeKind};
+use poise_scene::{BufferHandle, InputRegion, SceneNodeKind, SurfaceEffectShapeState};
 use poise_types::{OutputId, SurfaceId, WindowId};
+use poise_wayland::{Said, region_steps};
 use smithay::backend::renderer::buffer_dimensions;
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{
-    BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, RectangleKind,
-    RegionAttributes, SurfaceAttributes, TraversalAction, add_pre_commit_hook, get_parent,
-    get_role, with_states, with_surface_tree_downward,
+    BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
+    TraversalAction, add_pre_commit_hook, get_parent, get_role, with_states,
+    with_surface_tree_downward,
 };
 use smithay::wayland::drm_syncobj::DrmSyncobjCachedState;
 use smithay::wayland::shell::xdg::XDG_TOPLEVEL_ROLE;
@@ -23,10 +24,7 @@ use wayland_server::Resource;
 
 use super::toplevels::take_acked;
 use super::{PoiseClientState, PoiseState};
-use crate::delegate_effect_shape;
 use crate::desktop_compat::monotonic_now;
-use crate::protocols::background_effect::committed_blur_region;
-use crate::protocols::effect_shape::commit_surface_effect_shape;
 use crate::protocols::layer_shell::commit_layer_surface_state;
 use crate::protocols::window_view::committed_views;
 
@@ -392,22 +390,24 @@ impl PoiseState {
         }
     }
 
-    fn sync_surface_attributes(&mut self, surface: &WlSurface, sid: SurfaceId) {
-        let said = self.clients.said(sid, |s| (s.alpha, s.colors.clone()));
-        if let Some((alpha, colors)) = said {
-            self.scene.surfaces.set_alpha_multiplier(sid, alpha);
-            let (colors, intent) = colors.unzip();
-            let intent = intent.unwrap_or_default();
-            self.scene
-                .surfaces
-                .set_color_description(sid, colors, intent);
-        }
-        if let Some(effect_shape) = commit_surface_effect_shape(surface) {
-            self.scene.surfaces.set_effect_shape(sid, effect_shape);
-        }
+    /// What the app of `sid` said of it besides its picture.
+    fn show_as_said(&mut self, sid: SurfaceId, said: Said) {
+        let surfaces = &mut self.scene.surfaces;
+        surfaces.set_alpha_multiplier(sid, said.alpha);
+        let (colors, intent) = said.colors.unzip();
+        surfaces.set_color_description(sid, colors, intent.unwrap_or_default());
+        surfaces.set_blur_region(sid, said.blur);
+        let shapes = said.shapes.map(|s| s.to_vec());
+        surfaces.set_effect_shape(
+            sid,
+            shapes.map_or_else(Default::default, SurfaceEffectShapeState::Explicit),
+        );
+    }
 
-        let blur = with_states(surface, committed_blur_region);
-        self.scene.surfaces.set_blur_region(sid, blur);
+    fn sync_surface_attributes(&mut self, surface: &WlSurface, sid: SurfaceId) {
+        if let Some(said) = self.clients.said(sid, Said::clone) {
+            self.show_as_said(sid, said);
+        }
         if let Some(views) = with_states(surface, committed_views) {
             self.set_views(sid, views);
         }
@@ -421,8 +421,11 @@ impl PoiseState {
                 let input = attrs
                     .input_region
                     .as_ref()
-                    .map_or(InputRegion::Infinite, |r| InputRegion::Ops(region_ops(r)));
-                let opaque = attrs.opaque_region.as_ref().map_or(Vec::new(), region_ops);
+                    .map_or(InputRegion::Infinite, |r| InputRegion::Ops(region_steps(r)));
+                let opaque = attrs
+                    .opaque_region
+                    .as_ref()
+                    .map_or(Vec::new(), region_steps);
                 drop(attr_guard);
 
                 let mut vp_guard = states.cached_state.get::<ViewportCachedState>();
@@ -446,26 +449,6 @@ impl PoiseState {
             .surfaces
             .set_viewport(sid, viewport_src, viewport_dst);
     }
-}
-
-/// The steps of a client's `wl_region`, for the scene.
-pub(crate) fn region_ops(region: &RegionAttributes) -> Vec<InputRegionOp> {
-    region
-        .rects
-        .iter()
-        .map(|(kind, r)| {
-            let rect = Rect::new(
-                r.loc.x as f32,
-                r.loc.y as f32,
-                r.size.w as f32,
-                r.size.h as f32,
-            );
-            match kind {
-                RectangleKind::Add => InputRegionOp::Add(rect),
-                RectangleKind::Subtract => InputRegionOp::Subtract(rect),
-            }
-        })
-        .collect()
 }
 
 // ── Smithay & Poise Protocol Handlers ────────────────────────────────────
@@ -731,4 +714,3 @@ impl CompositorHandler for PoiseState {
 
 delegate_compositor!(PoiseState);
 delegate_viewporter!(PoiseState);
-delegate_effect_shape!(PoiseState);
