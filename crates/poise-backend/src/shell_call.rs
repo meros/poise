@@ -106,9 +106,10 @@ impl PoiseState {
                     let _ = shell.event(self, &ev, fx);
                 }
             }
-            // What the shell starts with waits for the backend to say it is time.
-            Effect::Spawn(cmd) if self.shell_starting => self.startup_commands.push(cmd),
             Effect::Spawn(cmd) => {
+                let Some(cmd) = self.programs.hold(cmd) else {
+                    return;
+                };
                 let place = shell.place();
                 if !self.use_ready_window(&cmd, place.as_ref()) {
                     self.spawn_app(&cmd, place);
@@ -169,8 +170,7 @@ impl PoiseState {
         self.transactions
             .set_hold_ms(config.settle_hold_ms.unwrap_or(crate::transaction::HOLD_MS));
         self.engine_config = config;
-        let ready = self.engine_config.keep_ready.clone();
-        self.set_keep_ready(&ready);
+        self.set_keep_ready();
         if input_changed {
             let input = self.engine_config.input.clone();
             // Programs started from now on get the new pointer theme.

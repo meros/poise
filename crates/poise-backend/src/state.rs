@@ -313,16 +313,12 @@ pub struct PoiseState {
     pub(crate) shell_timers: BTreeMap<u64, u64>,
     /// The cursor the shell wants over its own parts.
     pub(crate) shell_cursor_shape: Option<poise_shell::CursorShape>,
-    /// `Shell::start` ran, or is running: programs it starts wait in `startup_commands`.
-    shell_started: bool,
     /// `poise-host` relays the shell's IPC socket (`Engine::ipc_relayed`).
     pub(crate) ipc_relayed: bool,
     /// The window anchors of the shell's last draw ([`Self::window_anchor`]).
     window_anchors: HashMap<WindowId, poise_scene::SceneNodeId>,
-    pub(crate) shell_starting: bool,
-    pub(crate) startup_commands: Vec<String>,
-    /// Programs that are started before their command runs.
-    pub(crate) keep_ready: crate::keep_ready::KeepReady,
+    /// The programs that Poise starts by itself.
+    pub(crate) programs: crate::programs::Programs,
     /// The surface of each window.
     pub window_toplevels: HashMap<WindowId, SurfaceId>,
     /// Newly created `xdg_toplevel` surfaces waiting for their initial `wl_surface.commit`
@@ -593,12 +589,9 @@ impl PoiseState {
             buttons_to_client: HashSet::new(),
             shell_timers: BTreeMap::new(),
             shell_cursor_shape: None,
-            shell_started: false,
             ipc_relayed: false,
             window_anchors: HashMap::new(),
-            shell_starting: false,
-            startup_commands: Vec::new(),
-            keep_ready: crate::keep_ready::KeepReady::default(),
+            programs: crate::programs::Programs::default(),
             window_toplevels: HashMap::new(),
             pending_toplevels: HashSet::new(),
             live_windows: std::collections::BTreeSet::new(),
@@ -649,32 +642,6 @@ impl PoiseState {
     fn with_first_keymap_file(mut self) -> Self {
         self.load_first_keymap_file();
         self
-    }
-
-    /// Start the shell once (`Shell::start`). The programs it asks to start wait for
-    /// [`Self::run_startup_commands`].
-    pub(crate) fn start_shell(&mut self) {
-        if self.shell_started {
-            return;
-        }
-        self.shell_started = true;
-        self.shell_starting = true;
-        self.call_shell(|shell, me, fx| shell.start(me, fx));
-        self.shell_starting = false;
-    }
-
-    /// Spawn what the shell asked to start when it started (the config's `exec` and
-    /// `exec_always`), with the Sway/Wayland session env, on the first start of a session.
-    pub fn run_startup_commands(&mut self) {
-        self.start_shell();
-        self.start_keep_ready();
-        let commands = std::mem::take(&mut self.startup_commands);
-        if !self.is_first_start() {
-            return;
-        }
-        for cmd in commands {
-            self.spawn_command(&cmd);
-        }
     }
 
     /// Spawn a shell command with `WAYLAND_DISPLAY`, `SWAYSOCK`, `I3SOCK`, and Sway desktop env,

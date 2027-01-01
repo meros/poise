@@ -15,7 +15,6 @@ crates/poise-backend/src/input_protocols/gestures.rs
 crates/poise-backend/src/input_protocols/ime.rs
 crates/poise-backend/src/input_protocols/inhibitor.rs
 crates/poise-backend/src/ipc_host.rs
-crates/poise-backend/src/keep_ready.rs
 crates/poise-backend/src/keyboard_leds.rs
 crates/poise-backend/src/keys.rs
 crates/poise-backend/src/lock_fade.rs
@@ -23,6 +22,7 @@ crates/poise-backend/src/outputs.rs
 crates/poise-backend/src/outputs/asked.rs
 crates/poise-backend/src/popups.rs
 crates/poise-backend/src/privacy.rs
+crates/poise-backend/src/programs.rs
 crates/poise-backend/src/runtime_settings.rs
 crates/poise-backend/src/sandbox.rs
 crates/poise-backend/src/session_lock.rs
