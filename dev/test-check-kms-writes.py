@@ -23,6 +23,8 @@ class CheckKmsWrites(unittest.TestCase):
             "file.page_flip(crtc, fb, flags, None)",
             "file.set_cursor2(self.crtc, Some(&buffer), (0, 0))",
             "card.set_property(conn, prop, 1)",
+            "file.destroy_framebuffer(*fb)",
+            "libc::ioctl(fd, DRM_IOCTL_MODE_CLOSEFB as _, &mut arg)",
         ):
             self.assertEqual(len(writes.check({FILE: code}, {})), 1, code)
             self.assertEqual(writes.check({"crates/poise-kms/src/drm_card.rs": code}, {}), [], code)
@@ -35,6 +37,8 @@ class CheckKmsWrites(unittest.TestCase):
             "scene.set_cursor(pointer.signature(size), || {",
             "self.set_cursor_image(image);",
             "surface.set_crtc_later();",
+            "// without CLOSEFB it goes dark",
+            "gl.destroy_framebuffers();",
         ):
             self.assertEqual(writes.check({FILE: code}, {}), [], code)
 

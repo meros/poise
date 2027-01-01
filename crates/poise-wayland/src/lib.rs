@@ -26,7 +26,8 @@
 //!    its next commit on: that is a field of [`Said`].
 //! 6. **An end is told once,** whether the app destroyed the object or is gone itself.
 //! 7. **The half of a protocol that is not Wayland** (a table, a state machine) is a file of its
-//!    own that names no protocol object, with its tests in it.
+//!    own that names no protocol object, with its tests in it. Its first lines say `Pure: names no Wayland
+//!    type.`, and `dev/check-pure-files.py` holds it to that.
 //!
 //! # To add a protocol
 //!

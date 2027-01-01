@@ -2,6 +2,8 @@
 //!
 //! Left and right work like top and bottom, and neither knows of the other. So all of it is worked
 //! out for one [`Line`] at a time.
+//!
+//! Pure: names no Wayland type.
 
 /// A rectangle in whole points of the layout.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

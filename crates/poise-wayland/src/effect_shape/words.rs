@@ -1,5 +1,7 @@
 //! Shapes as they come: for each its place, its size and its corners, and how soft its edge is, all
 //! in 256ths (`wl_fixed`).
+//!
+//! Pure: names no Wayland type.
 
 use poise_math::Rect;
 use poise_types::{EffectShape, MAX_EFFECT_SHAPES};

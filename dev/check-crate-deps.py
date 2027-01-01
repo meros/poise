@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """Check the dependency direction of the workspace crates (docs/internals/ENGINE_AND_SHELL.md, Crates).
 
-1. An engine crate does not depend on a crate below the line.
+1. An engine crate depends on the workspace crates that MAY names for it, and on no other. So does fussy, which
+   tests Poise from outside. Its tests may use those too, and what TESTS_MAY names.
 2. A WM crate and a look crate do not reach each other, also not through other crates.
 3. Only the crates in USES_SMITHAY use the copy of Smithay in vendor/.
-4. poise-wayland, which speaks with the apps, reaches nothing that draws, lays out or drives a device, also
-   not through other crates.
-5. fussy, which tests Poise from outside, uses nothing of Poise but poise-wire.
 
 And one line inside a crate: the layouts in poise-wm/src/layout/ see their windows, an area and a gap,
 and nothing of the WM around them (docs/LAYOUTS.md). Their tests may.
 
-Dev-dependencies do not count; optional, build and target dependencies do. Known violations are in
+Optional, build and target dependencies count. Dev-dependencies count for rule 1 alone. Known violations are in
 crate-deps-allowlist.txt, and an entry there that is no longer needed is an error too.
 
 Usage: check-crate-deps.py [--metadata FILE] [--allowlist FILE] [--wm DIR]
@@ -25,23 +23,48 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Every workspace crate. Engine crates are above the line.
-ENGINE = {
-    "poise-math",
-    "poise-types",
-    "poise-buffer",
-    "poise-kms",
-    # Every protocol object of the apps, and its state.
-    "poise-wayland",
-    "poise-scene",
-    "poise-shell",
-    "poise-input",
-    "poise-render",
-    "poise-backend",
-    # The Wayland wire format and protocol tables; no workspace dependencies.
-    "poise-wire",
-    # Owns app connections across Poise restarts (docs/LIVE_SWITCH.md); only poise-wire of the workspace.
-    "poise-host",
+# The engine: crate -> what it may depend on. This is the table of https://github.com/meros/poise/issues/265.
+# A border is here before its crate, so that the crate is born with it.
+COMMON = {"poise-math", "poise-types"}
+MAY = {
+    "poise-math": set(),
+    "poise-types": {"poise-math"},
+    "poise-buffer": COMMON,
+    "poise-kms": COMMON | {"poise-buffer"},
+    "poise-pacing": COMMON,
+    "poise-devices": COMMON,
+    # Every protocol object of the apps, and its state. A test of it starts no Poise.
+    "poise-wayland": COMMON | {"poise-buffer"},
+    "poise-scene": COMMON,
+    "poise-shell": COMMON | {"poise-scene"},
+    "poise-input": COMMON | {"poise-scene", "poise-shell"},
+    "poise-render": COMMON | {"poise-buffer", "poise-scene"},
+    # The Wayland wire format and protocol tables.
+    "poise-wire": set(),
+    # Owns app connections across Poise restarts (docs/LIVE_SWITCH.md).
+    "poise-host": {"poise-wire"},
+    # Joins them to a shell.
+    "poise-backend": COMMON
+    | {
+        "poise-buffer",
+        "poise-devices",
+        "poise-host",
+        "poise-input",
+        "poise-kms",
+        "poise-pacing",
+        "poise-render",
+        "poise-scene",
+        "poise-shell",
+        "poise-wayland",
+        "poise-wire",
+    },
+}
+ENGINE = set(MAY)
+# A test client that also runs on other compositors: it must not lean on what it tests.
+MAY["fussy"] = {"poise-wire"}
+TESTS_MAY = {
+    # Its client can say what no library would.
+    "poise-wayland": {"fussy"},
 }
 WM = {"poise-wm", "poise-wm-i3"}
 LOOK = {"poise-look-edge", "poise-look-retro"}
@@ -81,24 +104,16 @@ LAYOUT_USES = {
 }
 LAYOUT_CRATES = {"std", "core", "poise_math", "serde"}
 
-# Speaks with the apps and tells its host what they do. A test of it starts no Poise.
-SPEAKER = "poise-wayland"
-SPEAKER_NEVER = {"poise-scene", "poise-shell", "poise-input", "poise-render", "poise-kms"}
-
-# A test client that also runs on other compositors: it must not lean on what it tests.
-OUTSIDER = "fussy"
-OUTSIDER_USES = {"poise-wire"}
-
 HERE = Path(__file__).resolve().parent
 
 
-def workspace_edges(metadata):
-    """crate -> the workspace crates and the Smithay it depends on, without dev-dependencies."""
+def workspace_edges(metadata, tests=False):
+    """crate -> the workspace crates and the Smithay it depends on; with `tests`, what only its tests do."""
     members = set(metadata["workspace_members"])
     packages = [p for p in metadata["packages"] if p["id"] in members]
     names = {p["name"] for p in packages} | {SMITHAY}
     return {
-        p["name"]: {d["name"] for d in p["dependencies"] if d["kind"] != "dev" and d["name"] in names}
+        p["name"]: {d["name"] for d in p["dependencies"] if (d["kind"] == "dev") == tests and d["name"] in names}
         for p in packages
     }
 
@@ -117,12 +132,16 @@ def path_between(edges, start, goal):
     return None
 
 
-def violations(edges):
-    """(from, to) -> why it is not allowed."""
+def violations(edges, test_edges):
+    """(from, to) -> why it is not allowed. What only the tests of `from` use is `to (tests)`."""
     found = {}
-    for crate in sorted(ENGINE & edges.keys()):
-        for dep in sorted(edges[crate] - ENGINE - {SMITHAY}):
-            found[crate, dep] = "an engine crate depends on a crate below the line"
+    for crate in sorted(MAY.keys() & edges.keys()):
+        may = MAY[crate] | {SMITHAY}
+        for dep in sorted(edges[crate] - may):
+            found[crate, dep] = "MAY in dev/check-crate-deps.py does not name it"
+        may = MAY[crate] | TESTS_MAY.get(crate, set()) | {crate} | ({SMITHAY} if crate in USES_SMITHAY else set())
+        for dep in sorted(test_edges[crate] - may):
+            found[crate, f"{dep} (tests)"] = "the tests of a crate lean on no more than the crate"
     for starts, goals in ((WM, LOOK), (LOOK, WM)):
         for start in sorted(starts & edges.keys()):
             for goal in sorted(goals & edges.keys()):
@@ -131,11 +150,6 @@ def violations(edges):
     for crate in sorted(edges.keys() - USES_SMITHAY):
         if SMITHAY in edges[crate]:
             found[crate, SMITHAY] = "only some crates may use Smithay (USES_SMITHAY)"
-    for dep in sorted(SPEAKER_NEVER & edges.keys()):
-        if path := path_between(edges, SPEAKER, dep):
-            found[SPEAKER, dep] = f"it must not know what is done with what it tells ({' -> '.join(path)})"
-    for dep in sorted(edges.get(OUTSIDER, set()) - OUTSIDER_USES):
-        found[OUTSIDER, dep] = "a test client from outside uses nothing of Poise but poise-wire"
     return found
 
 
@@ -161,7 +175,7 @@ def check(metadata, allowlist_text, allowlist_name="allowlist"):
     allowed, errors = read_allowlist(allowlist_text, allowlist_name)
     for crate in sorted(edges.keys() - KNOWN):
         errors.append(f"{crate} is not listed in dev/check-crate-deps.py: say which side of the line it is on")
-    found = violations(edges)
+    found = violations(edges, workspace_edges(metadata, tests=True))
     for (start, goal), why in found.items():
         if (start, goal) not in allowed:
             errors.append(f"{start} -> {goal}: {why}")

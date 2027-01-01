@@ -277,6 +277,19 @@
                 cp ${./dev/test-check-quirks.py} test-check-quirks.py
                 python3 test-check-quirks.py
                 python3 check-quirks.py tree
+                cp ${./dev/check-kms-writes.py} check-kms-writes.py
+                cp ${./dev/test-check-kms-writes.py} test-check-kms-writes.py
+                python3 test-check-kms-writes.py
+                python3 check-kms-writes.py tree
+                cp ${./dev/check-pure-files.py} check-pure-files.py
+                cp ${./dev/test-check-pure-files.py} test-check-pure-files.py
+                python3 test-check-pure-files.py
+                python3 check-pure-files.py tree
+                cp ${./dev/check-poise-state.py} check-poise-state.py
+                cp ${./dev/test-check-poise-state.py} test-check-poise-state.py
+                cp ${./dev/poise-state-files.txt} tree/dev/poise-state-files.txt
+                python3 test-check-poise-state.py
+                python3 check-poise-state.py tree
                 touch $out
               '';
 

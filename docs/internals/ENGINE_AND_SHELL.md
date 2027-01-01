@@ -118,20 +118,36 @@ The looks are `edge`, the default, and `retro`. `poise_look` changes between the
 Two dependency rules keep the contracts real. `dev/check-crate-deps.py` checks them in `just check` and
 `nix flake check`:
 
-1. The engine's crates (`poise-math`, `poise-types`, `poise-buffer`, `poise-kms`, `poise-wayland`,
-   `poise-scene`, `poise-shell`, `poise-input`, `poise-render`, `poise-backend`, `poise-wire`,
-   `poise-host`) depend on no workspace crate outside this list.
+1. Each crate of the engine has a list of the crates that it may depend on, `MAY` in that script, and none of
+   them is a window manager, a look or a shell. The crates with one are the engine.
 2. A window manager and a look never reach each other, not even through a third crate.
 
-[`poise-wayland`](ARCHITECTURE.md#protocols-and-sockets), which speaks with the apps, reaches none of the
-crates for the scene, the shell, the input, the picture and the screens.
+So [`poise-wayland`](ARCHITECTURE.md#protocols-and-sockets), which speaks with the apps, reaches none of the
+crates for the scene, the shell, the input, the picture and the screens. [`fussy`](FUSSY.md), which tests Poise from
+outside, has a list as well: `poise-wire` alone.
 
-[`fussy`](FUSSY.md), which tests Poise from outside, may use `poise-wire` alone.
+The tests of an engine crate keep to its list too. Those that do not yet are in `dev/crate-deps-allowlist.txt`, which
+only gets shorter.
 
 The same script holds [layouts](LAYOUT_ENGINE.md) to the few types they may use.
 
 `dev/check-smithay-uses.py` runs beside it. It compares the modules of `vendor/smithay` that each crate names
 with `dev/smithay-uses.txt`, and that list only gets shorter.
+
+`dev/check-pure-files.py` looks into files. One that begins with `//! Pure: names no Wayland type.` is a table or a
+state machine that can be tested without an app, and it stays that.
+
+### What belongs in PoiseState
+
+`PoiseState` (`poise-backend/src/state.rs`) is what the loop hands to every callback. It joins the parts of the engine
+and passes on what one has to tell another. A method on it reaches all of them, so it should hold no rule and no state
+of its own.
+
+A new feature is a type of its own in a file of its own: private fields, and methods that take the values they need and
+return what is to be done. `PoiseState` has it as one field, and the code that calls it there is a few lines.
+
+Many files are older than this. `dev/poise-state-files.txt` lists those with an `impl PoiseState`, and
+`dev/check-poise-state.py` keeps the list from growing.
 
 ## The loop
 

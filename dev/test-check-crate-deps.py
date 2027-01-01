@@ -35,9 +35,35 @@ class CheckCrateDeps(unittest.TestCase):
         crates = {"poise-wm": [], "poise-scene": ["poise-wm"]}
         self.assertIn("duplicate", errors(crates, entry * 2)[0])
 
-    def test_only_dev_dependencies_are_exempt(self):
-        self.assertEqual(errors({"poise-wm": [], "poise-render": ["dev:poise-wm"]}), [])
-        self.assertEqual(len(errors({"poise-wm": [], "poise-render": ["build:poise-wm"]})), 1)
+    def test_an_engine_crate_has_its_own_list(self):
+        for crate, dep in (
+            ("poise-kms", "poise-render"),
+            ("poise-kms", "poise-wayland"),
+            ("poise-buffer", "poise-scene"),
+            ("poise-pacing", "poise-kms"),
+            ("poise-devices", "poise-shell"),
+            ("poise-render", "poise-kms"),
+            ("poise-host", "poise-types"),
+        ):
+            self.assertIn(f"{crate} -> {dep}: MAY", errors({crate: [dep], dep: []})[0])
+            self.assertEqual(len(errors({crate: [f"build:{dep}"], dep: []})), 1)
+        self.assertEqual(errors({"poise-kms": ["poise-buffer", "poise-types"], "poise-buffer": [], "poise-types": []}), [])
+
+    def test_no_crate_is_on_two_lists_that_need_each_other(self):
+        for crate in deps.MAY:
+            self.assertIsNone(deps.path_between(deps.MAY, crate, crate), crate)
+            self.assertLessEqual(deps.MAY[crate] | deps.TESTS_MAY.get(crate, set()), deps.KNOWN)
+
+    def test_the_tests_of_an_engine_crate_have_a_list_too(self):
+        crates = {"poise-wm": [], "poise-render": ["dev:poise-wm"]}
+        self.assertIn("poise-render -> poise-wm (tests)", errors(crates)[0])
+        self.assertEqual(errors(crates, "poise-render -> poise-wm (tests)  # why"), [])
+        # That is no leave for the crate itself, and the line goes when the tests need it no more.
+        self.assertEqual(len(errors({**crates, "poise-render": ["poise-wm"]}, "poise-render -> poise-wm (tests)")), 2)
+        self.assertEqual(errors({"fussy": [], "poise-wayland": ["dev:fussy"]}), [])
+        self.assertEqual(errors({"poise-scene": [], "poise-render": ["dev:poise-scene", "dev:poise-render"]}), [])
+        # Below the line tests may use what they like.
+        self.assertEqual(errors({"poise-look-edge": [], "poise-wm": ["dev:poise-look-edge"]}), [])
 
     def test_below_may_depend_on_above_and_engine_on_engine(self):
         crates = {"poise-math": [], "poise-scene": ["poise-math"], "poise-wm": ["poise-scene", "poise-math"]}
@@ -61,17 +87,18 @@ class CheckCrateDeps(unittest.TestCase):
         for crate in ("poise-wm", "poise-scene", "poise-look-edge", "poise-compositor", "poisectl"):
             self.assertIn(f"{crate} -> poise-smithay", errors({crate: ["poise-smithay"]})[0])
         self.assertEqual(errors({"poise-look-retro": ["dev:poise-smithay"]}), [])
+        self.assertEqual(errors({"poise-render": ["dev:poise-smithay"]}), [])
+        self.assertEqual(len(errors({"poise-kms": ["dev:poise-smithay"]})), 1)
 
     def test_who_speaks_with_the_apps_knows_nothing_of_the_screen(self):
         self.assertEqual(errors({"poise-types": [], "poise-wayland": ["poise-types"]}), [])
         for never in ("poise-scene", "poise-shell", "poise-input", "poise-render", "poise-kms"):
-            self.assertIn("must not know", errors({never: [], "poise-wayland": [never]})[0])
-            via = errors({never: [], "poise-types": [never], "poise-wayland": ["poise-types"]})
-            self.assertIn(f"poise-wayland -> poise-types -> {never}", via[0])
+            self.assertIn(f"poise-wayland -> {never}", errors({never: [], "poise-wayland": [never]})[0])
+            self.assertIsNone(deps.path_between(deps.MAY, "poise-wayland", never))
 
     def test_fussy_stays_an_outsider(self):
         self.assertEqual(errors({"poise-wire": [], "fussy": ["poise-wire"]}), [])
-        self.assertIn("from outside", errors({"poise-types": [], "fussy": ["poise-types"]})[0])
+        self.assertIn("fussy -> poise-types", errors({"poise-types": [], "fussy": ["poise-types"]})[0])
         self.assertEqual(errors({"fussy": [], "poise-harness": ["fussy"]}), [])
 
     def test_a_layout_knows_its_windows_and_nothing_around_them(self):
