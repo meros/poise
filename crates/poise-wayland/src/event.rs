@@ -17,6 +17,9 @@ pub enum SurfaceEvent {
     /// An app wants to know how large `surface` should draw, and was told what was known. The answer
     /// is [`Clients::set_scale`](crate::Clients::set_scale), or nothing while nobody can say.
     ScaleAsked { surface: SurfaceId },
+    /// There are others that keep the screen awake than before:
+    /// [`Clients::idle_inhibitors`](crate::Clients::idle_inhibitors).
+    InhibitorsChanged,
 }
 
 impl From<SurfaceEvent> for ClientEvent {

@@ -31,7 +31,6 @@ use smithay::wayland::compositor::{CompositorClientState, CompositorState};
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::{DmabufGlobal, DmabufState};
 use smithay::wayland::drm_syncobj::DrmSyncobjState;
-use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
 use smithay::wayland::idle_notify::IdleNotifierState;
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::selection::SelectionTarget;
@@ -201,10 +200,8 @@ pub struct PoiseState {
     /// Every protocol that `poise-wayland` speaks, and the numbers of the surfaces.
     pub clients: Clients<Self>,
     pub idle_notifier_state: IdleNotifierState<Self>,
-    pub idle_inhibit_state: IdleInhibitManagerState,
-    pub idle_inhibitors: HashSet<ObjectId>,
-    /// Which inhibitors are visible (`idle_inhibit.rs`).
-    pub(crate) idle_inhibit: crate::idle_inhibit::IdleInhibit,
+    /// An inhibitor can be seen, and the idle notifier knows (`idle_inhibit.rs`).
+    pub(crate) idle_inhibited: bool,
     pub foreign_toplevel_list: ForeignToplevelList,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
@@ -507,7 +504,6 @@ impl PoiseState {
         let clients = Clients::new(&display_handle);
         let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
         let fd_watch = crate::engine::LoopWatch::shared(loop_handle.clone());
-        let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&display_handle);
         let foreign_toplevel_list = ForeignToplevelList::new(&display_handle);
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&display_handle);
@@ -582,9 +578,7 @@ impl PoiseState {
             cursor_shape_state,
             clients,
             idle_notifier_state,
-            idle_inhibit_state,
-            idle_inhibitors: HashSet::new(),
-            idle_inhibit: crate::idle_inhibit::IdleInhibit::default(),
+            idle_inhibited: false,
             foreign_toplevel_list,
             seat_state,
             data_device_state,

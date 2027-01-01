@@ -39,6 +39,7 @@ mod content_type;
 pub mod dispatch;
 pub mod event;
 mod fractional_scale;
+mod idle_inhibit;
 mod serial;
 mod surfaces;
 

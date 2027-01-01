@@ -27,6 +27,7 @@ impl ClientHost for PoiseState {
     fn client_event(&mut self, event: ClientEvent) {
         match event {
             ClientEvent::Surface(SurfaceEvent::ScaleAsked { surface }) => self.scale_asked(surface),
+            ClientEvent::Surface(SurfaceEvent::InhibitorsChanged) => self.refresh_idle_inhibit(),
             ClientEvent::Shell(event) => self.shell_event(event),
         }
     }

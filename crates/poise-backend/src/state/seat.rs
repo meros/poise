@@ -10,11 +10,10 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
-use smithay::wayland::idle_inhibit::IdleInhibitHandler;
 use smithay::wayland::idle_notify::{IdleNotifierHandler, IdleNotifierState};
 use smithay::wayland::selection::data_device::set_data_device_focus;
 use smithay::wayland::selection::primary_selection::set_primary_focus;
-use smithay::{delegate_cursor_shape, delegate_idle_inhibit, delegate_idle_notify};
+use smithay::{delegate_cursor_shape, delegate_idle_notify};
 
 use super::PoiseState;
 
@@ -115,16 +114,6 @@ impl IdleNotifierHandler for PoiseState {
     }
 }
 
-impl IdleInhibitHandler for PoiseState {
-    fn inhibit(&mut self, surface: WlSurface) {
-        self.idle_inhibitor_added(&surface);
-    }
-
-    fn uninhibit(&mut self, surface: WlSurface) {
-        self.idle_inhibitor_removed(&surface);
-    }
-}
-
 impl SeatHandler for PoiseState {
     type KeyboardFocus = WlSurface;
     type PointerFocus = WlSurface;
@@ -165,7 +154,6 @@ impl SeatHandler for PoiseState {
 
 delegate_cursor_shape!(PoiseState);
 delegate_idle_notify!(PoiseState);
-delegate_idle_inhibit!(PoiseState);
 // `delegate_seat!`, but `wl_seat` requests go through `crate::seat_requests` first.
 smithay::reexports::wayland_server::delegate_global_dispatch!(PoiseState: [
     smithay::reexports::wayland_server::protocol::wl_seat::WlSeat: smithay::wayland::seat::SeatGlobalData<PoiseState>

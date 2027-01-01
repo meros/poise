@@ -6,6 +6,7 @@ use wayland_server::{Client, DisplayHandle};
 
 use crate::activation::Activation;
 use crate::dispatch::{Host, announce, wire};
+use crate::idle_inhibit::Inhibitors;
 use crate::{ClientEvent, Surfaces};
 
 /// What Poise holds for an app that does not read, before it closes the connection. As much as
@@ -39,6 +40,7 @@ pub struct Clients<H> {
     /// Until #292, where the host still handles surfaces itself.
     pub surfaces: Surfaces,
     pub(crate) activation: Activation,
+    pub(crate) inhibitors: Inhibitors,
     host: PhantomData<fn(&mut H)>,
 }
 
@@ -52,9 +54,11 @@ impl<H: Host> Clients<H> {
         announce::<wire::WpContentTypeManagerV1, H>(display);
         announce::<wire::WpFractionalScaleManagerV1, H>(display);
         announce::<wire::XdgActivationV1, H>(display);
+        announce::<wire::ZwpIdleInhibitManagerV1, H>(display);
         Self {
             surfaces: Surfaces::default(),
             activation: Activation::default(),
+            inhibitors: Inhibitors::default(),
             host: PhantomData,
         }
     }

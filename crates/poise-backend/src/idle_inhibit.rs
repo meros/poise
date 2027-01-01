@@ -17,82 +17,41 @@
 //! output power changes, lock, unlock and commits (a lock surface getting its buffer). It only
 //! tells the idle notifier when the answer changes.
 
+use poise_types::{OutputId, SurfaceId};
 use serde_json::{Value, json};
 use smithay::reexports::wayland_server::Resource;
-use smithay::reexports::wayland_server::backend::ObjectId;
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::get_parent;
 use tracing::info;
 
-use std::collections::HashMap;
-
-use poise_types::OutputId;
-use smithay::reexports::wayland_server::Weak;
-
 use crate::state::PoiseState;
 
-/// What the inhibitors are on, and whether the idle notifier was last told to stay awake.
-#[derive(Debug, Default)]
-pub struct IdleInhibit {
-    surfaces: HashMap<ObjectId, Weak<WlSurface>>,
-    inhibited: bool,
-}
-
 impl PoiseState {
-    /// Hook for `IdleInhibitHandler::inhibit`.
-    pub(crate) fn idle_inhibitor_added(&mut self, surface: &WlSurface) {
-        self.idle_inhibitors.insert(surface.id());
-        self.idle_inhibit
-            .surfaces
-            .insert(surface.id(), surface.downgrade());
-        self.refresh_idle_inhibit();
-    }
-
-    /// Hook for `IdleInhibitHandler::uninhibit`.
-    pub(crate) fn idle_inhibitor_removed(&mut self, surface: &WlSurface) {
-        self.idle_inhibitors.remove(&surface.id());
-        self.idle_inhibit.surfaces.remove(&surface.id());
-        self.refresh_idle_inhibit();
-    }
-
     /// Tell the idle notifier whether a visible inhibitor exists, if that changed.
     pub(crate) fn refresh_idle_inhibit(&mut self) {
-        // smithay does not call `uninhibit` when a client dies: forget inhibitors on dead surfaces.
-        let surfaces = &mut self.idle_inhibit.surfaces;
-        surfaces.retain(|_, w| w.upgrade().is_ok());
-        self.idle_inhibitors.retain(|k| surfaces.contains_key(k));
         let active = self.active_idle_inhibitors();
         let inhibited = active > 0;
-        if inhibited != self.idle_inhibit.inhibited {
-            self.idle_inhibit.inhibited = inhibited;
-            info!(
-                inhibited,
-                active,
-                inhibitors = self.idle_inhibitors.len(),
-                "idle inhibition changed"
-            );
+        if inhibited != self.idle_inhibited {
+            self.idle_inhibited = inhibited;
+            let inhibitors = self.clients.idle_inhibitors().count();
+            info!(inhibited, active, inhibitors, "idle inhibition changed");
             self.idle_notifier_state.set_is_inhibited(inhibited);
         }
     }
 
     fn active_idle_inhibitors(&self) -> usize {
-        self.idle_inhibitors
-            .iter()
-            .filter(|key| self.idle_inhibitor_counts(key))
+        self.clients
+            .idle_inhibitors()
+            .filter(|surface| self.idle_inhibitor_counts(*surface))
             .count()
     }
 
-    fn idle_inhibitor_counts(&self, key: &ObjectId) -> bool {
-        let Some(surface) = self
-            .idle_inhibit
-            .surfaces
-            .get(key)
-            .and_then(|w| w.upgrade().ok())
-        else {
+    fn idle_inhibitor_counts(&self, surface: SurfaceId) -> bool {
+        let surface = self.clients.surfaces.object(surface);
+        let Some(surface) = surface.filter(|s| s.is_alive()) else {
             return false;
         };
         // Subsurfaces count as their root: the window or layer surface they belong to.
-        let mut root = surface;
+        let mut root = surface.clone();
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
@@ -123,8 +82,8 @@ impl PoiseState {
     /// The inhibitors for `poisectl debug dump`.
     pub(crate) fn idle_inhibit_json(&self) -> Value {
         json!({
-            "inhibited": self.idle_inhibit.inhibited,
-            "inhibitors": self.idle_inhibitors.len(),
+            "inhibited": self.idle_inhibited,
+            "inhibitors": self.clients.idle_inhibitors().count(),
             "visible": self.active_idle_inhibitors(),
         })
     }

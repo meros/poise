@@ -17,6 +17,9 @@ pub mod wire {
     pub use wayland_protocols::wp::fractional_scale::v1::server::{
         wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
     };
+    pub use wayland_protocols::wp::idle_inhibit::zv1::server::{
+        zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1,
+    };
     pub use wayland_protocols::xdg::activation::v1::server::{
         xdg_activation_token_v1, xdg_activation_v1,
     };
@@ -27,6 +30,8 @@ pub mod wire {
     pub use wp_fractional_scale_v1::WpFractionalScaleV1;
     pub use xdg_activation_token_v1::XdgActivationTokenV1;
     pub use xdg_activation_v1::XdgActivationV1;
+    pub use zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
+    pub use zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1;
 }
 
 /// The data of an object that needs none.
@@ -79,6 +84,7 @@ interfaces! {
         WpContentTypeManagerV1,
         WpFractionalScaleManagerV1,
         XdgActivationV1,
+        ZwpIdleInhibitManagerV1,
     }
     objects {
         WpContentTypeManagerV1: Plain,
@@ -87,6 +93,8 @@ interfaces! {
         WpFractionalScaleV1: OfSurface,
         XdgActivationV1: Plain,
         XdgActivationTokenV1: Plain,
+        ZwpIdleInhibitManagerV1: Plain,
+        ZwpIdleInhibitorV1: Plain,
     }
 }
 
