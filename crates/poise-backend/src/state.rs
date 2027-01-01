@@ -51,7 +51,6 @@ use crate::protocols::color_management::ColorManagementState;
 use crate::protocols::color_representation::ColorRepresentationState;
 use crate::protocols::effect_shape::EffectShapeGlobalState;
 use crate::protocols::global_shortcuts::GlobalShortcuts;
-use crate::protocols::layer_shell::LayerShellGlobalState;
 use crate::protocols::toplevel_drag::ToplevelDragState;
 use crate::protocols::window_view::WindowViewGlobalState;
 
@@ -183,7 +182,6 @@ pub struct PoiseState {
     /// Pings in flight and clients that stopped answering (`xdg_ping.rs`).
     pub(crate) xdg_ping: crate::xdg_ping::XdgPing,
     pub xdg_decoration_state: XdgDecorationState,
-    pub layer_shell_state: LayerShellGlobalState,
     pub shm_state: ShmState,
     pub dmabuf_state: DmabufState,
     pub dmabuf_global: Option<DmabufGlobal>,
@@ -484,7 +482,6 @@ impl PoiseState {
             [xdg_toplevel::WmCapabilities::Fullscreen],
         );
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&display_handle);
-        let layer_shell_state = LayerShellGlobalState::new::<Self>(&display_handle);
         let shm_state = ShmState::new::<Self>(&display_handle, vec![]);
         let dmabuf_state = DmabufState::new();
         let single_pixel_buffer_state = SinglePixelBufferState::new::<Self>(&display_handle);
@@ -556,7 +553,6 @@ impl PoiseState {
             xdg_shell_state,
             xdg_ping: crate::xdg_ping::XdgPing::default(),
             xdg_decoration_state,
-            layer_shell_state,
             shm_state,
             dmabuf_state,
             dmabuf_global: None,

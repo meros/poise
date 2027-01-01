@@ -25,6 +25,8 @@ pub struct TestHost {
     pub heard: Vec<ClientEvent>,
     /// What time it is, until a test says otherwise.
     pub now: u64,
+    /// Panels that want a place, in the order of their commits.
+    pub new_wishes: Vec<SurfaceId>,
     compositor: CompositorState,
 }
 
@@ -74,7 +76,13 @@ impl CompositorHandler for TestHost {
         &client.get_data::<AppData>().expect("AppData").surfaces
     }
 
-    fn commit(&mut self, _: &WlSurface) {}
+    fn commit(&mut self, surface: &WlSurface) {
+        if let Some(surface) = self.clients.surfaces.id(surface)
+            && self.clients.layer_committed(surface)
+        {
+            self.new_wishes.push(surface);
+        }
+    }
 
     fn destroyed(&mut self, surface: &WlSurface) {
         self.clients.surfaces.forget(&surface.id());
@@ -215,6 +223,7 @@ impl Desk {
             clients: Clients::new(&handle),
             heard: Vec::new(),
             now: 0,
+            new_wishes: Vec::new(),
             compositor: CompositorState::new::<TestHost>(&handle),
         };
         Self { display, host }

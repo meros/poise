@@ -29,7 +29,6 @@ use crate::protocols::background_effect::committed_blur_region;
 use crate::protocols::color_management::commit_surface_color_description;
 use crate::protocols::color_representation::check_pixel_format;
 use crate::protocols::effect_shape::commit_surface_effect_shape;
-use crate::protocols::layer_shell::commit_layer_surface_state;
 use crate::protocols::window_view::committed_views;
 use crate::{delegate_alpha_modifier, delegate_effect_shape};
 
@@ -152,9 +151,16 @@ impl PoiseState {
         }
     }
 
-    /// Clean up all compositor state, scene nodes, surface entries, pending uploads, and GPU/RAM
-    /// resources owned by a destroyed `wl_surface` (subsurfaces, cursors, popups, bare surfaces).
+    /// A `wl_surface` is gone, and all that there was of it.
     pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
+        self.forget_content(key);
+        self.clients.surfaces.forget(key);
+    }
+
+    /// A surface shows nothing any more: its content, what is drawn of it and what waits for that.
+    /// It keeps its number, and with it what other protocols know of it, as it can come back: GTK
+    /// opens a menu again on the surface that it had.
+    pub(crate) fn forget_content(&mut self, key: &ObjectId) {
         self.pending_toplevels.remove(key);
         self.forget_ready_window(key);
         self.toplevel_policy.forget_surface(key);
@@ -175,8 +181,6 @@ impl PoiseState {
 
         if let Some(sid) = self.clients.surfaces.id_of(key) {
             self.keep_picture_of_part(sid);
-        }
-        if let Some(sid) = self.clients.surfaces.forget(key) {
             self.activation.forget_surface(sid);
             self.surface_latest_buffer.remove(&sid);
             self.surface_damage_commits.remove(&sid);
@@ -706,12 +710,9 @@ impl CompositorHandler for PoiseState {
             self.drop_picture_of_same_size(window, sid);
         }
 
-        // If this surface is a custom zwlr-layer-shell surface, commit double-buffered layer state
-        // and re-run the exclusive-zone solver.
         // A panel that only draws a new frame (a clock ticking) keeps its place: no arrange.
-        if let Some(state_changed) = commit_layer_surface_state(surface)
-            && let Some(layer_entry) = self.layer_surfaces.get_mut(&surface.id())
-        {
+        let state_changed = self.clients.layer_committed(sid);
+        if let Some(layer_entry) = self.layer_surfaces.get_mut(&surface.id()) {
             let has_buf = self
                 .scene
                 .surfaces

@@ -7,7 +7,6 @@ pub mod color_representation;
 pub mod effect_shape;
 pub mod foreign_toplevel_management;
 pub mod global_shortcuts;
-pub mod layer_shell;
 pub mod tables;
 pub mod tearing_control;
 pub mod toplevel_drag;
