@@ -17,7 +17,7 @@ use poise_buffer::{
     Allocator, CardFile, DrmNode, Fence, FormatSet, GbmAllocator, GbmBufferFlags, GbmDevice,
     Layouts, Modifier, NodeType,
 };
-use poise_kms::pretend::PretendHdr;
+use poise_kms::pretend::{PretendHdr, PretendRefusals, Refusals};
 use poise_kms::{Card, DrmCard, Kernel};
 use poise_render::gles::{GlDevice, GlesRenderer, WallpaperWaker};
 use poise_render::{Renderer, RendererPreference, RendererSelectionReport, VulkanDevicePreference};
@@ -45,6 +45,8 @@ const VULKAN_RETRY_AFTER: Duration = Duration::from_secs(60);
 pub(super) struct GpuDevice {
     pub(super) node: DrmNode,
     pub(super) render_node: Option<DrmNode>,
+    /// What `card` pretends to refuse, on a seat for tests.
+    pub(super) refusals: Option<Refusals>,
     /// The card's screens, planes and framebuffers. Nothing else makes buffers on its file.
     pub(super) card: Card,
     /// The same file, for what does not go through `card`: connectors, gamma, HDR.
@@ -250,10 +252,16 @@ impl DrmRuntime {
         let hosted = rt.session.host().is_some();
 
         let driver = driver_of(&drm_fd);
+        // Only on a seat for tests.
+        let refusals = rt.test_session_switches.then(Refusals::default);
         let card = DrmCard::new(drm_fd.clone()).and_then(|kernel| {
-            let kernel: Box<dyn Kernel> = match rt.pretend_hdr {
-                Some(answer) => Box::new(PretendHdr::new(kernel, answer)),
-                None => Box::new(kernel),
+            let kernel: Box<dyn Kernel> = match (rt.pretend_hdr, refusals.clone()) {
+                (None, None) => Box::new(kernel),
+                (None, Some(refusals)) => Box::new(PretendRefusals::new(kernel, refusals)),
+                (Some(answer), refusals) => {
+                    let card = PretendRefusals::new(kernel, refusals.unwrap_or_default());
+                    Box::new(PretendHdr::new(card, answer))
+                }
             };
             if !hosted {
                 return Card::new(kernel);
@@ -356,6 +364,7 @@ impl DrmRuntime {
         let gpu = GpuDevice {
             node,
             render_node,
+            refusals,
             card,
             file: drm_fd,
             cursor_size,
