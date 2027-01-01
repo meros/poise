@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use poise_math::Point;
+use serde::{Deserialize, Serialize};
 
 /// Names a device while it is there. One that comes back is a new one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct DeviceId(u32);
 
 impl DeviceId {
@@ -23,7 +24,7 @@ impl DeviceId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InputEvent {
     pub device: DeviceId,
     /// On the kernel's monotonic clock.
@@ -40,7 +41,7 @@ impl InputEvent {
 }
 
 /// What a device did. Places on a device go from 0 to 1, from its left and its top.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Input {
     /// The device is there. Nothing comes from it before this, nor after [`Input::Removed`].
     Added(Box<Device>),
@@ -74,7 +75,7 @@ pub enum Input {
 }
 
 /// A device that came.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Device {
     pub name: String,
     pub vendor: u32,
@@ -90,7 +91,7 @@ pub struct Device {
 }
 
 /// What sway tells devices apart by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeviceType {
     Keyboard,
     Pointer,
@@ -129,7 +130,7 @@ impl DeviceType {
 
 /// A turn of a wheel, or a move of fingers on a touchpad. `None` for a direction that it has
 /// nothing to say about.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scroll {
     pub source: ScrollSource,
     /// To the right.
@@ -138,7 +139,7 @@ pub struct Scroll {
     pub vertical: Option<ScrollBy>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScrollBy {
     /// In pixels. 0 from fingers: they were lifted.
     pub distance: f64,
@@ -162,7 +163,7 @@ impl Scroll {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScrollSource {
     #[default]
     Wheel,
@@ -172,14 +173,14 @@ pub enum ScrollSource {
 }
 
 /// What the fingers do on a touchpad.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GestureKind {
     Swipe,
     Pinch,
     Hold,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum GesturePhase {
     Begin {
         fingers: u32,
@@ -199,7 +200,7 @@ pub enum GesturePhase {
 }
 
 /// Fingers on a touchscreen. A `slot` is one finger from down to up.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Touch {
     Down {
         slot: i32,
@@ -221,7 +222,7 @@ pub enum Touch {
 }
 
 /// Something that a pen did, and how it is now.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Pen {
     pub tool: PenTool,
     pub action: PenAction,
@@ -231,7 +232,7 @@ pub struct Pen {
     pub axes: PenAxes,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PenAction {
     /// Near the surface.
     Near,
@@ -250,7 +251,7 @@ pub enum PenAction {
 }
 
 /// What changed about a pen beside its place.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct PenAxes {
     /// From 0 to 1, as the distance.
     pub pressure: Option<f64>,
@@ -266,7 +267,7 @@ pub struct PenAxes {
 }
 
 /// One pen, or one end of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PenTool {
     pub kind: PenKind,
     /// 0 when it has none.
@@ -282,7 +283,7 @@ pub struct PenTool {
     pub wheel: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PenKind {
     Pen,
     Eraser,
@@ -298,7 +299,7 @@ pub enum PenKind {
 }
 
 /// A hardware switch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Switch {
     Lid,
     Tablet,

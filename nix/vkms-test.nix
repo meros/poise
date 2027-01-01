@@ -14,17 +14,20 @@ pkgs.testers.runNixOSTest {
     # vkms takes its screens from configfs since 6.19.
     boot.kernelPackages = pkgs.linuxPackages_latest;
     hardware.graphics.enable = true;
-    # The keyboard that dev/run-vkms-hosted.sh makes, on the seat of the virtual card.
+    # The devices that dev/run-vkms-hosted.sh and dev/devices/test.py make, on the seat of the virtual card.
     hardware.uinput.enable = true;
     services.udev.extraRules = ''
-      SUBSYSTEM=="input", ATTRS{name}=="poise test keyboard", TAG+="seat", ENV{ID_SEAT}="seat-vkms"
+      SUBSYSTEM=="input", ATTRS{name}=="poise test *", TAG+="seat", ENV{ID_SEAT}="seat-vkms"
     '';
     environment.variables.VKMS_KEYBOARD = "1";
+    # dev/devices/logind.py takes devices away as root.
+    security.sudo.wheelNeedsPassword = false;
 
     users.users.alice = {
       isNormalUser = true;
       uid = 1000;
       extraGroups = [
+        "wheel"
         "video"
         "input"
         "uinput"

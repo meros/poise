@@ -5,6 +5,7 @@ members = [
     "crates/poise-types",
     "crates/poise-buffer",
     "crates/poise-kms",
+    "crates/poise-devices",
     "crates/poise-shell",
     "crates/poise-desktop",
     "crates/poise-wm",
@@ -60,6 +61,7 @@ poise-math = { path = "crates/poise-math" }
 poise-types = { path = "crates/poise-types" }
 poise-buffer = { path = "crates/poise-buffer" }
 poise-kms = { path = "crates/poise-kms" }
+poise-devices = { path = "crates/poise-devices" }
 poise-shell = { path = "crates/poise-shell" }
 poise-desktop = { path = "crates/poise-desktop" }
 poise-wm = { path = "crates/poise-wm" }

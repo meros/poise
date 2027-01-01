@@ -52,6 +52,7 @@ crates/
 ├── poise-types         ids, output settings, materials
 ├── poise-buffer        pixels in GPU memory: formats, buffers, the swapchain, fences, the open card; depends on no other crate here
 ├── poise-kms           what a screen shows as a value, and what the kernel is told for it
+├── poise-devices       keyboards, mice, touchscreens and pens as plain events, and the file they can be recorded in
 ├── poise-wayland       the protocol objects of the apps and their state; tells its host what an app did
 ├── poise-scene         the scene graph: nodes, damage, motion, clones
 ├── poise-shell         contract 1: World, Event, Effect, Plan, trait Shell

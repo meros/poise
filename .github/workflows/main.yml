@@ -141,7 +141,7 @@ jobs:
       fail-fast: false
       matrix:
         # The two short ones take as long as the first.
-        scripts: [run-vkms, run-vkms-hdr run-vkms-hosted]
+        scripts: [run-vkms, run-vkms-hdr run-vkms-hosted, run-vkms-devices]
     env:
       CARGO_INCREMENTAL: "0"
     steps:

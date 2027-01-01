@@ -53,6 +53,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calloop::{LoopHandle, RegistrationToken};
+use poise_devices::recording::Recorder;
 use poise_kms::pretend;
 use poise_render::{Renderer, RendererPreference};
 use poise_types::input::DeviceId;
@@ -115,6 +116,8 @@ pub struct DrmConfig {
     /// Read input devices with libinput. Off for a test run beside a real session: libinput on
     /// seat0 would read the owner's keyboard and pointer (input arrives via IPC/virtual input).
     pub libinput: bool,
+    /// Write all that the input devices do to this file, to play it again in a test.
+    pub record_input: Option<PathBuf>,
     /// GPU renderer preference (`auto`, `gles`, `vulkan`).
     pub renderer: RendererPreference,
 }
@@ -136,6 +139,7 @@ impl Default for DrmConfig {
             seat: None,
             devices: Vec::new(),
             libinput: true,
+            record_input: None,
             renderer: RendererPreference::Auto,
         }
     }
@@ -168,6 +172,7 @@ struct DrmRuntime {
     last_health_log: Instant,
     /// Live libinput devices, re-configured when the input config generation changes.
     input_devices: Vec<(libinput_rs::Device, DeviceId)>,
+    input_recorder: Option<Recorder>,
     applied_input_generation: u64,
     /// `state.keyboard_leds` generation last set on the libinput keyboards.
     applied_led_generation: u64,
@@ -383,6 +388,15 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         info!("libinput disabled (--no-libinput): no input devices are opened");
         Libinput::new_from_path(interface)
     };
+    let input_recorder = match &cfg.record_input {
+        Some(path) => {
+            let recorder = Recorder::open(path)
+                .map_err(|e| format!("cannot record the input in {}: {e}", path.display()))?;
+            warn!(path = %path.display(), "every key that is typed goes into this file, passwords too");
+            Some(recorder)
+        }
+        None => None,
+    };
     let libinput_backend = LibinputInputBackend::new(libinput.clone());
 
     let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket)?;
@@ -424,6 +438,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         ignored_secondary_gpus: HashSet::new(),
         last_health_log: Instant::now(),
         input_devices: Vec::new(),
+        input_recorder,
         applied_input_generation: 0,
         applied_led_generation: 0,
         device_allowlist,

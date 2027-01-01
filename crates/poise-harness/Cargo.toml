@@ -20,6 +20,7 @@ poise-input = { workspace = true }
 poise-ipc = { workspace = true }
 poise-kms = { workspace = true, features = ["fake"] }
 poise-math = { workspace = true }
+poise-types = { workspace = true }
 poise-render = { workspace = true, features = ["gles"] }
 poise-scene = { workspace = true }
 poise-shell = { workspace = true }
@@ -40,6 +41,7 @@ tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
+poise-devices = { workspace = true }
 ash = { workspace = true }
 poise-wm = { workspace = true, features = ["test-support"] }
 x11rb = { workspace = true, features = ["render", "xfixes"] }

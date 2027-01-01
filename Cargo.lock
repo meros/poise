@@ -1696,6 +1696,7 @@ dependencies = [
  "libc",
  "poise-buffer",
  "poise-config",
+ "poise-devices",
  "poise-host",
  "poise-input",
  "poise-kms",
@@ -1800,6 +1801,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-devices"
+version = "0.10.0"
+dependencies = [
+ "poise-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "poise-harness"
 version = "0.10.0"
 dependencies = [
@@ -1810,6 +1821,7 @@ dependencies = [
  "poise-backend",
  "poise-buffer",
  "poise-config",
+ "poise-devices",
  "poise-host",
  "poise-input",
  "poise-ipc",
@@ -1821,6 +1833,7 @@ dependencies = [
  "poise-shell-float",
  "poise-shell-i3",
  "poise-smithay",
+ "poise-types",
  "poise-wayland",
  "poise-wm",
  "serde_json",

@@ -427,6 +427,7 @@ impl PoiseState {
                 "active": inhibitor.active,
                 "policy": self.input_protocols.applied_input.shortcuts_inhibitor,
             },
+            "held": self.keys.held_json(),
             "gesture_claimed": self.input_protocols.gesture.as_ref().is_some_and(|(_, o)| *o == GestureOwner::Shell),
             "ime_popups": self.input_protocols.ime_popups.len(),
             "ime_popup_rects": ime_popup_rects,

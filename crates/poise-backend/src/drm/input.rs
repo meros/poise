@@ -57,7 +57,18 @@ impl DrmRuntime {
         }
     }
 
+    /// Write down what a device did, before anything is made of it.
+    fn record_input(&mut self, event: &InputEvent) {
+        if let Some(recorder) = &mut self.input_recorder
+            && let Err(err) = recorder.write(event)
+        {
+            warn!("the input is no longer recorded: {err}");
+            self.input_recorder = None;
+        }
+    }
+
     fn take_input(&mut self, state: &mut PoiseState, event: &InputEvent) {
+        self.record_input(event);
         match &event.input {
             Input::Key { code, pressed } => {
                 let (keyboard, time) = (event.device, event.time_ms());
@@ -108,7 +119,7 @@ impl DrmRuntime {
         debug!(device = %device.name(), "libinput device added");
         let path = std::fs::canonicalize(format!("/sys/class/input/{}", device.sysname()));
         let id = DeviceId::unique();
-        state.take_input(&InputEvent {
+        let added = InputEvent {
             device: id,
             time: Duration::ZERO,
             input: Input::Added(Box::new(Device {
@@ -120,7 +131,9 @@ impl DrmRuntime {
                 size_mm: device.size(),
                 configurable: true,
             })),
-        });
+        };
+        self.record_input(&added);
+        state.take_input(&added);
         let in_force = libinput_config::configure(&mut device, &state.input_settings(id));
         state.input_device_set(id, in_force);
         crate::keyboard_leds::update_device_leds(
@@ -137,11 +150,13 @@ impl DrmRuntime {
         self.untold
             .removed(device.sysname(), self.session_active, Instant::now());
         if let Some(id) = self.input_device_id(device) {
-            state.take_input(&InputEvent {
+            let removed = InputEvent {
                 device: id,
                 time: Duration::ZERO,
                 input: Input::Removed,
-            });
+            };
+            self.record_input(&removed);
+            state.take_input(&removed);
         }
         self.input_devices.retain(|(d, _)| d != device);
     }

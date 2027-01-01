@@ -131,6 +131,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let mut seat: Option<String> = None;
     let mut drm_devices: Vec<PathBuf> = Vec::new();
     let mut libinput = true;
+    let mut record_input: Option<PathBuf> = None;
     let mut renderer_override: Option<RendererPreference> = None;
     let mut host = None;
 
@@ -143,6 +144,10 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             "--run-startup" => run_config_exec = true,
             "--no-startup" => no_startup = true,
             "--no-libinput" => libinput = false,
+            "--record-input" => {
+                let file = args.next().ok_or("--record-input requires a file")?;
+                record_input = Some(PathBuf::from(file));
+            }
             "--seat" => seat = args.next(),
             "--drm-device" => drm_devices.extend(args.next().map(PathBuf::from)),
             "--renderer" => {
@@ -204,6 +209,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                        --seat <name>                 udev seat whose GPUs --drm drives (default: the libseat seat)\n  \
                        --drm-device <path>           Only open this DRM node on --drm (repeatable; e.g. a vkms card)\n  \
                        --no-libinput                 Open no input devices on --drm (input via IPC/virtual input)\n  \
+                       --record-input <file>         Write what the input devices do to a file, every typed\n                                key too, to report a fault of a device\n  \
                        --renderer <auto|gles|vulkan> What draws (default: the config's renderer, else auto)\n  \
                                                      auto: Vulkan on a real GPU, else GLES; always GLES while\n  \
                                                      ~/.config/poise/no-vulkan exists\n  \
@@ -324,6 +330,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 seat,
                 devices: drm_devices,
                 libinput,
+                record_input,
                 renderer,
             };
             run_drm(cfg)
