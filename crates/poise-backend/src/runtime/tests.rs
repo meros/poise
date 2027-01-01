@@ -1,4 +1,7 @@
-//! The loop: what wakes it, what it does then, and that it sleeps otherwise.
+//! The loop: what wakes it, what it does then, and that it sleeps otherwise. Under a shell that is
+//! only for these tests. The i3 shell in the loop: `poise-harness/tests/i3_in_the_loop.rs`.
+
+mod shell;
 
 use std::io::Write as _;
 use std::os::fd::OwnedFd;
@@ -6,15 +9,10 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::Ordering;
 
 use poise_buffer::Fence;
-use poise_math::Point;
+use poise_math::{Point, Rect};
 use poise_scene::BufferHandle;
-use poise_shell_i3::ShellI3;
-use poise_wm::WmCommand;
-
-/// The i3 shell these tests run.
-fn i3(state: &mut PoiseState) -> &mut ShellI3 {
-    state.shell.downcast_mut().expect("the i3 shell")
-}
+use poise_scene::SceneNodeKind;
+use poise_types::WindowId;
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::protocol::Message;
@@ -23,29 +21,21 @@ use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferUserData;
 
+use self::shell::TestShell;
 use super::*;
 
 fn make_test_runtime_and_state() -> (tempfile::TempDir, SharedRuntime, PoiseState) {
-    make_test_session(poise_config::PoiseConfig::default())
-}
-
-fn make_test_session(
-    mut config: poise_config::PoiseConfig,
-) -> (tempfile::TempDir, SharedRuntime, PoiseState) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let wl_sock = tmp.path().join("wayland-test.sock");
-    let ipc_sock = tmp.path().join("sway.sock");
-    let ai_sock = tmp.path().join("ai.sock");
-    let runtime = SharedRuntime::new(WaylandSocketSpec::ExplicitPath(wl_sock), &ipc_sock)
-        .expect("create shared runtime");
-    // Windows jump into place, as the backend tests have always had it.
-    config.appearance.animate_layout = false;
-    let shell =
-        poise_shell_i3::ShellI3::factory(config, None).make(&shell_args(&ipc_sock, Some(&ai_sock)));
+    let runtime = SharedRuntime::new(
+        WaylandSocketSpec::ExplicitPath(wl_sock),
+        &tmp.path().join("sway.sock"),
+    )
+    .expect("create shared runtime");
     let mut state = PoiseState::new(
         runtime.display.handle(),
         runtime.loop_handle.clone(),
-        shell,
+        Box::new(TestShell::default()),
         runtime.wayland_label.clone(),
         "OUT-1",
         1280,
@@ -53,6 +43,13 @@ fn make_test_session(
     );
     state.start_shell();
     (tmp, runtime, state)
+}
+
+fn shell(state: &mut PoiseState) -> &mut TestShell {
+    state
+        .shell
+        .downcast_mut()
+        .expect("the shell of these tests")
 }
 
 /// What the apps are told in a turn of the loop is out before the backend draws in it.
@@ -113,8 +110,8 @@ fn apps_hear_before_the_frame_is_drawn() {
 #[test]
 fn the_client_gets_the_release_of_the_presses_it_got() {
     use poise_shell::{KeyId, KeyReading, KeyReadings, Modifiers};
-    let config = poise_config::sway::parse_sway_config("bindsym Mod4+q nop\n");
-    let (_tmp, _runtime, mut state) = make_test_session(config);
+    let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
+    shell(&mut state).takes = Some((Modifiers::SUPER, "q"));
     let (bound, free) = (KeyId::seat(24), KeyId::seat(25));
     let mut key = |id: KeyId, modifiers, key: &str, pressed| {
         let reading = KeyReading {
@@ -137,334 +134,6 @@ fn the_client_gets_the_release_of_the_presses_it_got() {
     // The next press of the same key is a new one.
     assert!(key(bound, Modifiers::NONE, "q", true));
     assert!(key(bound, Modifiers::NONE, "q", false));
-}
-
-#[test]
-fn held_input_only_switches_the_vt() {
-    use smithay::backend::input::KeyState::{Pressed, Released};
-    const CTRL: u32 = 37;
-    const ALT: u32 = 64;
-    const SUPER: u32 = 133;
-    const KEY_2: u32 = 11;
-    const F2: u32 = 68;
-    let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
-    let key = |state: &mut PoiseState, code: u32, dir| state.forward_key(code.into(), dir, 0);
-
-    let chord = |state: &mut PoiseState| {
-        for (code, dir) in [
-            (SUPER, Pressed),
-            (KEY_2, Pressed),
-            (KEY_2, Released),
-            (SUPER, Released),
-        ] {
-            key(state, code, dir);
-        }
-        i3(state).wm.active_workspace_id()
-    };
-
-    let first = i3(&mut state).wm.active_workspace_id();
-    state.input_held = true;
-    assert_eq!(chord(&mut state), first, "no other binding runs");
-    assert_eq!(state.pending_vt_switch, None);
-
-    for code in [CTRL, ALT, F2] {
-        key(&mut state, code, Pressed);
-    }
-    assert_eq!(state.pending_vt_switch.take(), Some(2));
-
-    // Released after the screens came back: the client never saw the press.
-    state.input_held = false;
-    for code in [F2, ALT, CTRL] {
-        key(&mut state, code, Released);
-    }
-    for code in [CTRL, ALT, F2] {
-        key(&mut state, code, Pressed);
-    }
-    assert_eq!(state.pending_vt_switch, Some(2), "keys work again");
-    for code in [F2, ALT, CTRL] {
-        key(&mut state, code, Released);
-    }
-    assert_ne!(chord(&mut state), first, "bindings work again");
-}
-
-const SUPER: u32 = 133;
-const KEY_Y: u32 = 29;
-const KEY_N: u32 = 57;
-
-/// A session with `poise_approve` and `poise_reject` on Super+y and Super+n, whose agent
-/// waits to go to workspace 7.
-fn waiting_agent(commands: &str) -> (tempfile::TempDir, SharedRuntime, PoiseState) {
-    let config = poise_config::PoiseConfig::from_sway_config(
-        "bindsym Mod4+y poise_approve\nbindsym Mod4+n poise_reject\n\
-             bindsym --locked Mod4+Shift+y poise_approve\n",
-    );
-    let (tmp, runtime, mut state) = make_test_session(config);
-    state.manual_clock_ms = Some(10_000);
-    ask(&mut state, commands);
-    (tmp, runtime, state)
-}
-
-fn ask(state: &mut PoiseState, commands: &str) {
-    i3(state).ai.approval_queue.enqueue(
-        "claude",
-        Some("tok-1".to_string()),
-        "ai.run_commands",
-        serde_json::json!({ "commands": commands }).to_string(),
-        format!("Run commands: {commands}"),
-        None,
-        Vec::new(),
-        10_000,
-        None,
-        None,
-        std::collections::BTreeMap::new(),
-        None,
-    );
-}
-
-/// Draw a frame, show it, and let `ms` go by.
-fn show(state: &mut PoiseState, ms: u64) {
-    state.sync_scene(0.0);
-    state.record_frame(0, false);
-    *state.manual_clock_ms.as_mut().unwrap() += ms;
-}
-
-fn press_with_super(state: &mut PoiseState, code: u32) {
-    use smithay::backend::input::KeyState::{Pressed, Released};
-    for (code, dir) in [
-        (SUPER, Pressed),
-        (code, Pressed),
-        (code, Released),
-        (SUPER, Released),
-    ] {
-        state.forward_key(code.into(), dir, 0);
-    }
-}
-
-fn waiting(state: &mut PoiseState) -> usize {
-    i3(state).ai.approval_queue.pending_count()
-}
-
-fn workspace(state: &mut PoiseState) -> String {
-    let wm = &i3(state).wm;
-    wm.workspaces[&wm.active_workspace_id().unwrap()]
-        .name
-        .clone()
-}
-
-/// The texts that the shell draws over everything.
-fn labels(state: &PoiseState) -> Vec<String> {
-    let nodes = state.scene.collect_paint_order();
-    let text = nodes.iter().filter_map(|n| match &n.kind {
-        poise_scene::SceneNodeKind::TextLabel { text, .. } => Some(text.clone()),
-        _ => None,
-    });
-    text.collect()
-}
-
-#[test]
-fn a_key_answers_the_request_that_was_on_the_screen_for_half_a_second() {
-    let (_tmp, _runtime, mut state) = waiting_agent("workspace 7");
-    press_with_super(&mut state, KEY_Y);
-    assert_eq!(waiting(&mut state), 1, "nothing was on the screen yet");
-    show(&mut state, 499);
-    assert_eq!(
-        labels(&state),
-        [
-            "claude asks: Run commands: workspace 7",
-            "Super+y: yes, Super+n: no"
-        ]
-    );
-    press_with_super(&mut state, KEY_Y);
-    assert_eq!(waiting(&mut state), 1, "too soon to have read it");
-    show(&mut state, 1);
-    press_with_super(&mut state, KEY_Y);
-    assert_eq!(waiting(&mut state), 0);
-    assert_eq!(workspace(&mut state), "7");
-    state.sync_scene(0.0);
-    assert!(labels(&state).is_empty());
-
-    // The next one needs its own time, however long the key stays down.
-    ask(&mut state, "workspace 8");
-    ask(&mut state, "workspace 9");
-    show(&mut state, 600);
-    press_with_super(&mut state, KEY_N);
-    assert_eq!(
-        (waiting(&mut state), workspace(&mut state).as_str()),
-        (1, "7")
-    );
-    press_with_super(&mut state, KEY_Y);
-    assert_eq!(waiting(&mut state), 1);
-    show(&mut state, 500);
-    press_with_super(&mut state, KEY_Y);
-    assert_eq!(
-        (waiting(&mut state), workspace(&mut state).as_str()),
-        (0, "9")
-    );
-}
-
-#[test]
-fn a_new_request_waits_its_turn() {
-    let (_tmp, _runtime, mut state) = waiting_agent("workspace 7");
-    show(&mut state, 600);
-    ask(&mut state, "exec evil");
-    press_with_super(&mut state, KEY_Y);
-    assert_eq!(
-        (waiting(&mut state), workspace(&mut state).as_str()),
-        (1, "7")
-    );
-    assert_eq!(
-        i3(&mut state)
-            .ai
-            .approval_queue
-            .pending()
-            .next()
-            .unwrap()
-            .summary,
-        "Run commands: exec evil"
-    );
-}
-
-/// No socket, virtual keyboard or key repeat answers for the owner.
-#[test]
-fn only_a_device_answers_a_request() {
-    use poise_shell::{KeyId, KeyReading, KeyReadings, Modifiers};
-    use smithay::backend::input::KeyState::{Pressed, Released};
-    let (_tmp, _runtime, mut state) = waiting_agent("workspace 7");
-    show(&mut state, 600);
-    for (code, down) in [(125_u32, 1), (21, 1), (21, 0), (125, 0)] {
-        let done = state.handle_input_ipc_command(&format!("poise_key {code} {down}"));
-        assert!(done.is_some());
-    }
-    assert_eq!(waiting(&mut state), 1, "a command that sends keys");
-
-    let reading = KeyReading {
-        modifiers: Modifiers::SUPER,
-        key: "y".to_string(),
-    };
-    let readings = KeyReadings {
-        binding: vec![reading.clone()],
-        text: reading,
-    };
-    for pressed in [true, false] {
-        let id = KeyId {
-            source: 1,
-            code: 29,
-        };
-        let _ = state.route_key(id, &readings, pressed);
-        state.finish_key();
-    }
-    assert_eq!(waiting(&mut state), 1, "a virtual keyboard");
-
-    for command in ["poise_approve", "poise_reject", "nop; poise_approve"] {
-        let (_, results) = i3(&mut state).wm.run_commands(command);
-        assert!(results.iter().any(Result::is_err), "{command}");
-    }
-    assert_eq!(waiting(&mut state), 1, "a command");
-
-    // The key is held over the answer, and the next request comes on the screen.
-    ask(&mut state, "workspace 8");
-    state.forward_key(SUPER.into(), Pressed, 0);
-    state.forward_key(KEY_Y.into(), Pressed, 0);
-    assert_eq!(
-        (waiting(&mut state), workspace(&mut state).as_str()),
-        (1, "7")
-    );
-    for _ in 0..5 {
-        show(&mut state, 600);
-        state.tick_key_repeat();
-    }
-    state.forward_key(KEY_Y.into(), Released, 0);
-    state.forward_key(SUPER.into(), Released, 0);
-    assert_eq!(
-        (waiting(&mut state), workspace(&mut state).as_str()),
-        (1, "7")
-    );
-}
-
-#[test]
-fn no_key_answers_a_request_behind_the_lock_or_right_after_it() {
-    use smithay::backend::input::KeyState::{Pressed, Released};
-    const SHIFT: u32 = 50;
-    let (_tmp, _runtime, mut state) = waiting_agent("workspace 7");
-    show(&mut state, 600);
-    let lock = |state: &mut PoiseState, locked: bool| {
-        state.clients.inherit_lock(locked);
-        assert_eq!(state.clients.end_unclaimed_lock(), !locked);
-        state.sync_world_lock();
-        state.deliver(&poise_shell::Event::LockChanged);
-    };
-    lock(&mut state, true);
-    for _ in 0..2 {
-        press_with_super(&mut state, KEY_Y);
-        state.forward_key(SHIFT.into(), Pressed, 0);
-        press_with_super(&mut state, KEY_Y);
-        state.forward_key(SHIFT.into(), Released, 0);
-        show(&mut state, 600);
-    }
-    assert!(labels(&state).is_empty(), "{:?}", labels(&state));
-    assert_eq!(waiting(&mut state), 1);
-
-    lock(&mut state, false);
-    press_with_super(&mut state, KEY_Y);
-    assert_eq!(
-        waiting(&mut state),
-        1,
-        "read before the lock does not count"
-    );
-    show(&mut state, 500);
-    press_with_super(&mut state, KEY_Y);
-    assert_eq!(waiting(&mut state), 0);
-}
-
-#[test]
-fn a_request_that_does_not_fit_is_not_approved_by_a_key() {
-    let commands = format!("workspace 7; {}exec evil", "nop; ".repeat(100));
-    let (_tmp, _runtime, mut state) = waiting_agent(&commands);
-    show(&mut state, 600);
-    assert!(labels(&state)[0].ends_with('…'));
-    assert!(labels(&state)[1].starts_with("too long to show here"));
-    press_with_super(&mut state, KEY_Y);
-    assert_eq!(waiting(&mut state), 1);
-    press_with_super(&mut state, KEY_N);
-    assert_eq!(waiting(&mut state), 0);
-    assert_eq!(workspace(&mut state), "1");
-}
-
-/// The agent wrote the text: nothing in it may be hidden or turn the line around.
-#[test]
-fn a_request_shows_what_is_hidden_in_it() {
-    let (_tmp, _runtime, mut state) = waiting_agent("exec a\n\u{202e}b\u{200b}");
-    show(&mut state, 0);
-    assert_eq!(labels(&state)[0], "claude asks: Run commands: exec a⏎□b□");
-}
-
-/// The title is the app's: it is named, and a long one leaves the owner the yes key.
-#[test]
-fn a_request_for_a_picture_names_the_window() {
-    let (_tmp, _runtime, mut state) = waiting_agent("exec a");
-    let shell = i3(&mut state);
-    let (window, _) = shell.wm.open_window("t".repeat(300), "bank");
-    let queue = &mut shell.ai.approval_queue;
-    queue.mark_rejected("apr-1", None, "owner", 10_000).unwrap();
-    queue.enqueue(
-        "claude",
-        Some("tok-1".to_string()),
-        "ai.capture_window",
-        serde_json::json!({ "window_id": window.raw() }).to_string(),
-        String::new(),
-        None,
-        vec![window.raw()],
-        10_000,
-        None,
-        None,
-        std::collections::BTreeMap::new(),
-        None,
-    );
-    show(&mut state, 0);
-    let labels = labels(&state);
-    let line = format!("claude asks: Take a picture of bank, “{}…”", "t".repeat(60));
-    assert_eq!(labels[0], line);
-    assert!(labels[1].contains(": yes"), "{labels:?}");
 }
 
 /// An output command waits for the backend. A screen plugged in or out meanwhile lays the
@@ -674,15 +343,10 @@ fn cursor_motion_does_not_dirty_scene_damage() {
 fn motion_of_a_held_window_waits_for_the_frame() {
     const LEFT: u32 = 0x110;
     let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
-    let (win, _) = i3(&mut state).wm.open_window("held", "app");
-    i3(&mut state).wm.run_commands(
-        "floating enable; resize set 300 200; move absolute position 100 100; floating_snap off",
-    );
+    let win = WindowId(1);
+    shell(&mut state).window = Some((win, Rect::new(100.0, 100.0, 300.0, 200.0)));
     state.sync_scene(0.0);
-    let rect = |state: &mut PoiseState| {
-        let wm = &i3(state).wm;
-        wm.containers[&wm.window_to_node[&win]].rect
-    };
+    let rect = |state: &mut PoiseState| shell(state).window.expect("the window").1;
     let start = rect(&mut state);
     state.forward_pointer_motion(Point::new(200.0, 150.0), 0);
     // The client asks for it, as when its title bar is dragged.
@@ -714,7 +378,7 @@ fn motion_of_a_held_window_waits_for_the_frame() {
 }
 
 #[test]
-fn per_output_visibility_isolates_outputs_and_excludes_hidden_workspaces() {
+fn a_surface_is_visible_on_the_output_that_shows_it() {
     let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
     let out_a = state.primary_output_id.expect("primary output");
     let out_b = state.add_managed_output(
@@ -728,46 +392,25 @@ fn per_output_visibility_isolates_outputs_and_excludes_hidden_workspaces() {
         1.0,
         poise_types::OutputTransform::Normal,
     );
-    let ws_a = i3(&mut state).wm.outputs[&out_a].active_workspace;
-    let ws_b = i3(&mut state).wm.outputs[&out_b].active_workspace;
-    let ws_a_name = i3(&mut state).wm.workspaces[&ws_a].name.clone();
-    let ws_b_name = i3(&mut state).wm.workspaces[&ws_b].name.clone();
-
-    let sid_a = state.scene.surfaces.create_surface();
-    let sid_b = state.scene.surfaces.create_surface();
-    let sid_hidden = state.scene.surfaces.create_surface();
-
-    let (win_a, _) = i3(&mut state)
-        .wm
-        .open_window_on_workspace(ws_a, "A", "a")
-        .expect("win_a");
-    let (win_b, _) = i3(&mut state)
-        .wm
-        .open_window_on_workspace(ws_b, "B", "b")
-        .expect("win_b");
-    let _ = i3(&mut state)
-        .wm
-        .apply(WmCommand::FocusWorkspace("hidden".into()));
-    let ws_hidden = i3(&mut state).wm.active_workspace_id().expect("ws_hidden");
-    let (win_hidden, _) = i3(&mut state)
-        .wm
-        .open_window_on_workspace(ws_hidden, "Hidden", "h")
-        .expect("win_hidden");
-    let _ = i3(&mut state)
-        .wm
-        .apply(WmCommand::FocusWorkspace(ws_b_name));
-    let _ = i3(&mut state)
-        .wm
-        .apply(WmCommand::FocusWorkspace(ws_a_name));
-
-    i3(&mut state).look.bind_surface(win_a, sid_a);
-    i3(&mut state).look.bind_surface(win_b, sid_b);
-    i3(&mut state).look.bind_surface(win_hidden, sid_hidden);
-    for (idx, sid) in [sid_a, sid_b, sid_hidden].into_iter().enumerate() {
+    // On each output a window, and a third that the shell does not draw.
+    let first = Rect::new(320.0, 180.0, 640.0, 360.0);
+    let second = Rect::new(1600.0, 180.0, 640.0, 360.0);
+    let [sid_a, sid_b, sid_hidden] = [Some(first), Some(second), None].map(|drawn_at| {
+        let surface = state.scene.surfaces.create_surface();
+        let window = WindowId(surface.0);
+        if let Some(rect) = drawn_at {
+            let kind = SceneNodeKind::SurfaceInstance {
+                surface,
+                window: Some(window),
+                use_frozen_snapshot: false,
+            };
+            let root = state.scene.root;
+            state.scene.add_node(root, kind, rect);
+        }
         state.scene.surfaces.commit_buffer(
-            sid,
+            surface,
             Some(BufferHandle {
-                id: (idx + 1) as u64,
+                id: surface.0,
                 width: 640,
                 height: 360,
                 opaque: true,
@@ -776,7 +419,8 @@ fn per_output_visibility_isolates_outputs_and_excludes_hidden_workspaces() {
             }),
             Vec::new(),
         );
-    }
+        surface
+    });
     state.sync_scene(0.0);
 
     let vis_a = state.visible_surfaces_on_output(out_a);
@@ -786,14 +430,14 @@ fn per_output_visibility_isolates_outputs_and_excludes_hidden_workspaces() {
     assert!(!vis_a.contains(&sid_b), "OUT-1 must NOT see window B");
     assert!(
         !vis_a.contains(&sid_hidden),
-        "OUT-1 must NOT see hidden workspace window"
+        "OUT-1 must NOT see what is not drawn"
     );
 
     assert!(vis_b.contains(&sid_b), "OUT-2 must see window B");
     assert!(!vis_b.contains(&sid_a), "OUT-2 must NOT see window A");
     assert!(
         !vis_b.contains(&sid_hidden),
-        "OUT-2 must NOT see hidden workspace window"
+        "OUT-2 must NOT see what is not drawn"
     );
 }
 

@@ -326,7 +326,7 @@ impl PoiseState {
 
     /// Run what the shell asked for on the last key event, now that the keyboard's filter is
     /// done (contract 1).
-    pub(crate) fn finish_key(&mut self) {
+    pub fn finish_key(&mut self) {
         self.with_shell(|shell, me| {
             let mut fx = std::mem::take(&mut me.keys.pending_fx);
             me.finish_shell_call(shell, &mut fx);
@@ -363,7 +363,7 @@ impl PoiseState {
 
     /// Decide whether the client gets a key event. The shell decides, except behind the lock:
     /// there no key reaches the shell, and the engine matches the locked bindings itself.
-    pub(crate) fn route_key(&mut self, id: KeyId, readings: &KeyReadings, pressed: bool) -> bool {
+    pub fn route_key(&mut self, id: KeyId, readings: &KeyReadings, pressed: bool) -> bool {
         if pressed {
             self.keys.down.insert(id);
         } else {

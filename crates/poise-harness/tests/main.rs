@@ -48,6 +48,7 @@ mod get_config;
 mod global_shortcuts;
 mod gone_objects;
 mod host_relay;
+mod i3_in_the_loop;
 mod idle_inhibit;
 mod input_owners;
 mod input_per_device;

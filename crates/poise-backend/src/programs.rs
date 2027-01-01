@@ -57,7 +57,7 @@ fn family(pid: Option<i32>) -> impl Iterator<Item = i32> {
 impl PoiseState {
     /// Start the shell once (`Shell::start`). The programs it asks to start wait for
     /// [`Self::run_startup_commands`].
-    pub(crate) fn start_shell(&mut self) {
+    pub fn start_shell(&mut self) {
         if self.programs.startup.begin() {
             self.call_shell(|shell, me, fx| shell.start(me, fx));
             self.programs.startup.shell_started();
