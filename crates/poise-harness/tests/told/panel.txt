@@ -1,0 +1,26 @@
+a bar is made
+first commit: the window makes room
+    layer 1280x40
+    toplevel 1268x668 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+ack, and the first picture
+another picture
+another size is wanted
+and committed
+    layer 1280x60
+margins, and no room of its own
+    layer 1260x60
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+another layer
+a popup without a parent
+    popup 60x50 at -5,15
+    configure
+the bar takes it
+its first commit
+hidden, with an empty buffer
+a commit without a picture
+a picture
+the layer surface is destroyed, and then emptied
+another one on the same surface
+    layer 200x100

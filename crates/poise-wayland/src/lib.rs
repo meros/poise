@@ -55,6 +55,7 @@ mod said;
 mod screens;
 mod security_context;
 mod serial;
+mod shell;
 mod surfaces;
 mod tearing_control;
 mod window_list;
@@ -76,6 +77,7 @@ pub use said::Said;
 pub use screens::ScreenInfo;
 pub use security_context::Sandbox;
 pub use serial::Serial;
+pub use shell::{Adjust, Place, Positioner, Side};
 pub use surfaces::Surfaces;
 pub use wayland_server::backend::ClientId;
 

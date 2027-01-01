@@ -1,0 +1,52 @@
+before the first commit
+first commit
+    title bar by Poise
+    bounds 0x0
+    can fullscreen
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+ack, and the first picture
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+wanted: by the app
+    title bar by the app
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+wanted: by the app
+wanted: by Poise
+    title bar by Poise
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+wanted: by Poise
+wanted: by the app
+    title bar by the app
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+unset_mode
+    title bar by Poise
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+the decoration is destroyed
+another decoration
+wanted: by the app
+    title bar by the app
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+hidden
+first commit again
+    title bar by the app
+    bounds 0x0
+    can fullscreen
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+a decoration for an open window
+    title bar by Poise
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+wanted before the first commit: by the app
+its first commit
+    title bar by the app
+    bounds 0x0
+    can fullscreen
+    toplevel 630x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure

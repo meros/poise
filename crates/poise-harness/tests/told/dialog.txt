@@ -1,0 +1,15 @@
+a modal dialog is made
+first commit
+    bounds 0x0
+    can fullscreen minimize
+    toplevel 0x0 activated
+    configure
+ack, and the first picture
+    toplevel 1268x708 tiled_left tiled_right tiled_top tiled_bottom
+    configure
+    toplevel 200x100 activated
+    configure
+unset_modal
+set_modal
+the dialog object is destroyed
+no parent

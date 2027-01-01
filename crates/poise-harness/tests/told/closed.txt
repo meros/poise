@@ -1,0 +1,5 @@
+a panel on a second screen
+    layer 200x100
+that screen goes
+    zwlr_layer_surface_v1.closed
+it goes on all the same

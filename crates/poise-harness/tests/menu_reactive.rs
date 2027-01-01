@@ -73,12 +73,14 @@ impl App {
         c.draw(surface, 200, 150, 0xff00_ff00);
         c.roundtrip();
         let menu = Window { surface, xdg, role };
-        assert_eq!(self.told(menu), [(10, 30, 200, 150)]);
+        assert_eq!(self.told(menu, 1), [(10, 30, 200, 150)]);
         menu
     }
 
-    /// Every place that the app was told of, once Poise has drawn what it knows.
-    fn told(&mut self, menu: Window) -> Vec<Place> {
+    /// The `n` places that the app was told of, and any that comes soon after them.
+    fn told(&mut self, menu: Window, n: usize) -> Vec<Place> {
+        let all = move |c: &RawClient| c.count(menu.xdg, "configure") >= n;
+        assert!(self.c.wait(all), "the app is told of fewer than {n}");
         self.c.idle(std::time::Duration::from_millis(80));
         let places = self.c.of(menu.role, "configure");
         let places: Vec<Place> = places
@@ -106,15 +108,15 @@ fn a_menu_stays_on_the_screen_when_its_window_moves() {
     let menu = app.menu(app.w, SLIDE, true);
     // It still fits: nothing to tell.
     app.move_to(&comp, 600, 300);
-    assert_eq!(app.told(menu).len(), 1);
+    assert_eq!(app.told(menu, 1).len(), 1);
     // 100 px too far to the right, and 60 px too far down.
     app.move_to(&comp, 1170, 600);
-    assert_eq!(app.told(menu)[1..], [(-90, -30, 200, 150)]);
+    assert_eq!(app.told(menu, 2)[1..], [(-90, -30, 200, 150)]);
     let hit = app.under(&comp, 1100, 580);
     assert_eq!(hit, (menu.surface, 20.0, 10.0));
     // Back where there is room.
     app.move_to(&comp, 100, 100);
-    assert_eq!(app.told(menu)[2..], [(10, 30, 200, 150)]);
+    assert_eq!(app.told(menu, 3)[2..], [(10, 30, 200, 150)]);
     assert_eq!(app.c.count(menu.role, "repositioned"), 0);
 }
 
@@ -125,8 +127,8 @@ fn a_menu_is_flipped_or_made_smaller_as_it_asked() {
     let flips = app.menu(app.w, FLIP, true);
     let shrinks = app.menu(app.w, RESIZE, true);
     app.move_to(&comp, 200, 600);
-    assert_eq!(app.told(flips)[1..], [(10, -140, 200, 150)]);
-    assert_eq!(app.told(shrinks)[1..], [(10, 30, 200, 90)]);
+    assert_eq!(app.told(flips, 2)[1..], [(10, -140, 200, 150)]);
+    assert_eq!(app.told(shrinks, 2)[1..], [(10, 30, 200, 90)]);
 }
 
 #[test]
@@ -135,7 +137,7 @@ fn a_menu_that_did_not_ask_keeps_its_place() {
     let mut app = App::open(&comp);
     let menu = app.menu(app.w, SLIDE, false);
     app.move_to(&comp, 1170, 600);
-    assert_eq!(app.told(menu).len(), 1);
+    assert_eq!(app.told(menu, 1).len(), 1);
 }
 
 #[test]
@@ -146,8 +148,8 @@ fn a_menu_in_a_menu_follows_it() {
     let second = app.menu(first, SLIDE, true);
     app.move_to(&comp, 1000, 600);
     // The first one is 60 px higher, at 570: the second would end at 750.
-    assert_eq!(app.told(first)[1..], [(10, -30, 200, 150)]);
-    assert_eq!(app.told(second)[1..], [(10, 0, 200, 150)]);
+    assert_eq!(app.told(first, 2)[1..], [(10, -30, 200, 150)]);
+    assert_eq!(app.told(second, 2)[1..], [(10, 0, 200, 150)]);
 }
 
 /// The top left corner of the window is on no screen then.
@@ -162,7 +164,7 @@ fn a_menu_stays_on_the_screen_of_its_window() {
     app.move_to(&comp, 1500, 100);
     let menu = app.menu(app.w, SLIDE, true);
     run(&comp, "move absolute position 2400 px -60 px");
-    assert_eq!(app.told(menu)[1..], [(10, 60, 200, 150)]);
+    assert_eq!(app.told(menu, 2)[1..], [(10, 60, 200, 150)]);
 }
 
 /// What is only drawn elsewhere for a while has not moved, and what nobody sees is not told.
@@ -172,7 +174,7 @@ fn the_overview_and_a_hidden_workspace_move_no_menu() {
     let mut app = App::open(&comp);
     let menu = app.menu(app.w, SLIDE, true);
     app.move_to(&comp, 1170, 600);
-    assert_eq!(app.told(menu).len(), 2);
+    assert_eq!(app.told(menu, 2).len(), 2);
     for command in [
         "poise_overview open",
         "poise_overview close",
@@ -181,7 +183,7 @@ fn the_overview_and_a_hidden_workspace_move_no_menu() {
     ] {
         run(&comp, command);
         app.c.idle(std::time::Duration::from_millis(300));
-        assert_eq!(app.told(menu).len(), 2, "{command}");
+        assert_eq!(app.told(menu, 2).len(), 2, "{command}");
     }
 }
 
@@ -194,6 +196,6 @@ fn a_new_place_that_the_app_asks_for_is_told_once() {
     app.c.call(positioner, "set_offset", vec![A::I(5), A::I(5)]);
     let args = vec![A::O(positioner), A::U(7)];
     app.c.call(menu.role, "reposition", args);
-    assert_eq!(app.told(menu)[1..], [(15, 35, 200, 150)]);
+    assert_eq!(app.told(menu, 2)[1..], [(15, 35, 200, 150)]);
     assert_eq!(app.c.count(menu.role, "repositioned"), 1);
 }

@@ -16,6 +16,10 @@ use std::collections::HashMap;
 use poise_math::{Mat4, Point, Rect};
 use poise_scene::{SceneNodeId, SceneNodeKind};
 use poise_types::{SurfaceId, WindowId};
+use poise_wayland::{Adjust, Place, Positioner, Side};
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_positioner::{
+    Anchor, ConstraintAdjustment, Gravity,
+};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -84,6 +88,70 @@ fn to_rect(r: Rectangle<i32, Logical>) -> Rect {
         r.size.w as f32,
         r.size.h as f32,
     )
+}
+
+/// The rules of a popup in `poise-wayland`'s words, until the protocol is there too (#285).
+fn rules_of(p: &PositionerState) -> Positioner {
+    let anchor = match p.anchor_edges {
+        Anchor::Top => (Side::Middle, Side::Start),
+        Anchor::Bottom => (Side::Middle, Side::End),
+        Anchor::Left => (Side::Start, Side::Middle),
+        Anchor::Right => (Side::End, Side::Middle),
+        Anchor::TopLeft => (Side::Start, Side::Start),
+        Anchor::BottomLeft => (Side::Start, Side::End),
+        Anchor::TopRight => (Side::End, Side::Start),
+        Anchor::BottomRight => (Side::End, Side::End),
+        _ => (Side::Middle, Side::Middle),
+    };
+    let gravity = match p.gravity {
+        Gravity::Top => (Side::Middle, Side::Start),
+        Gravity::Bottom => (Side::Middle, Side::End),
+        Gravity::Left => (Side::Start, Side::Middle),
+        Gravity::Right => (Side::End, Side::Middle),
+        Gravity::TopLeft => (Side::Start, Side::Start),
+        Gravity::BottomLeft => (Side::Start, Side::End),
+        Gravity::TopRight => (Side::End, Side::Start),
+        Gravity::BottomRight => (Side::End, Side::End),
+        _ => (Side::Middle, Side::Middle),
+    };
+    let may = |flip, slide, resize| Adjust {
+        flip: p.constraint_adjustment.contains(flip),
+        slide: p.constraint_adjustment.contains(slide),
+        resize: p.constraint_adjustment.contains(resize),
+    };
+    Positioner {
+        size: (p.rect_size.w, p.rect_size.h),
+        anchor_rect: place_of(p.anchor_rect),
+        anchor,
+        gravity,
+        offset: (p.offset.x, p.offset.y),
+        adjust: (
+            may(
+                ConstraintAdjustment::FlipX,
+                ConstraintAdjustment::SlideX,
+                ConstraintAdjustment::ResizeX,
+            ),
+            may(
+                ConstraintAdjustment::FlipY,
+                ConstraintAdjustment::SlideY,
+                ConstraintAdjustment::ResizeY,
+            ),
+        ),
+        reactive: p.reactive,
+    }
+}
+
+fn place_of(r: Rectangle<i32, Logical>) -> Place {
+    Place {
+        x: r.loc.x,
+        y: r.loc.y,
+        w: r.size.w,
+        h: r.size.h,
+    }
+}
+
+fn rectangle_of(p: Place) -> Rectangle<i32, Logical> {
+    Rectangle::new((p.x, p.y).into(), (p.w, p.h).into())
 }
 
 /// Committed `xdg_surface.set_window_geometry` of a surface (`None` when unset).
@@ -183,15 +251,13 @@ impl PoiseState {
             .unwrap_or_else(|| self.output_rect());
         let at = around(output.origin(), 1.0 / scale);
         let output = Rect::new(at.x, at.y, output.w / scale, output.h / scale);
-        let target = Rectangle::new(
-            (
-                (output.x - anchor_origin.x).round() as i32,
-                (output.y - anchor_origin.y).round() as i32,
-            )
-                .into(),
-            (output.w.round() as i32, output.h.round() as i32).into(),
-        );
-        Some(positioner.get_unconstrained_geometry(target))
+        let bounds = Place {
+            x: (output.x - anchor_origin.x).round() as i32,
+            y: (output.y - anchor_origin.y).round() as i32,
+            w: output.w.round() as i32,
+            h: output.h.round() as i32,
+        };
+        Some(rectangle_of(rules_of(positioner).place_in(bounds)))
     }
 
     /// Unconstrain a popup against the output under its parent and store the result as the
@@ -200,7 +266,7 @@ impl PoiseState {
         let geometry = surface
             .get_parent_surface()
             .and_then(|parent| self.popup_place(&parent, &positioner))
-            .unwrap_or_else(|| positioner.get_geometry());
+            .unwrap_or_else(|| rectangle_of(rules_of(&positioner).place()));
         surface.with_pending_state(|state| {
             state.geometry = geometry;
             state.positioner = positioner;
@@ -558,5 +624,70 @@ impl PoiseState {
         if keys_free {
             self.refresh_keyboard_focus();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A popup goes where the copy of Smithay put it, for all rules there are. Until it leaves (#285).
+    #[test]
+    fn a_popup_goes_where_it_went() {
+        let anchors = [
+            Anchor::None,
+            Anchor::Top,
+            Anchor::Bottom,
+            Anchor::Left,
+            Anchor::Right,
+            Anchor::TopLeft,
+            Anchor::BottomLeft,
+            Anchor::TopRight,
+            Anchor::BottomRight,
+        ];
+        let gravities = [
+            Gravity::None,
+            Gravity::Top,
+            Gravity::Bottom,
+            Gravity::Left,
+            Gravity::Right,
+            Gravity::TopLeft,
+            Gravity::BottomLeft,
+            Gravity::TopRight,
+            Gravity::BottomRight,
+        ];
+        let bounds = Rectangle::new((-3, 5).into(), (101, 83).into());
+        let mut outside = 0;
+        for anchor_edges in anchors {
+            for gravity in gravities {
+                for adjust in 0..64 {
+                    for at in [-200, -40, -3, 7, 40, 90, 300] {
+                        for size in [1, 33, 90, 150] {
+                            let p = PositionerState {
+                                rect_size: (size, size + 2).into(),
+                                anchor_rect: Rectangle::new(
+                                    (at, 60 - at).into(),
+                                    (15, size / 2).into(),
+                                ),
+                                anchor_edges,
+                                gravity,
+                                constraint_adjustment: ConstraintAdjustment::from_bits_truncate(
+                                    adjust,
+                                ),
+                                offset: (at / 9, -3).into(),
+                                ..PositionerState::default()
+                            };
+                            let rules = rules_of(&p);
+                            assert_eq!(rules.place(), place_of(p.get_geometry()));
+                            let was = p.get_unconstrained_geometry(bounds);
+                            outside += usize::from(was != p.get_geometry());
+                            let now = rules.place_in(place_of(bounds));
+                            assert_eq!(now, place_of(was), "{p:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(outside > 10_000, "it has to matter: {outside}");
     }
 }

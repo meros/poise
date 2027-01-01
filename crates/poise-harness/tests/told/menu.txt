@@ -1,0 +1,21 @@
+a popup is made
+    popup 60x50 at -5,15
+    configure
+first commit
+a picture, and nothing was acked
+reposition
+    repositioned 77
+    popup 70x50 at -10,60
+    configure
+ack, and a picture
+a menu in the menu
+    popup 60x50 at -5,15
+    configure
+ack, and a picture
+its popup is destroyed
+its surface is emptied
+a popup on the same surface again
+    popup 60x50 at -5,15
+    configure
+the first menu is hidden, with an empty buffer
+its first commit again

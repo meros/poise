@@ -1,0 +1,9 @@
+a menu with a grab
+    popup 60x50 at -5,15
+    configure
+one in it
+    popup 60x50 at -5,15
+    configure
+a press beside both
+    xdg_popup.popup_done
+    xdg_popup.popup_done
