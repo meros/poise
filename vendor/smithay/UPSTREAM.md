@@ -40,9 +40,6 @@ These changes are Poise's own; upstream had none of them on 30 December 2026:
 - The keymap of a virtual keyboard is read and not mapped, so one that is shorter than the app says ends
   nothing (`read_keymap` in `src/wayland/virtual_keyboard`).
 - An app that drags something hears which type the target takes (`src/wayland/selection/data_device/dnd_grab.rs`).
-- A menu may open at a point: an anchor rectangle of width or height 0 is taken, as xdg-shell says, and only
-  a size below zero is an error (`src/wayland/shell/xdg/handlers/positioner.rs`). Upstream's main branch
-  still threw such an app out on 31 December 2026.
 - Damage that an app counts in its window is where it belongs in a picture that the app has turned by 90 or
   270 degrees (`update_buffer` in `src/backend/renderer/utils/wayland.rs`).
 - The places of subsurfaces and their order are in the state of their parent, so they change when that is
@@ -50,8 +47,6 @@ These changes are Poise's own; upstream had none of them on 30 December 2026:
   `src/wayland/compositor/handlers.rs`, `reorder` and `apply_order` in `src/wayland/compositor/tree.rs`). A
   commit no longer takes along what the synchronized subsurfaces have not committed
   (`take_sync_surface_tree` there).
-- The numbers that place a menu are limited to about a million, so that their sums fit (`limit` in
-  `src/wayland/shell/xdg/handlers/positioner.rs`).
 
 The exact source of the first copy is commit `74e380f6f6b766ab5fa2f80f09339160dfb3768c` of
 <https://github.com/meros/smithay>.
@@ -183,7 +178,8 @@ it needs of them it uses from there:
   card (`DrmDeviceFd`, now `CardFile`). What waits for a dmabuf's fences is in `wayland::dmabuf::blocker`.
 - `crates/poise-kms`: all of `backend::drm`. Upstream's fixes to that file tree need no answer here any more.
 - `crates/poise-wayland`: `xdg_activation`, `content_type`, `fractional_scale`, `idle_inhibit`, `idle_notify`,
-  `presentation` and `security_context` of `wayland`; `output`, both what a screen is and its protocols.
+  `presentation` and `security_context` of `wayland`; `output`, both what a screen is and its protocols;
+  `shell`: xdg-shell, who draws the title bar, and dialogs.
 
 - `crates/poise-render/src/gles/device.rs`: what Poise asks of OpenGL. `backend::egl` and
   `backend::renderer::gles` are used only below it, until [#279](https://github.com/meros/poise/issues/279).
