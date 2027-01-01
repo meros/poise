@@ -17,6 +17,7 @@ use poise_math::{Mat4, Point, Rect};
 use poise_scene::{SceneNodeId, SceneNodeKind};
 use poise_types::{SurfaceId, WindowId};
 use poise_wayland::{Place, PopupEvent, Positioner};
+use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
@@ -138,10 +139,23 @@ impl PoiseState {
         window.or_else(|| self.popups.window_for(parent))
     }
 
+    /// The part of `surface` that its app says is the window or the menu. `None`: all of it, also if
+    /// there is nothing of the surface in what the app says.
+    pub(crate) fn window_geometry(&self, surface: SurfaceId) -> Option<Rect> {
+        let geometry = to_rect(self.clients.window_geometry(surface)?);
+        let object = self.clients.surfaces.object(surface)?;
+        let size = with_renderer_surface_state(object, |state| state.surface_size()).flatten();
+        let Some(size) = size else {
+            return Some(geometry);
+        };
+        let all = Rect::new(0.0, 0.0, size.w as f32, size.h as f32);
+        all.intersection(geometry).map(|_| geometry)
+    }
+
     /// Where the window geometry of `surface` begins in it.
     fn window_geometry_offset(&self, surface: SurfaceId) -> Point {
-        let geometry = self.clients.window_geometry(surface);
-        geometry.map_or(Point::ZERO, |g| Point::new(g.x as f32, g.y as f32))
+        let geometry = self.window_geometry(surface);
+        geometry.map_or(Point::ZERO, |g| g.origin())
     }
 
     /// What the popup `surface` hangs from.

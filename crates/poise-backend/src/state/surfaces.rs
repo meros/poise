@@ -686,10 +686,7 @@ impl CompositorHandler for PoiseState {
         // visual-change dirty notifications, and foreign-toplevel-list updates.
         if let Some(&window_id) = self.surface_to_window.get(&sid) {
             let geometry_gen = self.scene.surfaces.generation();
-            let geometry = self
-                .clients
-                .window_geometry(sid)
-                .map(crate::popups::to_rect);
+            let geometry = self.window_geometry(sid);
             self.scene.surfaces.set_window_geometry(sid, geometry);
             world_changed |= self.scene.surfaces.generation() != geometry_gen;
             let size_before = self.committed_size(window_id);
