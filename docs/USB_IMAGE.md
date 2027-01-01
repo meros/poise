@@ -106,12 +106,12 @@ After either program, Windows may say that a drive has to be formatted before yo
 ### In Linux
 
 ```sh
-lsblk                                  # which one is the stick? here: sdX
-sudo umount /dev/sdX*
-sudo dd bs=4M conv=fsync oflag=direct status=progress if=poise-usb-<commit>.img of=/dev/sdX
+dev/usb-image/write-stick.sh                                     # the sticks, with their names and sizes
+sudo dev/usb-image/write-stick.sh poise-usb-<commit>.img <name> <size>
 ```
 
-`/dev/sdX` is the whole stick, without a digit at the end. **The wrong name erases that disk.**
+The name and the size are on the second line of what the first command prints. The script writes only to a
+removable USB disk that is not in use by this system, and then reads the stick back.
 
 ## 3. Start from the stick
 
@@ -148,8 +148,9 @@ After about a minute you see a desktop with a bar at the top and the checklist. 
 the button changes between English and Swedish, and so does *Keyboard* in the bar.
 
 For each thing choose *Fine*, *Something is wrong* or *Not tried*, and write a note if you like. The ten
-things are the screens, moving windows, colours, video, a game, another mode, a second screen, sleep, a
-text console, and changing between the two Poises.
+things are the screens, moving windows, a video, screens off and sleep, a text console, colours, a game,
+another mode, a second screen, and changing between the two Poises. What matters most comes first, so a
+report from halfway helps too.
 
 A graphics card cannot do everything. When a button asks for something that yours cannot do, a message says
 so, and the report has it too.
@@ -232,6 +233,7 @@ Everything is in `dev/usb-image/`:
 | `steps.py`, `actions.py` | The things to try, and what the buttons do |
 | `checklist.py`, `report.py` | The window, and the report |
 | `live-console.sh` | The menu on a text console |
+| `write-stick.sh` | Writes an image to a stick, in Linux |
 | `test.py` | Tests of what needs no computer to start. `just check` runs them |
 | `try-in-qemu.py` | Starts an image in a virtual machine and goes through all of it. Needs KVM |
 

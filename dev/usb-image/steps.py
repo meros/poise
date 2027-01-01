@@ -1,5 +1,7 @@
 """The things to try, one page each. The list comes from https://github.com/meros/poise/issues/271.
 
+What nobody has tried on a real card comes first: somebody may stop halfway.
+
 `do` holds buttons: what is on it, and an action of actions.py. The button and the text for fussy, the
 repository's test client, are left out where the image does not have it.
 """
@@ -24,6 +26,32 @@ STEPS = [
         "do": [("Open three windows", "windows"), ("Close them", "close"), ("Awkward apps", "fussy")],
     },
     {
+        "id": "video",
+        "title": "Play a video",
+        "text": "First in a window: drag it, and put another window over it. Then fullscreen for a "
+        "minute. It ends by itself, or press Q.\n\n"
+        "The white line should move evenly. Look for flicker, a black flash, colours that change, "
+        "or a stop.",
+        "do": [("In a window", "video"), ("Fullscreen, one minute", "video-full")],
+    },
+    {
+        "id": "sleep",
+        "title": "Screens off, and sleep",
+        "text": "The first button turns the screens off for 5 seconds. Do it a few times. Each screen should "
+        "come back with its picture.\n\n"
+        "The second sends the computer to sleep. Wake it with a key or the power button. Some "
+        "computers do not wake up from this, and then what you answered so far is lost. So save the "
+        "report first, with the button at the bottom.",
+        "do": [("Screens off", "off"), ("Sleep", "sleep")],
+    },
+    {
+        "id": "console",
+        "title": "To a text console and back",
+        "text": "Press Ctrl+Alt+F2. A black page with a menu appears. Press Ctrl+Alt+F1 to come "
+        "back.\n\nIs everything where it was? Are the colours the same?",
+        "do": [],
+    },
+    {
         "id": "colours",
         "title": "Are the colours right?",
         "text": "The test picture has bars from black to white. Black should be really black and white "
@@ -32,15 +60,6 @@ STEPS = [
         "Night light makes the screens warmer for 10 seconds. The colour should change once each way, "
         "without a flash.",
         "do": [("Show the test picture", "card"), ("Night light", "night")],
-    },
-    {
-        "id": "video",
-        "title": "Play a video",
-        "text": "First in a window: drag it, and put another window over it. Then fullscreen for a "
-        "minute. It ends by itself, or press Q.\n\n"
-        "The white line should move evenly. Look for flicker, a black flash, colours that change, "
-        "or a stop.",
-        "do": [("In a window", "video"), ("Fullscreen, one minute", "video-full")],
     },
     {
         "id": "tearing",
@@ -66,22 +85,6 @@ STEPS = [
         "text": "If you have a second screen, plug it in, wait until it lights up, and pull it out "
         "again. Do it twice. If you have a dock, try it there too.\n\n"
         "No second screen? Choose \"Not tried\".",
-        "do": [],
-    },
-    {
-        "id": "sleep",
-        "title": "Screens off, and sleep",
-        "text": "The first button turns the screens off for 5 seconds.\n\n"
-        "The second sends the computer to sleep. Wake it with a key or the power button. Some "
-        "computers do not wake up from this, and then what you answered so far is lost. So save the "
-        "report first, with the button at the bottom.",
-        "do": [("Screens off", "off"), ("Sleep", "sleep")],
-    },
-    {
-        "id": "console",
-        "title": "To a text console and back",
-        "text": "Press Ctrl+Alt+F2. A black page with a menu appears. Press Ctrl+Alt+F1 to come "
-        "back.\n\nIs everything where it was? Are the colours the same?",
         "do": [],
     },
     {
