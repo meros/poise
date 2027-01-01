@@ -248,7 +248,12 @@ def first_start(machine):
     machine.keys("ret")
     time.sleep(2)
     machine.picture("console-report")
-    machine.keys("q", "ret")
+    # A busy machine can lose a key.
+    for _ in range(5):
+        machine.keys("q")
+        if machine.run("sleep 1; pgrep -x less")[0]:
+            break
+    machine.keys("ret")
     machine.until("test $(ls /report/poise-report-*.txt | wc -l) = 2")
     say("the report from the text console")
     machine.keys("ret", "2", "ret")
