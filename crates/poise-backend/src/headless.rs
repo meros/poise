@@ -6,20 +6,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use poise_render::gles::{GlDevice, OffscreenGlesRenderer};
+use poise_render::gles::{GlDevice, GlesRenderer};
 use poise_render::{
-    KeptGraph, KmsCapabilities, RecordingBackend, RenderBackend, RendererPreference,
-    VulkanDevicePreference,
+    ActiveRendererKind, KeptGraph, KmsCapabilities, RecordingBackend, RenderBackend,
+    RendererPreference, VulkanDevicePreference,
 };
 use tracing::{info, warn};
 
-use crate::capture::{CaptureTextures, fail_all_captures, service_captures};
+use crate::capture::{fail_all_captures, service_captures};
 use crate::host::Pretend;
-use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
-use crate::renderer::{GlesScene, Offscreen};
+use crate::renderer::{AnyScene, start_offscreen};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::spring_clock::spring_step;
-use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba, default_dmabuf_formats};
+use crate::state::{PoiseState, default_dmabuf_formats};
 use poise_buffer::{CardFile, Format, Fourcc, GbmDevice, Modifier};
 
 const HEADLESS_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
@@ -115,7 +114,7 @@ pub fn run_headless(cfg: HeadlessConfig) -> Result<(), Box<dyn std::error::Error
 }
 
 struct HeadlessHooks {
-    offscreen: Option<Offscreen>,
+    offscreen: Option<Box<AnyScene>>,
     renderer: RecordingBackend,
     last_tick: Instant,
     /// Whether a spring ran at the end of the last tick ([`crate::spring_clock`]).
@@ -149,7 +148,7 @@ impl BackendLoopHooks for HeadlessHooks {
     }
 
     fn answer_engine_commands(&mut self, state: &mut PoiseState) {
-        state.answer_engine_commands(self.offscreen.as_mut(), None);
+        state.answer_engine_commands(self.offscreen.as_deref_mut(), None);
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {
@@ -197,26 +196,11 @@ impl BackendLoopHooks for HeadlessHooks {
         state.sync_scene(tick_dt);
         self.springs_ran = state.motion_runs();
         state.rebase_pointer();
-        match self.offscreen.as_mut() {
-            // Its own textures, which only a capture shows.
-            Some(Offscreen::Gles(gles)) if !self.render_gles => {
-                flush_pending_shm_uploads(gles, state);
-                gles.backend.ensure_wallpaper(
-                    &mut gles.device,
-                    state.wallpaper.as_ref(),
-                    state.wallpaper_output_sizes(),
-                );
-                let mut scene = GlesScene {
-                    device: &mut gles.device,
-                    backend: &mut gles.backend,
-                    textures: CaptureTextures::External(&gles.textures),
-                };
-                service_captures(state, &mut scene);
-            }
-            Some(offscreen) => {
-                offscreen.flush_uploads(state);
-                offscreen.ensure_wallpaper(state);
-                offscreen.service_captures(state);
+        match self.offscreen.as_deref_mut() {
+            Some(scene) => {
+                scene.flush_uploads(state);
+                scene.ensure_wallpaper(state, true);
+                service_captures(state, scene);
             }
             None => {
                 state.pending_shm_uploads.clear();
@@ -236,20 +220,10 @@ impl BackendLoopHooks for HeadlessHooks {
             );
             let graph = &*graph;
             let result = match self.offscreen.as_mut().filter(|_| self.render_gles) {
-                Some(Offscreen::Gles(gles)) => {
-                    ensure_graph_dmabufs_imported(&mut gles.device, state, graph);
-                    let sampled = collect_graph_buffers(graph, state);
-                    let result = gles.render_frame(graph, &state.gles_textures);
-                    if let Err(err) = &result {
-                        warn!("headless GLES frame failed: {err}");
-                    }
-                    drop(sampled);
-                    result
-                }
-                Some(Offscreen::Vulkan(scene)) => {
+                Some(scene) => {
                     let result = scene.draw_unread(state, graph);
                     if let Err(err) = &result {
-                        warn!("headless Vulkan frame failed: {err}");
+                        warn!("headless frame failed: {err}");
                     }
                     result
                 }
@@ -313,9 +287,9 @@ where
             }
         }
         if cfg.render_gles {
-            OffscreenGlesRenderer::new_software_sized(cfg.width, cfg.height)
+            GlesRenderer::new_software_sized(cfg.width, cfg.height)
         } else {
-            OffscreenGlesRenderer::new_software()
+            GlesRenderer::new_software()
         }
     };
     let device = if cfg.gles_hardware {
@@ -324,7 +298,7 @@ where
         VulkanDevicePreference::Software
     };
     let (offscreen, report) = if cfg.render_gles || cfg.enable_offscreen_gles {
-        let (offscreen, report) = Offscreen::start(cfg.renderer, device, gles)?;
+        let (offscreen, report) = start_offscreen(cfg.renderer, device, gles)?;
         (Some(offscreen), Some(report))
     } else {
         (None, None)
@@ -365,8 +339,10 @@ where
         cfg.height,
     );
     state.renderer = report;
-    if let Some(Offscreen::Vulkan(scene)) = offscreen.as_ref().filter(|_| cfg.render_gles) {
-        state.init_dmabuf_from_vulkan(scene, None);
+    if let Some(scene) = (offscreen.as_deref())
+        .filter(|s| cfg.render_gles && s.renderer.kind() == ActiveRendererKind::Vulkan)
+    {
+        state.init_dmabuf_from(scene, None);
     } else if offscreen.is_some() {
         // Both renderers read a video.
         let video = [Fourcc::Nv12, Fourcc::P010].map(|code| Format {
@@ -423,7 +399,7 @@ where
         swaysock = %cfg.ipc_socket.display(),
         width = cfg.width,
         height = cfg.height,
-        offscreen = offscreen.as_ref().map_or("none", Offscreen::device_name),
+        offscreen = (offscreen.as_ref()).map_or("none", |scene| scene.renderer.device_name()),
         "poise headless compositor ready"
     );
     on_ready(&runtime.wayland_label, &cfg.ipc_socket);
@@ -452,37 +428,9 @@ where
     runtime.run(&mut state, &mut hooks)
 }
 
-pub(crate) fn flush_pending_shm_uploads(gles: &mut OffscreenGlesRenderer, state: &mut PoiseState) {
-    if state.pending_shm_uploads.is_empty() {
-        return;
-    }
-    let uploads = std::mem::take(&mut state.pending_shm_uploads);
-    for up in uploads {
-        match up {
-            PendingShmUpload::SinglePixel {
-                buffer_id, rgba, ..
-            } => {
-                if let Err(err) = gles.import_rgba(buffer_id, 1, 1, &rgba) {
-                    warn!("offscreen single-pixel upload failed: {err}");
-                }
-            }
-            PendingShmUpload::Shm {
-                buffer_id, buffer, ..
-            } => {
-                if let Some(frame) = decode_shm_buffer_rgba(&buffer)
-                    && let Err(err) =
-                        gles.import_rgba(buffer_id, frame.width, frame.height, &frame.data)
-                {
-                    warn!("offscreen shm upload failed: {err}");
-                }
-            }
-        }
-    }
-}
-
 /// A GLES renderer on the first GPU render node, made the way the DRM backend makes its own:
 /// GBM on the node, EGL on GBM.
-fn render_node_gles(width: u32, height: u32) -> Result<OffscreenGlesRenderer, String> {
+fn render_node_gles(width: u32, height: u32) -> Result<GlesRenderer, String> {
     let mut nodes: Vec<PathBuf> = std::fs::read_dir("/dev/dri")
         .map_err(|e| format!("/dev/dri: {e}"))?
         .flatten()
@@ -502,6 +450,6 @@ fn render_node_gles(width: u32, height: u32) -> Result<OffscreenGlesRenderer, St
     let fd = CardFile::new(OwnedFd::from(file));
     let gbm = GbmDevice::new(fd).map_err(|e| format!("GBM: {e}"))?;
     GlDevice::on_gbm(gbm)
-        .and_then(|device| OffscreenGlesRenderer::sized(device, width, height))
+        .and_then(|device| GlesRenderer::sized(device, width, height))
         .map_err(|e| e.to_string())
 }

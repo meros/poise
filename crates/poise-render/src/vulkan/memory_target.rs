@@ -8,10 +8,11 @@ use tracing::debug;
 
 use super::device::{Image, ImageKind};
 use super::pool::Redraw;
-use super::{CaptureLook, Look, Read, Target, VulkanRenderBackend, device, frame};
+use super::{Look, Read, Target, VulkanRenderBackend, device, frame};
 use crate::backend::{FrameStats, HdrFrame, RenderError};
 use crate::graph::RenderGraph;
 use crate::png::RgbaFrame;
+use crate::renderer::CaptureLook;
 
 /// Which [`MemoryTarget`] a frame is drawn into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -77,7 +78,7 @@ impl VulkanRenderBackend {
     }
 
     /// Draws the damage of `graph` as a screen's frame is drawn, reads nothing back, and waits for
-    /// the GPU: what [`crate::offscreen::OffscreenGlesRenderer::render_frame`] is for GLES. For
+    /// the GPU: what [`crate::gles::GlesRenderer::render_frame`] is for GLES. For
     /// measurements.
     pub fn render_unread(&mut self, graph: &RenderGraph) -> Result<FrameStats, RenderError> {
         let (width, height, _) = frame::output_size(graph);

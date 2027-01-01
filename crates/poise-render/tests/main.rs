@@ -35,6 +35,8 @@ mod layer_blur_clear;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod lock_glass;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
+mod one_renderer;
+#[cfg(all(feature = "gles", feature = "vulkan"))]
 mod region_targets;
 mod scene_formats;
 mod support;

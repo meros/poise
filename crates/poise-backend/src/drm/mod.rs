@@ -54,7 +54,7 @@ use std::time::{Duration, Instant};
 
 use calloop::{LoopHandle, RegistrationToken};
 use poise_kms::pretend;
-use poise_render::RendererPreference;
+use poise_render::{Renderer, RendererPreference};
 use serde_json::json;
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
 use smithay::backend::session::Event as SessionEvent;
@@ -66,7 +66,7 @@ use smithay::reexports::input::{self as libinput_rs, Libinput};
 use tracing::{debug, info, warn};
 
 use crate::auto_renderer::Guard;
-use crate::capture::{CaptureTextures, service_captures};
+use crate::capture::service_captures;
 use crate::drm::gpu_restore::{GpuRestore, RESTORE_LIMIT, VulkanWaker};
 use crate::drm::health::FLIP_TIMEOUT;
 use crate::drm::host_session::{HostSession, SeatSession};
@@ -74,7 +74,6 @@ use crate::drm::scanout::KmsOutputPresenter;
 use crate::host::{Pretend, SeatSignal};
 use crate::keys::emergency::EmergencyChord;
 use crate::outputs::TestMonitor;
-use crate::renderer::GlesScene;
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
@@ -237,18 +236,17 @@ impl BackendLoopHooks for DrmHooks {
         let state_input_held = state.input_held;
         let state_dmabuf_imports = state.dmabuf_imports;
         let snapshot = || {
-            // The primary GPU draws every output. Client textures are added by the IPC host,
-            // which has the state. Computed only when a dump is asked for.
+            // The primary GPU draws every output. Computed only when a dump is asked for.
             let gpu_memory = rt_ref
                 .primary_gpu_id
                 .and_then(|id| rt_ref.gpus.get(&id))
                 .map(|gpu| match &gpu.vulkan {
                     Some(scene) => {
-                        let mut memory = scene.memory_json();
-                        memory["gles_beside"] = json!(gpu.gles_backend.gpu_memory());
+                        let mut memory = json!(scene.renderer.memory());
+                        memory["gles_beside"] = json!(gpu.gles.renderer.backend.gpu_memory());
                         memory
                     }
-                    None => json!({ "renderer": gpu.gles_backend.gpu_memory() }),
+                    None => json!(gpu.gles.renderer.memory()),
                 });
             let extra = json!({
                 "gpu_memory": gpu_memory,
@@ -308,10 +306,7 @@ impl BackendLoopHooks for DrmHooks {
             return;
         }
         for gpu in rt.gpus.values_mut() {
-            match &mut gpu.vulkan {
-                Some(scene) => scene.release_uploads(),
-                None => gpu.gl.release_uploads(),
-            }
+            gpu.scene().release_uploads();
         }
     }
 
@@ -819,16 +814,7 @@ impl DrmRuntime {
         }
         self.upload_pending_shm_textures(state);
         if let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) {
-            if let Some(scene) = &mut gpu.vulkan {
-                service_captures(state, &mut **scene);
-            } else {
-                let mut scene = GlesScene {
-                    device: &mut gpu.gl,
-                    backend: &mut gpu.gles_backend,
-                    textures: CaptureTextures::State,
-                };
-                service_captures(state, &mut scene);
-            }
+            service_captures(state, gpu.scene());
         }
 
         self.distribute_scene_damage(state);

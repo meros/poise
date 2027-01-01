@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use buffer::buffer;
 use poise_math::Rect;
 use poise_render::copies::PIXELS_PER_FRAME;
-use poise_render::gles::OffscreenGlesRenderer;
+use poise_render::gles::GlesRenderer;
 use poise_render::{KmsCapabilities, PassKind, RenderGraph};
 use poise_scene::{BufferHandle, NodeView, SceneGraph, SceneNodeKind, Transition};
 use poise_wm::WindowBlur;
@@ -34,7 +34,7 @@ fn scaled(r: Rect, scale: f32) -> Rect {
     Rect::new(r.x * scale, r.y * scale, r.w * scale, r.h * scale)
 }
 
-fn flat(gpu: &mut OffscreenGlesRenderer, id: u64, (w, h): (u32, u32), level: u8) {
+fn flat(gpu: &mut GlesRenderer, id: u64, (w, h): (u32, u32), level: u8) {
     gpu.import_rgba(id, w, h, &vec![level; (w * h * 4) as usize])
         .expect("upload");
 }
@@ -60,7 +60,7 @@ fn wallpaper(scene: &mut SceneGraph, id: u64, output: Rect) {
 /// An overview on both outputs: every window, drawn at a third of its size from its mipmap
 /// pyramid. Six full-screen windows on the laptop and three on the external screen hold about
 /// 110 MB of pyramids at scale 1, well over the 64 MiB budget.
-fn overview(gpu: &mut OffscreenGlesRenderer, scale: f32) -> SceneGraph {
+fn overview(gpu: &mut GlesRenderer, scale: f32) -> SceneGraph {
     let [laptop, external] = [LAPTOP, EXTERNAL].map(|o| scaled(o, scale));
     let mut scene = SceneGraph::new();
     for (id, output) in [(1, laptop), (2, external)] {
@@ -111,7 +111,7 @@ fn graph(scene: &SceneGraph, output: Rect) -> RenderGraph {
 
 #[test]
 fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = GlesRenderer::new_software().expect("llvmpipe EGL init");
     // What is idle or in use is judged on a fixed clock: a loaded machine can take seconds a
     // frame on llvmpipe, which made pyramids look idle between two frames.
     let t0 = Instant::now();
@@ -183,7 +183,7 @@ fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
 /// the frame before it had, and until then each window shows its new picture.
 #[test]
 fn old_copies_are_not_all_made_in_one_frame() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = GlesRenderer::new_software().expect("llvmpipe EGL init");
     gpu.backend.set_fixed_time(Some(Instant::now()));
     let mut scene = overview(&mut gpu, 1.0);
     let mut closed = SceneGraph::new();
@@ -284,7 +284,7 @@ const BESIDE_UPLOADS: [usize; 5] = [0, 0, 3, 0, 0];
 
 #[test]
 fn copies_are_not_made_beside_uploads() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = GlesRenderer::new_software().expect("llvmpipe EGL init");
     gpu.backend.set_fixed_time(Some(Instant::now()));
     let built = copies_beside_uploads(
         &mut gpu,
@@ -302,7 +302,7 @@ fn copies_are_not_made_beside_uploads() {
 #[cfg(feature = "vulkan")]
 #[test]
 fn vulkan_copies_are_not_made_beside_uploads() {
-    use poise_render::{VulkanDevicePreference, VulkanRenderBackend};
+    use poise_render::{Pixels, VulkanDevicePreference, VulkanRenderBackend};
     let mut gpu = VulkanRenderBackend::new(VulkanDevicePreference::Software).expect("Lavapipe");
     gpu.set_fixed_time(Some(Instant::now()));
     let built = copies_beside_uploads(
@@ -310,8 +310,13 @@ fn vulkan_copies_are_not_made_beside_uploads() {
         |gpu, id, side| {
             let (row, fourcc) = (side as usize * 4, poise_buffer::Fourcc::Argb8888);
             let pixels = vec![90; row * side as usize];
-            gpu.upload_shm(id, fourcc, (side, side), row, &pixels, &[], true)
-                .expect("upload");
+            let picture = Pixels {
+                fourcc,
+                size: (side, side),
+                stride: row,
+                bytes: &pixels,
+            };
+            gpu.upload_shm(id, &picture, &[], true).expect("upload");
         },
         |gpu, graph| gpu.render_unread(graph).expect("render").mipmap_builds,
     );
@@ -321,7 +326,7 @@ fn vulkan_copies_are_not_made_beside_uploads() {
 /// While its copy waits, a window is drawn from its new picture and not from the copy of the old.
 #[test]
 fn a_window_whose_copy_waits_shows_its_new_picture() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = GlesRenderer::new_software().expect("llvmpipe EGL init");
     gpu.backend.set_fixed_time(Some(Instant::now()));
     const SIDE: u32 = 1200;
     let output = Rect::new(0.0, 0.0, 400.0, 400.0);
@@ -367,7 +372,7 @@ fn steady_frames_allocate_no_render_targets() {
     use poise_render::gles::target_allocations;
     const SCALE: f32 = 0.5;
 
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = GlesRenderer::new_software().expect("llvmpipe EGL init");
     gpu.backend.set_fixed_time(Some(Instant::now()));
     // Blurred windows on both outputs (scene, frost and band targets), then the overview's
     // mipmapped thumbnails (pyramids): each settles in its first frames and then holds.
@@ -411,7 +416,7 @@ fn steady_frames_allocate_no_render_targets() {
 
 /// Both outputs with a wallpaper and blurred windows over it, as a real desk has them: two on the
 /// laptop's panel, one on the external screen.
-fn blurred(gpu: &mut OffscreenGlesRenderer, scale: f32) -> SceneGraph {
+fn blurred(gpu: &mut GlesRenderer, scale: f32) -> SceneGraph {
     let mut scene = SceneGraph::new();
     for (id, output) in [(1, LAPTOP), (2, EXTERNAL)] {
         let output = scaled(output, scale);
@@ -467,7 +472,7 @@ fn blurred(gpu: &mut OffscreenGlesRenderer, scale: f32) -> SceneGraph {
 #[test]
 fn a_window_in_a_small_picture_is_clear_and_new() {
     const SIDE: u32 = 512;
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = GlesRenderer::new_software().expect("llvmpipe EGL init");
     gpu.backend_mut()
         .set_fixed_time(Some(std::time::Instant::now()));
     let output = Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32);

@@ -7,15 +7,15 @@ use poise_buffer::{CardFile, Format, Fourcc, Modifier};
 use poise_kms::{Card, Refusal};
 use poise_math::{Rect, SdrPlaneEncoder};
 use poise_render::CursorDescriptor;
-use poise_render::gles::{GlDevice, ImportedTexture};
 use poise_types::OutputTransform;
 use smithay::input::pointer::{CursorIcon, CursorImageStatus};
 use smithay::reexports::drm::control::Device as ControlDevice;
-use tracing::{trace, warn};
+use tracing::trace;
 
 use super::{KmsOutputPresenter, PresentOutcome};
 use crate::desktop_compat::monotonic_now;
 use crate::drm::health::FrameError;
+use crate::renderer::AnyScene;
 use crate::state::PoiseState;
 use crate::xcursor::{LoadedCursor, ThemedPointer, resize_image};
 
@@ -147,34 +147,15 @@ impl KmsOutputPresenter {
         Ok(Some(PresentOutcome::CursorOnly))
     }
 
-    /// Upload (and cache) the active Xcursor image as a GLES `ImportedTexture` for software-cursor
-    /// fallback rendering.
-    pub(super) fn ensure_software_cursor_texture(
-        &mut self,
-        device: &mut GlDevice,
-        state: &PoiseState,
-    ) -> Option<ImportedTexture> {
-        let pointer = software_pointer(state)?;
-        let sig = pointer.signature(self.themed_size());
-        if let Some((cached_sig, tex)) = &self.sw_cursor_tex
-            && *cached_sig == sig
-        {
-            return Some(tex.clone());
-        }
-        let loaded = self.load_themed(state, pointer);
-        let rgba = loaded.to_rgba8();
-        let size = (loaded.width, loaded.height);
-        match device.upload(&rgba, Fourcc::Abgr8888, size) {
-            Ok(gles_tex) => {
-                let imported = ImportedTexture::from_2d(gles_tex, false);
-                self.sw_cursor_tex = Some((sig, imported.clone()));
-                Some(imported)
-            }
-            Err(err) => {
-                warn!(output = %self.name, "failed to upload software cursor texture: {err}");
-                None
-            }
-        }
+    /// Gives the renderer the themed pointer, for a frame that it is drawn into.
+    pub(super) fn give_themed_pointer(&mut self, state: &PoiseState, scene: &mut AnyScene) {
+        let Some(pointer) = software_pointer(state) else {
+            return;
+        };
+        scene.set_cursor(pointer.signature(self.themed_size()), || {
+            let image = self.load_themed(state, pointer);
+            (image.width, image.height, image.to_rgba8())
+        });
     }
 
     /// Ensure the dedicated DRM cursor plane has a picture matching `state.cursor_status`.
@@ -235,7 +216,7 @@ impl KmsOutputPresenter {
 
 /// The themed pointer of a frame that draws the pointer itself. A client's own picture is drawn
 /// from its buffer, and the default pointer stands in while there is no such buffer.
-pub(super) fn software_pointer(state: &PoiseState) -> Option<ThemedPointer> {
+fn software_pointer(state: &PoiseState) -> Option<ThemedPointer> {
     let hidden = matches!(state.cursor_status, CursorImageStatus::Hidden);
     let default = ThemedPointer::Icon(CursorIcon::Default);
     (!hidden).then(|| state.themed_pointer().unwrap_or(default))

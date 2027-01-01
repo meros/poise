@@ -29,7 +29,6 @@ use poise_buffer::{
 };
 use poise_kms::{Card, CommitId, Crop, Framebuffer, OutputState};
 use poise_math::{Point, Rect, YuvCoding, YuvMatrix, YuvRange};
-use poise_render::gles::ImportedTexture;
 use poise_render::{
     CursorDescriptor, CursorPlanePlan, KmsCapabilities, PrimaryPlanePlan, RenderGraph,
     ScanoutDemotionReason,
@@ -40,7 +39,6 @@ use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::reexports::drm::Device as DrmCapDevice;
 use smithay::reexports::drm::DriverCapability;
 use smithay::reexports::drm::control::plane;
-use smithay::utils::{Physical, Size};
 use tracing::{debug, trace};
 
 use crate::desktop_compat::monotonic_now;
@@ -55,7 +53,7 @@ use crate::drm::screen::{Picture, Screen, fill};
 use crate::drm::turns::{Came, Turns};
 use crate::drm::vrr::Vrr;
 use crate::outputs::TestRefusal;
-use crate::renderer::ScreenRenderer;
+use crate::renderer::AnyScene;
 use crate::state::{CommittedBufferRecord, PoiseState};
 use crate::xcursor::CursorThemeCache;
 
@@ -200,7 +198,6 @@ pub struct KmsOutputPresenter {
     cursor_fb: Option<(Framebuffer, (u32, u32))>,
     /// What `cursor_fb` shows, and in which size.
     cursor_signature: Option<(u64, (u32, u32))>,
-    sw_cursor_tex: Option<(u64, ImportedTexture)>,
     active_frame: Option<PresentedFrame>,
     pending_frame: Option<PresentedFrame>,
     pending_was_direct_scanout: bool,
@@ -391,7 +388,6 @@ impl KmsOutputPresenter {
             cursor_theme: CursorThemeCache::from_env(),
             cursor_fb: None,
             cursor_signature: None,
-            sw_cursor_tex: None,
             active_frame: None,
             pending_frame: None,
             pending_was_direct_scanout: false,
@@ -735,7 +731,7 @@ impl KmsOutputPresenter {
         &mut self,
         card: &mut Card,
         state: &mut PoiseState,
-        renderer: &mut ScreenRenderer<'_>,
+        scene: &mut AnyScene,
     ) -> Result<PresentOutcome, FrameError> {
         self.frame_steps = FrameSteps::default();
         if !self.power.may_render(Instant::now()) {
@@ -793,7 +789,7 @@ impl KmsOutputPresenter {
             Ok(outcome) => return Ok(outcome),
             Err(why) => why,
         };
-        let outcome = self.show_drawn(card, state, renderer, graph, &frame)?;
+        let outcome = self.show_drawn(card, state, scene, graph, &frame)?;
         if covered && matches!(outcome, PresentOutcome::Composited { .. }) {
             self.stats.record_scanout_refused(refused.as_str());
         }
@@ -991,7 +987,7 @@ impl KmsOutputPresenter {
         &mut self,
         card: &mut Card,
         state: &mut PoiseState,
-        renderer: &mut ScreenRenderer<'_>,
+        scene: &mut AnyScene,
         graph: RenderGraph,
         frame: &Frame,
     ) -> Result<PresentOutcome, FrameError> {
@@ -1029,7 +1025,7 @@ impl KmsOutputPresenter {
             self.needs_redraw = true;
             return Ok(PresentOutcome::WaitingVBlank);
         };
-        let mut drawn = self.draw_into(card, state, renderer, &slot, &graph)?;
+        let mut drawn = self.draw_into(card, state, scene, &slot, &graph)?;
 
         let (crop, place) = (
             Crop::whole(self.framebuffer_size()),
@@ -1077,7 +1073,7 @@ impl KmsOutputPresenter {
                 overlays.clear();
                 frame.compile_without_overlays(state)
             };
-            drawn = self.draw_into(card, state, renderer, &slot, &graph)?;
+            drawn = self.draw_into(card, state, scene, &slot, &graph)?;
             damage.clear();
         }
 
@@ -1105,18 +1101,15 @@ impl KmsOutputPresenter {
         &mut self,
         card: &mut Card,
         state: &mut PoiseState,
-        renderer: &mut ScreenRenderer<'_>,
+        scene: &mut AnyScene,
         slot: &Slot<GbmBuffer>,
         graph: &RenderGraph,
     ) -> Result<Drawn, String> {
         let age = self.swapchain.begin(slot);
-        let mut dmabuf = slot
+        let dmabuf = slot
             .export()
             .map_err(|e| format!("swapchain dmabuf export failed: {e}"))?;
-        let (fb_w, fb_h) = self.framebuffer_size();
-        let size = Size::<i32, Physical>::from((fb_w as i32, fb_h as i32));
-        let fence =
-            self.render_graph_into_swapchain(state, renderer, &mut dmabuf, graph, size, age)?;
+        let fence = self.render_graph_into_swapchain(state, scene, &dmabuf, graph, age)?;
         let picture = card
             .framebuffer(&dmabuf, true)
             .map_err(|e| format!("the card does not show the swapchain's buffer: {e}"))?;

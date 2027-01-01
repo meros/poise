@@ -163,6 +163,15 @@ impl IntoIterator for FormatSet {
     }
 }
 
+/// Whether a channel of colour has 10 bits.
+#[must_use]
+pub const fn is_10bit(fourcc: Fourcc) -> bool {
+    matches!(
+        fourcc,
+        Fourcc::Xrgb2101010 | Fourcc::Xbgr2101010 | Fourcc::Argb2101010 | Fourcc::Abgr2101010
+    )
+}
+
 /// Whether the pixels are YUV: brightness and colour, not red, green and blue.
 #[must_use]
 pub fn is_yuv(fourcc: Fourcc) -> bool {

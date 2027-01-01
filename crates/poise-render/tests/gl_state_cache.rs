@@ -11,7 +11,7 @@ use crate::support::buffer;
 
 use buffer::buffer;
 use poise_math::{LinearRgba, Rect, Squircle, Srgba};
-use poise_render::gles::{GlDevice, OffscreenGlesRenderer};
+use poise_render::gles::{GlDevice, GlesRenderer};
 use poise_render::{KmsCapabilities, RenderGraph, RgbaFrame};
 use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind};
 use poise_wm::WindowBlur;
@@ -45,7 +45,7 @@ struct Desk {
     solid: SceneNodeId,
 }
 
-fn desk(gpu: &mut OffscreenGlesRenderer) -> Desk {
+fn desk(gpu: &mut GlesRenderer) -> Desk {
     let mut scene = SceneGraph::new();
     let wall = scene.surfaces.create_surface();
     gpu.import_rgba(1, 640, 400, &pixels(640, 400, 4))
@@ -159,7 +159,7 @@ fn graph(scene: &SceneGraph) -> RenderGraph {
 }
 
 /// The frames of the sequence, drawn on `gpu` with the cache on or off.
-fn frames(mut gpu: OffscreenGlesRenderer, cached: bool) -> (Vec<RgbaFrame>, u64) {
+fn frames(mut gpu: GlesRenderer, cached: bool) -> (Vec<RgbaFrame>, u64) {
     gpu.backend_mut().set_gl_state_cache(cached);
     let mut desk = desk(&mut gpu);
     let textures = std::mem::take(&mut gpu.textures);
@@ -177,7 +177,7 @@ fn frames(mut gpu: OffscreenGlesRenderer, cached: bool) -> (Vec<RgbaFrame>, u64)
     (out, skipped)
 }
 
-fn same_frames(make: impl Fn() -> OffscreenGlesRenderer, device: &str) {
+fn same_frames(make: impl Fn() -> GlesRenderer, device: &str) {
     let (with, skipped) = frames(make(), true);
     let (without, skipped_off) = frames(make(), false);
     assert_eq!(skipped_off, 0, "{device}: the cache was off");
@@ -203,7 +203,7 @@ fn same_frames(make: impl Fn() -> OffscreenGlesRenderer, device: &str) {
 #[test]
 fn cached_frames_are_the_uncached_frames_on_llvmpipe() {
     same_frames(
-        || OffscreenGlesRenderer::new_software_sized(640, 400).expect("llvmpipe EGL init"),
+        || GlesRenderer::new_software_sized(640, 400).expect("llvmpipe EGL init"),
         "llvmpipe",
     );
 }
@@ -240,7 +240,7 @@ fn first_render_node() -> Option<std::path::PathBuf> {
 }
 
 /// A GLES renderer on `node` through GBM, as the DRM backend makes it.
-fn render_node(node: &std::path::Path) -> OffscreenGlesRenderer {
+fn render_node(node: &std::path::Path) -> GlesRenderer {
     use poise_buffer::{CardFile, GbmDevice};
     use std::os::fd::OwnedFd;
 
@@ -252,5 +252,5 @@ fn render_node(node: &std::path::Path) -> OffscreenGlesRenderer {
     let fd = CardFile::new(OwnedFd::from(file));
     let gbm = GbmDevice::new(fd).expect("GBM");
     let device = GlDevice::on_gbm(gbm).expect("EGL on GBM");
-    OffscreenGlesRenderer::sized(device, 640, 400).expect("GLES")
+    GlesRenderer::sized(device, 640, 400).expect("GLES")
 }

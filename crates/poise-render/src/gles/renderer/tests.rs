@@ -6,6 +6,7 @@ use poise_types::OutputTransform;
 use poise_wm::{LayerEffects, Wallpaper};
 
 use super::*;
+use crate::wallpaper::WallpaperSource;
 
 fn make_checkerboard_rgba(width: u32, height: u32, tile: u32) -> Vec<u8> {
     let mut buf = vec![0u8; (width * height * 4) as usize];
@@ -62,8 +63,7 @@ fn llvmpipe_liquid_glass_blur_refraction_bezel_feather_and_alpha() {
     let height = 200u32;
     let output = Rect::new(0.0, 0.0, width as f32, height as f32);
 
-    let mut offscreen =
-        OffscreenGlesRenderer::new_software_sized(width, height).expect("llvmpipe EGL init");
+    let mut offscreen = GlesRenderer::new_software_sized(width, height).expect("llvmpipe EGL init");
     let checker = make_checkerboard_rgba(width, height, 8);
     let bg_tex = offscreen
         .import_texture(&checker, width, height, true)
@@ -238,8 +238,7 @@ fn llvmpipe_liquid_glass_photochromic_adapts_over_bright_backdrop() {
     let height = 128u32;
     let output = Rect::new(0.0, 0.0, width as f32, height as f32);
 
-    let mut offscreen =
-        OffscreenGlesRenderer::new_software_sized(width, height).expect("llvmpipe EGL init");
+    let mut offscreen = GlesRenderer::new_software_sized(width, height).expect("llvmpipe EGL init");
     let mut textures = HashMap::new();
     // The client's own buffer, which shows nothing: only its glass is under test.
     let clear = offscreen
@@ -247,7 +246,7 @@ fn llvmpipe_liquid_glass_photochromic_adapts_over_bright_backdrop() {
         .expect("upload clear buffer");
     textures.insert(1u64, clear);
 
-    let render_with_photochromic = |offscreen: &mut OffscreenGlesRenderer, photo: f32| {
+    let render_with_photochromic = |offscreen: &mut GlesRenderer, photo: f32| {
         let mut scene = SceneGraph::new();
         // Bright white left half, dark slate right half.
         let left = scene.add_node(
@@ -331,16 +330,13 @@ fn llvmpipe_liquid_glass_photochromic_adapts_over_bright_backdrop() {
 
 #[test]
 fn llvmpipe_solid_color_wallpaper_fills_the_output() {
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(64, 48).expect("llvmpipe");
+    let mut offscreen = GlesRenderer::new_software_sized(64, 48).expect("llvmpipe");
     let scene = SceneGraph::new();
     let output = Rect::new(0.0, 0.0, 64.0, 48.0);
     let graph = RenderGraph::compile(&scene, output, vec![output]);
     let mut render = |wallpaper: Option<Wallpaper>| {
-        offscreen.backend.ensure_wallpaper(
-            &mut offscreen.device,
-            wallpaper.as_ref(),
-            std::iter::empty(),
-        );
+        let nowhere = std::iter::empty();
+        WallpaperSource::default().show_on(&mut offscreen, wallpaper.as_ref(), nowhere, true);
         offscreen.render_rgba(&graph, &HashMap::new()).unwrap().1
     };
 
@@ -364,7 +360,7 @@ fn llvmpipe_solid_color_wallpaper_fills_the_output() {
 #[test]
 fn llvmpipe_fill_key_is_taken_out_of_the_clients_buffer() {
     let output = Rect::new(0.0, 0.0, 128.0, 64.0);
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(128, 64).expect("llvmpipe");
+    let mut offscreen = GlesRenderer::new_software_sized(128, 64).expect("llvmpipe");
     // #32302f at alpha 0.5, premultiplied; the right half is an opaque tile over it.
     let mut card = Vec::new();
     for i in 0..128 * 64 {
@@ -431,8 +427,7 @@ fn llvmpipe_c2_squircle_window_clipping_oklch_borders_and_png_encoding() {
     let height = 200u32;
     let output = Rect::new(0.0, 0.0, width as f32, height as f32);
 
-    let mut offscreen =
-        OffscreenGlesRenderer::new_software_sized(width, height).expect("llvmpipe EGL init");
+    let mut offscreen = GlesRenderer::new_software_sized(width, height).expect("llvmpipe EGL init");
     let client_rgba = make_solid_rgba(232, 112, [40, 210, 175, 255]);
     let client_tex = offscreen
         .import_texture(&client_rgba, 232, 112, true)
@@ -521,8 +516,8 @@ fn llvmpipe_c2_squircle_window_clipping_oklch_borders_and_png_encoding() {
 
 #[test]
 fn offscreen_crossfade_1to1_shrink_preserves_sharpness_overhang_and_no_double_darken() {
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 200)
-        .expect("software EGL context available");
+    let mut offscreen =
+        GlesRenderer::new_software_sized(320, 200).expect("software EGL context available");
     let output = Rect::new(0.0, 0.0, 320.0, 200.0);
     let mut scene = SceneGraph::new();
     let mut textures = HashMap::new();
@@ -663,8 +658,8 @@ fn offscreen_crossfade_1to1_shrink_preserves_sharpness_overhang_and_no_double_da
 
 #[test]
 fn offscreen_crossfade_grow_covers_an_unpainted_white_strip_with_the_old_edge() {
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 200)
-        .expect("software EGL context available");
+    let mut offscreen =
+        GlesRenderer::new_software_sized(320, 200).expect("software EGL context available");
     let output = Rect::new(0.0, 0.0, 320.0, 200.0);
     let mut scene = SceneGraph::new();
     let mut textures = HashMap::new();
@@ -769,8 +764,8 @@ fn offscreen_crossfade_grow_covers_an_unpainted_white_strip_with_the_old_edge() 
 
 #[test]
 fn offscreen_crossfade_mixed_sign_draws_both_one_to_one_and_fills_the_rest() {
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 240)
-        .expect("software EGL context available");
+    let mut offscreen =
+        GlesRenderer::new_software_sized(320, 240).expect("software EGL context available");
     let output = Rect::new(0.0, 0.0, 320.0, 240.0);
     let mut scene = SceneGraph::new();
     let mut textures = HashMap::new();
@@ -838,7 +833,7 @@ fn offscreen_crossfade_mixed_sign_draws_both_one_to_one_and_fills_the_rest() {
         },
         Rect::new(20.0, 20.0, 210.0, 160.0),
     );
-    let render = |offscreen: &mut OffscreenGlesRenderer, scene: &SceneGraph| {
+    let render = |offscreen: &mut GlesRenderer, scene: &SceneGraph| {
         offscreen
             .render_rgba(
                 &RenderGraph::compile(scene, output, vec![output]),
@@ -884,8 +879,8 @@ fn offscreen_crossfade_mixed_sign_draws_both_one_to_one_and_fills_the_rest() {
 
 #[test]
 fn offscreen_partial_damage_scissor_and_buffer_age_history() {
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 200)
-        .expect("software EGL context available");
+    let mut offscreen =
+        GlesRenderer::new_software_sized(320, 200).expect("software EGL context available");
     let output = Rect::new(0.0, 0.0, 320.0, 200.0);
     let textures = HashMap::new();
 
@@ -975,8 +970,8 @@ fn offscreen_partial_damage_scissor_and_buffer_age_history() {
 
 #[test]
 fn offscreen_per_output_fbo_pools_and_xray_cache_isolation() {
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 200)
-        .expect("software EGL context available");
+    let mut offscreen =
+        GlesRenderer::new_software_sized(320, 200).expect("software EGL context available");
     let out_a = Rect::new(0.0, 0.0, 320.0, 200.0);
     let out_b = Rect::new(320.0, 0.0, 400.0, 240.0);
     let textures = HashMap::new();
@@ -1057,8 +1052,8 @@ fn offscreen_per_output_fbo_pools_and_xray_cache_isolation() {
 
 #[test]
 fn offscreen_batched_cosmic_text_hidpi_single_draw_call() {
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(480, 120)
-        .expect("software EGL context available");
+    let mut offscreen =
+        GlesRenderer::new_software_sized(480, 120).expect("software EGL context available");
     let output = Rect::new(0.0, 0.0, 480.0, 120.0);
     let textures = HashMap::new();
     let mut scene = SceneGraph::new();
@@ -1116,8 +1111,8 @@ fn offscreen_batched_cosmic_text_hidpi_single_draw_call() {
 
 #[test]
 fn offscreen_group_clips_subsurface_corner_bleed_and_lanczos_mipmap_downscales() {
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 240)
-        .expect("software EGL context available");
+    let mut offscreen =
+        GlesRenderer::new_software_sized(320, 240).expect("software EGL context available");
     let output = Rect::new(0.0, 0.0, 320.0, 240.0);
     let mut textures = HashMap::new();
     let mut scene = SceneGraph::new();
@@ -1283,8 +1278,8 @@ fn offscreen_group_clips_subsurface_corner_bleed_and_lanczos_mipmap_downscales()
 
 #[test]
 fn offscreen_color_management_hdr_pq_and_ign_black_preservation() {
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(160, 120)
-        .expect("software EGL context available");
+    let mut offscreen =
+        GlesRenderer::new_software_sized(160, 120).expect("software EGL context available");
     let output = Rect::new(0.0, 0.0, 160.0, 120.0);
     let mut textures = HashMap::new();
     let mut scene = SceneGraph::new();
@@ -1375,8 +1370,8 @@ fn offscreen_color_management_hdr_pq_and_ign_black_preservation() {
 
 #[test]
 fn offscreen_mat4_rotated_quad() {
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(240, 240)
-        .expect("software EGL context available");
+    let mut offscreen =
+        GlesRenderer::new_software_sized(240, 240).expect("software EGL context available");
     let output = Rect::new(0.0, 0.0, 240.0, 240.0);
     let textures = HashMap::new();
 
@@ -1424,7 +1419,7 @@ fn offscreen_mat4_rotated_quad() {
 #[test]
 fn llvmpipe_an_outline_fades_as_client_content_does() {
     let output = Rect::new(0.0, 0.0, 96.0, 48.0);
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(96, 48).expect("llvmpipe");
+    let mut offscreen = GlesRenderer::new_software_sized(96, 48).expect("llvmpipe");
     let rgb = [104_u8, 157, 106];
     let texture = offscreen
         .import_texture(&[rgb[0], rgb[1], rgb[2], 255].repeat(256), 16, 16, true)
@@ -1488,7 +1483,7 @@ fn llvmpipe_an_outline_fades_as_client_content_does() {
 #[test]
 fn llvmpipe_axis_aligned_rects_have_exact_pixel_coverage() {
     let output = Rect::new(0.0, 0.0, 128.0, 48.0);
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(128, 48).expect("llvmpipe");
+    let mut offscreen = GlesRenderer::new_software_sized(128, 48).expect("llvmpipe");
     let mut scene = SceneGraph::new();
     let black = LinearRgba::new(0.0, 0.0, 0.0, 1.0);
     let white = LinearRgba::new(0.5, 0.5, 0.5, 1.0);
@@ -1614,10 +1609,10 @@ fn llvmpipe_axis_aligned_rects_have_exact_pixel_coverage() {
 #[test]
 fn llvmpipe_clip_rect_cuts_everything_under_a_group() {
     let output = Rect::new(0.0, 0.0, 200.0, 160.0);
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(200, 160).expect("llvmpipe");
+    let mut offscreen = GlesRenderer::new_software_sized(200, 160).expect("llvmpipe");
     let mut textures = HashMap::new();
 
-    let build = |offscreen: &mut OffscreenGlesRenderer,
+    let build = |offscreen: &mut GlesRenderer,
                  textures: &mut HashMap<u64, ImportedTexture>,
                  clipped: bool| {
         let mut scene = SceneGraph::new();
@@ -1760,7 +1755,7 @@ fn llvmpipe_clip_rect_cuts_everything_under_a_group() {
         scene
     };
 
-    let render = |offscreen: &mut OffscreenGlesRenderer,
+    let render = |offscreen: &mut GlesRenderer,
                   textures: &mut HashMap<u64, ImportedTexture>,
                   clipped: bool| {
         let scene = build(offscreen, textures, clipped);
@@ -1824,7 +1819,7 @@ fn llvmpipe_clip_rect_cuts_everything_under_a_group() {
 #[test]
 fn llvmpipe_scaled_window_keeps_corner_radius_and_border_width() {
     let output = Rect::new(0.0, 0.0, 400.0, 200.0);
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(400, 200).expect("llvmpipe");
+    let mut offscreen = GlesRenderer::new_software_sized(400, 200).expect("llvmpipe");
     let mut scene = SceneGraph::new();
     let root = scene.root;
     let bg = scene.add_node(
@@ -1895,7 +1890,7 @@ fn llvmpipe_scaled_window_keeps_corner_radius_and_border_width() {
 fn llvmpipe_pixel_text_draws_hard_edged_glyphs() {
     let output = Rect::new(0.0, 0.0, 320.0, 80.0);
     let render = |font: poise_scene::TextFont| {
-        let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 80).expect("llvmpipe");
+        let mut offscreen = GlesRenderer::new_software_sized(320, 80).expect("llvmpipe");
         let mut scene = SceneGraph::new();
         let root = scene.root;
         let bg = scene.add_node(
@@ -1963,7 +1958,7 @@ fn off_grid(img: &RgbaFrame, rgba: &[u8], w: u32, h: u32, ox: u32, oy: u32) -> u
 
 /// Add a surface showing a one-pixel checkerboard `(bw, bh)` buffer at logical size `dst`.
 fn add_checker_surface(
-    offscreen: &mut OffscreenGlesRenderer,
+    offscreen: &mut GlesRenderer,
     scene: &mut SceneGraph,
     textures: &mut HashMap<u64, ImportedTexture>,
     id: u64,
@@ -2001,8 +1996,8 @@ fn add_checker_surface(
 /// (drawn through an offscreen group) is not stretched when it is composited.
 #[test]
 fn offscreen_fractional_scale_snaps_surfaces_to_whole_pixels() {
-    let mut offscreen = OffscreenGlesRenderer::new_software_sized(300, 300)
-        .expect("software EGL context available");
+    let mut offscreen =
+        GlesRenderer::new_software_sized(300, 300).expect("software EGL context available");
     let output = Rect::new(0.0, 0.0, 200.0, 200.0);
     let mut scene = SceneGraph::new();
     let mut textures = HashMap::new();

@@ -9,14 +9,11 @@
 
 use std::time::Instant;
 
-use poise_render::gles::ClientTextureMemory;
 use poise_render::{PrimaryPlanePlan, RenderGraph};
 use poise_shell::Event;
 use serde_json::{Value, json};
 
-use crate::headless::flush_pending_shm_uploads;
-use crate::nested::ensure_graph_dmabufs_imported;
-use crate::renderer::{CaptureRenderer, Offscreen};
+use crate::renderer::AnyScene;
 use crate::state::PoiseState;
 
 impl PoiseState {
@@ -25,7 +22,7 @@ impl PoiseState {
     /// `backend_debug` adds the backend's state to the debug dump.
     pub fn answer_engine_commands(
         &mut self,
-        mut offscreen: Option<&mut Offscreen>,
+        mut offscreen: Option<&mut AnyScene>,
         backend_debug: Option<&dyn Fn() -> Value>,
     ) {
         while let Some(command) = self.engine_commands.pop_front() {
@@ -58,7 +55,7 @@ impl PoiseState {
 
 struct EngineCommands<'a> {
     state: &'a mut PoiseState,
-    offscreen: Option<&'a mut Offscreen>,
+    offscreen: Option<&'a mut AnyScene>,
     backend_debug: Option<&'a dyn Fn() -> Value>,
 }
 
@@ -121,25 +118,14 @@ impl EngineCommands<'_> {
                 "why_not": r.fallback_reason,
             });
         }
-        if let Some(Offscreen::Gles(gles)) = self.offscreen.as_deref() {
-            backend["gl_renderer"] = json!(gles.gl_renderer_name());
-            backend["gpu_memory"] = json!({ "renderer": gles.backend().gpu_memory() });
-        }
-        if let Some(Offscreen::Vulkan(scene)) = self.offscreen.as_deref() {
-            backend["gpu_memory"] = scene.memory_json();
+        if let Some(scene) = self.offscreen.as_deref() {
+            backend["gpu_memory"] = json!(scene.renderer.memory());
         }
         backend["dmabuf_imports"] = json!(self.state.dmabuf_imports);
-        backend["client_textures"] =
-            json!(self.state.gles_textures.len() + self.state.vulkan_textures.len());
+        backend["client_textures"] = json!(self.state.pictures.len());
         backend["client_buffers"] = json!(self.state.committed_buffers.len());
         backend["closing_pictures"] = json!(self.state.leaving.len());
         backend["dmabufs_known"] = json!(self.state.imported_dmabufs.len());
-        if let Some(memory) = backend.get_mut("gpu_memory").and_then(Value::as_object_mut) {
-            // The Vulkan renderer keeps its own, and has told of them.
-            memory
-                .entry("client_textures")
-                .or_insert_with(|| json!(ClientTextureMemory::of(&self.state.gles_textures)));
-        }
         backend
     }
 
@@ -158,36 +144,13 @@ impl EngineCommands<'_> {
                 "error": "offscreen GLES renderer not enabled in this headless session",
             });
         };
-        match offscreen {
-            Offscreen::Gles(gles) => flush_pending_shm_uploads(gles, state),
-            Offscreen::Vulkan(scene) => scene.flush_uploads(state),
-        }
+        offscreen.flush_uploads(state);
         state.sync_scene(0.0);
         let out_rect = state.output_rect();
         let frame_start = Instant::now();
         let graph = RenderGraph::compile(&state.scene, out_rect, vec![out_rect]);
-        let drawn = match offscreen {
-            Offscreen::Gles(gles) => {
-                // This renderer draws with textures of its own.
-                ensure_graph_dmabufs_imported(&mut gles.device, state, &graph);
-                let dmabufs: Vec<u64> = (state.committed_buffers.values())
-                    .filter(|b| b.dmabuf.is_some())
-                    .map(|b| b.buffer_id)
-                    .collect();
-                for id in &dmabufs {
-                    if let Some(texture) = state.gles_textures.get(id) {
-                        gles.textures.insert(*id, texture.clone());
-                    }
-                }
-                let drawn = gles.render_graph(&graph);
-                gles.textures.retain(|id, _| !dmabufs.contains(id));
-                drawn.map(|(frame, stats)| (stats, frame))
-            }
-            Offscreen::Vulkan(scene) => {
-                scene.import_dmabufs(state, &graph);
-                scene.picture(&graph)
-            }
-        };
+        offscreen.import_dmabufs(state, &graph);
+        let drawn = offscreen.picture(&graph);
         match drawn {
             Ok((stats, frame)) => {
                 let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
@@ -203,7 +166,7 @@ impl EngineCommands<'_> {
                         "path": path,
                         "width": frame.width,
                         "height": frame.height,
-                        "gl_renderer": offscreen.device_name(),
+                        "gl_renderer": offscreen.renderer.device_name(),
                         "pass_count": stats.pass_count,
                         "draw_op_count": stats.draw_op_count,
                         "liquid_glass_passes": stats.liquid_glass_passes,
