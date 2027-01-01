@@ -1,15 +1,18 @@
 //! How long each window has waited to draw, for the log and `poisectl debug dump`.
 //!
 //! An app that stands still while all others work waits for one of two things from here: the answer to
-//! its frame callback, or the end of the graphics work that its last commit is held back for. A window
-//! in sight gets both within a frame or two. One that waits for [`TOO_LONG_MS`] is said once.
+//! its frame callback, the end of the graphics work that its last commit is held back for, or a buffer
+//! that it has replaced: Chrome draws no more until it has that back. A window in sight gets all of them
+//! within a frame or two. One that waits for [`TOO_LONG_MS`] is said once.
 //!
 //! It only looks: nothing here answers an app. Times are in `now_ms`.
 //!
 //! Pure: names no Wayland type.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::sync::Weak;
 
 use poise_types::{SurfaceId, WindowId};
 use serde_json::{Value, json};
@@ -23,6 +26,8 @@ pub(crate) enum WaitsFor {
     FrameCallback,
     /// The app's own, on the picture that it committed.
     GraphicsWork,
+    /// One that it has replaced, and that somebody here still holds.
+    OldBuffer,
 }
 
 impl WaitsFor {
@@ -30,6 +35,7 @@ impl WaitsFor {
         match self {
             Self::FrameCallback => "the answer to its frame callback",
             Self::GraphicsWork => "the graphics work on the picture it committed",
+            Self::OldBuffer => "a buffer that it has replaced",
         }
     }
 }
@@ -42,6 +48,9 @@ pub(crate) struct Stuck {
     pub(crate) since: u64,
 }
 
+/// A buffer of an app, as long as somebody here holds it.
+pub(crate) type Lent = Weak<dyn Any + Send + Sync>;
+
 #[derive(Debug, Default)]
 struct Surface {
     committed_at: Option<u64>,
@@ -50,6 +59,8 @@ struct Surface {
     asked_at: Option<u64>,
     /// The commits that are held back, by number, and since when.
     held: BTreeMap<u64, u64>,
+    /// The buffers that it has not got back, the newest last, and when the next one took their place.
+    lent: Vec<(Lent, Option<u64>)>,
     /// Its window came into sight. What it waited for before that does not count.
     seen_at: u64,
     /// The wait that was looked at already, by when it began.
@@ -60,8 +71,20 @@ impl Surface {
     fn waits(&self) -> Option<(WaitsFor, u64)> {
         // A held commit may have the next callback with it, so it comes first.
         let held = self.held.values().next();
-        held.map(|at| (WaitsFor::GraphicsWork, *at))
-            .or_else(|| self.asked_at.map(|at| (WaitsFor::FrameCallback, at)))
+        held.map(|at| (WaitsFor::GraphicsWork, *at)).or_else(|| {
+            let asked = self.asked_at.map(|at| (WaitsFor::FrameCallback, at));
+            let old = self.old_buffer().map(|at| (WaitsFor::OldBuffer, at));
+            asked.into_iter().chain(old).min_by_key(|(_, at)| *at)
+        })
+    }
+
+    fn not_back(&self) -> impl Iterator<Item = &(Lent, Option<u64>)> {
+        self.lent.iter().filter(|(b, _)| b.strong_count() > 0)
+    }
+
+    /// Since when the oldest buffer that is not back has been replaced.
+    fn old_buffer(&self) -> Option<u64> {
+        self.not_back().filter_map(|(_, replaced)| *replaced).min()
     }
 }
 
@@ -81,6 +104,19 @@ impl FrameWaits {
         if asks {
             it.asked_at.get_or_insert(now);
         }
+    }
+
+    /// `surface` has a new buffer, in the place of the one before.
+    pub(crate) fn lent(&mut self, surface: SurfaceId, buffer: Lent, now: u64) {
+        let it = self.surfaces.entry(surface).or_default();
+        it.lent.retain(|(b, _)| b.strong_count() > 0);
+        if it.lent.last().is_some_and(|(b, _)| b.ptr_eq(&buffer)) {
+            return;
+        }
+        if let Some((_, replaced)) = it.lent.last_mut() {
+            replaced.get_or_insert(now);
+        }
+        it.lent.push((buffer, None));
     }
 
     /// The frame callbacks of `surface` were answered.
@@ -177,6 +213,8 @@ impl FrameWaits {
             "in_sight_ms": ago(self.seen.get(&window).copied()),
             "waits_for_callback_ms": ago(parts().filter_map(|p| p.asked_at).min()),
             "waits_for_graphics_ms": ago(parts().filter_map(|p| p.held.values().next().copied()).min()),
+            "buffers_lent": parts().map(|p| p.not_back().count()).sum::<usize>(),
+            "waits_for_old_buffer_ms": ago(parts().filter_map(Surface::old_buffer).min()),
             "commits_held": parts().map(|p| p.held.len()).sum::<usize>(),
             "last_commit_ms_ago": ago(parts().filter_map(|p| p.committed_at).max()),
             "last_callback_ms_ago": ago(parts().filter_map(|p| p.answered_at).max()),
@@ -253,6 +291,33 @@ mod tests {
         assert_eq!(waits.next_due(2_000), Some(500));
         waits.let_go(S, second);
         assert_eq!(waits.next_due(2_000), None);
+    }
+
+    /// It draws on, so its frame callbacks say nothing of it.
+    #[test]
+    fn a_replaced_buffer_that_is_not_back_is_said_once() {
+        let mut waits = in_sight(0);
+        let buffers: Vec<_> = (0..3).map(std::sync::Arc::new).collect();
+        let watch = |i: usize| -> Lent {
+            let watch: Weak<usize> = std::sync::Arc::downgrade(&buffers[i]);
+            watch
+        };
+        waits.lent(S, watch(0), 100);
+        waits.lent(S, watch(0), 150);
+        assert_eq!(waits.next_due(200), None, "it is the one that shows");
+        waits.lent(S, watch(1), 200);
+        waits.lent(S, watch(2), 300);
+        waits.committed(S, true, 300);
+        waits.answered(S, 310);
+        let says = waits.json(W, &[S], 1_200);
+        assert_eq!(says["buffers_lent"], 3);
+        assert_eq!(says["waits_for_old_buffer_ms"], 1_000);
+        assert_eq!(said(&mut waits, 2_200), [(WaitsFor::OldBuffer, 2_000)]);
+        assert_eq!(said(&mut waits, 2_200), []);
+
+        drop(buffers);
+        assert_eq!(waits.next_due(2_200), None, "all are back");
+        assert_eq!(waits.json(W, &[S], 2_200)["buffers_lent"], 0);
     }
 
     /// Its callback waits for as long as it is hidden, as it should.

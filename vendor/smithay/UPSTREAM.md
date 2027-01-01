@@ -48,6 +48,7 @@ These changes are Poise's own; upstream had none of them on 30 December 2026:
   `src/wayland/compositor/handlers.rs`, `reorder` and `apply_order` in `src/wayland/compositor/tree.rs`). A
   commit no longer takes along what the synchronized subsurfaces have not committed
   (`take_sync_surface_tree` there).
+- Poise can see whether an app has a buffer back (`Buffer::watch` in `src/backend/renderer/utils/wayland.rs`).
 
 The exact source of the first copy is commit `74e380f6f6b766ab5fa2f80f09339160dfb3768c` of
 <https://github.com/meros/smithay>.

@@ -17,7 +17,10 @@ use crate::{
     },
 };
 
-use std::sync::{Arc, Mutex};
+use std::{
+    any::Any,
+    sync::{Arc, Mutex, Weak},
+};
 
 use super::{CommitCounter, DamageBag, DamageSet, DamageSnapshot, SurfaceView};
 use wayland_server::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface};
@@ -96,6 +99,13 @@ impl Buffer {
                 release_point: Some(release_point),
             }),
         }
+    }
+
+    /// Tells whether anybody still holds the buffer, and holds nothing itself: with a strong count of
+    /// zero the app has it back.
+    pub fn watch(&self) -> Weak<dyn Any + Send + Sync> {
+        let inner: Weak<InnerBuffer> = Arc::downgrade(&self.inner);
+        inner
     }
 
     #[cfg(feature = "backend_drm")]

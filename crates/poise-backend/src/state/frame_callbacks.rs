@@ -13,6 +13,7 @@ use tracing::warn;
 
 use super::PoiseState;
 use crate::desktop_compat::monotonic_now;
+use crate::frame_waits::WaitsFor;
 
 /// A window is filmed when its new pictures are at most this far apart.
 const FILMED_WITHIN_MS: u64 = 100;
@@ -259,7 +260,10 @@ impl PoiseState {
     }
 
     /// Say which windows in sight stand still, and what they wait for.
-    pub(crate) fn tell_long_waits(&self) {
+    ///
+    /// A buffer that an app has replaced should be back long ago, whoever holds it. Everything is
+    /// gone over and drawn once more then, so that whoever holds an old picture takes the new one.
+    pub(crate) fn tell_long_waits(&mut self) {
         let now = self.now_ms();
         loop {
             let Some(stuck) = self.frame_waits.borrow_mut().take_due(now) else {
@@ -283,6 +287,11 @@ impl PoiseState {
                 "a window in sight stands still: it waits for {}",
                 stuck.waits_for.name()
             );
+            if stuck.waits_for == WaitsFor::OldBuffer {
+                self.scene_sync_pending = true;
+                self.flush_scene_sync();
+                self.scene.damage.mark_full();
+            }
         }
     }
 

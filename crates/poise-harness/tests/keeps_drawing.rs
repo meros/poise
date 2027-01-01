@@ -7,12 +7,16 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::path::Path;
+use std::time::Duration;
 
 use poise_buffer::Fourcc;
 use poise_config::{PoiseConfig, XwaylandMode};
 use poise_harness::HeadlessCompositor;
 use poise_harness::common::{lock, run, unlock};
+use poise_harness::hosted::{HostedDesk, signal};
 use poise_harness::raw_client::{A, RawClient, Window};
+use poise_harness::wait::Patience;
 
 const SIDE: i32 = 64;
 /// `xdg_toplevel.state.suspended`
@@ -74,8 +78,8 @@ struct Page {
 }
 
 impl Page {
-    fn open(comp: &HeadlessCompositor) -> Self {
-        let mut app = RawClient::connect(&comp.wayland_socket);
+    fn open(socket: &Path) -> Self {
+        let mut app = RawClient::connect(socket);
         let window = app.window("page");
         let compositor = app.global("wl_compositor");
         let part = app.call(compositor, "create_surface", vec![]);
@@ -132,9 +136,13 @@ impl Page {
     /// The next picture, if it may. `part`: with its part on a surface of its own.
     fn turn(&mut self, part: bool) {
         self.hear();
-        if !self.may_draw() {
-            return;
+        if self.may_draw() {
+            self.draw(part);
+            self.app.roundtrip();
         }
+    }
+
+    fn draw(&mut self, part: bool) {
         let mut out = BTreeMap::new();
         out.insert(self.window.surface, self.attach(self.window.surface));
         if part {
@@ -161,7 +169,6 @@ impl Page {
         self.app.call(self.window.surface, "commit", vec![]);
         self.frames.push_back(Frame { out, callback });
         self.drawn += 1;
-        self.app.roundtrip();
     }
 }
 
@@ -199,7 +206,7 @@ fn can_always_draw_again(seed: u64) {
     let comp = HeadlessCompositor::start_with_manual_clock(1280, 720, config);
     let mut other = RawClient::connect(&comp.wayland_socket);
     other.window("beside");
-    let mut page = Page::open(&comp);
+    let mut page = Page::open(&comp.wayland_socket);
     let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut locker = None;
     let mut done: Vec<String> = Vec::new();
@@ -277,4 +284,55 @@ fn a_window_that_comes_back_into_sight_draws() {
             });
         }
     });
+}
+
+/// Buffers and a frame callback are under way each time, some of them read by nobody yet.
+#[test]
+fn a_page_draws_on_after_a_live_switch_and_a_crash() {
+    let desk = HostedDesk::start_with(&["--probation", "0"], &[]);
+    let mut page = Page::open(&desk.wayland_socket);
+    for round in 0..6 {
+        let (part, crash, unread) = (round % 2 == 0, round % 3 == 0, round >= 3);
+        let what = format!("part {part}, crash {crash}, unread {unread}");
+        let before = page.drawn;
+        let mut patience = Patience::new();
+        while page.drawn < before + 5 {
+            page.turn(part);
+            page.app.idle(Duration::from_millis(5));
+            assert!(!patience.exhausted(), "{what}: it stands still");
+        }
+        if unread {
+            while !page.may_draw() {
+                page.app.idle(Duration::from_millis(5));
+                page.hear();
+                assert!(!patience.exhausted(), "{what}: it may not draw");
+            }
+            let poise = desk.poise_pid();
+            signal(poise, libc::SIGSTOP);
+            page.draw(part);
+            page.app.flush();
+            // The host has read it.
+            std::thread::sleep(Duration::from_millis(50));
+            if !crash {
+                signal(poise, libc::SIGCONT);
+            }
+        }
+        if crash {
+            desk.kill_and_wait();
+        } else {
+            let (done, reply) = desk.ctl(&["switch"]);
+            assert!(done, "{what}: {reply}");
+        }
+        assert!(page.app.error.is_none(), "{what}: {:?}", page.app.error);
+    }
+    let before = page.drawn;
+    let mut patience = Patience::new();
+    while page.drawn < before + 10 {
+        page.turn(false);
+        page.app.idle(Duration::from_millis(5));
+        assert!(
+            !patience.exhausted(),
+            "after the last switch it stands still"
+        );
+    }
 }
