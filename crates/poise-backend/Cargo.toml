@@ -13,6 +13,7 @@ poise-math = { workspace = true }
 poise-types = { workspace = true }
 poise-buffer = { workspace = true }
 poise-kms = { workspace = true }
+poise-devices = { workspace = true }
 poise-host = { workspace = true }
 poise-wire = { workspace = true, features = ["describe"] }
 poise-wayland = { workspace = true }

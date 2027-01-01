@@ -80,6 +80,16 @@ struct VirtualKeyboard {
 }
 
 impl KeyRouter {
+    /// What is down, by the kernel's codes. A key or button that is stuck shows here.
+    pub(crate) fn held_json(&self) -> serde_json::Value {
+        let seat = self.down.iter().filter(|k| k.source == KeyId::SEAT);
+        let mut keys: Vec<u32> = seat.map(|k| k.code.saturating_sub(8)).collect();
+        let mut buttons: Vec<u32> = self.buttons.keys().copied().collect();
+        keys.sort_unstable();
+        buttons.sort_unstable();
+        json!({ "keys": keys, "buttons": buttons })
+    }
+
     /// The modifiers that each virtual keyboard holds.
     pub(crate) fn virtual_modifiers(&self) -> impl Iterator<Item = (KeySource, Modifiers)> + '_ {
         let keyboards = self.virtual_keyboards.values();

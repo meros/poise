@@ -4,6 +4,7 @@
 //! Nothing here has a timer: it all runs on an event of the device.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Duration;
 
 use poise_input::Modifiers;
@@ -571,6 +572,7 @@ impl PoiseState {
     /// - `poise_test_device_button <vendor:product:name> <evdev code> <0|1>`
     /// - `poise_test_device_scroll <vendor:product:name> <pixels> [continuous|<120ths>]`: down, by a
     ///   touchpad's fingers, a trackpoint or a wheel
+    /// - `poise_test_play <file>`: what `poise --record-input` wrote, all at once
     /// - `poise_test_touch <device> down|motion <slot> <x> <y>`, `up|cancel <slot>`, `frame`
     /// - `poise_test_pen <device> <pen|eraser|mouse> in|move|down|up|out <x> <y> [<pressure>
     ///   <tilt x> <tilt y>]`, or `press|release <x> <y> <button>`
@@ -583,6 +585,7 @@ impl PoiseState {
             "poise_test_screen_device" | "poise_test_device" => {
                 return Some(self.test_device(words).is_some());
             }
+            "poise_test_play" => return Some(self.test_play(words).is_some()),
             "poise_test_device_key" => test_key(words),
             "poise_test_device_button" => test_button(words),
             "poise_test_device_scroll" => test_scroll(words),
@@ -606,6 +609,24 @@ impl PoiseState {
             time,
             input,
         });
+    }
+
+    fn test_play(&mut self, words: &[&str]) -> Option<()> {
+        let [path] = words else { return None };
+        let events = poise_devices::recording::read(Path::new(path))
+            .inspect_err(|err| warn!("{path}: {err}"))
+            .ok()?;
+        // The numbers in the file may be those of devices that are here.
+        let mut devices = HashMap::new();
+        for mut event in events {
+            event.device = *devices.entry(event.device).or_insert_with(DeviceId::unique);
+            if let Input::Added(device) = &mut event.input {
+                // Nobody here sets it up.
+                device.configurable = false;
+            }
+            self.take_input(&event);
+        }
+        Some(())
     }
 
     fn test_device(&mut self, words: &[&str]) -> Option<()> {

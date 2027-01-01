@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# dev/run-vkms.sh, dev/run-vkms-hdr.sh or dev/run-vkms-hosted.sh in a virtual machine that has the
-# card (nix/vkms-test.nix). Needs KVM, and nothing set up. .github/workflows/main.yml runs all three.
+# dev/run-vkms.sh, dev/run-vkms-hdr.sh, dev/run-vkms-hosted.sh or dev/run-vkms-devices.sh in a virtual machine that has the
+# card (nix/vkms-test.nix). Needs KVM, and nothing set up. .github/workflows/main.yml runs all four.
 #
-#   dev/vkms-vm.sh SCRIPT OUTDIR [ARGS]     SCRIPT is run-vkms, run-vkms-hdr or run-vkms-hosted
+#   dev/vkms-vm.sh SCRIPT OUTDIR [ARGS]     SCRIPT is run-vkms, run-vkms-hdr, run-vkms-hosted or run-vkms-devices
 #
 # OUTDIR gets the log and what the script saves. Exit 0 is a pass. A check that the script skipped
 # because a program is missing is a failure here.
 set -euo pipefail
-usage="usage: dev/vkms-vm.sh run-vkms|run-vkms-hdr|run-vkms-hosted OUTDIR [ARGS]"
+usage="usage: dev/vkms-vm.sh run-vkms|run-vkms-hdr|run-vkms-hosted|run-vkms-devices OUTDIR [ARGS]"
 script="${1:?$usage}" out="$(realpath -m "${2:?$usage}")"
 shift 2
 cd "$(dirname "$0")/.."

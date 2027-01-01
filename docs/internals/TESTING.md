@@ -171,12 +171,13 @@ dev/run-vkms.sh --keep                 # leave it running and print its sockets
 dev/run-vkms.sh -- --exec alacritty    # arguments for poise
 dev/run-vkms-hosted.sh                 # under poise-host: crashes, switches, the lock
 dev/run-vkms-hdr.sh                    # the switching of HDR, with a pretended HDR screen
+dev/vkms-vm.sh run-vkms-devices <folder>   # keyboards, mice, pens: only in a virtual machine
 ```
 
 First it asks the virtual card and the fake one of `poise-kms` the same questions (`kms-check`). Where they differ,
 the fake is wrong, and with it the tests that use it.
 
-Without such a card, `dev/vkms-vm.sh run-vkms <folder>` does the same in a virtual machine. GitHub runs all three
+Without such a card, `dev/vkms-vm.sh run-vkms <folder>` does the same in a virtual machine. GitHub runs all four
 scripts that way for each commit on `main`.
 
 It checks that each screen has its own CRTC and shows frames, that the pointer alone draws new ones, and that
@@ -186,6 +187,19 @@ suspend, or logind's own console switches.
 In the virtual machine `run-vkms-hosted` also has a keyboard (`VKMS_KEYBOARD=1`). It takes the keyboard and the card away,
 with and without a word to Poise, also while Poise stands still. **Do not set `VKMS_KEYBOARD` on your own computer:** the
 keyboard would type into your session.
+
+`run-vkms-devices` makes a keyboard, a mouse, a touchpad, a touch screen, a pen and the switches of a lid with uinput.
+
+- It compares what each one reports with `dev/devices/expected.json`. `--update` writes a new one into the folder.
+- It takes the devices and the card away as logind does, and gives them back, in every order in which Poise can hear of it
+  or not, alone and under `poise-host`, with a key and a button held. Afterwards each device has to work and nothing is held.
+- `--from <package>` does a few of those after a live switch from that build, and after one back to it.
+
+## Record a device, and play it
+
+`poise --record-input <file>` writes every event of the input devices to a file, one JSON object in each line. **It holds
+all you type, passwords too**, so only you can read the file; look through it before you give it to anyone. In the harness,
+`poise_test_play <file>` plays it, so a fault with a device that you do not have can become a test.
 
 ## Beside your own session
 

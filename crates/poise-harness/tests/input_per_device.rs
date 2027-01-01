@@ -490,3 +490,106 @@ fn a_binding_changes_a_device() {
         "disabled"
     );
 }
+
+/// What `poise --record-input` wrote of a mouse, in another Poise.
+#[test]
+fn what_was_recorded_is_played() {
+    use poise_types::input::{Device, DeviceId, DeviceType, Input, InputEvent, Scroll, ScrollBy};
+    let desk = Desk::new("input 7:1:Mouse scroll_factor 2\n");
+    let mut client = RawClient::connect(&desk.comp.wayland_socket);
+    let seat = client.global("wl_seat");
+    let pointer = client.call(seat, "get_pointer", vec![]);
+    let window = client.window("app");
+    client.draw(window.surface, 800, 600, 0xff33_66aa);
+    client.roundtrip();
+    desk.ok("poise_motion_abs 300 300");
+    client.roundtrip();
+    client.events.clear();
+    desk.ok("poise_motion_abs 400 300");
+    client.roundtrip();
+    let place = |client: &mut RawClient| {
+        let moved = client.expect(pointer, "motion");
+        [1, 2].map(|i| f64::from(moved.word(i) as i32) / 256.0)
+    };
+    let before = place(&mut client);
+    client.events.clear();
+
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("input");
+    let mut recorder = poise_devices::recording::Recorder::open(&path).expect("file");
+    let mouse = Device {
+        name: "Mouse".into(),
+        vendor: 7,
+        product: 1,
+        types: vec![DeviceType::Pointer],
+        builtin: false,
+        size_mm: None,
+        configurable: true,
+    };
+    let (by, unaccelerated) = ((10.0, -5.0), (20.0, -10.0));
+    let down = ScrollBy {
+        distance: 15.0,
+        v120: Some(120.0),
+    };
+    let scroll = Scroll {
+        vertical: Some(down),
+        ..Scroll::default()
+    };
+    let code = 0x110;
+    let device = DeviceId::unique();
+    for (ms, input) in [
+        (0, Input::Added(Box::new(mouse))),
+        (1, Input::Motion { by, unaccelerated }),
+        (
+            2,
+            Input::Button {
+                code,
+                pressed: true,
+            },
+        ),
+        (3, Input::Scroll(scroll)),
+        // Unplugged with the button down: libinput lets go of it first.
+        (
+            4,
+            Input::Button {
+                code,
+                pressed: false,
+            },
+        ),
+        (5, Input::Removed),
+    ] {
+        let time = std::time::Duration::from_millis(ms);
+        let event = InputEvent {
+            device,
+            time,
+            input,
+        };
+        recorder.write(&event).expect("written");
+    }
+    desk.ok(&format!("poise_test_play {}", path.display()));
+    client.roundtrip();
+    let after = place(&mut client);
+    // The app's picture is a little larger than its window, and its pixels count.
+    let moved = [after[0] - before[0], after[1] - before[1]];
+    assert!(
+        (moved[0] - 10.0).abs() < 0.5 && (moved[1] + 5.0).abs() < 0.5,
+        "{moved:?}"
+    );
+    let buttons: Vec<u32> = client.of(pointer, "button").map(|e| e.word(3)).collect();
+    assert_eq!(buttons, [1, 0]);
+    let axis = client.expect(pointer, "axis");
+    assert_eq!(f64::from(axis.word(2) as i32) / 256.0, 30.0);
+    let input: Value = serde_json::from_str(&desk.comp.inspect("input")).expect("json");
+    assert_eq!(
+        input["held"],
+        serde_json::json!({ "keys": [], "buttons": [] })
+    );
+    let reply = desk.comp.ipc().send(MessageType::GetInputs, &[]);
+    let all: Value = serde_json::from_slice(&reply.expect("inputs").payload).expect("json");
+    assert!(
+        all.as_array()
+            .expect("a list")
+            .iter()
+            .all(|d| d["name"] != "Mouse")
+    );
+}
