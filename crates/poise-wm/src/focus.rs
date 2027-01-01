@@ -413,16 +413,23 @@ impl WmState {
 
     /// Bring the floating container that `id` is in to the front.
     pub(crate) fn raise_floating(&mut self, id: NodeId) {
-        let top = self.toplevel(id);
-        if let Some(ws) = self.workspace_of(top)
-            && let Some(w) = self.workspaces.get_mut(&ws)
-            && let Some(at) = w.floating.iter().position(|n| *n == top)
-            && at + 1 < w.floating.len()
-        {
-            w.floating.remove(at);
-            w.floating.push(top);
+        if let Some(ws) = self.bring_to_front(id) {
             self.mark_dirty(ws);
         }
+    }
+
+    /// The same without a new layout, as nothing gets another place. Returns the workspace when
+    /// its order changed.
+    pub(crate) fn bring_to_front(&mut self, id: NodeId) -> Option<WorkspaceId> {
+        let top = self.toplevel(id);
+        let ws = self.workspace_of(top)?;
+        let floating = &mut self.workspaces.get_mut(&ws)?.floating;
+        let at = floating.iter().position(|n| *n == top)?;
+        if at + 1 == floating.len() {
+            return None;
+        }
+        floating[at..].rotate_left(1);
+        Some(ws)
     }
 
     /// End fullscreen of whatever hides `id`, so that it can be focused: what covers all outputs,

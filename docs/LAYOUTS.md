@@ -170,6 +170,8 @@ These work on every workspace:
 | Minimise | Click the button that the app draws, or minimise it from a taskbar |
 | Close | Click the button in the title bar, or run `kill` |
 
+A window that you move or resize comes to the front and stays there.
+
 A maximised window fills the space that the panels leave, without gaps. Drag it away and it has its
 old size again, under the pointer. Dialogs cannot be maximised.
 

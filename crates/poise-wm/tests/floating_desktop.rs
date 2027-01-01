@@ -8,7 +8,7 @@ use poise_math::{Point, Rect};
 use poise_shell::{DecorationWish, Event, OutputInfo, Request, WindowInfo, World};
 use poise_types::Border;
 use poise_wm::desktop::DesktopCache;
-use poise_wm::{FloatReason, WindowId, WmState, WorkspaceId};
+use poise_wm::{FloatReason, Over, WindowId, WmState, WorkspaceId};
 
 const BORDER: f32 = 2.0;
 const BAR: f32 = 30.0;
@@ -606,4 +606,125 @@ fn sessions_have_the_place_that_older_builds_read_and_write() {
         .set_window_decoration(window, DecorationWish::Server);
     let _ = desk.wm.return_window(window, "a".into(), "a".into(), None);
     assert_eq!(desk.outer(window), place);
+}
+
+/// The floating windows of workspace `name` from the back to the front, as IPC and a look have them.
+fn stack(desk: &Desk, name: &str) -> Vec<WindowId> {
+    let wm = &desk.wm;
+    let order = &wm.workspaces[&desk.workspace(name)].floating;
+    let window = |n| wm.containers[n].as_leaf().map(|m| m.window);
+    let told: Vec<WindowId> = order.iter().filter_map(window).collect();
+    let mut cache = DesktopCache::default();
+    let desktop = cache.desktop(wm, &BTreeMap::new(), &BTreeMap::new());
+    let drawn: Vec<WindowId> = (desktop.placements().map(|p| p.window))
+        .filter(|w| told.contains(w))
+        .collect();
+    assert_eq!(told, drawn);
+    told
+}
+
+/// The pointer takes `window` along by (`x`, 0) and lets it go.
+fn drag(desk: &mut Desk, window: WindowId, x: f32) {
+    let from = desk.wm.begin_floating_drag(window).expect("it floats");
+    desk.wm.update_floating_drag(window, from.translate(x, 0.0));
+    desk.wm.end_floating_drag(window);
+}
+
+#[test]
+fn what_is_dragged_stays_in_front() {
+    let mut desk = Desk::new();
+    desk.run("workspace 1, poise_engine floating");
+    let (a, b, c) = (desk.app("a"), desk.app("b"), desk.app("c"));
+    assert_eq!(stack(&desk, "1"), [a, b, c]);
+    desk.wm.begin_floating_drag(a).expect("it floats");
+    assert_eq!(stack(&desk, "1"), [b, c, a], "from the start on");
+    desk.wm.end_floating_drag(a);
+    assert_eq!(stack(&desk, "1"), [b, c, a]);
+    drag(&mut desk, b, 20.0);
+    assert_eq!(stack(&desk, "1"), [c, a, b]);
+    // Given up, it has its place back and is in front.
+    let was = desk.outer(c);
+    desk.wm.begin_floating_drag(c).expect("it floats");
+    desk.wm.update_floating_drag(c, was.translate(50.0, 0.0));
+    desk.wm.cancel_floating_drag(c);
+    assert_eq!(desk.outer(c), was);
+    assert_eq!(stack(&desk, "1"), [a, b, c]);
+}
+
+#[test]
+fn what_is_dragged_to_another_screen_and_back_is_in_front_there() {
+    let mut desk = Desk::new();
+    desk.run("focus output B, workspace 2, poise_engine floating");
+    let there = desk.app("there");
+    desk.run("focus output A, workspace 1, poise_engine floating");
+    let (a, b) = (desk.app("a"), desk.app("b"));
+    drag(&mut desk, a, 1600.0);
+    assert_eq!(stack(&desk, "2"), [there, a]);
+    // Escape on the other screen: in front where it came from.
+    drag(&mut desk, a, -1600.0);
+    drag(&mut desk, b, 1.0);
+    let from = desk.wm.begin_floating_drag(a).expect("it floats");
+    desk.wm.update_floating_drag(a, from.translate(1600.0, 0.0));
+    desk.wm.cancel_floating_drag(a);
+    assert_eq!(stack(&desk, "1"), [b, a]);
+    assert_eq!(stack(&desk, "2"), [there]);
+}
+
+#[test]
+fn sticky_windows_and_those_of_the_scratchpad_come_to_the_front_too() {
+    for how in ["sticky enable", "move scratchpad, scratchpad show"] {
+        let mut desk = Desk::new();
+        desk.run("workspace 1, poise_engine floating");
+        let a = desk.app("a");
+        desk.run(how);
+        let b = desk.app("b");
+        assert_eq!(stack(&desk, "1"), [a, b], "{how}");
+        drag(&mut desk, a, 20.0);
+        assert_eq!(stack(&desk, "1"), [b, a], "{how}");
+    }
+}
+
+/// A parent goes over its dialog, as with a click and as in sway. Above a fullscreen window its
+/// dialogs have an order too.
+#[test]
+fn dialogs_are_in_the_order_they_were_dragged_in() {
+    let dialog = |parent| WindowInfo {
+        size: (200, 100),
+        parent: Some(parent),
+        has_parent: true,
+        ..app("dialog")
+    };
+    let mut desk = Desk::new();
+    desk.run("workspace 1, poise_engine floating");
+    let parent = desk.app("parent");
+    let first = desk.open(dialog(parent));
+    drag(&mut desk, parent, 20.0);
+    assert_eq!(stack(&desk, "1"), [first, parent]);
+    drag(&mut desk, first, 20.0);
+    assert_eq!(stack(&desk, "1"), [parent, first]);
+
+    let mut desk = Desk::new();
+    desk.run("workspace 1");
+    let parent = desk.app("parent");
+    desk.run("fullscreen");
+    let (first, second) = (desk.open(dialog(parent)), desk.open(dialog(parent)));
+    assert!(desk.wm.is_window_fullscreen(parent));
+    drag(&mut desk, first, 20.0);
+    assert!(desk.wm.is_window_fullscreen(parent));
+    assert_eq!(stack(&desk, "1"), [second, first]);
+}
+
+/// Where the workspaces are shown as pictures too.
+#[test]
+fn what_is_dropped_in_a_picture_is_in_front() {
+    let mut desk = Desk::new();
+    desk.run("workspace 1, poise_engine floating");
+    let (a, b) = (desk.app("a"), desk.app("b"));
+    let at = desk.outer(a).center();
+    let over = |at| Over::Workspace(desk.workspace("1"), at);
+    let (from, to) = (over(at), over(at.offset(20.0, 0.0)));
+    assert!(desk.wm.begin_picture_drag(a, at, from));
+    desk.wm.carry_picture(at.offset(20.0, 0.0), to);
+    desk.wm.end_tiled_drag();
+    assert_eq!(stack(&desk, "1"), [b, a]);
 }
