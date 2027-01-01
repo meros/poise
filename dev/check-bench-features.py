@@ -2,8 +2,9 @@
 """Check that the baseline bench measures the Poise that is installed (docs/internals/PERFORMANCE.md).
 
 Every workspace crate, and the copy of Smithay, must have the same features in the bench (`poise-bench`) as in
-the package (`cargoExtraArgs` in flake.nix: a build in the whole workspace, so cargo joins the
-features that its crates ask for). Other dependencies are not compared.
+the package (`ownPackages` in nix/package.nix). Other dependencies are not compared.
+
+What is for tests stays out of the package: no crate there has the feature `fake`.
 
 Usage: check-bench-features.py
 """
@@ -11,7 +12,8 @@ Usage: check-bench-features.py
 import subprocess
 import sys
 
-INSTALLED = ["--workspace", "--edges", "normal"]
+PROGRAMS = ["poise-compositor", "poisectl", "poise-host", "poise-portal"]
+INSTALLED = [arg for name in PROGRAMS for arg in ("--package", name)] + ["--edges", "normal"]
 BENCH = ["--package", "poise-bench", "--edges", "normal,dev"]
 
 
@@ -31,6 +33,8 @@ def differences(installed, bench):
     errors = []
     if "poise-backend" not in bench or "poise-backend" not in installed:
         errors.append("poise-backend is missing: the output of `cargo tree` was not understood")
+    for name in sorted(name for name, has in installed.items() if "fake" in has):
+        errors.append(f"{name}: the installed Poise has the feature `fake`, which is for tests")
     for name in sorted(installed.keys() & bench.keys()):
         for feature in sorted(installed[name] - bench[name]):
             errors.append(f"{name}: the installed Poise has the feature `{feature}`, the bench does not")
@@ -52,6 +56,8 @@ def self_test():
     assert len(differences(features(same), features(poor))) == 1
     assert len(differences(features(poor), features(same))) == 1
     assert len(differences({}, {})) == 1
+    faked = features(same.replace("a,b", "a,b,fake"))
+    assert len(differences(faked, faked)) == 1
 
 
 def main():

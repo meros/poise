@@ -27,7 +27,7 @@ mod pictures;
 
 use std::time::{Duration, Instant};
 
-use poise_buffer::{CardFile, Dmabuf, Fence, FormatSet, GbmBuffer, GbmDevice, Layouts, Slot};
+use poise_buffer::{CardAllocator, CardBuffer, CardFile, Dmabuf, Fence, FormatSet, Layouts, Slot};
 use poise_kms::{Card, CommitId, Crop};
 use poise_math::{LinearRgba, Point, Rect, YuvCoding};
 use poise_render::gles::DEFAULT_CLEAR_LINEAR;
@@ -101,7 +101,7 @@ pub enum PresentOutcome {
 /// `linux-drm-syncobj-v1` release point; dropping a slot gives it back to the swapchain.
 #[derive(Debug)]
 pub enum FrameBuffer {
-    Drawn(Slot<GbmBuffer>),
+    Drawn(Slot<CardBuffer>),
     /// An app's own, with the number of the commit that brought it.
     Client(u64, RendererBuffer),
 }
@@ -235,7 +235,7 @@ impl KmsOutputPresenter {
         name: String,
         scale: f32,
         (direct_scanout_enabled, hardware_cursor_enabled): (bool, bool),
-        gbm: GbmDevice,
+        allocator: CardAllocator,
         drawn_formats: &FormatSet,
         cursor_size: (u32, u32),
     ) -> Self {
@@ -260,7 +260,7 @@ impl KmsOutputPresenter {
         let late_draw = LateDraw::new(refresh_period(mode_refresh_mhz(&screen.mode)));
         Self {
             planner: Planner::new(),
-            draw: Drawing::new(gbm, size, sdr_layouts, hdr_layouts),
+            draw: Drawing::new(allocator, size, sdr_layouts, hdr_layouts),
             show: Showing::new(screen),
             file,
             output_id: OutputId(0),
@@ -824,7 +824,7 @@ impl KmsOutputPresenter {
         &mut self,
         state: &mut PoiseState,
         scene: &mut AnyScene,
-        slot: &Slot<GbmBuffer>,
+        slot: &Slot<CardBuffer>,
         graph: &RenderGraph,
     ) -> Result<(Dmabuf, Option<Fence>), String> {
         let started = Instant::now();

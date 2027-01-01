@@ -8,24 +8,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::SeqCst};
 
-use crate::{Fourcc, Layouts, Modifier};
-
-/// Makes buffers: GBM, and memory in tests.
-pub trait Allocator {
-    type Buffer;
-
-    /// A buffer of `size`, in one of `modifiers`.
-    ///
-    /// # Errors
-    ///
-    /// The driver takes none of them, or has no memory left.
-    fn create_buffer(
-        &mut self,
-        size: (u32, u32),
-        fourcc: Fourcc,
-        modifiers: &[Modifier],
-    ) -> io::Result<Self::Buffer>;
-}
+use crate::{Allocator, Fourcc, Layouts, Modifier};
 
 /// One is shown, one waits for its refresh, one is drawn, and one is spare.
 const SLOTS: usize = 4;
@@ -230,42 +213,14 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::{Format, FormatSet};
+    use crate::fake::{self, Memory};
+    use crate::{Dmabuf, Format, FormatSet};
 
     const SIZE: (u32, u32) = (64, 32);
     const TILED: Modifier = Modifier::I915_x_tiled;
     const PACKED: Modifier = Modifier::I915_y_tiled_ccs;
 
-    /// Buffers in memory, as many as `left`.
-    struct Memory {
-        left: usize,
-        made: Vec<((u32, u32), Fourcc, Vec<Modifier>)>,
-        alive: Arc<()>,
-    }
-
-    /// What the test draws into, and its share of `Memory::alive`.
-    type Picture = (std::sync::Mutex<Vec<u32>>, Arc<()>);
-
-    impl Allocator for Memory {
-        type Buffer = Picture;
-
-        fn create_buffer(
-            &mut self,
-            size: (u32, u32),
-            fourcc: Fourcc,
-            modifiers: &[Modifier],
-        ) -> io::Result<Picture> {
-            self.left = self.left.checked_sub(1).ok_or(io::ErrorKind::OutOfMemory)?;
-            self.made.push((size, fourcc, modifiers.to_vec()));
-            Ok((std::sync::Mutex::default(), self.alive.clone()))
-        }
-    }
-
     impl Swapchain<Memory> {
-        fn alive(&self) -> usize {
-            Arc::strong_count(&self.allocator.alive) - 1
-        }
-
         /// Draws and submits a frame. Returns the age it was drawn with.
         fn frame(&mut self) -> u8 {
             let slot = self.acquire().expect("memory").expect("a free buffer");
@@ -284,35 +239,33 @@ mod tests {
         Layouts::for_format(fourcc, &formats, &formats).expect("layouts")
     }
 
-    fn swapchain(left: usize) -> Swapchain<Memory> {
-        let memory = Memory {
-            left,
-            made: Vec::new(),
-            alive: Arc::new(()),
-        };
+    fn swapchain(left: usize) -> (Memory, Swapchain<Memory>) {
+        let memory = Memory::default();
+        memory.set_left(Some(left));
         let all = [PACKED, TILED, Modifier::Linear, Modifier::Invalid];
-        Swapchain::new(memory, SIZE, layouts(Fourcc::Xrgb8888, &all))
+        let layouts = layouts(Fourcc::Xrgb8888, &all);
+        (memory.clone(), Swapchain::new(memory, SIZE, layouts))
     }
 
     #[test]
     fn four_buffers_and_no_more() {
-        let mut chain = swapchain(9);
+        let (memory, mut chain) = swapchain(9);
         let slots: Vec<_> = (0..4).map(|_| chain.acquire().unwrap().unwrap()).collect();
         assert!(chain.acquire().unwrap().is_none(), "all in use");
         drop(slots);
         assert!(chain.acquire().unwrap().is_some());
-        assert_eq!((chain.alive(), chain.allocator.made.len()), (4, 4));
+        assert_eq!((memory.alive(), memory.made().len()), (4, 4));
     }
 
     #[test]
     fn a_failed_allocation_takes_no_place() {
-        let mut chain = swapchain(1);
+        let (memory, mut chain) = swapchain(1);
         let first = chain.acquire().unwrap().unwrap();
         for _ in 0..9 {
             let err = chain.acquire().expect_err("no memory left");
             assert_eq!(err.kind(), io::ErrorKind::OutOfMemory);
         }
-        chain.allocator.left = 3;
+        memory.set_left(Some(3));
         let rest: Vec<_> = (0..3).map(|_| chain.acquire().unwrap().unwrap()).collect();
         assert!(chain.acquire().unwrap().is_none());
         drop((first, rest));
@@ -320,18 +273,18 @@ mod tests {
 
     #[test]
     fn a_plainer_step_has_new_buffers_and_loses_none_in_use() {
-        let mut chain = swapchain(9);
+        let (memory, mut chain) = swapchain(9);
         let shown = chain.acquire().unwrap().unwrap();
         chain.submitted(&shown);
         drop(chain.acquire().unwrap());
-        assert_eq!(chain.alive(), 2);
+        assert_eq!(memory.alive(), 2);
         assert!(!chain.is_plainer());
 
         assert!(chain.plainer() && chain.is_plainer());
-        assert_eq!(chain.alive(), 1, "the one on the screen stays");
+        assert_eq!(memory.alive(), 1, "the one on the screen stays");
         assert_eq!(chain.frame(), 0, "nothing is in the new one");
         drop(shown);
-        assert_eq!(chain.alive(), 1, "and goes when the screen has another");
+        assert_eq!(memory.alive(), 1, "and goes when the screen has another");
 
         for _ in 0..2 {
             assert!(chain.plainer());
@@ -339,7 +292,7 @@ mod tests {
         }
         assert!(!chain.plainer(), "nothing is plainer than the driver's own");
         chain.frame();
-        let offered: Vec<_> = chain.allocator.made.iter().map(|m| m.2.clone()).collect();
+        let offered: Vec<_> = memory.made().into_iter().map(|m| m.modifiers).collect();
         let best = vec![TILED, PACKED, Modifier::Linear];
         let steps = [
             best.clone(),
@@ -354,7 +307,7 @@ mod tests {
 
     #[test]
     fn another_format_starts_as_plain_as_this_one_is() {
-        let mut chain = swapchain(9);
+        let (memory, mut chain) = swapchain(9);
         let sdr = chain.layouts.clone();
         let hdr = layouts(Fourcc::Xrgb2101010, &[PACKED, TILED, Modifier::Linear]);
         assert!(chain.plainer());
@@ -371,36 +324,36 @@ mod tests {
         chain.frame();
         chain.set_layouts(&sdr);
         chain.start_with_the_best();
-        assert_eq!(chain.alive(), 1, "nothing changed");
+        assert_eq!(memory.alive(), 1, "nothing changed");
         assert!(chain.plainer());
         chain.frame();
         chain.start_with_the_best();
-        assert_eq!((chain.alive(), chain.is_plainer()), (0, false));
+        assert_eq!((memory.alive(), chain.is_plainer()), (0, false));
     }
 
     #[test]
     fn another_size_has_new_buffers() {
-        let mut chain = swapchain(9);
+        let (memory, mut chain) = swapchain(9);
         let old = chain.acquire().unwrap().unwrap();
         chain.resize(SIZE);
-        assert_eq!(chain.alive(), 1);
+        assert_eq!(memory.alive(), 1);
         chain.resize((32, 64));
         chain.begin(&old);
         // Drawn before, submitted after: it says nothing about the new ones.
         chain.submitted(&old);
         assert_eq!(chain.frame(), 0);
-        assert_eq!(chain.allocator.made[1].0, (32, 64));
+        assert_eq!(memory.made()[1].size, (32, 64));
     }
 
     #[test]
     fn a_buffer_that_is_long_not_needed_goes() {
-        let mut chain = swapchain(9);
+        let (memory, mut chain) = swapchain(9);
         drop((chain.acquire().unwrap(), chain.acquire().unwrap()));
-        assert_eq!(chain.alive(), 2);
+        assert_eq!(memory.alive(), 2);
         for _ in 0..300 {
             chain.frame();
         }
-        assert_eq!(chain.alive(), 1);
+        assert_eq!(memory.alive(), 1);
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -434,20 +387,23 @@ mod tests {
         /// shown is whole.
         #[test]
         fn a_shown_picture_is_whole(steps in steps()) {
-            let mut chain = swapchain(usize::MAX);
-            let mut truth = Vec::new();
+            let (_, mut chain) = swapchain(usize::MAX);
+            let picture = |slot: &Dmabuf| -> Vec<u32> {
+                let bytes = fake::read(slot, 0, 7 * 4).unwrap();
+                bytes.chunks_exact(4).map(|b| u32::from_ne_bytes(b.try_into().unwrap())).collect()
+            };
+            let mut truth = vec![0; 7];
             let mut pending = Vec::new();
             let mut drawn: Vec<Vec<usize>> = Vec::new();
             let (mut shown, mut waits) = (None, None);
             for (n, (step, keeps)) in steps.into_iter().enumerate() {
                 let place = n % 7;
-                truth.resize(7, 0);
                 truth[place] = n as u32 + 1;
                 pending.push(place);
                 let slot = chain.acquire().unwrap().expect("at most two are in use");
                 let mut draw = |chain: &mut Swapchain<Memory>, halfway| {
                     let age = usize::from(chain.begin(&slot));
-                    let mut picture = slot.0.buffer.0.lock().unwrap();
+                    let mut picture = picture(&slot);
                     if age == 0 || age - 1 > drawn.len() {
                         picture.clone_from(&truth);
                         if halfway {
@@ -459,6 +415,8 @@ mod tests {
                             picture[place] = if halfway { u32::MAX } else { truth[place] };
                         }
                     }
+                    let bytes: Vec<u8> = picture.into_iter().flat_map(u32::to_ne_bytes).collect();
+                    fake::write(&slot, 0, &bytes).unwrap();
                     if !halfway {
                         drawn.push(pending.clone());
                     }
@@ -484,7 +442,7 @@ mod tests {
                     Step::Shown => draw(&mut chain, false),
                 }
                 chain.submitted(&slot);
-                prop_assert_eq!(&*slot.0.buffer.0.lock().unwrap(), &truth);
+                prop_assert_eq!(&picture(&slot), &truth);
                 pending.clear();
                 // Two or three buffers in turn.
                 shown = if keeps { waits.take() } else { None };
