@@ -204,7 +204,7 @@ impl PoiseState {
             id: entry.id,
             namespace: entry.namespace.clone(),
         });
-        self.forget_surface(key);
+        self.forget_content(key);
         Some(entry)
     }
 

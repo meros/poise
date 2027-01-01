@@ -414,7 +414,7 @@ impl PoiseState {
         let key = surface.wl_surface().id();
         if let Some(p) = self.popups.popups.remove(&key) {
             self.scene.remove_node(p.scene_node);
-            self.forget_surface(&key);
+            self.forget_content(&key);
             if p.grab.is_some() {
                 self.refresh_keyboard_focus();
             }

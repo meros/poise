@@ -152,9 +152,16 @@ impl PoiseState {
         }
     }
 
-    /// Clean up all compositor state, scene nodes, surface entries, pending uploads, and GPU/RAM
-    /// resources owned by a destroyed `wl_surface` (subsurfaces, cursors, popups, bare surfaces).
+    /// A `wl_surface` is gone, and all that there was of it.
     pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
+        self.forget_content(key);
+        self.clients.surfaces.forget(key);
+    }
+
+    /// A surface shows nothing any more: its content, what is drawn of it and what waits for that.
+    /// It keeps its number, and with it what other protocols know of it, as it can come back: GTK
+    /// opens a menu again on the surface that it had.
+    pub(crate) fn forget_content(&mut self, key: &ObjectId) {
         self.pending_toplevels.remove(key);
         self.forget_ready_window(key);
         self.toplevel_policy.forget_surface(key);
@@ -175,8 +182,6 @@ impl PoiseState {
 
         if let Some(sid) = self.clients.surfaces.id_of(key) {
             self.keep_picture_of_part(sid);
-        }
-        if let Some(sid) = self.clients.surfaces.forget(key) {
             self.activation.forget_surface(sid);
             self.surface_latest_buffer.remove(&sid);
             self.surface_damage_commits.remove(&sid);

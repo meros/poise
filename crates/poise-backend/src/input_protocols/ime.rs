@@ -83,7 +83,7 @@ impl PoiseState {
                 self.scene.damage.add_rect(node.local_rect);
             }
             self.scene.remove_node(tracked.scene_node);
-            self.forget_surface(&key);
+            self.forget_content(&key);
         }
     }
 
@@ -201,7 +201,7 @@ impl PoiseState {
                     self.scene.damage.add_rect(node.local_rect);
                 }
                 self.scene.remove_node(tracked.scene_node);
-                self.forget_surface(&key);
+                self.forget_content(&key);
             }
         }
     }
