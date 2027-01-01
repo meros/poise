@@ -6,7 +6,7 @@ use poise_math::{Point, Rect};
 use poise_scene::SceneGraph;
 use poise_shell::{Axis, Effect, Effects, Engine, Handled, Modifiers, PointerWarp};
 use poise_types::{OutputId, WindowId};
-use poise_wm::{Adjust, WindowCriteria, WmCommand};
+use poise_wm::{Adjust, WindowCriteria, WmCommand, WmEvent};
 
 use crate::ShellI3;
 use crate::hold::{On, Owner};
@@ -324,6 +324,7 @@ impl ShellI3 {
             })
         };
         if self.begin_drag(eng, win, edges, fx) {
+            self.focus_held(eng, win, is_resize, fx);
             true
         } else if is_resize {
             self.hold_tile_edges(eng, win, button, fx)
@@ -334,6 +335,25 @@ impl ShellI3 {
             }
             is_tile
         }
+    }
+
+    /// `floating_modifier` took `window`, which floats: as in sway it gets the focus, and a group
+    /// that is resized gets it as a whole.
+    fn focus_held(
+        &mut self,
+        eng: &mut dyn Engine,
+        window: WindowId,
+        whole: bool,
+        fx: &mut Effects,
+    ) {
+        let Some(&node) = self.wm.window_to_node.get(&window) else {
+            return;
+        };
+        let id = if whole { self.wm.toplevel(node) } else { node };
+        let mut events = self.wm.apply(WmCommand::Focus.on_container(id));
+        // The pointer is there.
+        events.retain(|e| !matches!(e, WmEvent::PointerFollowsFocus { .. }));
+        self.handle_wm_events(eng, events, fx);
     }
 
     /// The press goes to what is below it: that gets the focus. Returns whether it is the shell's.

@@ -19,6 +19,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **A floating window that you move or resize stays in front:** With `floating_modifier` it was in front only while you
+  held it, and then went back behind the others. Now it stays in front and gets the focus, as in sway.
 - **A part of a window changes its fade and its colours together with its picture:** When an app drew a part of its
   window anew, such as a video in a browser, and said how it fades or what its colours mean, that could show one
   picture too early. Now it comes with the picture that it is for.

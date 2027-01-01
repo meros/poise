@@ -97,6 +97,7 @@ impl WmState {
                     let size = self.floating_place(id).size();
                     let at = Point::new(x as f32, y as f32);
                     self.set_floating_outer(id, Rect::from_origin_size(at, size));
+                    self.raise_floating(id);
                 }
             }
         }

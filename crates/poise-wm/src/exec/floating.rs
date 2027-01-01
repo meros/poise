@@ -83,7 +83,8 @@ impl WmState {
     }
 
     /// Begin an interactive floating move/resize drag for `window`, returning where it is with its
-    /// frame, if `window` is inside a visible, non-fullscreen floating container.
+    /// frame, if `window` is inside a visible, non-fullscreen floating container. That comes to the
+    /// front, as in sway, and stays there however the drag ends.
     pub fn begin_floating_drag(&mut self, window: crate::id::WindowId) -> Option<Rect> {
         let node = *self.window_to_node.get(&window)?;
         let top = self.toplevel(node);
@@ -93,6 +94,7 @@ impl WmState {
         }
         let (workspace, rect, maximised) = (c.workspace, c.floating_rect, c.maximised);
         let outer = self.floating_outer(top);
+        self.bring_to_front(top);
         self.active_floating_drag = Some(top);
         self.floating_drag_home = Some(DragHome {
             workspace,
