@@ -63,6 +63,18 @@ A sway setting that has no effect in Poise is only logged; `poise --check-config
 **Poise starts with the wrong keys or no wallpaper.** It could not read the config file and used
 its defaults. The box at the top of the screen says why. Fix the file, then run `poisectl reload`.
 
+**One app stands still and all others work.** Before you restart it, save what it waits for:
+
+```sh
+journalctl -t poise -b | grep "a window in sight stands still"
+poisectl debug dump >dump.json
+```
+
+Under `frame_waits` the dump has a line for each window. `waits_for_callback_ms` is how long Poise has not let it
+draw, and `waits_for_graphics_ms` how long its last picture has waited for the app's own graphics work. For a window
+in sight (`in_sight_ms`), both are normally missing or a few milliseconds. When both are missing and
+`last_commit_ms_ago` grows, the app has stopped by itself, or waits for one of the `buffers_kept`.
+
 **Everything stood still for a while, or Poise started again by itself.** The log says who waited, and
 for what:
 

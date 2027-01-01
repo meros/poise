@@ -172,6 +172,7 @@ impl PoiseState {
         if let Some(sid) = surface {
             self.keep_picture_of_part(sid);
             self.activation.forget_surface(sid);
+            self.frame_waits.borrow_mut().forget(sid);
             self.surface_latest_buffer.remove(&sid);
             self.surface_damage_commits.remove(&sid);
             self.forget_views(sid);
@@ -547,6 +548,12 @@ impl CompositorHandler for PoiseState {
             self.frame_callbacks_waiting = any.get();
         }
         let sid = self.ensure_surface_id(surface);
+        let asks = with_states(surface, |states| {
+            let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+            !attrs.current().frame_callbacks.is_empty()
+        });
+        let now = self.now_ms();
+        (self.frame_waits.borrow_mut()).committed(sid, asks, now);
         // Step 7a: a commit that changes nothing in the world goes to the surface store and
         // damage only. Whatever else it changes asks for the full pass at the end.
         let scene_gen = self.scene.generation();

@@ -40,6 +40,7 @@ mod edge_values;
 mod explicit_sync;
 mod first_run;
 mod floating_snap;
+mod frame_waits;
 mod fullscreen_motion;
 mod fullscreen_switch;
 mod fussy_cases;

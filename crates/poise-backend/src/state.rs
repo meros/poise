@@ -327,6 +327,8 @@ pub struct PoiseState {
     pub(crate) live_windows: std::collections::BTreeSet<WindowId>,
     /// The windows that nobody sees, and which of them were told.
     pub(crate) suspension: crate::suspend::Suspension,
+    /// How long each window has waited to draw.
+    pub(crate) frame_waits: std::cell::RefCell<crate::frame_waits::FrameWaits>,
     /// When the change that is made now began.
     pub(crate) change_began: std::time::Duration,
     /// Where the time goes until a window shows its new size.
@@ -589,6 +591,7 @@ impl PoiseState {
             pending_toplevels: HashSet::new(),
             live_windows: std::collections::BTreeSet::new(),
             suspension: crate::suspend::Suspension::default(),
+            frame_waits: std::cell::RefCell::default(),
             change_began: std::time::Duration::ZERO,
             resize_times: std::cell::RefCell::default(),
             let_draw_at: std::collections::BTreeMap::new(),
