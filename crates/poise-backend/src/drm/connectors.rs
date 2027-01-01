@@ -7,6 +7,7 @@ use std::time::Instant;
 use calloop::LoopHandle;
 use poise_buffer::CardFile;
 use poise_kms::Card;
+use poise_kms::pretend::Refusals;
 use poise_types::{AdaptiveSync, OutputModeInfo, OutputTransform};
 use smithay::reexports::drm::control::{
     Device as ControlDevice, Mode, PlaneType, ResourceHandles, connector, crtc, property,
@@ -411,7 +412,6 @@ impl DrmRuntime {
         p: &HeadPlan,
         strict: bool,
     ) -> Result<(), String> {
-        let refusal = self.test_refusal(state, &p.name);
         let gpu = self.gpus.get_mut(&dev).ok_or("gpu gone")?;
         let presenter = gpu.outputs.get_mut(&crtc).ok_or("presenter gone")?;
         let backlight = gpu
@@ -420,7 +420,7 @@ impl DrmRuntime {
             .and_then(|m| m.backlight.as_ref());
         configure_hdr(presenter, state, p, backlight);
         configure_overlays(presenter, p, gpu.quirks);
-        presenter.test_refusal = refusal;
+        pretend_refusals(gpu.refusals.as_ref(), crtc, state, &p.name);
         let meta = gpu.connectors.get(&presenter.screen.connector);
         let modes = meta.map_or(&[][..], |m| &m.modes);
         let mut p = p.clone();
@@ -452,7 +452,6 @@ impl DrmRuntime {
         conn: connector::Handle,
         p: &HeadPlan,
     ) -> Result<(), String> {
-        let refusal = self.test_refusal(state, &p.name);
         let gpu = self.gpus.get_mut(&dev).ok_or("gpu gone")?;
         let res_handles = gpu
             .file
@@ -511,7 +510,7 @@ impl DrmRuntime {
             &renderer_formats,
             gpu.cursor_size,
         );
-        presenter.test_refusal = refusal;
+        pretend_refusals(gpu.refusals.as_ref(), crtc_handle, state, &p.name);
         let card = &mut gpu.card;
         let settled = state.settle_mode(&mut p, false, |p| {
             presenter.update_mode(card, kms_mode(p)?, p.scale as f32)
@@ -582,15 +581,6 @@ impl DrmRuntime {
         Ok(())
     }
 
-    /// `poise_test_refuse_modes`, on a seat for tests only.
-    fn test_refusal(&self, state: &PoiseState, name: &str) -> Option<TestRefusal> {
-        let refusals = &state.output_mgmt.test_refusals;
-        refusals
-            .get(name)
-            .filter(|_| self.test_session_switches)
-            .copied()
-    }
-
     /// `poise_test_bad_link`: look at the connectors as after a hotplug event.
     pub(super) fn take_test_bad_links(&mut self, state: &mut PoiseState) {
         let ports = std::mem::take(&mut state.output_mgmt.test_bad_links);
@@ -642,6 +632,14 @@ fn configure_overlays(presenter: &mut KmsOutputPresenter, p: &HeadPlan, card: Ca
     let on = p.overlays.unwrap_or(card.overlays);
     if std::mem::replace(&mut presenter.overlays_enabled, on) != on {
         info!(output = %p.name, on, "hardware overlays");
+    }
+}
+
+/// `poise_test_refuse_modes`, for a card that pretends.
+fn pretend_refusals(card: Option<&Refusals>, crtc: crtc::Handle, state: &PoiseState, name: &str) {
+    if let Some(card) = card {
+        let refusal = state.output_mgmt.test_refusals.get(name);
+        card.set(crtc, refusal.map(TestRefusal::of_card));
     }
 }
 

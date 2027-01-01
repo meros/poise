@@ -1,5 +1,6 @@
 //! A connected screen: what it can do, and what is known about it.
 
+use poise_kms::pretend::{RefuseModes, When};
 use poise_types::{AdaptiveSync, OutputId, OutputModeInfo, OutputTransform};
 
 /// A mode with fewer frames a second (films) is the last choice.
@@ -156,6 +157,19 @@ pub struct TestRefusal {
 }
 
 impl TestRefusal {
+    /// The same for a graphics card.
+    #[must_use]
+    pub const fn of_card(&self) -> RefuseModes {
+        RefuseModes {
+            largest: (self.width, self.height),
+            when: match (self.late, self.takes_plain) {
+                (false, _) => When::Test,
+                (true, false) => When::Frame,
+                (true, true) => When::FirstBuffer,
+            },
+        }
+    }
+
     #[must_use]
     pub fn refuses(&self, mode: &OutputModeInfo) -> bool {
         area(mode) > u64::from(self.width) * u64::from(self.height)

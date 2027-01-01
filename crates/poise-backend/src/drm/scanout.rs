@@ -53,7 +53,6 @@ use crate::drm::power::OutputPower;
 use crate::drm::screen::{Picture, Screen, fill};
 use crate::drm::turns::{Came, Turns};
 use crate::drm::vrr::Vrr;
-use crate::outputs::TestRefusal;
 use crate::renderer::AnyScene;
 use crate::state::{CommittedBufferRecord, PoiseState};
 use crate::xcursor::CursorThemeCache;
@@ -254,8 +253,6 @@ pub struct KmsOutputPresenter {
     pub vrr: Vrr,
     /// What was done about a link that went bad.
     pub(super) link: Link,
-    /// Pretend that KMS refuses modes (tests only).
-    pub test_refusal: Option<TestRefusal>,
 }
 
 /// Checks each committed frame of a drag: the cursor plane and the window must come from the same
@@ -400,7 +397,6 @@ impl KmsOutputPresenter {
             sdr_brightness: None,
             vrr: Vrr::new(AdaptiveSync::Off),
             link: Link::default(),
-            test_refusal: None,
         }
     }
 

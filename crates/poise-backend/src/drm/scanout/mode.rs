@@ -10,7 +10,7 @@ use tracing::warn;
 
 use super::{KmsOutputPresenter, NightRamp, PresentOutcome};
 use crate::desktop_compat::monotonic_now;
-use crate::drm::connectors::{mode_info, object_property};
+use crate::drm::connectors::object_property;
 use crate::drm::hdr::signal;
 use crate::drm::health::FrameError;
 use crate::outputs::HdrSwitch;
@@ -231,12 +231,6 @@ impl KmsOutputPresenter {
     /// Asks the kernel for `mode`, and has the next frame set it. A mode that is refused changes
     /// nothing.
     pub fn update_mode(&mut self, card: &mut Card, mode: Mode, scale: f32) -> Result<(), String> {
-        if let Some(refusal) = self.test_refusal
-            && !refusal.late
-            && refusal.refuses(&mode_info(&mode))
-        {
-            return Err("poise_test_refuse_modes".to_string());
-        }
         // What the last Poise left may be this very mode. The first frame finds out.
         if card.state(self.screen.crtc).is_some() || !card.is_lit(self.screen.crtc) {
             self.ask(card, mode, self.transform)
@@ -256,14 +250,5 @@ impl KmsOutputPresenter {
         self.swapchain.resize(self.framebuffer_size());
         self.pending_damage.mark_full();
         self.needs_redraw = true;
-    }
-
-    /// `poise_test_refuse_modes ... late` and `... layouts`, for a frame that sets a mode.
-    pub(super) fn pretend_late_refusal(&self) -> bool {
-        self.test_refusal.is_some_and(|r| {
-            r.late
-                && r.refuses(&mode_info(&self.screen.mode))
-                && !(r.takes_plain && self.swapchain.is_plainer())
-        })
     }
 }

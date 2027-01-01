@@ -7,7 +7,8 @@
 //! - `plan`: from what is shown and what is to be shown to the kernel's request; pure
 //! - `card`: what the screens show, what is on its way, and the framebuffers
 //! - `kernel`: what is asked of the kernel. `drm_card` asks a real card, and `fake`, behind the
-//!   feature of that name, is a card for tests. `pretend` adds HDR to a card that has none
+//!   feature of that name, is a card for tests. `pretend` puts HDR and refusals in front of
+//!   a real card, for tests
 
 mod card;
 mod drm_card;

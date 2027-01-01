@@ -1,7 +1,7 @@
 //! Hands a frame to the kernel: which picture goes on which plane.
 
 use poise_buffer::Fence;
-use poise_kms::{Card, CommitId, Crop, Framebuffer, Place, Refusal};
+use poise_kms::{Card, CommitId, Crop, Framebuffer, Place};
 use poise_math::{Rect, YuvCoding};
 use poise_render::OverlayPlanePlan;
 use poise_types::OutputTransform;
@@ -173,9 +173,6 @@ impl KmsOutputPresenter {
     ) -> Result<CommitId, FrameError> {
         let sets_mode = self.screen.sets_mode(card);
         let refused = |refusal| FrameError::Refused { refusal, sets_mode };
-        if sets_mode && self.pretend_late_refusal() {
-            return Err(refused(Refusal::Kernel(28)));
-        }
         let overlays: Vec<_> = overlays.iter().map(PreparedOverlay::picture).collect();
         let pointer = self.pointer_at(cursor_at);
         let link_was = self.link_before_switch(card);
