@@ -104,6 +104,8 @@ pub enum SessionLockStatus {
         owner: ExtSessionLockV1,
         surfaces: HashMap<OutputId, TrackedLockSurface>,
         since: Instant,
+        /// It held already, with a lock client that died.
+        held: bool,
     },
     /// Lock confirmed (`ext_session_lock_v1.locked` sent to the lock client).
     Locked {
@@ -117,6 +119,12 @@ impl SessionLockStatus {
     #[must_use]
     pub fn is_locked(&self) -> bool {
         !matches!(self, Self::Unlocked)
+    }
+
+    /// Whether the next Poise has to start locked if this one ended now.
+    #[must_use]
+    pub fn holds(&self) -> bool {
+        matches!(self, Self::Locked { .. } | Self::Locking { held: true, .. })
     }
 
     /// The lock object that holds the session. It can be dead: a crashed locker does not unlock.
@@ -193,26 +201,13 @@ impl PoiseState {
         let before = surfaces.len();
         surfaces.retain(|_, s| s.lock_surface.wl_surface() != surface);
         if surfaces.len() == before {
+            // One without a screen can have had the keyboard.
+            self.keep_keyboard_on_lock();
             return;
         }
         self.cut_lock_fade("a lock surface is gone");
-        let Some(surfaces) = self.session_lock.surfaces_mut() else {
-            return;
-        };
-        let next_focus = surfaces
-            .values()
-            .map(|s| s.lock_surface.wl_surface())
-            .find(|s| s.is_alive())
-            .cloned();
         self.forget_content(&surface.id());
-        let focus_lost = self
-            .seat
-            .get_keyboard()
-            .and_then(|k| k.current_focus())
-            .is_none_or(|f| f == *surface);
-        if focus_lost {
-            self.set_lock_keyboard_focus(next_focus);
-        }
+        self.keep_keyboard_on_lock();
         self.scene.damage.mark_full();
         self.sync_scene(0.0);
     }
@@ -223,6 +218,24 @@ impl PoiseState {
                 self.scene.surfaces.remove(entry.surface_id);
             }
         }
+    }
+
+    /// The keyboard is on a lock surface that shows, if there is one: a toolkit drops keys for
+    /// another. That of the screen with the focus comes first.
+    pub(super) fn keep_keyboard_on_lock(&mut self) {
+        let Some(surfaces) = self.session_lock.surfaces() else {
+            return;
+        };
+        let alive = |s: &&TrackedLockSurface| s.lock_surface.wl_surface().is_alive();
+        let now = self.seat.get_keyboard().and_then(|k| k.current_focus());
+        let all = || surfaces.values().filter(alive);
+        if now.is_some_and(|now| all().any(|s| *s.lock_surface.wl_surface() == now)) {
+            return;
+        }
+        let focused = self.focused_output().or(self.primary_output_id);
+        let next = all().min_by_key(|s| (Some(s.output_id) != focused, s.output_id));
+        let next = next.map(|s| s.lock_surface.wl_surface().clone());
+        self.set_lock_keyboard_focus(next);
     }
 
     fn set_lock_keyboard_focus(&mut self, surface: Option<WlSurface>) {
@@ -288,6 +301,8 @@ impl SessionLockHandler for PoiseState {
         }
         // A gesture the shell holds ends, as cancelled.
         self.cancel_shell_gesture(self.now_ms() as u32);
+        // Without an owner it was only asked for, in the last Poise.
+        let held = self.session_lock.holds() && self.session_lock.owner().is_some();
         // Only from the desktop: after a lock client that died nothing may show through.
         let fades = !self.is_session_locked();
         self.drop_lock_surfaces();
@@ -305,6 +320,7 @@ impl SessionLockHandler for PoiseState {
                 locker: Some(confirmation),
                 surfaces: HashMap::new(),
                 since: Instant::now(),
+                held,
             }
         };
         self.start_lock_fade(fades);
@@ -336,8 +352,11 @@ impl SessionLockHandler for PoiseState {
             debug!("ignoring an ext-session-lock-v1 surface from a client without the lock");
             return;
         }
-        let Some(output_id) = self.clients.screen(&output).or(self.primary_output_id) else {
-            warn!("ext-session-lock-v1 surface requested for unknown output");
+        // The client may not have heard yet that the screen is gone. It is told a size, so that it
+        // does not wait for one, and the surface shows nowhere.
+        let screen = self.clients.screen(&output);
+        let Some(output_id) = screen.or(self.primary_output_id) else {
+            warn!("ext-session-lock-v1 surface requested without any screen");
             return;
         };
 
@@ -354,6 +373,10 @@ impl SessionLockHandler for PoiseState {
             state.size = Some((w.max(1) as u32, h.max(1) as u32).into());
         });
         surface.send_configure();
+        if screen.is_none() {
+            debug!("an ext-session-lock-v1 surface for a screen that is gone");
+            return;
+        }
 
         let give_focus = self.focused_output().or(self.primary_output_id) == Some(output_id);
         if let Some(surfaces) = self.session_lock.surfaces_mut() {
@@ -368,6 +391,8 @@ impl SessionLockHandler for PoiseState {
         }
         if give_focus {
             self.set_lock_keyboard_focus(Some(wl_surface));
+        } else {
+            self.keep_keyboard_on_lock();
         }
         self.move_pointer_to_lock_surface();
         self.scene.damage.mark_full();

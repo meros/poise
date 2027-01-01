@@ -1,7 +1,7 @@
 //! A Wayland client without a toolkit: it speaks every protocol in [`crate::protocols`] by name, keeps
 //! every event, and panics on events that would break a real client library.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -123,8 +123,9 @@ pub struct RawClient {
     /// older one than the key before it, and libraries do not mind.
     pub ordered: bool,
     last_serial: u32,
-    /// `enter` events without a `leave`: (object, interface).
-    inside: HashSet<u32>,
+    /// `enter` events without a `leave`: the device, and its surface. `None`: the app has destroyed
+    /// that since, and nobody can be told that it is left.
+    inside: HashMap<u32, Option<u32>>,
     /// What happened last, to explain a failure.
     trace: std::collections::VecDeque<String>,
     listener: Option<Listener>,
@@ -180,7 +181,7 @@ impl RawClient {
             strict: true,
             ordered: true,
             last_serial: 0,
-            inside: HashSet::new(),
+            inside: HashMap::new(),
             trace: std::collections::VecDeque::new(),
             listener,
         };
@@ -207,6 +208,12 @@ impl RawClient {
         alive
             .map(|(id, o)| (*id, (o.iface.clone(), o.version)))
             .collect()
+    }
+
+    /// The surface that a keyboard or a pointer is on.
+    #[must_use]
+    pub fn focus_of(&self, device: u32) -> Option<u32> {
+        *self.inside.get(&device)?
     }
 
     fn note(&mut self, what: String) {
@@ -293,6 +300,9 @@ impl RawClient {
 
     fn destroyed(&mut self, id: u32) {
         self.inside.remove(&id);
+        for surface in self.inside.values_mut() {
+            surface.take_if(|s| *s == id);
+        }
         // Like libwayland: events for it are dropped until the id names a new object.
         if let Some(o) = self.objects.get_mut(&id) {
             o.dead = true;
@@ -498,16 +508,17 @@ impl RawClient {
             "wl_keyboard" | "wl_pointer" | "wl_data_device" | "zwp_text_input_v3"
         ) {
             match &*e.name {
-                "enter" => assert!(
-                    self.inside.insert(e.object),
-                    "{}: second enter without leave",
-                    e.interface
-                ),
+                "enter" => {
+                    let surface = e.word(usize::from(&*e.interface != "zwp_text_input_v3"));
+                    let before = self.inside.insert(e.object, Some(surface));
+                    let left = before.flatten().is_none();
+                    assert!(left, "{}: second enter without leave", e.interface);
+                }
                 "leave" => {
                     self.inside.remove(&e.object);
                 }
                 "key" | "motion" | "button" => assert!(
-                    self.inside.contains(&e.object),
+                    self.inside.contains_key(&e.object),
                     "{}.{} without enter",
                     e.interface,
                     e.name

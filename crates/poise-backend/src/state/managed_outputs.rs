@@ -245,6 +245,7 @@ impl PoiseState {
         }
         self.close_layer_surfaces_of(output_id);
         self.arrange_layer_surfaces();
+        self.keep_keyboard_on_lock();
     }
 
     /// The drawn size in pixels of every output, which the wallpaper is sized for.

@@ -649,8 +649,8 @@ impl PoiseState {
                 .send(&FromPoise::Serial { serial });
         }
         let locked = match &self.session_lock {
-            SessionLockStatus::Locked { owner, .. } => owner.is_some() || !host.lock_pending,
-            _ => false,
+            SessionLockStatus::Locked { owner: None, .. } => !host.lock_pending,
+            lock => lock.holds(),
         };
         if locked != host.lock_told {
             host.lock_told = locked;

@@ -1,0 +1,21 @@
+a lock
+    ext_session_lock_v1.locked
+a lock surface
+    lock surface 1280x720
+ack, and the first picture
+scale 2
+    lock surface 640x360
+scale 1, and nothing was acked
+    lock surface 1280x720
+ack and picture of scale 2
+another app locks
+    ext_session_lock_v1.finished
+and wants a lock surface
+and gives up
+the same app locks again
+    ext_session_lock_v1.finished
+the lock surface is destroyed
+another one
+    lock surface 1280x720
+unlocked
+the lock surface is destroyed

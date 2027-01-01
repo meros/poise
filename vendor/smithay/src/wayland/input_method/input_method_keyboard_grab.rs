@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fmt,
     sync::{Arc, Mutex},
 };
@@ -31,6 +32,10 @@ pub(crate) struct InputMethodKeyboard {
     pub text_input_handle: TextInputHandle,
     /// The keymap that the client was told last.
     pub keymap_id: Option<KeymapFileId>,
+    /// Keys go to the focus, past the input method: behind the lock they are a password.
+    pub bypassed: bool,
+    /// Keys that the input method knows as held, which it also hears come up.
+    down: HashSet<Keycode>,
 }
 
 /// Handle to an input method instance
@@ -45,7 +50,7 @@ where
 {
     fn input(
         &mut self,
-        _data: &mut D,
+        data: &mut D,
         handle: &mut KeyboardInnerHandle<'_, D>,
         keycode: Keycode,
         key_state: KeyState,
@@ -54,6 +59,19 @@ where
         time: u32,
     ) {
         let mut inner = self.inner.lock().unwrap();
+        let is_its_own = match key_state {
+            KeyState::Pressed if inner.bypassed => false,
+            KeyState::Pressed => {
+                inner.down.insert(keycode);
+                true
+            }
+            KeyState::Released => inner.down.remove(&keycode) || !inner.bypassed,
+        };
+        if !is_its_own {
+            drop(inner);
+            handle.input(data, keycode, key_state, modifiers, serial, time);
+            return;
+        }
 
         // The keymap can change during the grab, and the keycodes are read with it.
         let keymap_changed = handle.with_keymap_file(|keymap_file| {
@@ -151,6 +169,7 @@ impl<D: SeatHandler + 'static> Dispatch<ZwpInputMethodKeyboardGrabV2, InputMetho
         }
         inner.grab = None;
         inner.keymap_id = None;
+        inner.down.clear();
         drop(inner);
         data.keyboard_handle.unset_grab(state);
     }

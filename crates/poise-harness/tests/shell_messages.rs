@@ -1,4 +1,4 @@
-//! Every message about windows, menus and panels that an app gets, in order, and each mistake that
+//! Every message about windows, menus, panels and the lock that an app gets, in order, and each mistake that
 //! ends an app with the error that it is told.
 //!
 //! Apps count on more of this than the protocols promise, so a change here is one that every app
@@ -12,13 +12,15 @@ use poise_harness::HeadlessCompositor;
 use poise_harness::common::{run, still_config};
 use poise_harness::raw_client::{A, Event, RawClient, Window};
 
-const SHELL: [&str; 6] = [
+const SHELL: [&str; 8] = [
     "xdg_surface",
     "xdg_toplevel",
     "xdg_popup",
     "zxdg_toplevel_decoration_v1",
     "xdg_dialog_v1",
     "zwlr_layer_surface_v1",
+    "ext_session_lock_v1",
+    "ext_session_lock_surface_v1",
 ];
 
 fn desk() -> HeadlessCompositor {
@@ -67,6 +69,9 @@ fn line(e: &Event) -> String {
             format!("title bar by {by}")
         }
         ("zwlr_layer_surface_v1", "configure") => format!("layer {}x{}", e.word(1), e.word(2)),
+        ("ext_session_lock_surface_v1", "configure") => {
+            format!("lock surface {}x{}", e.word(1), e.word(2))
+        }
         ("xdg_surface", "configure") => "configure".into(),
         (interface, name) => format!("{interface}.{name}"),
     }
@@ -993,4 +998,215 @@ fn mistakes() {
         writeln!(text, "{what}\n    {end}").unwrap();
     }
     compare("mistakes", &text);
+}
+
+impl Script {
+    fn lock(&mut self) -> u32 {
+        let manager = self.app.global("ext_session_lock_manager_v1");
+        self.app.call(manager, "lock", vec![])
+    }
+
+    fn lock_surface_on(&mut self, lock: u32, surface: u32) -> u32 {
+        let screen = self.app.global("wl_output");
+        let args = vec![A::O(surface), A::O(screen)];
+        self.app.call(lock, "get_lock_surface", args)
+    }
+
+    fn lock_surface(&mut self, lock: u32) -> (u32, u32) {
+        let surface = self.app.surface();
+        (surface, self.lock_surface_on(lock, surface))
+    }
+
+    /// A lock that holds, with its picture on the screen: the lock, the surface, and its role.
+    fn locked(&mut self) -> (u32, u32, u32) {
+        let lock = self.lock();
+        let (surface, role) = self.lock_surface(lock);
+        let serial = self.serial(role);
+        self.ack(role, serial);
+        self.draw(surface, 1280, 720);
+        self.app.expect(lock, "locked");
+        (lock, surface, role)
+    }
+}
+
+#[test]
+fn a_lock_from_first_to_last() {
+    let comp = desk();
+    let mut s = Script::new(&comp);
+    let lock = s.lock();
+    s.app.expect(lock, "locked");
+    s.step("a lock");
+    let (surface, role) = s.lock_surface(lock);
+    let first = s.serial(role);
+    s.step("a lock surface");
+    s.ack(role, first);
+    s.draw(surface, 1280, 720);
+    s.step("ack, and the first picture");
+    run(&comp, "output * scale 2");
+    s.app.expect(role, "configure");
+    let second = s.serial(role);
+    s.step("scale 2");
+    run(&comp, "output * scale 1");
+    s.app.expect(role, "configure");
+    s.step("scale 1, and nothing was acked");
+    s.ack(role, second);
+    s.draw(surface, 640, 360);
+    s.step("ack and picture of scale 2");
+
+    let mut other = Script::new(&comp);
+    let refused = other.lock();
+    other.step("another app locks");
+    other.lock_surface(refused);
+    other.step("and wants a lock surface");
+    other.app.call(refused, "destroy", vec![]);
+    other.step("and gives up");
+    s.text += &other.text;
+
+    let again = s.lock();
+    s.step("the same app locks again");
+    s.app.call(again, "destroy", vec![]);
+    s.app.call(role, "destroy", vec![]);
+    s.step("the lock surface is destroyed");
+    let (_, role) = s.lock_surface(lock);
+    s.step("another one");
+    s.app.call(lock, "unlock_and_destroy", vec![]);
+    s.step("unlocked");
+    s.app.call(role, "destroy", vec![]);
+    s.step("the lock surface is destroyed");
+    s.compare("lock");
+}
+
+#[test]
+fn what_each_mistake_of_a_lock_screen_ends_in() {
+    type Mistake = fn(&mut Script);
+    let all: &[(&str, Mistake)] = &[
+        ("a lock destroyed while it holds", |s| {
+            let (lock, ..) = s.locked();
+            s.app.call(lock, "destroy", vec![]);
+        }),
+        ("an unlock with a lock that was turned down", |s| {
+            s.locked();
+            let second = s.lock();
+            s.app.expect(second, "finished");
+            s.app.call(second, "unlock_and_destroy", vec![]);
+        }),
+        ("two lock surfaces for a screen", |s| {
+            let (lock, ..) = s.locked();
+            s.lock_surface(lock);
+        }),
+        ("a lock surface for a window", |s| {
+            let w = s.open();
+            let lock = s.lock();
+            s.lock_surface_on(lock, w.surface);
+        }),
+        ("a window for a lock surface", |s| {
+            let (_, surface, _) = s.locked();
+            let shell = s.app.global("xdg_wm_base");
+            let args = vec![A::O(surface)];
+            let xdg = s.app.call(shell, "get_xdg_surface", args);
+            s.app.call(xdg, "get_toplevel", vec![]);
+        }),
+        ("a lock surface for a surface with a picture", |s| {
+            let surface = s.app.surface();
+            s.draw(surface, 10, 10);
+            let lock = s.lock();
+            s.lock_surface_on(lock, surface);
+        }),
+        ("a lock surface for a surface that gets a picture", |s| {
+            let surface = s.app.surface();
+            let buffer = s.app.buffer(10, 10, 0);
+            let args = vec![A::O(buffer), A::I(0), A::I(0)];
+            s.app.call(surface, "attach", args);
+            let lock = s.lock();
+            s.lock_surface_on(lock, surface);
+        }),
+        ("a commit before the first ack", |s| {
+            let lock = s.lock();
+            let (surface, _) = s.lock_surface(lock);
+            s.commit(surface);
+        }),
+        ("a picture of another size", |s| {
+            let (_, surface, _) = s.locked();
+            s.draw(surface, 1280, 719);
+        }),
+        ("an empty picture", |s| {
+            let (_, surface, _) = s.locked();
+            s.empty(surface);
+        }),
+        ("a commit without a picture", |s| {
+            let (_, surface, _) = s.locked();
+            s.commit(surface);
+        }),
+        ("a picture of twice the size, at scale 2", |s| {
+            let (_, surface, _) = s.locked();
+            s.app.call(surface, "set_buffer_scale", vec![A::I(2)]);
+            s.draw(surface, 2560, 1440);
+        }),
+        ("a turned picture", |s| {
+            let (_, surface, _) = s.locked();
+            s.app.call(surface, "set_buffer_transform", vec![A::I(1)]);
+            s.draw(surface, 720, 1280);
+        }),
+        ("a small picture that is stretched", |s| {
+            let (_, surface, _) = s.locked();
+            let viewporter = s.app.global("wp_viewporter");
+            let view = s.app.call(viewporter, "get_viewport", vec![A::O(surface)]);
+            let size = vec![A::I(1280), A::I(720)];
+            s.app.call(view, "set_destination", size);
+            s.draw(surface, 10, 10);
+        }),
+        ("an ack that was never sent", |s| {
+            let (.., role) = s.locked();
+            s.ack(role, 0x7fff_0000);
+        }),
+        ("the same ack again", |s| {
+            let lock = s.lock();
+            let (_, role) = s.lock_surface(lock);
+            let serial = s.serial(role);
+            s.ack(role, serial);
+            s.ack(role, serial);
+        }),
+        ("the surface destroyed first", |s| {
+            let (_, surface, role) = s.locked();
+            s.app.call(surface, "destroy", vec![]);
+            s.ack(role, 1);
+            s.app.call(role, "destroy", vec![]);
+        }),
+        ("an empty picture after the unlock", |s| {
+            let (lock, surface, _) = s.locked();
+            s.app.call(lock, "unlock_and_destroy", vec![]);
+            s.empty(surface);
+        }),
+        ("a picture of another size after the unlock", |s| {
+            let (lock, surface, _) = s.locked();
+            s.app.call(lock, "unlock_and_destroy", vec![]);
+            s.draw(surface, 10, 10);
+        }),
+        ("a commit for a lock that was turned down", |s| {
+            s.locked();
+            let second = s.lock();
+            let surface = s.app.surface();
+            let screen = s.app.globals["wl_output"][0];
+            let screen = s.app.bind("wl_output", screen.0, screen.1);
+            let args = vec![A::O(surface), A::O(screen)];
+            s.app.call(second, "get_lock_surface", args);
+            s.commit(surface);
+        }),
+        ("the manager destroyed first", |s| {
+            let (lock, ..) = s.locked();
+            let manager = s.app.global("ext_session_lock_manager_v1");
+            s.app.call(manager, "destroy", vec![]);
+            s.app.call(lock, "unlock_and_destroy", vec![]);
+        }),
+    ];
+    let mut text = String::new();
+    for (what, make) in all {
+        // Each has a session of its own: some of them stay locked.
+        let comp = desk();
+        let mut s = Script::new(&comp);
+        make(&mut s);
+        let end = disconnected(&mut s.app);
+        writeln!(text, "{what}\n    {end}").unwrap();
+    }
+    compare("lock_mistakes", &text);
 }

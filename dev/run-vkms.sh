@@ -27,7 +27,7 @@
 #                        real GPU that is slow (drm/turns.rs), and the checks see that some did
 #   VKMS_SEAT=seat-vkms  udev seat of the vkms card
 #   VKMS_OUT=<dir>       where logs, dumps and screenshots go (default: a new temp dir)
-#   VKMS_TIMEOUT=600     hard limit in seconds for poise (also with --keep)
+#   VKMS_TIMEOUT=900     hard limit in seconds for poise (also with --keep)
 #   VKMS_RESTORE_DELAY_MS=10000  how long the GPU restore helper sleeps on each return to the
 #                        session, so the checks see Poise answer while it waits (0: no delay)
 set -euo pipefail
@@ -35,7 +35,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SEAT="${VKMS_SEAT:-seat-vkms}"
 PROFILE="${POISE_PROFILE:-debug}"
-LIMIT="${VKMS_TIMEOUT:-600}"
+LIMIT="${VKMS_TIMEOUT:-900}"
 KEEP=0
 EXTRA=()
 while (($#)); do
@@ -1009,6 +1009,18 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
         dump >"$OUT/dump.json"
         check "still cut to the lock after the return" \
             '.session_locked == true and .lock_fade == "cut" and .backend.state.session_active == true'
+        # The same while the lock holds, and what follows a sleep. It is not asked for again.
+        for away in "pause resume" sleep; do
+            for step in $away; do
+                ipc poise_test_session "$step"
+                sleep 0.5
+            done
+            sleep $((RESTORE_DELAY_MS / 1000 + 2))
+            dump >"$OUT/dump.json"
+            check "still locked after $away" \
+                '.session_locked == true and .backend.state.session_active == true'
+        done
+        expect "the lock was confirmed once" "$((confirmed + 1))" "$(confirmed_locks)"
         exec 9>&-
         wait "$LOCKER" 2>/dev/null || true
         sleep 0.5
@@ -1091,6 +1103,12 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
     for n in "${NAMES[@]}"; do is_on "$n" "$n lights up while locked"; done
     dump >"$OUT/dump.json"
     check "still locked after the locker was killed" ".session_locked == true"
+    for away in "pause resume" sleep; do
+        for step in $away; do ipc poise_test_session "$step"; sleep 0.5; done
+        sleep $((RESTORE_DELAY_MS / 1000 + 2))
+        dump >"$OUT/dump.json"
+        check "still locked after $away without a locker" ".session_locked == true"
+    done
     # Locked and idle: nothing changes, so nothing is drawn (it redrew every output on every turn).
     locked_frames="$(jq "[$outputs[].stats.frames_presented] | add" "$OUT/dump.json")"
     sleep 3
