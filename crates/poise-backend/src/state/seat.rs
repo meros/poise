@@ -2,15 +2,16 @@
 
 use poise_shell::Focus;
 use poise_types::{LayerKeyboardInteractivity, LayerPlane};
-use poise_wayland::{ClientId, Serial};
-use smithay::delegate_cursor_shape;
-use smithay::input::pointer::CursorImageStatus;
+use poise_wayland::{ClientId, CursorLook, CursorOf, CursorWish, Serial};
+use smithay::input::pointer::{CursorImageAttributes, CursorImageStatus, CursorImageSurfaceData};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
+use smithay::wayland::compositor::with_states;
 
 use super::PoiseState;
+use super::screen_input::is_client;
 
 impl PoiseState {
     /// Resolve keyboard focus priority:
@@ -101,6 +102,58 @@ impl PoiseState {
             self.clients.focus_keyboard(app, serial, self.now_ms());
         }
     }
+
+    /// An app says how the cursor looks over it.
+    pub(crate) fn cursor_wished(&mut self, CursorWish { of, look }: CursorWish) {
+        // Of a pen `poise-wayland` knows who has it.
+        if let CursorOf::Pointer { app, serial } = of
+            && !self.sets_pointer_cursor(&app, serial)
+        {
+            return;
+        }
+        let image = match look {
+            CursorLook::Hidden => CursorImageStatus::Hidden,
+            CursorLook::Named(icon) => CursorImageStatus::Named(icon),
+            CursorLook::Surface { surface, hotspot } => {
+                let Some(surface) = self.clients.surfaces.object(surface).cloned() else {
+                    return;
+                };
+                with_states(&surface, |states| {
+                    let data = states.data_map.get_or_insert_threadsafe(|| {
+                        let hotspot = (0, 0).into();
+                        CursorImageSurfaceData::new(CursorImageAttributes { hotspot })
+                    });
+                    data.lock().expect("one thread").hotspot = hotspot.into();
+                });
+                CursorImageStatus::Surface(surface)
+            }
+        };
+        self.app_sets_cursor(image);
+    }
+
+    /// Whether `app` has the pointer since the event with `serial`. While it drags something, it may change
+    /// the look at any time.
+    fn sets_pointer_cursor(&self, app: &ClientId, serial: u32) -> bool {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return false;
+        };
+        let pressed = pointer.grab_start_data().and_then(|d| d.focus);
+        pressed.is_some_and(|(surface, _)| is_client(&surface, app))
+            || (pointer.last_enter() == Some(serial.into())
+                && (pointer.current_focus()).is_some_and(|surface| is_client(&surface, app)))
+    }
+
+    fn app_sets_cursor(&mut self, image: CursorImageStatus) {
+        let surface = match &image {
+            CursorImageStatus::Surface(surface) => Some(surface.clone()),
+            _ => None,
+        };
+        self.set_cursor_image(image);
+        // Only the cursor in use has an output.
+        if let Some(surface) = surface {
+            self.update_surface_output(&surface);
+        }
+    }
 }
 
 impl SeatHandler for PoiseState {
@@ -117,15 +170,7 @@ impl SeatHandler for PoiseState {
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
-        let surface = match &image {
-            CursorImageStatus::Surface(surface) => Some(surface.clone()),
-            _ => None,
-        };
-        self.set_cursor_image(image);
-        // Only the cursor in use has an output.
-        if let Some(surface) = surface {
-            self.update_surface_output(&surface);
-        }
+        self.app_sets_cursor(image);
     }
 
     fn led_state_changed(
@@ -137,7 +182,6 @@ impl SeatHandler for PoiseState {
     }
 }
 
-delegate_cursor_shape!(PoiseState);
 // `delegate_seat!`, but `wl_seat` requests go through `crate::seat_requests` first.
 smithay::reexports::wayland_server::delegate_global_dispatch!(PoiseState: [
     smithay::reexports::wayland_server::protocol::wl_seat::WlSeat: smithay::wayland::seat::SeatGlobalData<PoiseState>

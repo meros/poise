@@ -15,8 +15,8 @@ use poise_types::input::{
     PenTool, Scroll, ScrollBy, ScrollSource, Touch,
 };
 use poise_types::{OutputId, OutputTransform};
+use poise_wayland::{ClientId, TabletId};
 use smithay::input::pointer::CursorImageStatus;
-use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::protocol::wl_touch::WlTouch;
 use smithay::reexports::wayland_server::{Client, Resource};
@@ -45,13 +45,13 @@ struct Known {
 #[derive(Default)]
 pub struct ScreenInput {
     devices: Vec<Known>,
-    next_id: u32,
+    /// What every [`Known::identifier`] has as its [`Known::id`], also while it is unplugged: apps go on
+    /// with the tablet that they know.
+    ids: HashMap<(bool, String), u32>,
     pub(super) fingers: Vec<Finger>,
     /// Every `wl_touch`, and whether it has events without a `frame` after them.
     pub(super) touches: Vec<(WlTouch, bool)>,
     pub(super) pens: Vec<Pen>,
-    /// How many `zwp_tablet_seat_v2` each client has.
-    pub(super) tablet_seats: HashMap<ClientId, u32>,
     /// No client has the mouse pointer, whatever is under it: a finger or a pen was used last.
     pub(crate) pointer_away: bool,
     /// The cursor's image while a touch or `hide_cursor` hides the cursor.
@@ -166,13 +166,15 @@ impl PoiseState {
             known.sources.push(source);
             return;
         }
-        let id = self.screen_input.next_id;
-        self.screen_input.next_id += 1;
+        let ids = &mut self.screen_input.ids;
+        let next = ids.len() as u32;
+        let part = (ty == DeviceType::Touch, identifier.clone());
+        let id = *ids.entry(part).or_insert(next);
         info!(device = %identifier, kind = ty.name(), "touchscreen or pen added");
         if ty == DeviceType::Touch {
             self.expect_touchscreen();
         } else {
-            self.announce_tablet(device);
+            self.clients.add_tablet(TabletId(id), device);
         }
         self.screen_input.devices.push(Known {
             id,
@@ -195,12 +197,14 @@ impl PoiseState {
         }
         for id in gone {
             self.let_go_of_device(Some(id));
-            self.screen_input.pens.retain(|p| p.device != id);
+            self.screen_input
+                .pens
+                .retain(|p| p.id.tablet != TabletId(id));
             self.screen_input.devices.retain(|d| d.id != id);
         }
-        // The seat keeps the touch capability, as the apps keep the tablets: GTK 4 (4.24.1) crashes
-        // when it goes while a touch event is still queued, and a console switch, sleep or an
-        // unplugged screen takes the device away while a finger may be down.
+        // The seat keeps the touch capability: GTK 4 (4.24.1) crashes when it goes while a touch
+        // event is still queued, and a console switch, sleep or an unplugged screen takes the
+        // device away while a finger may be down.
     }
 
     /// The number of the touchscreen, or of what pens work on, that `source` is.
@@ -218,11 +222,6 @@ impl PoiseState {
         }
     }
 
-    pub(super) fn screen_device(&self, id: u32) -> Option<&Device> {
-        let known = self.screen_input.devices.iter().find(|d| d.id == id)?;
-        Some(&known.device)
-    }
-
     /// End everything fingers and pens hold: the session locks, goes away, or comes back.
     pub(crate) fn let_go_of_screen_input(&mut self) {
         self.let_go_of_device(None);
@@ -232,7 +231,7 @@ impl PoiseState {
         let time = self.now_ms() as u32;
         self.cancel_fingers(device, time);
         for i in 0..self.screen_input.pens.len() {
-            if device.is_none_or(|d| d == self.screen_input.pens[i].device) {
+            if device.is_none_or(|d| TabletId(d) == self.screen_input.pens[i].id.tablet) {
                 self.pen_leaves(i, time);
             }
         }

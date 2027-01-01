@@ -25,12 +25,10 @@ use smithay::reexports::wayland_server::backend::{ClientData, ClientId, Disconne
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
 use smithay::wayland::compositor::{CompositorClientState, CompositorState};
-use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::{DmabufGlobal, DmabufState};
 use smithay::wayland::drm_syncobj::DrmSyncobjState;
 use smithay::wayland::shm::ShmState;
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
-use smithay::wayland::tablet_manager::TabletManagerState;
 use smithay::wayland::viewporter::ViewporterState;
 use tracing::{debug, info, warn};
 
@@ -166,7 +164,6 @@ pub struct PoiseState {
     pub drm_syncobj_state: Option<DrmSyncobjState>,
     pub single_pixel_buffer_state: SinglePixelBufferState,
     pub viewporter_state: ViewporterState,
-    pub cursor_shape_state: CursorShapeManagerState,
     /// Every protocol that `poise-wayland` speaks, and the numbers of the surfaces.
     pub clients: Clients<Self>,
     /// An inhibitor can be seen, and the idle notifier knows (`idle_inhibit.rs`).
@@ -432,8 +429,6 @@ impl PoiseState {
         let dmabuf_state = DmabufState::new();
         let single_pixel_buffer_state = SinglePixelBufferState::new::<Self>(&display_handle);
         let viewporter_state = ViewporterState::new::<Self>(&display_handle);
-        let cursor_shape_state = CursorShapeManagerState::new::<Self>(&display_handle);
-        TabletManagerState::new::<Self>(&display_handle);
         let clients = Clients::new(&display_handle);
         let fd_watch = crate::engine::LoopWatch::shared(loop_handle.clone());
         let mut seat_state = SeatState::new();
@@ -490,7 +485,6 @@ impl PoiseState {
             drm_syncobj_state: None,
             single_pixel_buffer_state,
             viewporter_state,
-            cursor_shape_state,
             clients,
             idle_inhibited: false,
             seat_state,

@@ -2111,6 +2111,7 @@ dependencies = [
 name = "poise-wayland"
 version = "0.10.0"
 dependencies = [
+ "cursor-icon",
  "fussy",
  "poise-math",
  "poise-smithay",

@@ -24,7 +24,6 @@ BASE = "a166cf4c94b5aedc332a65aa1dd753e8148829c3"
 # a commit that does so adds them here.
 SPLIT_OFF = (
     "src/input/dnd/",  # from wayland/selection/data_device
-    "src/input/tablet/",  # from wayland/tablet_manager
     "src/input/keyboard/repeat.rs",
     "src/wayland/virtual_keyboard/input.rs",
 )

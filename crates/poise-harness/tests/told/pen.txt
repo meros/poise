@@ -57,6 +57,8 @@ pen press 0.7 0.3 331
     tool 1.button 0x14b 1
     tool 1.frame
 pen move 0.1 0.3
+    tool 1.button 0x14b 0
+    tool 1.frame
     tool 1.proximity_out
     tool 1.frame
     tool 1.proximity_in tablet 1 left
@@ -64,8 +66,6 @@ pen move 0.1 0.3
     tool 1.frame
 pen release 0.1 0.3 331
     tool 1.motion 94,294
-    tool 1.frame
-    tool 1.button 0x14b 0
     tool 1.frame
 pen out 0.1 0.3
     tool 1.proximity_out
@@ -103,8 +103,8 @@ a stroke with every axis
     tablet 2.done
     pens.tool_added tool 3
     tool 3.type 0x144
-    tool 3.hardware_serial 0x56789abc 0x9abcdef0
-    tool 3.hardware_id_wacom 0x10 0x100802
+    tool 3.hardware_serial 0x12345678 0x9abcdef0
+    tool 3.hardware_id_wacom 0x0 0x100802
     tool 3.capability 2
     tool 3.capability 3
     tool 3.capability 1
@@ -144,12 +144,12 @@ a stroke with every axis
     tool 3.pressure 0
     tool 3.up
     tool 3.frame
+    tool 3.button 0x14b 0
+    tool 3.frame
     tool 3.proximity_out
     tool 3.frame
     tool 3.proximity_in tablet 2 right
     tool 3.motion 396,494
-    tool 3.frame
-    tool 3.button 0x14b 0
     tool 3.frame
     tool 3.proximity_out
     tool 3.frame
@@ -163,29 +163,29 @@ the same app asks again
     tablet 4.id 0x56a 0x357
     tablet 4.done
     more pens.tool_added tool 4
-    tool 4.type 0x141
+    tool 4.type 0x140
     tool 4.hardware_serial 0x0 0x7
     tool 4.hardware_id_wacom 0x0 0x0
     tool 4.capability 2
     tool 4.capability 1
     tool 4.done
     more pens.tool_added tool 5
-    tool 5.type 0x144
-    tool 5.hardware_serial 0x56789abc 0x9abcdef0
-    tool 5.hardware_id_wacom 0x10 0x100802
+    tool 5.type 0x141
+    tool 5.hardware_serial 0x0 0x7
+    tool 5.hardware_id_wacom 0x0 0x0
     tool 5.capability 2
-    tool 5.capability 3
     tool 5.capability 1
-    tool 5.capability 5
-    tool 5.capability 4
-    tool 5.capability 6
     tool 5.done
     more pens.tool_added tool 6
-    tool 6.type 0x140
-    tool 6.hardware_serial 0x0 0x7
-    tool 6.hardware_id_wacom 0x0 0x0
+    tool 6.type 0x144
+    tool 6.hardware_serial 0x12345678 0x9abcdef0
+    tool 6.hardware_id_wacom 0x0 0x100802
     tool 6.capability 2
+    tool 6.capability 3
     tool 6.capability 1
+    tool 6.capability 5
+    tool 6.capability 4
+    tool 6.capability 6
     tool 6.done
 pen in 0.1 0.2
     tool 1.proximity_in tablet 1 left
@@ -208,21 +208,21 @@ the tablet: remove
     tool 1.frame
 the tablet: add
 pen in 0.1 0.2
-    tool 1.proximity_in tablet 1 left
-    tool 1.motion 94,194
-    tool 1.frame
+    tool 4.proximity_in tablet 3 left
+    tool 4.motion 94,194
+    tool 4.frame
 pen down 0.1 0.2
-    tool 1.motion 94,194
-    tool 1.frame
-    tool 1.down
-    tool 1.frame
+    tool 4.motion 94,194
+    tool 4.frame
+    tool 4.down
+    tool 4.frame
 its window goes
 pen move 0.1 0.3
-    tool 1.pressure 0
-    tool 1.up
-    tool 1.frame
-    tool 1.proximity_out
-    tool 1.frame
+    tool 4.pressure 0
+    tool 4.up
+    tool 4.frame
+    tool 4.proximity_out
+    tool 4.frame
 pen up 0.1 0.3
 pen move 0.1 0.4
 pen out 0.1 0.4

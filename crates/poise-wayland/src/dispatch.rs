@@ -58,6 +58,9 @@ pub mod wire {
     pub use wayland_protocols::wp::content_type::v1::server::{
         wp_content_type_manager_v1, wp_content_type_v1,
     };
+    pub use wayland_protocols::wp::cursor_shape::v1::server::{
+        wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
+    };
     pub use wayland_protocols::wp::fractional_scale::v1::server::{
         wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
     };
@@ -73,6 +76,9 @@ pub mod wire {
     };
     pub use wayland_protocols::wp::security_context::v1::server::{
         wp_security_context_manager_v1, wp_security_context_v1,
+    };
+    pub use wayland_protocols::wp::tablet::zv2::server::{
+        zwp_tablet_manager_v2, zwp_tablet_seat_v2, zwp_tablet_tool_v2, zwp_tablet_v2,
     };
     pub use wayland_protocols::wp::tearing_control::v1::server::{
         wp_tearing_control_manager_v1, wp_tearing_control_v1,
@@ -163,6 +169,8 @@ pub mod wire {
     pub use wp_color_representation_surface_v1::WpColorRepresentationSurfaceV1;
     pub use wp_content_type_manager_v1::WpContentTypeManagerV1;
     pub use wp_content_type_v1::WpContentTypeV1;
+    pub use wp_cursor_shape_device_v1::WpCursorShapeDeviceV1;
+    pub use wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
     pub use wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
     pub use wp_fractional_scale_v1::WpFractionalScaleV1;
     pub use wp_image_description_creator_icc_v1::WpImageDescriptionCreatorIccV1;
@@ -211,6 +219,10 @@ pub mod wire {
     pub use zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1;
     pub use zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
     pub use zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
+    pub use zwp_tablet_manager_v2::ZwpTabletManagerV2;
+    pub use zwp_tablet_seat_v2::ZwpTabletSeatV2;
+    pub use zwp_tablet_tool_v2::ZwpTabletToolV2;
+    pub use zwp_tablet_v2::ZwpTabletV2;
     pub use zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
     pub use zxdg_output_manager_v1::ZxdgOutputManagerV1;
     pub use zxdg_output_v1::ZxdgOutputV1;

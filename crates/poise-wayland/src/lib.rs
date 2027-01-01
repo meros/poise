@@ -46,6 +46,7 @@ mod color_management;
 mod color_representation;
 mod comeback;
 mod content_type;
+mod cursor_shape;
 #[doc(hidden)]
 pub mod dispatch;
 mod effect_shape;
@@ -63,6 +64,7 @@ mod presentation;
 mod region;
 mod said;
 mod screens;
+mod seat;
 mod security_context;
 mod selection;
 mod serial;
@@ -84,8 +86,9 @@ pub use color_management::ImageId;
 pub use color_representation::{BufferChange, Coding};
 pub use content_type::ContentType;
 pub use event::{
-    CaptureEvent, ClientEvent, DragEvent, Handed, InputEvent, LayerEvent, LockEvent, PopupEvent,
-    SandboxEvent, ScreenEvent, ShellEvent, SurfaceEvent, ToplevelEvent,
+    CaptureEvent, ClientEvent, CursorLook, CursorOf, CursorWish, DragEvent, Handed, InputEvent,
+    LayerEvent, LockEvent, PopupEvent, SandboxEvent, ScreenEvent, ShellEvent, SurfaceEvent,
+    ToplevelEvent,
 };
 pub use globals::globals;
 pub use lock::NewPicture;
@@ -94,6 +97,7 @@ pub use presentation::{Flip, Refresh, Shown};
 pub use region::region_steps;
 pub use said::Said;
 pub use screens::ScreenInfo;
+pub use seat::pen::{PenId, PenPart, TabletId};
 pub use security_context::Sandbox;
 pub use selection::DragPlace;
 pub use serial::Serial;

@@ -16,6 +16,7 @@ use crate::idle_notify::IdleNotify;
 use crate::lock::Locks;
 use crate::output_management::OutputManagement;
 use crate::screens::Screens;
+use crate::seat::pen::Pens;
 use crate::security_context::Sandboxes;
 use crate::selection::Selections;
 use crate::shell::Shells;
@@ -65,6 +66,7 @@ pub struct Clients<H> {
     pub(crate) captures: Captures,
     pub(crate) colors: Colors,
     pub(crate) shortcuts: Shortcuts,
+    pub(crate) pens: Pens,
     pub(crate) virtual_pointers: VirtualPointers,
     pub(crate) views: Views,
     pub(crate) window_control: WindowControl,
@@ -102,6 +104,7 @@ impl<H: Host> Clients<H> {
         H::announce::<wire::WpColorManagerV1>(display);
         H::announce::<wire::WpColorRepresentationManagerV1>(display);
         H::announce::<wire::WpContentTypeManagerV1>(display);
+        H::announce::<wire::WpCursorShapeManagerV1>(display);
         H::announce::<wire::WpFractionalScaleManagerV1>(display);
         H::announce::<wire::WpPresentation>(display);
         H::announce::<wire::WpSecurityContextManagerV1>(display);
@@ -119,6 +122,7 @@ impl<H: Host> Clients<H> {
         H::announce::<wire::ZwlrVirtualPointerManagerV1>(display);
         H::announce::<wire::ZwpIdleInhibitManagerV1>(display);
         H::announce::<wire::ZwpPrimarySelectionDeviceManagerV1>(display);
+        H::announce::<wire::ZwpTabletManagerV2>(display);
         H::announce::<wire::ZxdgDecorationManagerV1>(display);
         H::announce::<wire::ZxdgOutputManagerV1>(display);
         Self {
@@ -133,6 +137,7 @@ impl<H: Host> Clients<H> {
             captures: Captures::default(),
             colors: Colors::default(),
             shortcuts: Shortcuts::default(),
+            pens: Pens::default(),
             virtual_pointers: VirtualPointers::default(),
             views: Views::default(),
             window_control: WindowControl::default(),

@@ -15,6 +15,7 @@ poise-math = { workspace = true }
 poise-types = { workspace = true }
 # Surfaces and the seat, until #290 and #292.
 smithay = { workspace = true }
+cursor-icon = { workspace = true }
 rand = { workspace = true }
 rustix = { workspace = true, features = ["net"] }
 wayland-backend = { workspace = true }

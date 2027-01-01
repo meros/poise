@@ -2,6 +2,7 @@
 
 use std::os::fd::{AsRawFd as _, OwnedFd};
 
+use cursor_icon::CursorIcon;
 use poise_math::Rect;
 use poise_types::{AskedShortcut, LayerPlane, OutputId, ShortcutSession, SurfaceId, WindowId};
 use wayland_server::Client;
@@ -18,6 +19,7 @@ pub enum ClientEvent {
     Surface(SurfaceEvent),
     Shell(ShellEvent),
     Input(InputEvent),
+    Cursor(CursorWish),
     Toplevel(ToplevelEvent),
     Popup(PopupEvent),
     Layer(LayerEvent),
@@ -111,6 +113,40 @@ pub enum InputEvent {
 impl From<InputEvent> for ClientEvent {
     fn from(event: InputEvent) -> Self {
         Self::Input(event)
+    }
+}
+
+/// An app says how the pointer or a pen looks over it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CursorWish {
+    pub of: CursorOf,
+    pub look: CursorLook,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CursorOf {
+    /// `serial` should be of when it came over `app`. Until #290, where the pointer comes here too, it is for
+    /// the host to say whether `app` has it.
+    Pointer { app: ClientId, serial: u32 },
+    /// The app has it.
+    Pen,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CursorLook {
+    Hidden,
+    /// Which picture shows it is for the host to choose.
+    Named(CursorIcon),
+    /// `hotspot` is what points, from the corner of `surface`.
+    Surface {
+        surface: SurfaceId,
+        hotspot: (i32, i32),
+    },
+}
+
+impl From<CursorWish> for ClientEvent {
+    fn from(wish: CursorWish) -> Self {
+        Self::Cursor(wish)
     }
 }
 

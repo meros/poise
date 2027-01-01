@@ -47,7 +47,6 @@ pub(crate) use log_ignored_once;
 
 pub mod buffer;
 pub mod compositor;
-pub mod cursor_shape;
 pub mod dmabuf;
 #[cfg(feature = "backend_drm")]
 pub mod drm_syncobj;
@@ -59,7 +58,6 @@ pub mod relative_pointer;
 pub mod seat;
 pub mod shm;
 pub mod single_pixel_buffer;
-pub mod tablet_manager;
 pub mod text_input;
 pub mod viewporter;
 pub mod virtual_keyboard;
