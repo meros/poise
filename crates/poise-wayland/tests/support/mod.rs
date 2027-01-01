@@ -1,0 +1,180 @@
+//! [`TestHost`], which has the [`Clients`] in place of Poise and writes down what it hears, and
+//! [`Desk`], which runs it and the apps.
+
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::time::Duration;
+
+use fussy::client::RawClient;
+use poise_wayland::{ClientEvent, ClientHost, Clients};
+use smithay::input::pointer::CursorImageStatus;
+use smithay::input::{Seat, SeatHandler, SeatState};
+use smithay::wayland::compositor::{CompositorClientState, CompositorHandler, CompositorState};
+use wayland_server::backend::ClientData;
+use wayland_server::protocol::wl_surface::WlSurface;
+use wayland_server::{Client, Display, Resource};
+
+pub struct TestHost {
+    pub clients: Clients<Self>,
+    pub heard: Vec<ClientEvent>,
+    compositor: CompositorState,
+    seats: SeatState<Self>,
+    _seat: Seat<Self>,
+}
+
+/// So that [`Clients`] of it can be printed, for [`Desk::is_as_new`].
+impl std::fmt::Debug for TestHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TestHost")
+    }
+}
+
+impl ClientHost for TestHost {
+    fn clients(&mut self) -> &mut Clients<Self> {
+        &mut self.clients
+    }
+
+    fn client_event(&mut self, event: ClientEvent) {
+        self.heard.push(event);
+    }
+}
+
+poise_wayland::delegate!(TestHost);
+
+// Until #292: the copy of Smithay has the surfaces.
+
+#[derive(Default)]
+struct AppData(CompositorClientState);
+
+impl ClientData for AppData {}
+
+impl CompositorHandler for TestHost {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.compositor
+    }
+
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        &client.get_data::<AppData>().expect("AppData").0
+    }
+
+    fn commit(&mut self, _: &WlSurface) {}
+
+    fn destroyed(&mut self, surface: &WlSurface) {
+        self.clients.surfaces.forget(&surface.id());
+    }
+}
+
+smithay::delegate_compositor!(TestHost);
+
+// Until #290: and the seat.
+
+impl SeatHandler for TestHost {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<Self> {
+        &mut self.seats
+    }
+
+    fn focus_changed(&mut self, _: &Seat<Self>, _: Option<&WlSurface>) {}
+
+    fn cursor_image(&mut self, _: &Seat<Self>, _: CursorImageStatus) {}
+}
+
+smithay::delegate_seat!(TestHost);
+
+/// A server with its host. Everything happens when a test asks for it.
+pub struct Desk {
+    display: Display<TestHost>,
+    pub host: TestHost,
+}
+
+impl Desk {
+    pub fn new() -> Self {
+        let display = Display::new().expect("display");
+        let handle = display.handle();
+        let mut seats = SeatState::new();
+        let host = TestHost {
+            clients: Clients::new(&handle),
+            heard: Vec::new(),
+            compositor: CompositorState::new::<TestHost>(&handle),
+            _seat: seats.new_wl_seat(&handle, "seat0"),
+            seats,
+        };
+        Self { display, host }
+    }
+
+    /// An app that is connected and knows the globals.
+    pub fn app(&mut self) -> RawClient {
+        let (ours, theirs) = UnixStream::pair().expect("sockets");
+        self.display
+            .handle()
+            .insert_client(ours, Arc::new(AppData::default()))
+            .expect("client");
+        let mut app = RawClient::on(theirs);
+        self.roundtrip(&mut app);
+        app
+    }
+
+    /// The server reads what has arrived, and sends its answers.
+    pub fn serve(&mut self) {
+        self.display
+            .dispatch_clients(&mut self.host)
+            .expect("dispatch");
+        self.display.flush_clients().expect("flush");
+    }
+
+    /// Everything that `app` said is handled, and it has read the answers. `false`: it was
+    /// disconnected.
+    pub fn try_roundtrip(&mut self, app: &mut RawClient) -> bool {
+        let done = app.call(1, "sync", vec![]);
+        for _ in 0..100_000 {
+            app.flush();
+            self.serve();
+            app.pump(Duration::ZERO);
+            if app.count(done, "done") > 0 {
+                return true;
+            }
+            if app.closed {
+                return false;
+            }
+        }
+        panic!("the server does not answer");
+    }
+
+    #[track_caller]
+    pub fn roundtrip(&mut self, app: &mut RawClient) {
+        assert!(self.try_roundtrip(app), "disconnected: {:?}", app.error);
+    }
+
+    /// `app` made a mistake, and was told `error` of that object before it was disconnected.
+    #[track_caller]
+    pub fn refuses(&mut self, app: &mut RawClient, error: &str) {
+        assert!(!self.try_roundtrip(app), "{error}: it goes on");
+        let told = app.error.as_deref().unwrap_or("nothing");
+        assert!(told.starts_with(error), "told {told}, not {error}");
+    }
+
+    /// `app` ends without a word, as in a crash.
+    pub fn crash(&mut self, app: RawClient) {
+        drop(app);
+        self.serve();
+    }
+
+    /// What the host heard since the last time.
+    pub fn heard(&mut self) -> Vec<ClientEvent> {
+        std::mem::take(&mut self.host.heard)
+    }
+
+    /// Nothing is kept of any app: all state is as at the start, for every protocol.
+    #[track_caller]
+    pub fn is_as_new(&self) {
+        let state = |clients: &Clients<TestHost>| {
+            let all = format!("{clients:#?}");
+            let kept = all.lines().filter(|l| !l.trim().starts_with("last:"));
+            kept.collect::<Vec<_>>().join("\n")
+        };
+        assert_eq!(state(&self.host.clients), state(&Self::new().host.clients));
+    }
+}

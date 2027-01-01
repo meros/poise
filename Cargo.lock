@@ -2106,6 +2106,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-wayland"
+version = "0.10.0"
+dependencies = [
+ "fussy",
+ "poise-smithay",
+ "poise-types",
+ "rand",
+ "wayland-backend",
+ "wayland-protocols",
+ "wayland-server",
+]
+
+[[package]]
 name = "poise-wire"
 version = "0.10.0"
 dependencies = [

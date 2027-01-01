@@ -1,0 +1,183 @@
+//! Which protocol objects there are, and the one way from the Wayland library to each of them.
+//!
+//! The library asks that the host itself handle every interface. [`delegate!`](crate::delegate)
+//! writes that for the host, and the two `impl`s at the end of this file are where all requests
+//! arrive. Only here is an event handed to the host.
+
+use wayland_server::backend::{ClientId, GlobalId};
+use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
+
+use crate::{ClientEvent, ClientHost, Clients};
+
+/// The objects by their names, for this crate and for [`delegate!`](crate::delegate).
+pub mod wire {
+    pub use wayland_protocols::xdg::activation::v1::server::{
+        xdg_activation_token_v1, xdg_activation_v1,
+    };
+
+    pub use xdg_activation_token_v1::XdgActivationTokenV1;
+    pub use xdg_activation_v1::XdgActivationV1;
+}
+
+/// The data of an object that needs none.
+pub type Plain = ();
+
+/// Writes [`Host`] and [`delegate!`](crate::delegate) from one list. The first `$` is for the macro
+/// that it writes.
+macro_rules! interfaces {
+    (
+        $d:tt
+        globals { $($global:ident,)* }
+        objects { $($object:ident: $data:ident,)* }
+    ) => {
+        /// A [`ClientHost`] that handles every interface of this crate. `delegate!` makes one.
+        pub trait Host:
+            ClientHost
+            $(+ GlobalDispatch<wire::$global, Audience>)*
+            $(+ Dispatch<wire::$object, $data>)*
+        {
+        }
+
+        impl<H> Host for H where
+            H: ClientHost
+                $(+ GlobalDispatch<wire::$global, Audience>)*
+                $(+ Dispatch<wire::$object, $data>)*
+        {
+        }
+
+        /// Hands the requests of all protocols of this crate to the [`Clients`](crate::Clients) of
+        /// a [`ClientHost`](crate::ClientHost).
+        #[macro_export]
+        macro_rules! delegate {
+            ($d host:ty) => {
+                $($crate::wayland_server::delegate_global_dispatch!($d host: [
+                    $crate::dispatch::wire::$global: $crate::dispatch::Audience
+                ] => $crate::Clients<$d host>);)*
+                $($crate::wayland_server::delegate_dispatch!($d host: [
+                    $crate::dispatch::wire::$object: $crate::dispatch::$data
+                ] => $crate::Clients<$d host>);)*
+            };
+        }
+    };
+}
+
+interfaces! {
+    $
+    globals {
+        XdgActivationV1,
+    }
+    objects {
+        XdgActivationV1: Plain,
+        XdgActivationTokenV1: Plain,
+    }
+}
+
+/// One kind of protocol object: what its requests do.
+///
+/// `H` appears only here, at the border: what a protocol keeps, and what it works out, knows of no
+/// host.
+pub trait Interface: Resource + 'static {
+    /// What stays the same as long as the object lives.
+    type Data: Send + Sync + 'static;
+
+    /// The app sent `request`. What is returned is handed to the host next.
+    fn request<H: Host>(
+        call: Call<'_, Self, H>,
+        request: Self::Request,
+        new: &mut DataInit<'_, H>,
+    ) -> Option<ClientEvent>;
+
+    /// The object is gone: destroyed, or its app is. Called once for each.
+    fn gone<H: Host>(
+        _clients: &mut Clients<H>,
+        _object: &Self,
+        _data: &Self::Data,
+    ) -> Option<ClientEvent> {
+        None
+    }
+}
+
+/// An interface that apps find by themselves.
+pub trait Global: Interface<Data = Plain> {
+    /// The newest version that Poise speaks. A live switch counts on it not going down.
+    const VERSION: u32;
+}
+
+/// A request, and what there is to answer it with.
+pub struct Call<'a, I: Interface, H> {
+    pub clients: &'a mut Clients<H>,
+    pub client: &'a Client,
+    pub object: &'a I,
+    pub data: &'a I::Data,
+}
+
+/// Which apps see a global.
+#[derive(Debug, Clone, Copy)]
+pub enum Audience {
+    All,
+    Only(fn(&Client) -> bool),
+}
+
+/// Announces the globals.
+pub(crate) fn announce<I: Global, H>(display: &DisplayHandle, audience: Audience) -> GlobalId
+where
+    H: GlobalDispatch<I, Audience> + 'static,
+{
+    display.create_global::<H, I, Audience>(I::VERSION, audience)
+}
+
+impl<I, H> GlobalDispatch<I, Audience, H> for Clients<H>
+where
+    I: Global,
+    H: Host + GlobalDispatch<I, Audience> + Dispatch<I, Plain>,
+{
+    fn bind(
+        _: &mut H,
+        _: &DisplayHandle,
+        _: &Client,
+        object: New<I>,
+        _: &Audience,
+        new: &mut DataInit<'_, H>,
+    ) {
+        new.init(object, ());
+    }
+
+    fn can_view(client: Client, audience: &Audience) -> bool {
+        match audience {
+            Audience::All => true,
+            Audience::Only(allowed) => allowed(&client),
+        }
+    }
+}
+
+impl<I, H> Dispatch<I, I::Data, H> for Clients<H>
+where
+    I: Interface,
+    H: Host + Dispatch<I, I::Data>,
+{
+    fn request(
+        host: &mut H,
+        client: &Client,
+        object: &I,
+        request: I::Request,
+        data: &I::Data,
+        _: &DisplayHandle,
+        new: &mut DataInit<'_, H>,
+    ) {
+        let call = Call {
+            clients: host.clients(),
+            client,
+            object,
+            data,
+        };
+        if let Some(event) = I::request(call, request, new) {
+            host.client_event(event);
+        }
+    }
+
+    fn destroyed(host: &mut H, _: ClientId, object: &I, data: &I::Data) {
+        if let Some(event) = I::gone(host.clients(), object, data) {
+            host.client_event(event);
+        }
+    }
+}
