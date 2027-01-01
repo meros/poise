@@ -19,6 +19,7 @@ class CheckQuirks(unittest.TestCase):
         for code in (
             'if driver == "nvidia-drm" {}',
             'name.contains("NVIDIA GeForce")',
+            'name.contains("EGL_MESA_")',
             'const SLOW: [&str; 2] = ["a", "xe"];',
             'matches!(app_id, "org.mozilla.firefox")',
             'let s = r#"chrome-"#;',
@@ -35,6 +36,7 @@ class CheckQuirks(unittest.TestCase):
             '// "nvidia-drm" is odd',
             '/* "vkms" */',
             'warn!("no GPU here, drawing on llvmpipe");',
+            'extensions.has("EGL_MESA_platform_gbm"); extensions.has("GL_NV_mesh_shader")',
             'let s = "axes"; let t = "footer"; let u = "faster";',
             '#[cfg(test)]\nmod tests {\n    fn a() {\n        of("vkms");\n    }\n}',
         ):

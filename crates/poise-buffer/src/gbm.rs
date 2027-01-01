@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 
 use drm::buffer::{Handle, PlanarBuffer};
 use drm::node::DrmNode;
+pub use gbm::AsRaw;
 use gbm::BufferObject;
 pub use gbm::BufferObjectFlags as GbmBufferFlags;
 

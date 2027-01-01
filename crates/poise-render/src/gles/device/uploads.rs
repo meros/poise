@@ -8,10 +8,9 @@
 use std::time::{Duration, Instant};
 
 use poise_buffer::Fourcc;
-use smithay::backend::renderer::ImportMem;
-use smithay::utils::Rectangle;
 use tracing::warn;
 
+use super::textures::sent_as;
 use super::{GlDevice, GlTexture, failed, ffi};
 use crate::backend::RenderError;
 use crate::renderer::PixelRect;
@@ -104,28 +103,35 @@ impl GlDevice {
             .collect();
         let total: usize = parts.iter().map(|r| r.2 as usize * r.3 as usize * 4).sum();
         self.uploads.count(total);
-        let format = match texture.format() {
-            Some(Fourcc::Argb8888 | Fourcc::Xrgb8888) => Some(ffi::BGRA_EXT),
-            Some(Fourcc::Abgr8888 | Fourcc::Xbgr8888) => Some(ffi::RGBA),
-            _ => None,
+        let sent = texture.format().and_then(sent_as);
+        let Some((_, format, kind)) = sent.filter(|_| !texture.is_from_dmabuf()) else {
+            let why = "a texture that takes no pixels".into();
+            return Err(RenderError::Backend(why));
         };
-        if let Some(format) = format
+        let uploads = &mut self.uploads;
+        self.context.use_here().map_err(failed("texture update"))?;
+        let gl = &self.gl;
+        let (id, eight_bits) = (texture.id(), kind == ffi::UNSIGNED_BYTE);
+        if eight_bits
             && total >= SMALL
-            // Smithay keeps the fences by which another context would wait.
-            && !self.gl.egl_context().is_shared()
+            && copy_through(gl, uploads, id, format, total, &parts, data, row)
         {
-            let uploads = &mut self.uploads;
-            let written = self.gl.with_context(|gl| {
-                copy_through(gl, uploads, texture.id(), format, total, &parts, data, row)
-            });
-            if written.map_err(failed("texture update"))? {
-                return Ok(());
-            }
+            return Ok(());
         }
-        for (x, y, w, h) in parts {
-            let part = Rectangle::new((x as i32, y as i32).into(), (w as i32, h as i32).into());
-            let updated = self.gl.update_memory(&texture.0, data, part);
-            updated.map_err(failed("texture update"))?;
+        // SAFETY: the context is current, and every part lies in the texture and in `data`.
+        unsafe {
+            gl.BindTexture(ffi::TEXTURE_2D, id);
+            gl.PixelStorei(ffi::UNPACK_ROW_LENGTH, width as i32);
+            for (x, y, w, h) in parts.iter().map(|&(x, y, w, h)| (x, y, w as i32, h as i32)) {
+                gl.PixelStorei(ffi::UNPACK_SKIP_PIXELS, x as i32);
+                gl.PixelStorei(ffi::UNPACK_SKIP_ROWS, y as i32);
+                let (x, y, from) = (x as i32, y as i32, data.as_ptr().cast());
+                gl.TexSubImage2D(ffi::TEXTURE_2D, 0, x, y, w, h, format, kind, from);
+            }
+            gl.PixelStorei(ffi::UNPACK_ROW_LENGTH, 0);
+            gl.PixelStorei(ffi::UNPACK_SKIP_PIXELS, 0);
+            gl.PixelStorei(ffi::UNPACK_SKIP_ROWS, 0);
+            gl.BindTexture(ffi::TEXTURE_2D, 0);
         }
         Ok(())
     }
@@ -146,7 +152,8 @@ impl GlDevice {
             return;
         }
         let kept = &mut self.uploads.kept;
-        let released = self.gl.with_context(|gl| {
+        let released = self.context.use_here().map(|()| {
+            let gl = &self.gl;
             kept.retain(|kept| {
                 if !old(kept) {
                     return true;

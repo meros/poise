@@ -4,8 +4,7 @@ use crate::wayland::drm_syncobj::DrmSyncobjCachedState;
 use poise_buffer::TimelinePoint;
 use crate::{
     backend::renderer::{
-        buffer_dimensions, buffer_has_alpha, ContextId, ErasedContextId, ImportAll,
-        Renderer, Texture,
+        buffer_dimensions, buffer_has_alpha,
     },
     utils::{Buffer as BufferCoord, Coordinate, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
@@ -18,14 +17,9 @@ use crate::{
     },
 };
 
-use std::{
-    any::Any,
-    collections::{hash_map::Entry, HashMap},
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use super::{CommitCounter, DamageBag, DamageSet, DamageSnapshot, SurfaceView};
-use tracing::{error, instrument, warn};
 use wayland_server::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface};
 
 /// Type stored in WlSurface states data_map
@@ -46,17 +40,9 @@ pub struct RendererSurfaceState {
     pub(crate) buffer_has_alpha: Option<bool>,
     pub(crate) buffer: Option<Buffer>,
     pub(crate) damage: DamageBag<i32, BufferCoord>,
-    pub(crate) renderer_seen: HashMap<ErasedContextId, CommitCounter>,
-    pub(crate) textures: HashMap<ErasedContextId, Box<dyn Any>>,
     pub(crate) surface_view: Option<SurfaceView>,
     pub(crate) opaque_regions: Vec<Rectangle<i32, Logical>>,
 }
-
-/// SAFETY: Only thing unsafe here is the `Box<dyn Any>`, which are the textures.
-/// Those are guarded by our Renderers handling thread-safety and the `ContextId`.
-/// Theoretically a renderer could be thread-safe, but its texture type isn't, but that is **very** theoretical.
-unsafe impl Send for RendererSurfaceState {}
-unsafe impl Sync for RendererSurfaceState {}
 
 #[derive(Debug)]
 struct InnerBuffer {
@@ -179,8 +165,7 @@ impl RendererSurfaceState {
                     });
                 }
 
-                self.textures.clear();
-            }
+                    }
             Some(BufferAssignment::Removed) => {
                 self.reset();
                 return;
@@ -320,14 +305,6 @@ impl RendererSurfaceState {
         self.buffer.as_ref()
     }
 
-    /// Gets a reference to the texture for the specified renderer context
-    pub fn texture<T>(&self, id: ContextId<T>) -> Option<&T>
-    where
-        T: Texture + 'static,
-    {
-        self.textures.get(&id.erased()).and_then(|e| e.downcast_ref())
-    }
-
     /// Gets the opaque regions of this surface
     pub fn opaque_regions(&self) -> Option<&[Rectangle<i32, Logical>]> {
         // If the surface is unmapped there can be no opaque regions
@@ -351,7 +328,6 @@ impl RendererSurfaceState {
     fn reset(&mut self) {
         self.buffer_dimensions = None;
         self.buffer = None;
-        self.textures.clear();
         self.damage.reset();
         self.surface_view = None;
         self.buffer_has_alpha = None;
@@ -398,7 +374,7 @@ pub fn on_commit_buffer_handler<D: 'static>(surface: &WlSurface) {
                 // We reset the state on destruction before the user_data is dropped
                 // to prevent a deadlock which can happen if we try to send a buffer
                 // release during drop. This also enables us to free resources earlier
-                // like the stored textures
+                // like the buffer
                 compositor::with_states(surface, |data| {
                     if let Some(mut state) = data
                         .data_map
@@ -472,107 +448,4 @@ where
         let data = states.data_map.get::<RendererSurfaceStateUserData>()?;
         Some(cb(&mut data.lock().unwrap()))
     })
-}
-
-/// Imports buffers of a surface using a given [`Renderer`]
-///
-/// This (or `import_surface_tree`) need to be called before`draw_render_elements`, if used later.
-///
-/// Note: This will do nothing, if you are not using
-/// [`crate::backend::renderer::utils::on_commit_buffer_handler`]
-/// to let smithay handle buffer management.
-#[instrument(level = "trace", skip_all)]
-#[profiling::function]
-pub fn import_surface<R>(renderer: &mut R, states: &SurfaceData) -> Result<(), R::Error>
-where
-    R: Renderer + ImportAll,
-    R::TextureId: 'static,
-{
-    if let Some(data) = states.data_map.get::<RendererSurfaceStateUserData>() {
-        let context_id = renderer.context_id().erased();
-        let mut data_ref = data.lock().unwrap();
-        let data = &mut *data_ref;
-
-        let last_commit = data.renderer_seen.get(&context_id);
-        let buffer_damage = data.damage_since(last_commit.copied());
-        if let Entry::Vacant(e) = data.textures.entry(context_id.clone()) {
-            if let Some(buffer) = data.buffer.as_ref() {
-                // There is no point in importing a single pixel buffer
-                if matches!(
-                    crate::backend::renderer::buffer_type(buffer),
-                    Some(crate::backend::renderer::BufferType::SinglePixel)
-                ) {
-                    return Ok(());
-                }
-
-                match renderer.import_buffer(buffer, Some(states), &buffer_damage) {
-                    Some(Ok(m)) => {
-                        e.insert(Box::new(m));
-                        data.renderer_seen.insert(context_id, data.current_commit());
-                    }
-                    Some(Err(err)) => {
-                        warn!("Error loading buffer: {}", err);
-                        return Err(err);
-                    }
-                    None => {
-                        error!("Unknown buffer format for: {:?}", buffer);
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(())
-}
-
-/// Imports buffers of a surface and its subsurfaces using a given [`Renderer`].
-///
-/// This (or `import_surface`) need to be called before `draw_render_elements`, if used later.
-///
-/// Note: This will do nothing, if you are not using
-/// [`crate::backend::renderer::utils::on_commit_buffer_handler`]
-/// to let smithay handle buffer management.
-#[instrument(level = "trace", skip_all)]
-#[profiling::function]
-pub fn import_surface_tree<R>(renderer: &mut R, surface: &WlSurface) -> Result<(), R::Error>
-where
-    R: Renderer + ImportAll,
-    R::TextureId: 'static,
-{
-    let scale = 1.0;
-    let location: Point<f64, Physical> = (0.0, 0.0).into();
-
-    let mut result = Ok(());
-    with_surface_tree_downward(
-        surface,
-        location,
-        |_surface, states, location| {
-            let mut location = *location;
-            // Import a new buffer if necessary
-            if let Err(err) = import_surface(renderer, states) {
-                result = Err(err);
-            }
-
-            if let Some(data) = states.data_map.get::<RendererSurfaceStateUserData>() {
-                let mut data_ref = data.lock().unwrap();
-                let data = &mut *data_ref;
-                // Now, should we be drawn ?
-                if data.textures.contains_key(&renderer.context_id().erased()) {
-                    // if yes, also process the children
-                    let surface_view = data.surface_view.unwrap();
-                    location += surface_view.offset.to_f64().to_physical(scale);
-                    TraversalAction::DoChildren(location)
-                } else {
-                    // we are not displayed, so our children are neither
-                    TraversalAction::SkipChildren
-                }
-            } else {
-                // we are not displayed, so our children are neither
-                TraversalAction::SkipChildren
-            }
-        },
-        |_, _, _| {},
-        |_, _, _| true,
-    );
-    result
 }

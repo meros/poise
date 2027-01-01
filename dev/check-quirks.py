@@ -4,7 +4,8 @@
 The rule and why: docs/internals/QUIRKS.md, "Adding one". The table is a file `quirks.rs`. Everywhere else in
 the sources of Poise a string with such a name is an error, but for the files in EXCEPTIONS, and an exception
 that is no longer needed is an error too. Comments, tests and the crates that only test do not count, nor does
-a string of four words or more: that is a text for a person.
+a string of four words or more: that is a text for a person. Nor does an extension of EGL, OpenGL or Vulkan:
+the maker in its name is who wrote it down, and to ask for it is to ask what a driver can do.
 
 It knows the names below and no others, so it finds a slip and proves nothing.
 
@@ -39,6 +40,7 @@ EXCEPTIONS = {
 ONLY_TESTS = {"poise-harness", "poise-bench", "poise-testkit"}
 
 NAME = re.compile(rf"(?<![a-z0-9])(?:{'|'.join(DRIVERS + APPS)})(?![a-z0-9])", re.I)
+EXTENSION = re.compile(r"(?:EGL|GL|VK)_[A-Z]+_\w+")
 # A comment, or a string: raw, or with escapes. A letter in quotes too, as it may be a quote.
 TOKEN = re.compile(
     r"""//[^\n]* | /\*.*?\*/ | '(?:\\.|[^'\\])'
@@ -55,6 +57,8 @@ def names_in(text):
     found = []
     for token in TOKEN.finditer(code):
         string = token["raw"] if token["raw"] is not None else token["text"]
+        if string and EXTENSION.fullmatch(string):
+            continue
         if string and len(string.split()) < 4 and NAME.search(string):
             found.append((code.count("\n", 0, token.start()) + 1, string))
     return found

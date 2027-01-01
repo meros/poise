@@ -183,12 +183,9 @@ it needs of them it uses from there:
 - `crates/poise-wayland`: `xdg_activation`, `content_type`, `fractional_scale`, `idle_inhibit`, `idle_notify`,
   `presentation`, `security_context` and `session_lock` of `wayland`; `output`, both what a screen is and its protocols;
   `shell`: xdg-shell, who draws the title bar, and dialogs.
-
-- `crates/poise-render/src/gles/device.rs`: what Poise asks of OpenGL. `backend::egl` and
-  `backend::renderer::gles` are used only below it, until [#279](https://github.com/meros/poise/issues/279).
-
-Changed here, and not upstream: a format that can only be read is not among those to draw into, also not
-with the layout that the driver chooses (`backend/egl/display.rs`).
+- `crates/poise-render/src/gles/egl` and `gles/device`: all of `backend::egl` and `backend::renderer::gles`, and
+  the traits of `backend::renderer`. What tells a buffer's size and kind, and `renderer::utils`, stay for now
+  ([#291](https://github.com/meros/poise/issues/291)).
 
 ## Working on it
 

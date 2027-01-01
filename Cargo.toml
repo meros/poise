@@ -102,8 +102,6 @@ smithay = { package = "poise-smithay", path = "vendor/smithay", default-features
     "wayland_frontend",
     "backend_drm",
     "backend_gbm",
-    "backend_egl",
-    "renderer_gl",
 ] }
 # libinput, with `dwtp` (libinput 1.21).
 input = { version = "0.9", default-features = false, features = ["libinput_1_21"] }
@@ -119,6 +117,9 @@ wayland-server = "0.31"
 winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "rwh_06"] }
 raw-window-handle = "0.6"
 wayland-egl = "0.32"
+# The functions of EGL and OpenGL ES, written at build time, and libEGL itself, opened at run time.
+gl_generator = "0.14"
+libloading = "0.8"
 # Only for Handle::set_client_max_buffer_size: the feature links nothing while the Rust
 # backend is used (no server_system), it only unlocks the method.
 wayland-backend = { version = "0.3", features = ["libwayland_server_1_23"] }

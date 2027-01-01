@@ -11,6 +11,9 @@
 //! - framebuffer fetch becomes an input attachment;
 //! - where GLES has `samplerExternalOES`, a `_yuv` variant reads the two planes of a video buffer and
 //!   converts them, as Mesa's GLES does behind that sampler.
+//!
+//! For the GLES renderer it writes the functions and constants of EGL and OpenGL ES, from the
+//! registries of Khronos that `gl_generator` has.
 
 use std::collections::HashMap;
 use std::env;
@@ -97,10 +100,12 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/shaders.rs");
     println!("cargo:rerun-if-env-changed=GLSLANG_VALIDATOR");
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    #[cfg(feature = "gles")]
+    bindings::write(&out_dir);
     if env::var_os("CARGO_FEATURE_VULKAN").is_none() {
         return;
     }
-    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let compiler = env::var("GLSLANG_VALIDATOR")
         .ok()
         .filter(|s| !s.is_empty())
@@ -149,6 +154,59 @@ fn main() {
         );
     }
     fs::write(out_dir.join("vk_shaders.rs"), rust).expect("write vk_shaders.rs");
+}
+
+/// Only the extensions that Poise calls or takes a constant from.
+#[cfg(feature = "gles")]
+mod bindings {
+    use std::fs::File;
+    use std::path::Path;
+
+    use gl_generator::{Api, Fallbacks, Profile, Registry, StructGenerator};
+
+    const EGL: &[&str] = &[
+        "EGL_ANDROID_native_fence_sync",
+        "EGL_EXT_create_context_robustness",
+        "EGL_EXT_device_base",
+        "EGL_EXT_device_drm",
+        "EGL_EXT_device_enumeration",
+        "EGL_EXT_device_query",
+        "EGL_EXT_image_dma_buf_import",
+        "EGL_EXT_image_dma_buf_import_modifiers",
+        "EGL_EXT_platform_base",
+        "EGL_EXT_platform_device",
+        "EGL_EXT_platform_wayland",
+        "EGL_EXT_platform_x11",
+        "EGL_IMG_context_priority",
+        "EGL_KHR_image_base",
+        "EGL_KHR_no_config_context",
+        "EGL_KHR_platform_gbm",
+        "EGL_KHR_platform_wayland",
+        "EGL_KHR_platform_x11",
+        "EGL_KHR_stream",
+        "EGL_KHR_stream_producer_eglsurface",
+        "EGL_MESA_platform_gbm",
+        "EGL_MESA_platform_surfaceless",
+    ];
+    const GLES: &[&str] = &[
+        "GL_EXT_robustness",
+        "GL_EXT_texture_format_BGRA8888",
+        "GL_KHR_robustness",
+        "GL_OES_EGL_image",
+        "GL_OES_EGL_image_external",
+    ];
+
+    pub fn write(out_dir: &Path) {
+        for (api, version, extensions, name) in [
+            (Api::Egl, (1, 5), EGL, "egl.rs"),
+            (Api::Gles2, (3, 2), GLES, "gles.rs"),
+        ] {
+            let mut file = File::create(out_dir.join(name)).expect("a file for the bindings");
+            Registry::new(api, version, Profile::Core, Fallbacks::All, extensions)
+                .write_bindings(StructGenerator, &mut file)
+                .expect("write the bindings");
+        }
+    }
 }
 
 /// The Vulkan GLSL of one GLES stage, and its uniforms.

@@ -90,8 +90,8 @@ vendor/
 Engine crates never depend on shell crates, and a window manager never depends on a look. The
 [rules](ENGINE_AND_SHELL.md#crates) are checked by a script.
 
-Smithay and the graphics libraries stay in `poise-backend` and `poise-render`, and in the harness and
-the benchmark; the same script checks who uses Smithay. `poise-wayland` uses it until it has the surfaces
+Smithay stays in `poise-backend`, the harness and the benchmark, and the graphics libraries in `poise-render`;
+the same script checks who uses Smithay. `poise-wayland` uses it until it has the surfaces
 and the seat itself ([#265](https://github.com/meros/poise/issues/265)). The copy is no member of the workspace, so
 clippy and `cargo fmt` leave it as upstream has it. Its [UPSTREAM.md](../../vendor/smithay/UPSTREAM.md)
 says which version it is, what was left out, and how to work on it. The logic crates

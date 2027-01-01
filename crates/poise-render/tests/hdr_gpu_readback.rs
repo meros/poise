@@ -157,7 +157,6 @@ fn gles_leaves_a_pq_picture_in_a_ten_bit_screen_buffer() {
                 true,
             )
             .expect("drawn");
-        drop(target);
         wait(done);
     });
 }

@@ -24,7 +24,6 @@ appendlist = "1.4"
 bitflags = "2.2.1"
 calloop = "0.14.0"
 cursor-icon = "1.2.0"
-cgmath = "0.18.0"
 downcast-rs = "1.2.0"
 drm-fourcc = "^2.2.0"
 # What this copy no longer has itself.
@@ -34,7 +33,6 @@ errno = "0.3.5"
 gbm = { version = "0.18.0", optional = true, default-features = false, features = ["drm-support"] }
 indexmap = "2.0"
 libc = "0.2.103"
-libloading = { version="0.8.0", optional = true }
 rustix = { version = "1.0.7", features = ["event", "fs", "mm", "net", "pipe", "process", "shm", "time"] }
 rand = "0.9.0"
 tracing = "0.1.37"
@@ -52,14 +50,9 @@ smallvec = "1.11"
 atomic_float = "1.1.0"
 sha2 = "0.10.9"
 
-[build-dependencies]
-gl_generator = { version = "0.14", optional = true }
-
 [features]
 backend_drm = ["drm"]
 backend_gbm = ["gbm", "backend_drm"]
-backend_egl = ["gl_generator", "libloading"]
-renderer_gl = ["gl_generator", "backend_egl"]
 use_system_lib = ["wayland_frontend", "wayland-backend/server_system", "wayland-sys", "gbm?/import-wayland"]
 use_bindgen = ["gbm/use_bindgen"]
 wayland_frontend = ["wayland-server", "wayland-protocols", "wayland-protocols-wlr", "wayland-protocols-misc", "tempfile"]

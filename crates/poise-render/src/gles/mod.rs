@@ -16,8 +16,10 @@
 //!    matrix, BT.2408 tone-mapping, target OETF) and IGN triangular dithering, scissored by
 //!    buffer-age damage history.
 
+mod bindings;
 mod copies;
 mod device;
+mod egl;
 mod frame;
 mod glass;
 mod memory;

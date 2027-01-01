@@ -93,7 +93,7 @@ KNOWN = ENGINE | WM | LOOK | OTHER
 # The copy of Smithay (vendor/smithay/UPSTREAM.md) is no workspace crate. Who may use it: the engine's
 # two heavy crates, poise-wayland until the surfaces and the seat are there too, and what tests and measures a whole Poise.
 SMITHAY = "poise-smithay"
-USES_SMITHAY = {"poise-render", "poise-backend", "poise-wayland", "poise-harness", "poise-bench"}
+USES_SMITHAY = {"poise-backend", "poise-wayland", "poise-harness", "poise-bench"}
 
 # What a layout may name, but for the other parts of its folder.
 LAYOUT_USES = {

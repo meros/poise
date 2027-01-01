@@ -82,13 +82,13 @@ class CheckCrateDeps(unittest.TestCase):
         self.assertIn("which side", errors({"poise-new": []})[0])
 
     def test_only_some_crates_use_the_copy_of_smithay(self):
-        for crate in ("poise-render", "poise-backend", "poise-wayland", "poise-harness", "poise-bench"):
+        for crate in ("poise-backend", "poise-wayland", "poise-harness", "poise-bench"):
             self.assertEqual(errors({crate: ["poise-smithay"]}), [])
-        for crate in ("poise-wm", "poise-scene", "poise-look-edge", "poise-compositor", "poisectl"):
+        for crate in ("poise-wm", "poise-scene", "poise-render", "poise-look-edge", "poise-compositor", "poisectl"):
             self.assertIn(f"{crate} -> poise-smithay", errors({crate: ["poise-smithay"]})[0])
         self.assertEqual(errors({"poise-look-retro": ["dev:poise-smithay"]}), [])
-        self.assertEqual(errors({"poise-render": ["dev:poise-smithay"]}), [])
-        self.assertEqual(len(errors({"poise-kms": ["dev:poise-smithay"]})), 1)
+        for crate in ("poise-kms", "poise-render"):
+            self.assertEqual(len(errors({crate: ["dev:poise-smithay"]})), 1)
 
     def test_who_speaks_with_the_apps_knows_nothing_of_the_screen(self):
         self.assertEqual(errors({"poise-types": [], "poise-wayland": ["poise-types"]}), [])

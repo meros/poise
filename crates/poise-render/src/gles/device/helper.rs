@@ -2,28 +2,22 @@
 //! must not wait for it.
 
 use std::ptr;
+use std::sync::Arc;
 
-use smithay::backend::egl::{EGLContext, EGLDisplay};
-
-use super::{ffi, function, trim_freed_buffers};
+use super::{Context, Display, Priority, failed, ffi, function, trim_freed_buffers};
 use crate::backend::RenderError;
 
 /// A context that no thread uses yet.
-pub struct SpareContext(EGLContext);
+pub struct SpareContext(Context);
 
 impl SpareContext {
-    pub(super) fn on(display: &EGLDisplay) -> Result<Self, RenderError> {
-        let context = EGLContext::new(display);
-        context
-            .map(Self)
-            .map_err(|e| RenderError::Backend(format!("EGL context: {e}")))
+    pub(super) fn on(display: &Arc<Display>) -> Result<Self, RenderError> {
+        Context::new(display, None, Priority::Usual).map(Self)
     }
 
     /// Makes it current on this thread, with a tiny target to draw to.
     pub fn start(self) -> Result<HelperContext, RenderError> {
-        // SAFETY: the context is owned by this thread alone.
-        unsafe { self.0.make_current() }
-            .map_err(|e| RenderError::Backend(format!("helper context: {e}")))?;
+        self.0.use_here().map_err(failed("helper context"))?;
         let gl = ffi::Gles2::load_with(function);
         let (mut tex, mut fbo) = (0, 0);
         // SAFETY: plain GL calls on the context that is current on this thread.
@@ -67,7 +61,7 @@ impl SpareContext {
 /// Current on the thread that started it, until that ends.
 pub struct HelperContext {
     gl: ffi::Gles2,
-    _context: EGLContext,
+    _context: Context,
 }
 
 impl HelperContext {
