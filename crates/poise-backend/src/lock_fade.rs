@@ -35,7 +35,7 @@ use serde_json::json;
 use smithay::wayland::compositor::get_parent;
 use tracing::info;
 
-use crate::state::{PoiseState, SessionLockStatus};
+use crate::state::PoiseState;
 
 /// How long `lock_fade on` waits for its lock request.
 const ARM_VALID: Duration = Duration::from_secs(5);
@@ -151,7 +151,7 @@ impl PoiseState {
     /// Whether every screen has shown the lock and nothing else, and still does. Until then each
     /// locked frame is drawn whole.
     pub(crate) fn lock_covers_screens(&self) -> bool {
-        matches!(self.session_lock, SessionLockStatus::Locked { .. }) && self.lock_hides_desktop()
+        !self.clients.lock_waits() && self.lock_hides_desktop()
     }
 
     /// Whether `surface` belongs to the desktop that the lock hides: what it commits is kept for
@@ -167,10 +167,7 @@ impl PoiseState {
             root = parent;
         }
         let root = self.clients.surfaces.id(&root);
-        !self
-            .session_lock
-            .surfaces()
-            .is_some_and(|locks| locks.values().any(|l| Some(l.surface_id) == root))
+        !root.is_some_and(|root| self.lock_screens.shows(root))
     }
 
     /// The alpha the client gave its lock surface; 0 before it has drawn.
@@ -223,9 +220,7 @@ impl PoiseState {
         self.lock_fade.enter(phase, outputs);
         // Frames from before this may have the desktop on them: a lock not yet confirmed waits
         // for later ones.
-        if let SessionLockStatus::Locking { since, .. } = &mut self.session_lock {
-            *since = Instant::now();
-        }
+        self.lock_screens.since = Instant::now();
         self.scene.damage.mark_full();
     }
 
@@ -240,7 +235,7 @@ impl PoiseState {
         let alphas: Vec<Option<f32>> = lit
             .iter()
             .map(|o| {
-                let surface = self.session_lock.surfaces()?.get(o)?.surface_id;
+                let surface = *self.lock_screens.surfaces.get(o)?;
                 self.scene.surfaces.get(surface)?.live_buffer?;
                 Some(self.lock_surface_alpha(surface))
             })
@@ -254,11 +249,7 @@ impl PoiseState {
                 self.set_lock_fade_phase(Phase::Held, Vec::new());
                 was_shown
             }
-            Phase::Held
-                if drawn
-                    && !opaque
-                    && matches!(self.session_lock, SessionLockStatus::Locked { .. }) =>
-            {
+            Phase::Held if drawn && !opaque && !self.clients.lock_waits() => {
                 self.set_lock_fade_phase(Phase::Out, lit);
                 true
             }

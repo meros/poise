@@ -1,6 +1,5 @@
 //! The engine's own commands (`poise_*` and what the shell passes on).
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use poise_math::{ColorDescription, Point};
@@ -178,7 +177,7 @@ impl PoiseState {
                     })
                 })
                 .collect();
-            let lock_surface_count = self.session_lock.surfaces().map_or(0, HashMap::len);
+            let lock_surface_count = self.lock_screens.surfaces.len();
             let reply = json!({
                 "session_locked": self.is_session_locked(),
                 "lock_surface_count": lock_surface_count,

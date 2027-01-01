@@ -9,6 +9,7 @@ use wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::color_representation::Representation;
 use crate::fractional_scale::Scale;
+use crate::lock::LockFace;
 use crate::shell::{Layer, Popup, Toplevel};
 
 #[derive(Debug)]
@@ -34,6 +35,8 @@ pub(crate) struct Kept {
     pub(crate) popup: Option<Popup>,
     /// It is a panel.
     pub(crate) layer: Option<Layer>,
+    /// It shows a lock.
+    pub(crate) lock: Option<LockFace>,
 }
 
 /// An object that a surface can have one of at a time.

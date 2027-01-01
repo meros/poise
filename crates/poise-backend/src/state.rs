@@ -33,7 +33,6 @@ use smithay::wayland::drm_syncobj::DrmSyncobjState;
 use smithay::wayland::selection::SelectionTarget;
 use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::selection::primary_selection::PrimarySelectionState;
-use smithay::wayland::session_lock::SessionLockManagerState;
 use smithay::wayland::shm::ShmState;
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
 use smithay::wayland::tablet_manager::TabletManagerState;
@@ -69,7 +68,7 @@ pub use buffers::{
     is_fourcc_opaque,
 };
 pub use layers::TrackedLayerSurface;
-pub use lock::{SessionLockStatus, TrackedLockSurface};
+pub use lock::LockScreens;
 pub use managed_outputs::ManagedOutput;
 use pointer::PointerRebase;
 pub(crate) use screen_input::ScreenInput;
@@ -174,7 +173,6 @@ pub struct PoiseState {
     pub dmabuf_formats: FormatSet,
     pub drm_syncobj_state: Option<DrmSyncobjState>,
     pub single_pixel_buffer_state: SinglePixelBufferState,
-    pub session_lock_state: SessionLockManagerState,
     pub viewporter_state: ViewporterState,
     pub cursor_shape_state: CursorShapeManagerState,
     /// Every protocol that `poise-wayland` speaks, and the numbers of the surfaces.
@@ -200,7 +198,7 @@ pub struct PoiseState {
     pub primary_output_id: Option<OutputId>,
 
     // Session lock, VT switching, DPMS, wallpaper
-    pub session_lock: SessionLockStatus,
+    pub lock_screens: LockScreens,
     pub(crate) lock_fade: crate::lock_fade::LockFade,
     pub pending_vt_switch: Option<i32>,
     /// The screens are black while Poise gets ready to draw (after a VT switch). Keys only switch
@@ -457,10 +455,6 @@ impl PoiseState {
         let shm_state = ShmState::new::<Self>(&display_handle, vec![]);
         let dmabuf_state = DmabufState::new();
         let single_pixel_buffer_state = SinglePixelBufferState::new::<Self>(&display_handle);
-        let session_lock_state = SessionLockManagerState::new::<Self, _>(
-            &display_handle,
-            crate::desktop_compat::is_unsandboxed,
-        );
         let viewporter_state = ViewporterState::new::<Self>(&display_handle);
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&display_handle);
         TabletManagerState::new::<Self>(&display_handle);
@@ -522,7 +516,6 @@ impl PoiseState {
             dmabuf_formats: FormatSet::default(),
             drm_syncobj_state: None,
             single_pixel_buffer_state,
-            session_lock_state,
             viewporter_state,
             cursor_shape_state,
             clients,
@@ -540,7 +533,7 @@ impl PoiseState {
             keyboard_leds,
             outputs: HashMap::new(),
             primary_output_id: None,
-            session_lock: SessionLockStatus::Unlocked,
+            lock_screens: LockScreens::new(),
             lock_fade: crate::lock_fade::LockFade::default(),
             pending_vt_switch: None,
             input_held: false,

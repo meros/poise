@@ -9,7 +9,7 @@ use smithay::input::pointer::{CursorImageStatus, MotionEvent};
 use smithay::utils::SERIAL_COUNTER;
 use tracing::warn;
 
-use crate::state::{PoiseState, SessionLockStatus};
+use crate::state::PoiseState;
 
 /// How long an output that cannot present (failing flips) may hold back `locked`. Lock screens
 /// and suspend scripts wait for it, so a broken output must not keep the machine awake.
@@ -42,11 +42,10 @@ impl PoiseState {
     /// `session-lock` glass, over that output's wallpaper and nothing else of the desktop.
     pub(crate) fn session_lock_overrides(&self) -> Vec<SceneOverride> {
         let mut locks: Vec<_> = self
-            .session_lock
-            .surfaces()
-            .into_iter()
-            .flatten()
-            .filter_map(|(&output, entry)| Some((entry.surface_id, self.output_rect_for(output)?)))
+            .lock_screens
+            .surfaces
+            .iter()
+            .filter_map(|(&output, &surface)| Some((surface, self.output_rect_for(output)?)))
             .collect();
         locks.sort_by_key(|&(surface, _)| surface);
         // Background-plane layer surfaces are the wallpaper (mpvpaper), which SwayFX shows
@@ -82,13 +81,8 @@ impl PoiseState {
     /// request, or the end of the fade over the desktop. `None` while that fade runs.
     #[must_use]
     pub fn session_locking_since(&self) -> Option<Instant> {
-        if !self.lock_hides_desktop() {
-            return None;
-        }
-        match &self.session_lock {
-            SessionLockStatus::Locking { since, .. } => Some(*since),
-            _ => None,
-        }
+        let waits = self.clients.lock_waits() && self.lock_hides_desktop();
+        waits.then_some(self.lock_screens.since)
     }
 
     /// Send `locked` for a pending lock if its frame is `shown` on every output, or if that has

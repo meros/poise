@@ -383,21 +383,17 @@ fn only_a_device_answers_a_request() {
 
 #[test]
 fn no_key_answers_a_request_behind_the_lock_or_right_after_it() {
-    use crate::state::SessionLockStatus;
     use smithay::backend::input::KeyState::{Pressed, Released};
     const SHIFT: u32 = 50;
     let (_tmp, _runtime, mut state) = waiting_agent("workspace 7");
     show(&mut state, 600);
-    let lock = |state: &mut PoiseState, status| {
-        state.session_lock = status;
+    let lock = |state: &mut PoiseState, locked: bool| {
+        state.clients.inherit_lock(locked);
+        assert_eq!(state.clients.end_unclaimed_lock(), !locked);
         state.sync_world_lock();
         state.deliver(&poise_shell::Event::LockChanged);
     };
-    let locked = SessionLockStatus::Locked {
-        owner: None,
-        surfaces: std::collections::HashMap::new(),
-    };
-    lock(&mut state, locked);
+    lock(&mut state, true);
     for _ in 0..2 {
         press_with_super(&mut state, KEY_Y);
         state.forward_key(SHIFT.into(), Pressed, 0);
@@ -408,7 +404,7 @@ fn no_key_answers_a_request_behind_the_lock_or_right_after_it() {
     assert!(labels(&state).is_empty(), "{:?}", labels(&state));
     assert_eq!(waiting(&mut state), 1);
 
-    lock(&mut state, SessionLockStatus::Unlocked);
+    lock(&mut state, false);
     press_with_super(&mut state, KEY_Y);
     assert_eq!(
         waiting(&mut state),

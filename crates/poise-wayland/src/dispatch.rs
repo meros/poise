@@ -36,6 +36,9 @@ pub mod wire {
         ext_image_copy_capture_cursor_session_v1, ext_image_copy_capture_frame_v1,
         ext_image_copy_capture_manager_v1, ext_image_copy_capture_session_v1,
     };
+    pub use wayland_protocols::ext::session_lock::v1::server::{
+        ext_session_lock_manager_v1, ext_session_lock_surface_v1, ext_session_lock_v1,
+    };
     pub use wayland_protocols::wp::alpha_modifier::v1::server::{
         wp_alpha_modifier_surface_v1, wp_alpha_modifier_v1,
     };
@@ -113,6 +116,9 @@ pub mod wire {
     pub use ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1;
     pub use ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1;
     pub use ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
+    pub use ext_session_lock_manager_v1::ExtSessionLockManagerV1;
+    pub use ext_session_lock_surface_v1::ExtSessionLockSurfaceV1;
+    pub use ext_session_lock_v1::ExtSessionLockV1;
     pub use poise_global_shortcut_v1::PoiseGlobalShortcutV1;
     pub use poise_global_shortcuts_manager_v1::PoiseGlobalShortcutsManagerV1;
     pub use poise_global_shortcuts_session_v1::PoiseGlobalShortcutsSessionV1;
@@ -187,6 +193,7 @@ pub type MaybeScreen = Option<OfScreen>;
 pub type OfWindow = poise_types::WindowId;
 pub use crate::capture::{CaptureId, CaptureSource, OfSession};
 pub use crate::color_management::ImageId;
+pub use crate::lock::LockId;
 /// The data of an `xdg_surface`.
 #[derive(Debug)]
 pub struct OfXdgSurface {
@@ -253,6 +260,7 @@ interfaces! {
         ExtIdleNotifierV1,
         ExtImageCopyCaptureManagerV1,
         ExtOutputImageCaptureSourceManagerV1,
+        ExtSessionLockManagerV1,
         PoiseGlobalShortcutsManagerV1,
         PoiseWindowViewManagerV1,
         WlrfxBackgroundEffectShapeManagerV1,
@@ -291,6 +299,9 @@ interfaces! {
         ExtImageCopyCaptureManagerV1: Plain,
         ExtImageCopyCaptureSessionV1: CaptureId,
         ExtOutputImageCaptureSourceManagerV1: Plain,
+        ExtSessionLockManagerV1: Plain,
+        ExtSessionLockSurfaceV1: OfSurface,
+        ExtSessionLockV1: LockId,
         PoiseGlobalShortcutV1: ShortcutId,
         PoiseGlobalShortcutsManagerV1: Plain,
         PoiseGlobalShortcutsSessionV1: ShortcutSession,

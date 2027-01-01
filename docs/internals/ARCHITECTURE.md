@@ -152,7 +152,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | A bar, a wallpaper, a launcher | `poise-wayland/src/shell/layer.rs` (what its app wants), `poise-types/src/layer.rs` (where it goes), `poise-backend/src/state/layers.rs` (the rest) |
 | Where a menu or a tooltip goes | `poise-wayland/src/shell/positioner.rs` (the rules of its app), `poise-backend/src/popups.rs` (what it has to fit in) |
 | What is in a screenshot or a recording, and when | `poise-backend/src/capture.rs`; the protocols: `poise-wayland/src/capture/`; private windows: `poise-backend/src/privacy.rs` |
-| The session lock | `poise-backend/src/state/lock.rs` and `poise-backend/src/session_lock.rs` |
+| The session lock: whether it is locked and who can open it, and what the screens show then | `poise-wayland/src/lock.rs`, `poise-backend/src/state/lock.rs` and `poise-backend/src/session_lock.rs` |
 | Screens, modes and scale | `poise-backend/src/outputs.rs`; on real hardware: `poise-backend/src/drm/connectors.rs` |
 | When a real screen draws, and how the frame gets there | `poise-backend/src/drm/frames.rs`, then `poise-backend/src/drm/scanout.rs` |
 | Graphics cards, VT switches, input devices | `poise-backend/src/drm/mod.rs` names the file for each |

@@ -224,10 +224,8 @@ impl PoiseState {
         if self.outputs.remove(&output_id).is_some() {
             self.tell_screens();
         }
-        if let Some(surfaces) = self.session_lock.surfaces_mut()
-            && let Some(removed) = surfaces.remove(&output_id)
-        {
-            self.scene.surfaces.remove(removed.surface_id);
+        if let Some(surface) = self.lock_screens.surfaces.remove(&output_id) {
+            self.scene.surfaces.remove(surface);
         }
         let removed = self.world_output_removed(output_id);
         self.keep_pointer_on_screens();

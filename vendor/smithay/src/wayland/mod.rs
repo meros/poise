@@ -59,7 +59,6 @@ pub mod pointer_gestures;
 pub mod relative_pointer;
 pub mod seat;
 pub mod selection;
-pub mod session_lock;
 pub mod shm;
 pub mod single_pixel_buffer;
 pub mod tablet_manager;
