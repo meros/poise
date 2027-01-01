@@ -2,9 +2,17 @@
 
 use wayland_server::{DataInit, Resource};
 
-use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain};
 use crate::surfaces::Only;
 use crate::{ClientEvent, Clients};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::wp::alpha_modifier::v1::server::{
+        wp_alpha_modifier_surface_v1::{self, WpAlphaModifierSurfaceV1},
+        wp_alpha_modifier_v1::{self, WpAlphaModifierV1},
+    };
+}
 
 impl Global for wire::WpAlphaModifierV1 {
     const VERSION: u32 = 1;

@@ -5,8 +5,17 @@ use poise_types::input::ScrollSource;
 use wayland_server::protocol::wl_pointer::{Axis, AxisSource, ButtonState};
 use wayland_server::{DataInit, WEnum};
 
-use crate::dispatch::{Audience, Call, Global, Host, Interface, OfScreen, Plain, wire};
+use crate::dispatch::{Audience, Call, Global, Host, Interface, OfScreen, Plain};
 use crate::{ClientEvent, Clients, InputEvent};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols_wlr::virtual_pointer::v1::server::{
+        zwlr_virtual_pointer_manager_v1::{self, ZwlrVirtualPointerManagerV1},
+        zwlr_virtual_pointer_v1::{self, ZwlrVirtualPointerV1},
+    };
+    pub use wayland_server::protocol::wl_output::WlOutput;
+}
 
 /// What an app scrolled at once.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

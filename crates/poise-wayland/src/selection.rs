@@ -30,6 +30,38 @@ use drag::{Drag, Visit, VisitId};
 use object::{Device, SourceObject};
 use toplevel_drag::Carry;
 
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::ext::data_control::v1::server::{
+        ext_data_control_device_v1::{self, ExtDataControlDeviceV1},
+        ext_data_control_manager_v1::{self, ExtDataControlManagerV1},
+        ext_data_control_offer_v1::{self, ExtDataControlOfferV1},
+        ext_data_control_source_v1::{self, ExtDataControlSourceV1},
+    };
+    pub use wayland_protocols::wp::primary_selection::zv1::server::{
+        zwp_primary_selection_device_manager_v1::{self, ZwpPrimarySelectionDeviceManagerV1},
+        zwp_primary_selection_device_v1::{self, ZwpPrimarySelectionDeviceV1},
+        zwp_primary_selection_offer_v1::{self, ZwpPrimarySelectionOfferV1},
+        zwp_primary_selection_source_v1::{self, ZwpPrimarySelectionSourceV1},
+    };
+    pub use wayland_protocols::xdg::toplevel_drag::v1::server::{
+        xdg_toplevel_drag_manager_v1::{self, XdgToplevelDragManagerV1},
+        xdg_toplevel_drag_v1::{self, XdgToplevelDragV1},
+    };
+    pub use wayland_protocols_wlr::data_control::v1::server::{
+        zwlr_data_control_device_v1::{self, ZwlrDataControlDeviceV1},
+        zwlr_data_control_manager_v1::{self, ZwlrDataControlManagerV1},
+        zwlr_data_control_offer_v1::{self, ZwlrDataControlOfferV1},
+        zwlr_data_control_source_v1::{self, ZwlrDataControlSourceV1},
+    };
+    pub use wayland_server::protocol::{
+        wl_data_device::{self, WlDataDevice},
+        wl_data_device_manager::{self, WlDataDeviceManager},
+        wl_data_offer::{self, WlDataOffer},
+        wl_data_source::{self, WlDataSource},
+    };
+}
+
 /// What an app offers. No number comes twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SourceId(u64);

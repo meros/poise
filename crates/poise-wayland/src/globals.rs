@@ -54,9 +54,9 @@ use wayland_server::protocol::{
     wl_seat::WlSeat, wl_shm::WlShm, wl_subcompositor::WlSubcompositor,
 };
 
-use crate::dispatch::wire::poise_global_shortcuts_manager_v1::PoiseGlobalShortcutsManagerV1;
-use crate::dispatch::wire::poise_window_view_manager_v1::PoiseWindowViewManagerV1;
-use crate::dispatch::wire::wlrfx_background_effect_shape_manager_v1::WlrfxBackgroundEffectShapeManagerV1;
+use crate::own::effect_shape::wlrfx_background_effect_shape_manager_v1::WlrfxBackgroundEffectShapeManagerV1;
+use crate::own::global_shortcuts::poise_global_shortcuts_manager_v1::PoiseGlobalShortcutsManagerV1;
+use crate::own::window_view::poise_window_view_manager_v1::PoiseWindowViewManagerV1;
 
 /// The interface of every global of Poise, at the newest version that the protocol crates know.
 #[must_use]

@@ -9,8 +9,16 @@ use rand::distr::{Alphanumeric, SampleString};
 use wayland_server::backend::ObjectId;
 use wayland_server::{DataInit, Resource};
 
-use crate::dispatch::{Call, Global, Host, Interface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, Plain};
 use crate::{ClientEvent, Clients, Serial, ShellEvent};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::xdg::activation::v1::server::{
+        xdg_activation_token_v1::{self, XdgActivationTokenV1},
+        xdg_activation_v1::{self, XdgActivationV1},
+    };
+}
 
 /// The word that one app gives to another.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]

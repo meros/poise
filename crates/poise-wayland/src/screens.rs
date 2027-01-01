@@ -6,10 +6,18 @@ use poise_math::ColorDescription;
 use poise_types::{OutputId, OutputTransform, SurfaceId};
 use wayland_server::backend::GlobalId;
 use wayland_server::protocol::wl_output::{self, Mode, WlOutput};
-use wayland_server::{Client, DataInit, Resource, WEnum};
+use wayland_server::{Client, DataInit, DisplayHandle, Resource, WEnum};
 
-use crate::dispatch::{Call, Global, Host, Interface, OfScreen, Plain, wire};
-use crate::{ClientEvent, Clients};
+use crate::dispatch::{Call, Global, Host, Interface, OfScreen, Plain};
+use crate::{ClientEvent, Clients, Surfaces};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::xdg::xdg_output::zv1::server::{
+        zxdg_output_manager_v1::{self, ZxdgOutputManagerV1},
+        zxdg_output_v1::{self, ZxdgOutputV1},
+    };
+}
 
 /// An app can ask for a screen that it has not heard the end of yet. For so long it is an object
 /// that says nothing, and no error that closes the app. wlroots waits 5 s.
@@ -33,6 +41,8 @@ pub struct ScreenInfo {
     pub transform: OutputTransform,
     /// What the numbers of its picture mean.
     pub colors: ColorDescription,
+    /// Entries in each of its three gamma ramps. 0: it has none.
+    pub gamma_size: u32,
 }
 
 impl ScreenInfo {
@@ -207,60 +217,68 @@ pub(crate) fn wire_transform(transform: OutputTransform) -> wl_output::Transform
     }
 }
 
-impl<H: Host> Clients<H> {
-    /// These are the screens now. Apps hear what is new, what is different and what is gone, each
-    /// screen in one piece.
-    pub fn set_screens(&mut self, now: Vec<ScreenInfo>, now_ms: u64) {
-        let gone: Vec<_> = {
-            let stays = |id| now.iter().any(|s| s.id == id);
-            let all = self.screens.all.keys().copied();
-            all.filter(|id| !stays(*id)).collect()
-        };
-        for id in gone {
-            self.remove_screen(id, now_ms);
+/// What is new of a screen.
+pub(crate) enum News {
+    /// Nothing.
+    Same,
+    /// It is there now.
+    Came,
+    /// It is not as it was, which is this. The apps have not heard of it yet: [`Screens::say_changes`].
+    Changed(Box<ScreenInfo>),
+}
+
+impl Screens {
+    /// The screens that are not in `now`.
+    pub(crate) fn not_in(&self, now: &[ScreenInfo]) -> Vec<OutputId> {
+        let stays = |id| now.iter().any(|s| s.id == id);
+        let all = self.all.keys().copied();
+        all.filter(|id| !stays(*id)).collect()
+    }
+
+    /// A screen as it is now.
+    pub(crate) fn put<H: Host>(&mut self, display: &DisplayHandle, info: ScreenInfo) -> News {
+        if let Some(screen) = self.all.get_mut(&info.id) {
+            if screen.info == info {
+                return News::Same;
+            }
+            return News::Changed(Box::new(std::mem::replace(&mut screen.info, info)));
         }
-        let display = &self.display;
-        self.screens.late.retain(|(global, since)| {
-            let wait = now_ms < since.saturating_add(LATE_MS);
-            if !wait {
-                display.remove_global::<H>(global.clone());
-            }
-            wait
-        });
-        for info in now {
-            if let Some(screen) = self.screens.all.get_mut(&info.id) {
-                if screen.info != info {
-                    let mut old = std::mem::replace(&mut screen.info, info);
-                    if old.colors != screen.info.colors {
-                        old.colors = screen.info.colors.clone();
-                        self.colors.screen_changed(screen.info.id);
-                    }
-                    if old != screen.info {
-                        screen.send_changes(&old);
-                    }
-                }
-                continue;
-            }
-            let global = H::announce_screen(display, 4, info.id);
-            let screen = Screen {
-                first: info.clone(),
-                info,
-                global,
-                objects: Vec::new(),
-                xdg: Vec::new(),
-            };
-            self.colors.add_screen(screen.info.id);
-            self.screens.all.insert(screen.info.id, screen);
+        let screen = Screen {
+            global: H::announce_screen(display, 4, info.id),
+            first: info.clone(),
+            info,
+            objects: Vec::new(),
+            xdg: Vec::new(),
+        };
+        self.all.insert(screen.info.id, screen);
+        News::Came
+    }
+
+    /// The apps hear how `screen` differs from `old`, if it is something that is said here.
+    pub(crate) fn say_changes(&self, screen: OutputId, mut old: Box<ScreenInfo>) {
+        let Some(screen) = self.all.get(&screen) else {
+            return;
+        };
+        old.colors.clone_from(&screen.info.colors);
+        old.gamma_size = screen.info.gamma_size;
+        if *old != screen.info {
+            screen.send_changes(&old);
         }
     }
 
-    fn remove_screen(&mut self, id: OutputId, now_ms: u64) {
-        let Some(screen) = self.screens.all.get(&id) else {
+    /// A screen is gone, and each surface leaves it.
+    pub(crate) fn remove<H: Host>(
+        &mut self,
+        display: &DisplayHandle,
+        surfaces: &mut Surfaces,
+        id: OutputId,
+        now_ms: u64,
+    ) {
+        let Some(screen) = self.all.remove(&id) else {
             return;
         };
-        self.display.disable_global::<H>(screen.global.clone());
-        self.screens.late.push((screen.global.clone(), now_ms));
-        for (surface, kept) in self.surfaces.all_kept() {
+        display.disable_global::<H>(screen.global.clone());
+        for (surface, kept) in surfaces.all_kept() {
             if let Some(at) = kept.screens.iter().position(|s| *s == id) {
                 kept.screens.remove(at);
                 if let Some(client) = surface.client() {
@@ -268,9 +286,18 @@ impl<H: Host> Clients<H> {
                 }
             }
         }
-        self.screens.all.remove(&id);
-        self.gammas.fail(id);
-        self.colors.remove_screen(id);
+        self.late.push((screen.global, now_ms));
+    }
+
+    /// No app asks any more for screens that are gone for long.
+    pub(crate) fn end_late<H: Host>(&mut self, display: &DisplayHandle, now_ms: u64) {
+        self.late.retain(|(global, since)| {
+            let wait = now_ms < since.saturating_add(LATE_MS);
+            if !wait {
+                display.remove_global::<H>(global.clone());
+            }
+            wait
+        });
     }
 }
 

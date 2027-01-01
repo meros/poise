@@ -14,10 +14,20 @@ use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes, give_rol
 use wayland_server::protocol::wl_surface::WlSurface;
 use wayland_server::{DataInit, Resource};
 
-use crate::dispatch::{Audience, Call, Global, Host, Interface, OfSurface, Plain, wire};
+use crate::dispatch::{Audience, Call, Global, Host, Interface, OfSurface, Plain};
 use crate::shell::Configures;
 use crate::{ClientEvent, Clients, LockEvent, Serial};
 use hold::{Asked, Hold};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::ext::session_lock::v1::server::{
+        ext_session_lock_manager_v1::{self, ExtSessionLockManagerV1},
+        ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+        ext_session_lock_v1::{self, ExtSessionLockV1},
+    };
+    pub use wayland_server::protocol::wl_output::WlOutput;
+}
 
 /// What a surface is that shows a lock. Said to the copy, which refuses a second role.
 const ROLE: &str = "ext_session_lock_surface_v1";

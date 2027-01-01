@@ -2,9 +2,17 @@
 
 use wayland_server::{DataInit, Resource, WEnum};
 
-use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain};
 use crate::surfaces::Only;
 use crate::{ClientEvent, Clients};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::wp::content_type::v1::server::{
+        wp_content_type_manager_v1::{self, WpContentTypeManagerV1},
+        wp_content_type_v1::{self, WpContentTypeV1},
+    };
+}
 
 /// What a surface shows, as its app says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

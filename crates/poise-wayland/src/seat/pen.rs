@@ -10,13 +10,24 @@ mod grip;
 use poise_types::SurfaceId;
 use poise_types::input::{Device, PenAxes, PenKind, PenTool};
 use smithay::wayland::compositor::{get_role, give_role};
+use wayland_server::protocol::wl_surface::WlSurface;
 use wayland_server::{DataInit, DisplayHandle, Resource};
 
 pub use grip::PenPart;
 use grip::{Grip, Word};
 
-use crate::dispatch::{Call, Global, Host, Interface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, Plain};
 use crate::{ClientEvent, Clients, CursorLook, CursorOf, CursorWish, Serial};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::wp::tablet::zv2::server::{
+        zwp_tablet_manager_v2::{self, ZwpTabletManagerV2},
+        zwp_tablet_seat_v2::ZwpTabletSeatV2,
+        zwp_tablet_tool_v2::{self, ZwpTabletToolV2},
+        zwp_tablet_v2::ZwpTabletV2,
+    };
+}
 
 /// What a surface is that shows where the pointer or a pen is. Said to the copy, which says the same of the
 /// pointer's (until #290).
@@ -103,7 +114,7 @@ impl Pens {
     fn objects(
         &self,
         pen: PenId,
-        surface: &wire::WlSurface,
+        surface: &WlSurface,
     ) -> Option<(&wire::ZwpTabletV2, &wire::ZwpTabletToolV2)> {
         let (kind, app) = (Kind::from(pen), surface.id());
         let mut desks = self.desks.iter();
@@ -204,7 +215,7 @@ impl Over {
         serial
     }
 
-    fn enter(&self, surface: &wire::WlSurface, at: (f64, f64), time_ms: u32) {
+    fn enter(&self, surface: &WlSurface, at: (f64, f64), time_ms: u32) {
         self.tool
             .proximity_in(Serial::next().raw(), &self.tablet, surface);
         self.tool.motion(at.0, at.1);

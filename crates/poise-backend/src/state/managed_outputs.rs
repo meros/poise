@@ -164,6 +164,7 @@ impl PoiseState {
                     scale,
                     transform,
                     colors: ColorDescription::srgb(),
+                    gamma_size: 0,
                 },
             },
         );
@@ -369,7 +370,7 @@ impl PoiseState {
     }
 
     /// The apps hear which screens there are now, and what each is like.
-    fn tell_screens(&mut self) {
+    pub(crate) fn tell_screens(&mut self) {
         let now = self.outputs.values().map(|o| o.info.clone()).collect();
         self.clients.set_screens(now, self.now_ms());
     }

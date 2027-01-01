@@ -4,8 +4,9 @@ use poise_math::Rect;
 use wayland_server::protocol::wl_shm::Format;
 use wayland_server::{DataInit, Resource};
 
+use super::wire;
 use super::{CaptureFormats, CaptureId, CaptureSource, PictureFailure, PictureId, PictureWhen};
-use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain, wire};
+use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain};
 use crate::{CaptureEvent, ClientEvent, Clients};
 
 /// `DRM_FORMAT_XRGB8888`, which every app can read.

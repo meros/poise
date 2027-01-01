@@ -29,13 +29,18 @@
 //!    own that names no protocol object, with its tests in it. Its first lines say `Pure: names no Wayland
 //!    type.`, and `dev/check-pure-files.py` holds it to that.
 //!
+//! 8. **A protocol keeps to itself.** The fields of its state are private, and others use its methods. It may
+//!    ask the core: surfaces, screens, and who is on the way back (`comeback.rs`). The core names no
+//!    protocol. What it has to tell them, such as a screen that is gone, goes through [`Clients`].
+//!
 //! # To add a protocol
 //!
-//! A file with an [`Interface`](dispatch::Interface) for each kind of object, its state as a field
-//! of [`Clients`], and its events in [`event`]. The data of an object is any type of the file:
-//! [`Of`](dispatch::Of) wraps it. Each [`Global`](dispatch::Global) is announced in [`Clients::new`], and says
-//! who may see it (`AUDIENCE`) and what an app hears when it binds (`bound`). The host calls [`delegate!`]
-//! once and needs no other change for it.
+//! A file with the names of its objects (`mod wire`), an [`Interface`](dispatch::Interface) for each kind of
+//! them, its state as a field of [`Clients`], and its events in [`event`]. The data of an object is any type
+//! of the file: [`Of`](dispatch::Of) wraps it. Each [`Global`](dispatch::Global) is announced in
+//! [`Clients::new`], and says who may see it (`AUDIENCE`) and what an app hears when it binds (`bound`). If
+//! each screen means something to it, [`Clients::set_screens`] says so. The host calls [`delegate!`] once and
+//! needs no other change for it.
 
 mod activation;
 mod alpha_modifier;

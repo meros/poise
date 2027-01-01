@@ -6,12 +6,14 @@
 //! [`DragEvent::Asked`]: crate::DragEvent::Asked
 
 use poise_types::SurfaceId;
+use wayland_server::protocol::wl_surface::WlSurface;
 use wayland_server::{DisplayHandle, Resource};
 
 use super::choice::{Actions, Choice, End, Finish};
 use super::object::{Device, Offer};
+use super::wire;
 use super::{OfferOf, Selections, SourceId};
-use crate::dispatch::{Host, wire};
+use crate::dispatch::Host;
 use crate::{ClientId, Clients, Serial};
 
 /// One time that a drag came over an app. No number comes twice.
@@ -103,7 +105,7 @@ impl Selections {
     fn enter<H: Host>(
         &mut self,
         display: &DisplayHandle,
-        surface: &wire::WlSurface,
+        surface: &WlSurface,
         drag: &Drag,
         (app, (x, y)): (&ClientId, (f64, f64)),
     ) -> Option<VisitId> {

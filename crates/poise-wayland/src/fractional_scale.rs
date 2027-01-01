@@ -3,8 +3,16 @@
 use poise_types::SurfaceId;
 use wayland_server::{DataInit, Resource};
 
-use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain};
 use crate::{ClientEvent, Clients, SurfaceEvent};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::wp::fractional_scale::v1::server::{
+        wp_fractional_scale_manager_v1::{self, WpFractionalScaleManagerV1},
+        wp_fractional_scale_v1::WpFractionalScaleV1,
+    };
+}
 
 /// What a surface was told, and through what.
 #[derive(Debug, Default)]

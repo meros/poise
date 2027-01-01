@@ -8,8 +8,16 @@ use std::os::unix::fs::FileExt;
 use poise_types::OutputId;
 use wayland_server::{DataInit, Resource};
 
-use crate::dispatch::{Audience, Call, Global, Host, Interface, OfScreen, Plain, wire};
+use crate::dispatch::{Audience, Call, Global, Host, Interface, OfScreen, Plain};
 use crate::{ClientEvent, Clients, ScreenEvent};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols_wlr::gamma_control::v1::server::{
+        zwlr_gamma_control_manager_v1::{self, ZwlrGammaControlManagerV1},
+        zwlr_gamma_control_v1::{self, ZwlrGammaControlV1},
+    };
+}
 
 /// Who has the ramps of a screen. Any other control has failed, and does nothing.
 #[derive(Debug, Default)]
@@ -81,8 +89,7 @@ impl Interface for wire::ZwlrGammaControlManagerV1 {
         let clients = call.clients;
         let screen = *output.own_data().expect("made here");
         let object = H::init(new, id, screen);
-        let head = clients.output_management.of_screen(screen);
-        let size = head.map_or(0, |h| h.gamma_size);
+        let size = clients.screens.info(screen).map_or(0, |s| s.gamma_size);
         if size == 0 || clients.has_gamma_control(screen) {
             object.failed();
             return None;

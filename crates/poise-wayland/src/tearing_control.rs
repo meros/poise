@@ -2,9 +2,17 @@
 
 use wayland_server::{DataInit, Resource, WEnum};
 
-use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain};
 use crate::surfaces::Only;
 use crate::{ClientEvent, Clients};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::wp::tearing_control::v1::server::{
+        wp_tearing_control_manager_v1::{self, WpTearingControlManagerV1},
+        wp_tearing_control_v1::{self, WpTearingControlV1},
+    };
+}
 
 impl Global for wire::WpTearingControlManagerV1 {
     const VERSION: u32 = 1;

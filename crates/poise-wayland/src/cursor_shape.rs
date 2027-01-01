@@ -3,8 +3,18 @@
 use cursor_icon::CursorIcon;
 use wayland_server::{DataInit, WEnum};
 
-use crate::dispatch::{Call, Global, Host, Interface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, Plain};
 use crate::{ClientEvent, CursorLook, CursorOf, CursorWish};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::wp::cursor_shape::v1::server::{
+        wp_cursor_shape_device_v1::{self, WpCursorShapeDeviceV1},
+        wp_cursor_shape_manager_v1::{self, WpCursorShapeManagerV1},
+    };
+    // A pen has a cursor too.
+    pub use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_tool_v2::ZwpTabletToolV2;
+}
 
 /// Whose look an app can name.
 #[derive(Debug)]

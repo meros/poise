@@ -3,7 +3,8 @@
 use wayland_server::{DataInit, Resource, WEnum};
 
 use super::toplevel::{TitleBar, TitleBarWish, ToplevelAct};
-use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain, wire};
+use super::wire;
+use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain};
 use crate::{ClientEvent, Clients, ToplevelEvent};
 
 impl Global for wire::ZxdgDecorationManagerV1 {

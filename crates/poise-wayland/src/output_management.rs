@@ -7,13 +7,24 @@ use poise_types::{OutputId, OutputModeInfo, OutputTransform};
 use wayland_server::backend::ObjectId;
 use wayland_server::{Client, DataInit, Resource};
 
-use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain, wire};
+use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain};
 use crate::screens::wire_transform;
 use crate::{ClientEvent, Clients, ScreenEvent};
 
 use wire::zwlr_output_configuration_head_v1 as layout_head;
 use wire::zwlr_output_configuration_v1 as layout;
 use wire::zwlr_output_head_v1 as head;
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols_wlr::output_management::v1::server::{
+        zwlr_output_configuration_head_v1::{self, ZwlrOutputConfigurationHeadV1},
+        zwlr_output_configuration_v1::{self, ZwlrOutputConfigurationV1},
+        zwlr_output_head_v1::{self, ZwlrOutputHeadV1},
+        zwlr_output_manager_v1::{self, ZwlrOutputManagerV1},
+        zwlr_output_mode_v1::ZwlrOutputModeV1,
+    };
+}
 
 /// A monitor that is connected, for the programs that arrange them.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,8 +37,6 @@ pub struct Head {
     pub serial: String,
     pub size_mm: (i32, i32),
     pub modes: Vec<OutputModeInfo>,
-    /// Entries in each of its three gamma ramps. 0: it has none.
-    pub gamma_size: u32,
     /// The screen that it is. `None`: it is off.
     pub screen: Option<OutputId>,
     /// As it is now, or was before it went off.
@@ -139,12 +148,6 @@ pub struct HeadMode {
 pub struct LayoutHead {
     layout: ObjectId,
     head: String,
-}
-
-impl OutputManagement {
-    pub(crate) fn of_screen(&self, screen: OutputId) -> Option<&Head> {
-        self.heads.iter().find(|h| h.screen == Some(screen))
-    }
 }
 
 impl<H: Host> Clients<H> {

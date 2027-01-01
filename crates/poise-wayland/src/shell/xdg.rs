@@ -12,8 +12,9 @@ use wayland_server::{DataInit, Resource, WEnum};
 
 use super::popup::Popup;
 use super::toplevel::Toplevel;
+use super::wire;
 use super::{Place, Positioner, Side};
-use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain};
 use crate::{ClientEvent, Clients, PopupEvent, Serial, ToplevelEvent};
 
 /// The name of the role in the copy, which has the roles until #292.

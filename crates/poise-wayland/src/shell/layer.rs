@@ -10,7 +10,8 @@ use poise_types::{
 use wayland_server::{DataInit, Resource, WEnum};
 
 use super::configures::Configures;
-use crate::dispatch::{Audience, Call, Global, Host, Interface, OfSurface, Plain, wire};
+use super::wire;
+use crate::dispatch::{Audience, Call, Global, Host, Interface, OfSurface, Plain};
 use crate::{ClientEvent, Clients, LayerEvent, Serial, Surfaces};
 
 /// What the app of a panel wants for it.

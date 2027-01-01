@@ -14,12 +14,26 @@ use poise_types::OutputId;
 use wayland_server::backend::ObjectId;
 use wayland_server::{DataInit, New, Resource, WEnum};
 
-use crate::dispatch::{Call, Global, Host, Interface, OfScreen, OfSurface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, OfScreen, OfSurface, Plain};
 use crate::surfaces::Only;
 use crate::{ClientEvent, Clients, SurfaceEvent};
 
 use params::Params;
 use wire::wp_image_description_v1::Cause;
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::wp::color_management::v1::server::{
+        wp_color_management_output_v1::{self, WpColorManagementOutputV1},
+        wp_color_management_surface_feedback_v1::{self, WpColorManagementSurfaceFeedbackV1},
+        wp_color_management_surface_v1::{self, WpColorManagementSurfaceV1},
+        wp_color_manager_v1::{self, WpColorManagerV1},
+        wp_image_description_creator_icc_v1::{self, WpImageDescriptionCreatorIccV1},
+        wp_image_description_creator_params_v1::{self, WpImageDescriptionCreatorParamsV1},
+        wp_image_description_info_v1::WpImageDescriptionInfoV1,
+        wp_image_description_v1::{self, WpImageDescriptionV1},
+    };
+}
 
 /// An image description of an app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

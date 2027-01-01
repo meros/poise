@@ -5,9 +5,17 @@ mod words;
 
 use wayland_server::{DataInit, Resource};
 
-use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain};
 use crate::surfaces::Only;
 use crate::{ClientEvent, Clients};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use crate::own::effect_shape::{
+        wlrfx_background_effect_shape_manager_v1::{self, WlrfxBackgroundEffectShapeManagerV1},
+        wlrfx_background_effect_shape_v1::{self, WlrfxBackgroundEffectShapeV1},
+    };
+}
 
 impl Global for wire::WlrfxBackgroundEffectShapeManagerV1 {
     const VERSION: u32 = 2;

@@ -7,11 +7,19 @@ use poise_math::{YuvCoding, YuvMatrix, YuvRange};
 use poise_types::SurfaceId;
 use wayland_server::{DataInit, Resource, WEnum};
 
-use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain};
 use crate::surfaces::Only;
 use crate::{ClientEvent, Clients};
 
 use wire::wp_color_representation_surface_v1::{AlphaMode, Coefficients, Range};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::wp::color_representation::v1::server::{
+        wp_color_representation_manager_v1::{self, WpColorRepresentationManagerV1},
+        wp_color_representation_surface_v1::{self, WpColorRepresentationSurfaceV1},
+    };
+}
 
 /// What an app says about the numbers in its buffers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

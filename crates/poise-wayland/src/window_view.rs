@@ -7,8 +7,16 @@ use poise_math::Rect;
 use poise_types::SurfaceId;
 use wayland_server::{DataInit, Resource};
 
-use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain, wire};
+use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain};
 use crate::{ClientEvent, Clients, Surfaces};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use crate::own::window_view::{
+        poise_window_view_manager_v1::{self, PoiseWindowViewManagerV1},
+        poise_window_view_v1::{self, PoiseWindowViewV1},
+    };
+}
 
 /// What an app asked of one view.
 #[derive(Debug, Clone, PartialEq)]

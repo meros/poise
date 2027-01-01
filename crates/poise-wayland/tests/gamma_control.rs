@@ -7,13 +7,12 @@ use fussy::client::{A, RawClient};
 use poise_types::OutputId;
 use poise_wayland::ScreenEvent;
 
-use crate::support::{Desk, head, orders, screen};
+use crate::support::{Desk, orders, screen};
 
 /// A desk with a screen that has ramps of 4 entries.
 fn desk() -> Desk {
     let mut desk = Desk::new();
     desk.screens(&[screen(1)]);
-    desk.host.clients.set_heads(vec![head(1)]);
     desk
 }
 
@@ -91,9 +90,9 @@ fn a_table_has_just_the_right_length() {
 #[test]
 fn it_fails_where_there_is_nothing_to_set() {
     let mut desk = desk();
-    let mut no_ramps = head(1);
+    let mut no_ramps = screen(1);
     no_ramps.gamma_size = 0;
-    desk.host.clients.set_heads(vec![no_ramps]);
+    desk.screens(&[no_ramps]);
     let mut app = desk.app();
     let object = control(&mut app);
     desk.roundtrip(&mut app);

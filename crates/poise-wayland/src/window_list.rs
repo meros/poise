@@ -5,8 +5,16 @@ use std::collections::BTreeMap;
 use poise_types::WindowId;
 use wayland_server::{DataInit, DisplayHandle, Resource};
 
-use crate::dispatch::{Audience, Call, Global, Host, Interface, OfWindow, Plain, wire};
+use crate::dispatch::{Audience, Call, Global, Host, Interface, OfWindow, Plain};
 use crate::{ClientEvent, Clients};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::ext::foreign_toplevel_list::v1::server::{
+        ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
+        ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
+    };
+}
 
 /// The windows that are open, and who hears of them.
 #[derive(Debug, Default)]
