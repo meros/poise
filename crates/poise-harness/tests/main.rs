@@ -52,6 +52,7 @@ mod idle_inhibit;
 mod input_owners;
 mod input_per_device;
 mod keep_ready;
+mod keeps_drawing;
 mod keyboard_focus;
 mod keyboard_leds;
 mod keyboards_and_locks;

@@ -410,6 +410,9 @@ impl DrmRuntime {
     /// never loses its pending damage when another output renders.
     pub(super) fn distribute_scene_damage(&mut self, state: &mut PoiseState) {
         record_damage(state);
+        for presenter in self.gpus.values_mut().flat_map(|g| g.outputs.values_mut()) {
+            presenter.give_old_buffers_back(state);
+        }
         if state.is_session_locked() && !state.lock_covers_screens() {
             // Every frame until the lock is confirmed is drawn whole on every output, so no buffer
             // keeps a part of the desktop; but only when something changed, not every turn. After

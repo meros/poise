@@ -10,8 +10,12 @@
 //! - `video-601-full`: the same, and said to be BT.601 in full range;
 //! - `half`: opaque, with buffers of half the size that a viewport enlarges;
 //! - `window` and `fullscreen`: leave and enter fullscreen;
+//! - `unseen`: opaque, and only a strip that its viewport cuts off ever changes;
 //! - `note` and `no-note`: a small panel above everything comes and goes, as a notification or a
 //!   volume display does.
+//!
+//! It keeps Chrome's rule: a picture counts as shown when the buffer of the one before it is back,
+//! and no more than two wait for that. So a buffer that the screen never gives back stops it for good.
 //!
 //! Ends with stdin. `dev/run-vkms.sh` runs it on the virtual card.
 
@@ -36,6 +40,9 @@ impl AsFd for Card {
 }
 impl drm::Device for Card {}
 impl drm::control::Device for Card {}
+
+/// Rows at the bottom of each buffer of `unseen` that its viewport leaves out.
+const CUT_OFF: u32 = 8;
 
 /// Green, a little different in each buffer.
 const fn pixel(i: u32, solid: bool) -> u32 {
@@ -148,10 +155,11 @@ fn main() {
 
     let mut how = "opaque".to_owned();
     let mut panel = None;
-    let mut shown = (0, 0, false, false, false);
+    let mut shown = (0, 0, false, false, false, false);
+    // The buffers that are not back, oldest first. The last one is the newest.
+    let mut out: Vec<u32> = Vec::new();
     let mut representation = None;
     let mut pictures = Vec::new();
-    let mut frame = 0;
     while !app.closed {
         match lines.try_recv() {
             Ok(l) if l == "window" => {
@@ -176,6 +184,7 @@ fn main() {
         let (w, h) = (w.max(64), h.max(64));
         let half = how == "half";
         let solid = how == "solid";
+        let unseen = how == "unseen";
         let video = how.starts_with("video");
         if (how == "video-601-full") != representation.is_some() {
             if let Some(object) = representation.take() {
@@ -188,17 +197,38 @@ fn main() {
                 representation = Some(object);
             }
         }
-        if shown != (w, h, half, solid, video) {
+        // In order: one that stays away holds up all after it.
+        while out.len() > 1 && app.count(out[0], "release") > 0 {
+            out.remove(0);
+        }
+        if out.len() > 2 {
+            app.idle(Duration::from_millis(33));
+            continue;
+        }
+        if shown != (w, h, half, solid, video, unseen) {
             for b in pictures.drain(..) {
                 app.call(b, "destroy", vec![]);
             }
-            let size = if half { (w / 2, h / 2) } else { (w, h) };
+            out.clear();
+            let size = if half {
+                (w / 2, h / 2)
+            } else if unseen {
+                (w, h + CUT_OFF)
+            } else {
+                (w, h)
+            };
             pictures = if video {
                 video_buffers(&mut app, &card, size)
             } else {
                 buffers(&mut app, &card, size, solid)
             };
-            shown = (w, h, half, solid, video);
+            shown = (w, h, half, solid, video, unseen);
+            let source = if unseen {
+                [0, 0, w as i32 * 256, h as i32 * 256]
+            } else {
+                [-256; 4]
+            };
+            app.call(view, "set_source", source.map(A::I).into());
         }
         let size = vec![A::I(w as i32), A::I(h as i32)];
         app.call(view, "set_destination", size);
@@ -209,12 +239,17 @@ fn main() {
         app.call(region, "add", covered);
         app.call(window.surface, "set_opaque_region", vec![A::O(region)]);
         app.call(region, "destroy", vec![]);
-        let at = vec![A::O(pictures[frame % 3]), A::I(0), A::I(0)];
+        let free = pictures.iter().copied().find(|b| !out.contains(b));
+        let picture = free.expect("one of three is free");
+        app.events
+            .retain(|e| !(e.object == picture && e.name == "release"));
+        out.push(picture);
+        let at = vec![A::O(picture), A::I(0), A::I(0)];
         app.call(window.surface, "attach", at);
-        let all = vec![A::I(0), A::I(0), A::I(w as i32), A::I(h as i32)];
-        app.call(window.surface, "damage_buffer", all);
+        let (top, rows) = if unseen { (h, CUT_OFF) } else { (0, h) };
+        let changed = vec![A::I(0), A::I(top as i32), A::I(w as i32), A::I(rows as i32)];
+        app.call(window.surface, "damage_buffer", changed);
         app.call(window.surface, "commit", vec![]);
-        frame += 1;
         app.idle(Duration::from_millis(33));
     }
     if let Some(err) = &app.error {
