@@ -310,7 +310,7 @@ impl WlrForeignToplevelHandler for PoiseState {
     fn foreign_close(&mut self, key: u64) {
         let window = Self::compat_window(key);
         if let Some(&surface) = self.window_toplevels.get(&window) {
-            self.xdg.close_toplevel(surface);
+            self.clients.close_toplevel(surface);
             self.ping_window(window, crate::xdg_ping::PingReason::Close);
         }
     }

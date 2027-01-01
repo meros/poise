@@ -107,7 +107,7 @@ impl PoiseState {
         for gone in old {
             let window = (gone.surface).filter(|s| self.pending_toplevels.contains(s));
             match (window, gone.pid) {
-                (Some(surface), _) => self.xdg.close_toplevel(surface),
+                (Some(surface), _) => self.clients.close_toplevel(surface),
                 (None, Some(pid)) if runs(pid) => end(pid),
                 _ => {}
             }

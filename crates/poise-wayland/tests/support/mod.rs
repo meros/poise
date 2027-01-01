@@ -78,10 +78,11 @@ impl CompositorHandler for TestHost {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
-        if let Some(surface) = self.clients.surfaces.id(surface)
-            && self.clients.layer_committed(surface)
-        {
-            self.new_wishes.push(surface);
+        if let Some(surface) = self.clients.surfaces.id(surface) {
+            self.clients.shell_committed(surface);
+            if self.clients.layer_committed(surface) {
+                self.new_wishes.push(surface);
+            }
         }
     }
 

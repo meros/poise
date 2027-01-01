@@ -7,7 +7,7 @@ use smithay::wayland::compositor::{Cacheable, with_states};
 use wayland_server::DisplayHandle;
 
 use crate::color_representation::Coding;
-use crate::shell::LayerSaid;
+use crate::shell::{LayerSaid, ShellSaid};
 use crate::surfaces::Only;
 use crate::{Clients, ContentType, Surfaces};
 
@@ -24,6 +24,7 @@ pub struct Said {
     /// How its picture is coded in the buffer.
     pub coding: Option<Coding>,
     pub(crate) layer: LayerSaid,
+    pub(crate) shell: ShellSaid,
 }
 
 impl Default for Said {
@@ -35,6 +36,7 @@ impl Default for Said {
             colors: None,
             coding: None,
             layer: LayerSaid::default(),
+            shell: ShellSaid::default(),
         }
     }
 }

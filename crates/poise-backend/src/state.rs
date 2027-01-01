@@ -172,8 +172,6 @@ pub struct PoiseState {
 
     // Smithay + custom Poise protocol states
     pub compositor_state: CompositorState,
-    /// Windows and menus, until they are in `clients` (#285).
-    pub(crate) xdg: crate::shell_copy::ShellCopy,
     /// Pings in flight and clients that stopped answering (`xdg_ping.rs`).
     pub(crate) xdg_ping: crate::xdg_ping::XdgPing,
     pub shm_state: ShmState,
@@ -467,7 +465,6 @@ impl PoiseState {
         let config = shell.engine_config().clone();
         let settle_hold_ms = config.settle_hold_ms.unwrap_or(crate::transaction::HOLD_MS);
         let compositor_state = CompositorState::new::<Self>(&display_handle);
-        let xdg = crate::shell_copy::ShellCopy::new(&display_handle);
         let shm_state = ShmState::new::<Self>(&display_handle, vec![]);
         let dmabuf_state = DmabufState::new();
         let single_pixel_buffer_state = SinglePixelBufferState::new::<Self>(&display_handle);
@@ -533,7 +530,6 @@ impl PoiseState {
             display_handle,
             wayland_display_name,
             compositor_state,
-            xdg,
             xdg_ping: crate::xdg_ping::XdgPing::default(),
             shm_state,
             dmabuf_state,

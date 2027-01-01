@@ -58,6 +58,13 @@ pub mod wire {
     pub use wayland_protocols::xdg::activation::v1::server::{
         xdg_activation_token_v1, xdg_activation_v1,
     };
+    pub use wayland_protocols::xdg::decoration::zv1::server::{
+        zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
+    };
+    pub use wayland_protocols::xdg::dialog::v1::server::{xdg_dialog_v1, xdg_wm_dialog_v1};
+    pub use wayland_protocols::xdg::shell::server::{
+        xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
+    };
     pub use wayland_protocols::xdg::xdg_output::zv1::server::{
         zxdg_output_manager_v1, zxdg_output_v1,
     };
@@ -112,6 +119,13 @@ pub mod wire {
     pub use wp_tearing_control_v1::WpTearingControlV1;
     pub use xdg_activation_token_v1::XdgActivationTokenV1;
     pub use xdg_activation_v1::XdgActivationV1;
+    pub use xdg_dialog_v1::XdgDialogV1;
+    pub use xdg_popup::XdgPopup;
+    pub use xdg_positioner::XdgPositioner;
+    pub use xdg_surface::XdgSurface;
+    pub use xdg_toplevel::XdgToplevel;
+    pub use xdg_wm_base::XdgWmBase;
+    pub use xdg_wm_dialog_v1::XdgWmDialogV1;
     pub use zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1;
     pub use zwlr_gamma_control_v1::ZwlrGammaControlV1;
     pub use zwlr_layer_shell_v1::ZwlrLayerShellV1;
@@ -125,8 +139,10 @@ pub mod wire {
     pub use zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
     pub use zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
     pub use zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1;
+    pub use zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
     pub use zxdg_output_manager_v1::ZxdgOutputManagerV1;
     pub use zxdg_output_v1::ZxdgOutputV1;
+    pub use zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1;
 }
 
 /// The data of an object that needs none.
@@ -139,6 +155,14 @@ pub type OfScreen = poise_types::OutputId;
 pub type OfWindow = poise_types::WindowId;
 pub use crate::capture::{CaptureId, CaptureSource, OfSession};
 pub use crate::color_management::ImageId;
+/// The data of an `xdg_surface`.
+#[derive(Debug)]
+pub struct OfXdgSurface {
+    /// It may be gone before it.
+    pub(crate) surface: poise_types::SurfaceId,
+    /// What made it, which hears of most mistakes.
+    pub(crate) shell: wire::XdgWmBase,
+}
 pub use crate::output_management::{HeadMode, HeadName, LayoutHead};
 
 /// Writes [`Host`] and [`delegate!`](crate::delegate) from one list. The first `$` is for the macro
@@ -203,11 +227,14 @@ interfaces! {
         WpSecurityContextManagerV1,
         WpTearingControlManagerV1,
         XdgActivationV1,
+        XdgWmBase,
+        XdgWmDialogV1,
         ZwlrGammaControlManagerV1,
         ZwlrLayerShellV1,
         ZwlrOutputManagerV1,
         ZwlrScreencopyManagerV1,
         ZwpIdleInhibitManagerV1,
+        ZxdgDecorationManagerV1,
         ZxdgOutputManagerV1,
     }
     objects {
@@ -247,6 +274,13 @@ interfaces! {
         WpTearingControlV1: OfSurface,
         XdgActivationV1: Plain,
         XdgActivationTokenV1: Plain,
+        XdgDialogV1: OfSurface,
+        XdgPopup: OfSurface,
+        XdgPositioner: Plain,
+        XdgSurface: OfXdgSurface,
+        XdgToplevel: OfSurface,
+        XdgWmBase: Plain,
+        XdgWmDialogV1: Plain,
         ZwlrGammaControlManagerV1: Plain,
         ZwlrGammaControlV1: OfScreen,
         ZwlrLayerShellV1: Plain,
@@ -260,8 +294,10 @@ interfaces! {
         ZwlrScreencopyManagerV1: Plain,
         ZwpIdleInhibitManagerV1: Plain,
         ZwpIdleInhibitorV1: Plain,
+        ZxdgDecorationManagerV1: Plain,
         ZxdgOutputManagerV1: Plain,
         ZxdgOutputV1: OfScreen,
+        ZxdgToplevelDecorationV1: OfSurface,
     }
 }
 
