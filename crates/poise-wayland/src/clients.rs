@@ -14,6 +14,7 @@ use crate::idle_notify::IdleNotify;
 use crate::output_management::OutputManagement;
 use crate::screens::Screens;
 use crate::security_context::Sandboxes;
+use crate::window_control::WindowControl;
 use crate::window_list::WindowList;
 use crate::{ClientEvent, Surfaces};
 
@@ -56,6 +57,7 @@ pub struct Clients<H> {
     pub(crate) gammas: Gammas,
     pub(crate) captures: Captures,
     pub(crate) colors: Colors,
+    pub(crate) window_control: WindowControl,
     pub(crate) window_list: WindowList,
     /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
     pub(crate) feedbacks: usize,
@@ -86,6 +88,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::WpSecurityContextManagerV1, H>(display);
         announce::<wire::WpTearingControlManagerV1, H>(display);
         announce::<wire::XdgActivationV1, H>(display);
+        announce::<wire::ZwlrForeignToplevelManagerV1, H>(display);
         announce::<wire::ZwlrGammaControlManagerV1, H>(display);
         announce::<wire::ZwlrOutputManagerV1, H>(display);
         announce::<wire::ZwlrScreencopyManagerV1, H>(display);
@@ -102,6 +105,7 @@ impl<H: Host> Clients<H> {
             gammas: Gammas::default(),
             captures: Captures::default(),
             colors: Colors::default(),
+            window_control: WindowControl::default(),
             window_list: WindowList::default(),
             feedbacks: 0,
             display: display.clone(),

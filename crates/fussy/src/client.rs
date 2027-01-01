@@ -75,6 +75,15 @@ impl Event {
         bytes.chunks_exact(4).map(word).collect()
     }
 
+    /// Argument `i` as an array.
+    #[must_use]
+    pub fn bytes(&self, i: usize) -> &[u8] {
+        match &self.args[i] {
+            Arg::Array(bytes) => bytes,
+            _ => &[],
+        }
+    }
+
     /// Argument `i` as text.
     #[must_use]
     pub fn text(&self, i: usize) -> String {

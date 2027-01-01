@@ -293,7 +293,7 @@ pub struct PoiseState {
     /// surface gone can change it. Callbacks become pending only with a commit, so a kept
     /// `false` cannot hide one; a kept `true` costs at most a wakeup (step 7b part 2, item D).
     pending_callbacks_kept: std::cell::Cell<Option<bool>>,
-    /// What `sync_wlr_foreign_toplevels` was last made from: the desktop's build count, the
+    /// What `sync_task_bars` was last made from: the desktop's build count, the
     /// windows' surface facts and how many toplevels there are.
     foreign_toplevels_key: Option<(u64, u64, u64, usize)>,
     /// Changes whenever [`Self::plan`] does.

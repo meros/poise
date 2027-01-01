@@ -3,13 +3,13 @@
 use std::os::fd::{AsRawFd as _, OwnedFd};
 
 use poise_math::Rect;
-use poise_types::{OutputId, SurfaceId};
+use poise_types::{OutputId, SurfaceId, WindowId};
 use wayland_server::Client;
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
 use crate::{
     CaptureId, CaptureSource, ClientId, HeadWish, ImageId, LayoutId, PictureId, PictureWhen,
-    Sandbox, Serial, Token,
+    Sandbox, Serial, Token, WindowWish,
 };
 
 /// Something an app did.
@@ -56,6 +56,8 @@ pub enum ShellEvent {
     /// An app asks that `surface` come forward. `token` is the word that it gave: it can be one
     /// that was used before, that somebody made up, or that another app got.
     Activate { surface: SurfaceId, token: Token },
+    /// A task bar asks something of `window`, which is one that it was shown.
+    WindowWished { window: WindowId, wish: WindowWish },
 }
 
 impl From<ShellEvent> for ClientEvent {

@@ -62,6 +62,7 @@ mod serial;
 mod shell;
 mod surfaces;
 mod tearing_control;
+mod window_control;
 mod window_list;
 
 pub use activation::Token;
@@ -85,6 +86,7 @@ pub use serial::Serial;
 pub use shell::{Adjust, Place, Positioner, Side};
 pub use surfaces::Surfaces;
 pub use wayland_server::backend::ClientId;
+pub use window_control::{ShownWindow, WindowWish};
 
 #[doc(hidden)]
 pub use wayland_server;

@@ -14,7 +14,6 @@ pub mod wire {
     pub use crate::own::effect_shape::{
         wlrfx_background_effect_shape_manager_v1, wlrfx_background_effect_shape_v1,
     };
-
     pub use wayland_protocols::ext::background_effect::v1::server::{
         ext_background_effect_manager_v1, ext_background_effect_surface_v1,
     };
@@ -68,6 +67,9 @@ pub mod wire {
     pub use wayland_protocols::xdg::xdg_output::zv1::server::{
         zxdg_output_manager_v1, zxdg_output_v1,
     };
+    pub use wayland_protocols_wlr::foreign_toplevel::v1::server::{
+        zwlr_foreign_toplevel_handle_v1, zwlr_foreign_toplevel_manager_v1,
+    };
     pub use wayland_protocols_wlr::gamma_control::v1::server::{
         zwlr_gamma_control_manager_v1, zwlr_gamma_control_v1,
     };
@@ -120,6 +122,8 @@ pub mod wire {
     pub use wp_tearing_control_v1::WpTearingControlV1;
     pub use xdg_activation_token_v1::XdgActivationTokenV1;
     pub use xdg_activation_v1::XdgActivationV1;
+    pub use zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1;
+    pub use zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
     pub use zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1;
     pub use zwlr_gamma_control_v1::ZwlrGammaControlV1;
     pub use zwlr_output_configuration_head_v1::ZwlrOutputConfigurationHeadV1;
@@ -211,6 +215,7 @@ interfaces! {
         WpSecurityContextManagerV1,
         WpTearingControlManagerV1,
         XdgActivationV1,
+        ZwlrForeignToplevelManagerV1,
         ZwlrGammaControlManagerV1,
         ZwlrOutputManagerV1,
         ZwlrScreencopyManagerV1,
@@ -258,6 +263,8 @@ interfaces! {
         WpTearingControlV1: OfSurface,
         XdgActivationV1: Plain,
         XdgActivationTokenV1: Plain,
+        ZwlrForeignToplevelHandleV1: OfWindow,
+        ZwlrForeignToplevelManagerV1: Plain,
         ZwlrGammaControlManagerV1: Plain,
         ZwlrGammaControlV1: OfScreen,
         ZwlrOutputConfigurationHeadV1: LayoutHead,

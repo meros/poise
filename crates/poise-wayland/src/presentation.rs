@@ -122,7 +122,7 @@ impl<H> Clients<H> {
         let (count_hi, count_lo) = halves(shown.count);
         for object in objects {
             if let Some(client) = surface.client() {
-                for output in self.screen_objects(screen, &client) {
+                for output in self.screens.objects_of(screen, &client) {
                     object.sync_output(output);
                 }
             }

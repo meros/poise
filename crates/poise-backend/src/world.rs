@@ -346,7 +346,7 @@ impl PoiseState {
             crate::suspend::set_suspended(toplevel, false);
         }
         self.clients.unlist_window(window);
-        self.remove_wlr_foreign_toplevel(window);
+        self.clients.hide_from_bars(window);
         self.close_toplevel(window);
         toplevel
     }

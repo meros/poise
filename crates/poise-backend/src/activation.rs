@@ -243,6 +243,7 @@ impl PoiseState {
                 self.keep_token(token, by_user, place);
             }
             ShellEvent::Activate { surface, token } => self.activate(surface, token),
+            ShellEvent::WindowWished { window, wish } => self.window_wished(window, wish),
         }
     }
 
