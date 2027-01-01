@@ -262,6 +262,18 @@ impl PoiseState {
                 self.output_mgmt.backlight_changed = true;
             }
             return Some(json!([{ "success": dimming.is_some() }]).to_string());
+        } else if let Some(how) = trimmed.strip_prefix("poise_hdr_switch ") {
+            // Whether a panel needs the dark moment is known only by trying it there.
+            use crate::outputs::HdrSwitch;
+            let switch = match how.trim() {
+                "dark" => Some(HdrSwitch::Dark),
+                "direct" => Some(HdrSwitch::Direct),
+                _ => None,
+            };
+            if let Some(switch) = switch {
+                self.output_mgmt.hdr_switch = switch;
+            }
+            return Some(json!([{ "success": switch.is_some() }]).to_string());
         } else if let Some(rest) = trimmed.strip_prefix("poise_set_output_hdr ") {
             let parts: Vec<&str> = rest.split_whitespace().collect();
             let ok = if let [target, toggle, rest_args @ ..] = parts.as_slice() {

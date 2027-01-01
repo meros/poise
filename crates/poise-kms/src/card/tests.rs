@@ -8,7 +8,8 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::fake::{FakeCard, Model, Odd, Seen};
-use crate::state::{Crop, Gamma, Layer, Lit, Place, Signal};
+use crate::pretend::{Hdr, PretendHdr};
+use crate::state::{Crop, Gamma, Layer, Lit, Place, Signal, SignalColors};
 use crate::testing::{BUFFER, Draft, HDR, allocations, draft, mode};
 
 const FRAME: Duration = Duration::from_millis(20);
@@ -946,4 +947,152 @@ proptest! {
         card.results(&mut results).expect("the card is there");
         prop_assert_eq!(fake.not_freed(), (0, 0));
     }
+}
+
+const HDR10: Signal = Signal {
+    hdr: Some(HDR),
+    colors: SignalColors::Bt2020Rgb,
+    max_bpc: Some(10),
+};
+
+impl Desk {
+    fn light_as(&mut self, screen: usize, signal: Signal) {
+        let new = Lit {
+            signal,
+            ..self.next(screen)
+        };
+        self.commit(screen, new, Way::Modeset).expect("HDR");
+        self.after(FRAME);
+    }
+
+    fn colors(&self, screen: usize) -> (bool, u64) {
+        let value = |name| self.fake.value(self.connectors[screen], name);
+        (value("HDR_OUTPUT_METADATA") != 0, value("Colorspace"))
+    }
+}
+
+/// The next Poise can go on in HDR without a black moment, if it knows that it is the same.
+#[test]
+fn what_a_cable_carries_is_known_to_the_next_one() {
+    let mut desk = desk();
+    let cable = desk.connectors[0];
+    assert!(desk.card.sends_hdr10(cable));
+    let sdr = Signal {
+        max_bpc: Some(8),
+        ..Signal::default()
+    };
+    assert_eq!(desk.card.carries(cable), Some(sdr));
+    assert_eq!(desk.card.bits_for_hdr10(cable), Some(10));
+    desk.light_as(0, HDR10);
+    for _ in 0..2 {
+        assert_eq!(desk.card.carries(cable), Some(HDR10));
+        assert_eq!(desk.card.bits_for_hdr10(cable), None, "it is enough");
+        desk.card = card(&desk.fake);
+    }
+    // A time in the dark changes nothing, and a dock that is plugged in neither.
+    desk.flip(1).expect_err("that one is dark");
+    let dark = [(desk.screens[0], &OutputState::Off)];
+    desk.card.commit(&dark, &[], Way::Modeset).expect("dark");
+    desk.card.rescan().expect("it is there");
+    assert_eq!(desk.card.carries(cable), Some(HDR10));
+
+    desk.fake.meddle(cable, "Colorspace", 77);
+    desk.card.forget().expect("it is there");
+    assert_eq!(desk.card.carries(cable), None, "what is that?");
+}
+
+/// The console, a greeter and another desktop draw for SDR.
+#[test]
+fn whoever_comes_next_gets_an_sdr_screen() {
+    for lit in [true, false] {
+        let mut desk = desk();
+        desk.light(1);
+        desk.light_as(0, HDR10);
+        let (screen, cable) = (desk.screens[0], desk.connectors[0]);
+        if lit {
+            let new = Lit {
+                signal: HDR10,
+                ..desk.next(0)
+            };
+            desk.commit(0, new, Way::Flip).expect("one on its way");
+        } else {
+            let dark = [(screen, &OutputState::Off)];
+            desk.card.commit(&dark, &[], Way::Modeset).expect("dark");
+            assert!(desk.colors(0).0, "HDR comes back with the picture");
+        }
+        desk.card.hand_over(screen, cable).expect("off");
+        assert!(desk.fake.seen(screen).is_none() && !desk.card.is_lit(screen));
+        assert_eq!(desk.colors(0), (false, 0));
+        let carried = desk.card.carries(cable).expect("known");
+        assert!(!carried.becomes(&Signal::default()));
+        desk.flip(1).expect("the other one goes on");
+        desk.card.give_up(screen);
+        desk.light_as(0, HDR10);
+        assert!(desk.seen(0).hdr);
+    }
+}
+
+#[test]
+fn a_card_that_pretends_hdr_keeps_it_from_the_kernel() {
+    let lights = |answer: Hdr, signal: Signal| {
+        let mut desk = desk();
+        for cable in desk.connectors.clone() {
+            desk.fake.meddle(cable, "Colorspace", 5);
+        }
+        let pretend = PretendHdr::new(desk.fake.clone(), answer);
+        desk.card = Card::new(Box::new(pretend)).expect("a card");
+        let signal = Signal {
+            max_bpc: None,
+            ..signal
+        };
+        let cable = desk.connectors[0];
+        assert!(desk.card.sends_hdr10(cable));
+        let new = Lit {
+            signal,
+            ..desk.next(0)
+        };
+        let state = OutputState::On(new.clone());
+        let screen = desk.screens[0];
+        let test = desk.card.test(&[(screen, &state)], &[], Way::Modeset);
+        let shown = desk.commit(0, new, Way::Modeset);
+        assert_eq!(desk.colors(0), (false, 5), "the kernel heard nothing");
+        if shown.is_ok() {
+            desk.after(FRAME);
+            desk.card.forget().expect("it is there");
+            let carried = desk.card.carries(cable).expect("known");
+            assert!(!carried.becomes(&signal));
+            desk.card.hand_over(screen, cable).expect("off");
+        }
+        (test.is_ok(), shown.is_ok())
+    };
+    assert_eq!(lights(Hdr::Accept, HDR10), (true, true));
+    assert_eq!(lights(Hdr::RefuseTest, HDR10), (false, true));
+    assert_eq!(lights(Hdr::RefuseFrame, HDR10), (true, false));
+    let sdr = Signal::default();
+    assert_eq!(lights(Hdr::RefuseTest, sdr), (true, true));
+    assert_eq!(lights(Hdr::RefuseFrame, sdr), (true, true));
+}
+
+#[test]
+fn a_card_that_pretends_hdr_keeps_what_is_set() {
+    let desk = desk();
+    let pretend = PretendHdr::new(desk.fake.clone(), Hdr::Accept);
+    let cable = desk.connectors[0];
+    let metadata = |pretend: &PretendHdr<_>| {
+        let objects = pretend.objects().expect("the card's parts");
+        let all = objects.connectors.iter().find(|c| c.0 == cable);
+        let mut all = all.expect("the cable").1.iter();
+        let hdr = all.find(|p| p.name == "HDR_OUTPUT_METADATA");
+        hdr.map(|p| (p.id, p.value)).expect("HDR")
+    };
+    let blob = pretend.create_blob(&[7; 32]).expect("a blob");
+    let mut request = Request::default();
+    request.set(cable, metadata(&pretend).0, blob);
+    let sent = pretend.commit(&request, Flags::empty(), 0);
+    sent.expect("HDR");
+    // The kernel has never heard of it, so its number is free for the next blob.
+    pretend.destroy_blob(blob).expect("no longer needed");
+    let (_, set) = metadata(&pretend);
+    assert_ne!(set, blob);
+    assert_eq!(pretend.blob(set).expect("still set"), [7; 32]);
 }

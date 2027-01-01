@@ -328,18 +328,6 @@ impl From<String> for FrameError {
 }
 
 impl FrameError {
-    /// `hdr.rs` asks the kernel by itself, and says in words how that went.
-    #[must_use]
-    pub fn of_hdr(why: String) -> Self {
-        if is_away_error(&why) {
-            return Self::Refused {
-                refusal: Refusal::Away,
-                sets_mode: false,
-            };
-        }
-        Self::Other(why)
-    }
-
     /// The commit before is not done.
     #[must_use]
     pub const fn is_busy(&self) -> bool {
@@ -363,13 +351,6 @@ impl FrameError {
     pub const fn refuses_mode(&self) -> bool {
         matches!(self, Self::Refused { refusal, sets_mode: true } if wants_less(*refusal))
     }
-}
-
-/// Whether the kernel refused because the session is away or has not got the card back (`EACCES`):
-/// that says nothing about what was asked.
-#[must_use]
-pub fn is_away_error(err: &str) -> bool {
-    err.contains("(os error 13)")
 }
 
 /// Refresh period for a refresh rate in mHz (defaults to 60 Hz when unknown).
@@ -405,13 +386,6 @@ mod tests {
         }
         let drawing = FrameError::Other("gles bind failed: (os error 22)".to_string());
         assert!(!drawing.refuses_mode() && !drawing.says_nothing());
-    }
-
-    #[test]
-    fn hdr_tells_that_the_session_is_away() {
-        let of = |why: &str| FrameError::of_hdr(why.to_string());
-        assert!(of("HDR connector commit: Permission denied (os error 13)").says_nothing());
-        assert!(!of("HDR connector commit: Invalid argument (os error 22)").says_nothing());
     }
 
     #[test]

@@ -117,6 +117,15 @@ pub struct Signal {
     pub max_bpc: Option<u8>,
 }
 
+impl Signal {
+    /// Whether a cable that carries `self` has to change for `wanted`.
+    #[must_use]
+    pub fn becomes(&self, wanted: &Self) -> bool {
+        (self.hdr, self.colors) != (wanted.hdr, wanted.colors)
+            || (wanted.max_bpc.is_some() && wanted.max_bpc != self.max_bpc)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SignalColors {
     /// What the mode asks for: sRGB on nearly all screens.
@@ -140,6 +149,27 @@ pub struct HdrMetadata {
     /// The brightest pixel, and the brightest average of a frame, cd/m².
     pub max_cll: u16,
     pub max_fall: u16,
+}
+
+impl HdrMetadata {
+    /// From the bytes of the kernel's `struct hdr_output_metadata`. `None`: it is another one.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != 32 || bytes[..4] != [0; 4] || bytes[5] != 0 {
+            return None;
+        }
+        let number = |i: usize| u16::from_ne_bytes([bytes[6 + 2 * i], bytes[7 + 2 * i]]);
+        let point = |i| [number(i), number(i + 1)];
+        Some(Self {
+            eotf: bytes[4],
+            primaries: [point(0), point(2), point(4)],
+            white: point(6),
+            max_luminance: number(8),
+            min_luminance: number(9),
+            max_cll: number(10),
+            max_fall: number(11),
+        })
+    }
 }
 
 /// A picture on a plane.

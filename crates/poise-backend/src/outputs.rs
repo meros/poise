@@ -60,6 +60,18 @@ pub enum HdrDimming {
     Poise,
 }
 
+/// How a screen that is lit goes from SDR to HDR and back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HdrSwitch {
+    /// It is dark for a moment. After a sleep an SDR picture comes first, as one panel stayed black
+    /// without (docs/HARDWARE.md).
+    #[default]
+    Dark,
+    /// Straight to the new picture, also after a sleep.
+    Direct,
+}
+
 /// Where an output request came from (decides strictness and how the answer is delivered).
 #[derive(Debug)]
 pub enum RequestOrigin {
@@ -185,6 +197,7 @@ pub struct OutputManagement {
     /// A backlight setting changed: SDR white of the HDR outputs may follow it.
     pub backlight_changed: bool,
     pub hdr_dimming: HdrDimming,
+    pub hdr_switch: HdrSwitch,
     /// [`hold_hdr_off`] did something, and nobody has asked for HDR since.
     pub(crate) hdr_held: bool,
     /// Lid switch state as last reported (`lid:on` = closed).

@@ -53,6 +53,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calloop::{LoopHandle, RegistrationToken};
+use poise_kms::pretend;
 use poise_render::RendererPreference;
 use serde_json::json;
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
@@ -66,7 +67,6 @@ use tracing::{debug, info, warn};
 
 use crate::auto_renderer::Guard;
 use crate::drm::gpu_restore::{GpuRestore, RESTORE_LIMIT, VulkanWaker};
-use crate::drm::hdr::PretendHdr;
 use crate::drm::health::FLIP_TIMEOUT;
 use crate::drm::host_session::{HostSession, SeatSession};
 use crate::drm::scanout::KmsOutputPresenter;
@@ -177,7 +177,7 @@ struct DrmRuntime {
     /// `DrmConfig::devices`, canonicalized. Empty: every card on the seat.
     device_allowlist: Vec<PathBuf>,
     /// `POISE_TEST_HDR`, only on a seat of its own.
-    pretend_hdr: Option<PretendHdr>,
+    pretend_hdr: Option<pretend::Hdr>,
     /// Brings the primary GPU's memory back after a return, off the main loop. `None` without a
     /// second GL context: then a return draws directly, and may block.
     gpu_restore: Option<(GpuRestore, RegistrationToken)>,
@@ -439,7 +439,12 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             .is_ok_and(|b| b == "noop")
             .then(|| std::env::var("POISE_TEST_HDR").ok())
             .flatten()
-            .and_then(|v| PretendHdr::parse(&v)),
+            .and_then(|answer| match answer.as_str() {
+                "accept" => Some(pretend::Hdr::Accept),
+                "refuse-test" => Some(pretend::Hdr::RefuseTest),
+                "refuse-frame" => Some(pretend::Hdr::RefuseFrame),
+                _ => None,
+            }),
         gpu_restore: None,
         hidden_release: hidden_release::HiddenRelease::default(),
         dark_release: hidden_release::HiddenRelease::default(),
@@ -896,6 +901,7 @@ impl DrmRuntime {
                 .chain(p.stats.busy_retry_in(now))
                 .chain(p.cursor_due_in(now))
                 .chain(p.hdr.sdr_first_ends_in(now))
+                .chain(p.hdr.leaves_for(now))
                 .chain(p.draw_at.map(|at| at.saturating_duration_since(now)))
                 .chain(tick)
                 .min();

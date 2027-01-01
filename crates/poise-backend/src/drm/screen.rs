@@ -127,8 +127,13 @@ pub struct Screen {
     pub planes: Planes,
     /// The next frame sets it, if another one is on the screen.
     pub mode: Mode,
-    /// How the colours go over the cable.
+    /// How the colours go over the cable. When it changes, the next frame is the first with it.
     pub signal: Signal,
+    /// Such a change goes straight to the new picture. Without it the screen is turned off first, as a
+    /// picture in the wrong colours can be very bright, and some screens stay black without a pause.
+    pub direct: bool,
+    /// More bits for a colour were refused. They are not asked for again.
+    bits_refused: bool,
     /// What the colours go through last. A night light sets it.
     gamma: Gamma,
     /// The next commit brings it.
@@ -157,6 +162,8 @@ impl Screen {
             planes,
             mode,
             signal: Signal::default(),
+            direct: false,
+            bits_refused: false,
             // Another program may have left its own.
             gamma: Gamma::Off,
             gamma_due: false,
@@ -211,6 +218,21 @@ impl Screen {
         let lit = card.state(self.crtc).and_then(OutputState::lit);
         self.mode_due
             || lit.is_none_or(|lit| lit.mode != self.mode || lit.connector != self.connector)
+            || self.changes_signal(card)
+    }
+
+    /// Whether the next frame changes what the cable carries: from SDR to HDR, or back.
+    #[must_use]
+    pub fn changes_signal(&self, card: &Card) -> bool {
+        let carried = card.carries(self.connector);
+        carried.is_none_or(|carried| carried.becomes(&self.signal))
+    }
+
+    /// [`Self::signal`] from the next frame on, with as many bits as it needs.
+    pub fn set_signal(&mut self, card: &Card, signal: Signal) {
+        let bits = card.bits_for_hdr10(self.connector);
+        let max_bpc = bits.filter(|_| signal.hdr.is_some() && !self.bits_refused);
+        self.signal = Signal { max_bpc, ..signal };
     }
 
     /// Shows a frame: the picture that fills the screen, one for each of the first overlay layers, and
@@ -234,6 +256,16 @@ impl Screen {
         if !self.sets_mode(card) {
             return self.commit(card, &pictures, Way::Flip);
         }
+        if self.changes_signal(card) {
+            // Asked with this very frame, so a screen that cannot do it never blinks.
+            self.test_signal(card)?;
+            if !self.direct {
+                self.turn_off(card)?;
+            } else if !self.mode_due && self.would_flip(card) {
+                return self.commit(card, &pictures, Way::Flip);
+            }
+            return self.set_mode(card, &pictures);
+        }
         // Another Poise may have left this very mode. Then nothing goes black.
         if !self.mode_due && card.state(self.crtc).is_none() && card.is_lit(self.crtc) {
             match self.commit(card, &pictures, Way::Flip) {
@@ -241,10 +273,51 @@ impl Screen {
                 answer => return answer,
             }
         }
-        let id = self.commit(card, &pictures, Way::Modeset)?;
+        self.set_mode(card, &pictures)
+    }
+
+    fn set_mode(
+        &mut self,
+        card: &mut Card,
+        pictures: &[(plane::Handle, &Picture<'_>)],
+    ) -> Result<CommitId, Refusal> {
+        let id = self.commit(card, pictures, Way::Modeset)?;
         self.modesets += 1;
         self.mode_due = false;
         Ok(id)
+    }
+
+    /// Whether the card takes what is wanted. Docks can refuse the bits that HDR asks for, and HDR goes
+    /// without them then.
+    fn test_signal(&mut self, card: &mut Card) -> Result<(), Refusal> {
+        let answer = card.test(&[(self.crtc, &self.wanted)], &[], Way::Modeset);
+        let Err(refusal) = answer else { return Ok(()) };
+        let OutputState::On(lit) = &mut self.wanted else {
+            return answer;
+        };
+        if !wants_less(refusal) || lit.signal.max_bpc.take().is_none() {
+            return answer;
+        }
+        card.test(&[(self.crtc, &self.wanted)], &[], Way::Modeset)
+            .map_err(|_| refusal)?;
+        self.signal.max_bpc = None;
+        self.bits_refused = true;
+        Ok(())
+    }
+
+    /// Whether the card takes what is wanted without a black moment.
+    fn would_flip(&self, card: &mut Card) -> bool {
+        let wanted = [(self.crtc, &self.wanted)];
+        card.is_lit(self.crtc) && card.test(&wanted, &[], Way::Flip).is_ok()
+    }
+
+    /// Turns the screen off for a console or another desktop, which draws for SDR.
+    ///
+    /// # Errors
+    ///
+    /// The screen shows what it did.
+    pub fn hand_over(&self, card: &mut Card) -> Result<(), Refusal> {
+        card.hand_over(self.crtc, self.connector)
     }
 
     /// Shows a new picture at once, in the middle of a refresh. Nothing else may change, and no other

@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use poise_buffer::{Allocator, Fourcc, GbmAllocator, GbmBufferFlags};
-use poise_kms::{Card, Gamma, HdrMetadata, Refusal, Signal, SignalColors};
+use poise_kms::{Card, Gamma, Refusal, Signal};
 use poise_types::OutputTransform;
 use smithay::reexports::drm::control::Mode;
 use tracing::warn;
@@ -11,8 +11,9 @@ use tracing::warn;
 use super::{KmsOutputPresenter, NightRamp, PresentOutcome};
 use crate::desktop_compat::monotonic_now;
 use crate::drm::connectors::{mode_info, object_property};
-use crate::drm::hdr::HdrOutputMetadata;
-use crate::drm::health::{FrameError, is_away_error};
+use crate::drm::hdr::signal;
+use crate::drm::health::FrameError;
+use crate::outputs::HdrSwitch;
 use crate::state::PoiseState;
 
 pub(super) const fn is_10bit(code: Fourcc) -> bool {
@@ -20,26 +21,6 @@ pub(super) const fn is_10bit(code: Fourcc) -> bool {
         code,
         Fourcc::Xrgb2101010 | Fourcc::Xbgr2101010 | Fourcc::Argb2101010 | Fourcc::Abgr2101010
     )
-}
-
-/// What `hdr.rs` put on the connector, so that a frame says the same.
-fn signal(applied: Option<HdrOutputMetadata>) -> Signal {
-    applied.map_or_else(Signal::default, |all| {
-        let of = all.hdmi_metadata_type1;
-        Signal {
-            hdr: Some(HdrMetadata {
-                eotf: of.eotf,
-                primaries: of.display_primaries,
-                white: of.white_point,
-                max_luminance: of.max_display_mastering_luminance,
-                min_luminance: of.min_display_mastering_luminance,
-                max_cll: of.max_cll,
-                max_fall: of.max_fall,
-            }),
-            colors: SignalColors::Bt2020Rgb,
-            max_bpc: None,
-        }
-    })
 }
 
 impl KmsOutputPresenter {
@@ -112,44 +93,17 @@ impl KmsOutputPresenter {
         self.hdr_layouts.is_some()
     }
 
-    /// Bring the connector, the swapchain format and the output's colours to what `self.hdr`
-    /// wants. Called with no flip in flight, before a frame is drawn.
-    ///
-    /// The connector is only switched while the CRTC is dark, and the kernel is asked before the
-    /// screen goes dark: a screen that cannot do it never blinks. If the switch or the first frame
-    /// fails, the output goes on in SDR. While the session is away nothing is known: it asks again.
-    pub(super) fn sync_color(
-        &mut self,
-        card: &mut Card,
-        state: &mut PoiseState,
-    ) -> Result<(), FrameError> {
+    /// Brings the signal, the format of the buffers and the output's colours to what `self.hdr` wants.
+    /// Called with no flip in flight, before a frame is drawn: that frame changes all of it at once.
+    pub(super) fn sync_color(&mut self, card: &Card, state: &mut PoiseState) {
         if !self.hdr.take_dirty() {
-            return Ok(());
+            return;
         }
-        let mut target = self.hdr.target();
-        if self.hdr.must_switch(target.as_ref()) {
-            if target.is_some()
-                && let Err(err) = self
-                    .hdr
-                    .test(&self.file, self.screen.connector, target.as_ref())
-            {
-                if is_away_error(&err) {
-                    self.hdr.mark_dirty();
-                    return Err(FrameError::of_hdr(err));
-                }
-                self.refuse_hdr(&err);
-                target = None;
-            }
-            if self.hdr.must_switch(target.as_ref()) {
-                self.switch_connector(card, &mut target).inspect_err(|_| {
-                    // The caller tries again.
-                    self.hdr.mark_dirty();
-                })?;
-            }
-        }
-        let _ = self.hdr.take_dirty();
-        self.screen.signal = signal(self.hdr.applied());
+        let target = self.hdr.target();
         let ten_bit = target.is_some();
+        self.hdr.draw_for(ten_bit);
+        self.screen.set_signal(card, signal(target.as_ref()));
+        self.screen.direct = state.output_mgmt.hdr_switch == HdrSwitch::Direct;
         let hdr_layouts = self.hdr_layouts.as_ref().filter(|_| ten_bit);
         self.swapchain
             .set_layouts(hdr_layouts.unwrap_or(&self.sdr_layouts));
@@ -163,7 +117,6 @@ impl KmsOutputPresenter {
         self.pending_damage.mark_full();
         self.needs_redraw = true;
         self.cursor_dirty = true;
-        Ok(())
     }
 
     /// The card refused a frame that sets a mode, although it took the mode with a plain buffer.
@@ -187,53 +140,43 @@ impl KmsOutputPresenter {
         more
     }
 
-    fn switch_connector(
-        &mut self,
-        card: &mut Card,
-        target: &mut Option<poise_math::ColorDescription>,
-    ) -> Result<(), FrameError> {
-        // Read before the screen goes dark: after a black picture, the kernel's word on its link.
-        let link = object_property(&self.file, self.screen.connector, "link-status");
-        let link_was = match link {
-            Some(0) => "good",
-            Some(_) => "bad",
-            None => "unknown",
-        };
-        if self.power.lit() {
-            self.screen
-                .turn_off(card)
-                .map_err(|refusal| FrameError::Refused {
-                    refusal,
-                    sets_mode: false,
-                })?;
-            self.went_dark();
-        }
-        if let Err(err) = self
-            .hdr
-            .switch(&self.file, self.screen.connector, target.as_ref())
-        {
-            if target.is_none() || is_away_error(&err) {
-                return Err(FrameError::of_hdr(err));
+    /// For the log, as some screens stay black after such a change: what the kernel says of the link before
+    /// it. `None`: the next frame does not change the signal.
+    pub(super) fn link_before_switch(&self, card: &Card) -> Option<&'static str> {
+        self.screen.changes_signal(card).then(|| {
+            match object_property(&self.file, self.screen.connector, "link-status") {
+                Some(0) => "good",
+                Some(_) => "bad",
+                None => "unknown",
             }
-            self.refuse_hdr(&err);
-            *target = None;
-            return self
-                .hdr
-                .switch(&self.file, self.screen.connector, None)
-                .map_err(FrameError::of_hdr);
-        }
-        tracing::info!(
-            output = %self.name,
-            hdr = target.is_some(),
-            peak_nits = target.as_ref().map(poise_math::ColorDescription::effective_peak_nits),
-            sdr_white_nits = target.as_ref().map(|t| t.luminances.reference_white_nits),
-            link_was,
-            "connector switched"
-        );
-        Ok(())
+        })
     }
 
-    /// Back to SDR: the next frame switches the connector.
+    /// Before a VT switch: whoever draws next gets an SDR screen. One in HDR goes dark for that.
+    pub fn leave_hdr(&mut self, card: &mut Card) {
+        let carried = card.carries(self.screen.connector);
+        let sdr = carried.is_some_and(|carried| !carried.becomes(&Signal::default()));
+        if sdr && !self.hdr.comes_back() {
+            return;
+        }
+        self.hdr.leave();
+        if sdr {
+            return;
+        }
+        if let Err(err) = self.screen.hand_over(card) {
+            warn!(output = %self.name, "could not turn HDR off before the VT switch: {err}");
+            return;
+        }
+        card.give_up(self.screen.crtc);
+        self.flip = None;
+        self.stats.clear_pending_flip(false);
+        self.went_dark();
+        self.pending_damage.mark_full();
+        self.needs_redraw = true;
+        self.cursor_dirty = true;
+    }
+
+    /// Back to SDR with the next frame.
     pub fn refuse_hdr(&mut self, reason: &str) {
         warn!(output = %self.name, "HDR refused, the output stays SDR: {reason}");
         self.hdr.refuse(reason.to_string());

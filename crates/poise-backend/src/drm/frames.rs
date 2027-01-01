@@ -795,6 +795,8 @@ impl DrmRuntime {
                 control.failed();
             }
         }
+        // For a new signal, and then the card refused it after all.
+        let went_dark = !presenter.power.lit();
         let frame_us = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
         if let Some(guard) = &mut self.vulkan_guard
             && matches!(
@@ -863,7 +865,7 @@ impl DrmRuntime {
                 }
             }
         }
-        if !was_lit {
+        if !was_lit || went_dark {
             self.after_power_on(state, dev_id, crtc);
         }
     }

@@ -100,7 +100,10 @@ ordinary white is follows [`sdr_brightness`](SETTINGS.md#input-output-and-seat).
 
 After a sleep, the screen shows an SDR picture for about a second and then goes dark for a moment
 while HDR comes on. On the laptop where HDR was tried (eDP 1.5, Intel, `xe`), the screen stayed black
-when HDR came first. Poise's log then has `the computer slept; setting up the screen again`.
+when HDR came first. Poise's log then has `the computer slept; setting up the screen again`. To try whether your
+screen can do without, send `poisectl poise_hdr_switch direct`: HDR then comes on with the first picture, and Poise
+does not turn the screen off for it. The driver may still do so. Nobody has tried this on a real HDR screen
+yet. `poisectl poise_hdr_switch dark` goes back.
 
 ### If the picture is black
 

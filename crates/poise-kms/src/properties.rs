@@ -6,7 +6,7 @@ use drm::control::{PlaneType, connector, crtc, plane};
 use poise_buffer::FormatSet;
 use poise_math::{YuvMatrix, YuvRange};
 
-use crate::state::SignalColors;
+use crate::state::{HdrMetadata, Signal, SignalColors};
 
 /// The parts of a card, as the kernel lists them.
 #[derive(Debug, Clone, Default)]
@@ -79,6 +79,8 @@ pub struct ConnectorProperties {
     pub link_status: Option<Id>,
     pub hdr: Option<Id>,
     pub max_bpc: Option<Id>,
+    /// The most that `max_bpc` takes.
+    pub most_bpc: u8,
     default_colors: Option<Choice>,
     bt2020_rgb: Option<Choice>,
 }
@@ -126,6 +128,10 @@ impl Properties {
                 link_status: find(all, "link-status"),
                 hdr: find(all, "HDR_OUTPUT_METADATA"),
                 max_bpc: find(all, "max bpc"),
+                most_bpc: match named(all, "max bpc").map(|p| &p.kind) {
+                    Some(Kind::Range(_, most)) => u8::try_from(*most).unwrap_or(u8::MAX),
+                    _ => 0,
+                },
                 default_colors: choice(all, "Colorspace", "Default"),
                 bt2020_rgb: choice(all, "Colorspace", "BT2020_RGB"),
             };
@@ -178,6 +184,33 @@ impl Properties {
 }
 
 impl ConnectorProperties {
+    /// What the cable carries by the kernel's word, in `all` of the connector's properties. `None`:
+    /// something that Poise does not know.
+    pub fn signal(
+        &self,
+        all: &[Property],
+        blob: impl Fn(u64) -> io::Result<Vec<u8>>,
+    ) -> Option<Signal> {
+        let value = |id: Id| all.iter().find(|p| p.id == id).map(|p| p.value);
+        let hdr = match self.hdr.and_then(value) {
+            None | Some(0) => None,
+            Some(id) => Some(HdrMetadata::from_bytes(&blob(id).ok()?)?),
+        };
+        let is = |choice: Option<Choice>| choice.is_some_and(|(id, v)| value(id) == Some(v));
+        let colors = if is(self.bt2020_rgb) {
+            SignalColors::Bt2020Rgb
+        } else if self.default_colors.is_none() || is(self.default_colors) {
+            SignalColors::Default
+        } else {
+            return None;
+        };
+        Some(Signal {
+            hdr,
+            colors,
+            max_bpc: self.max_bpc.and_then(value).map(|bits| bits as u8),
+        })
+    }
+
     pub const fn colors(&self, colors: SignalColors) -> Option<Choice> {
         match colors {
             SignalColors::Default => self.default_colors,

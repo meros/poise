@@ -240,6 +240,7 @@ impl PoiseState {
             .map(EngineSettings::of_snapshot)
             .unwrap_or_default();
         self.output_mgmt.hdr_dimming = settings.hdr_dimming;
+        self.output_mgmt.hdr_switch = settings.hdr_switch;
         let mut overrides = settings.outputs;
         self.output_mgmt.arranged = settings.arranged.unwrap_or_else(|| {
             let all = overrides.iter();

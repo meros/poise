@@ -16,6 +16,8 @@ pub trait Kernel {
 
     fn create_blob(&self, data: &[u8]) -> io::Result<u64>;
     fn destroy_blob(&self, id: u64) -> io::Result<()>;
+    /// What is in a blob that a property is set to.
+    fn blob(&self, id: u64) -> io::Result<Vec<u8>>;
 
     /// `opaque`: its alpha is not looked at.
     fn add_framebuffer(&self, buffer: &Dmabuf, opaque: bool) -> io::Result<framebuffer::Handle>;

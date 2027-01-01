@@ -8,6 +8,7 @@ use tracing::{error, info, warn};
 use super::DrmRuntime;
 use super::scanout::NightRamp;
 use crate::drm::gpu_restore::GpuMemory;
+use crate::outputs::HdrSwitch;
 use crate::state::PoiseState;
 
 impl DrmRuntime {
@@ -21,8 +22,15 @@ impl DrmRuntime {
             .or(pretended.then_some(std::time::Duration::ZERO));
         // Away on another console, the return does more than this.
         if let Some(slept) = slept.filter(|_| self.session_active) {
+            let direct = state.output_mgmt.hdr_switch == HdrSwitch::Direct;
+            for gpu in self.gpus.values_mut() {
+                // Firmware and drivers may have changed anything.
+                if let Err(err) = gpu.card.forget() {
+                    warn!("the card does not say what it shows: {err}");
+                }
+            }
             for p in self.presenters_mut() {
-                let sdr_first = p.after_sleep();
+                let sdr_first = p.after_sleep(direct);
                 info!(
                     output = %p.name,
                     slept_ms = slept.as_millis() as u64,
@@ -134,9 +142,10 @@ impl DrmRuntime {
 
     /// Before a VT switch: whoever draws next gets an SDR screen.
     pub(super) fn leave_hdr(&mut self) {
-        for p in self.presenters_mut() {
-            p.hdr.leave(&p.file, p.screen.connector);
-            p.needs_redraw |= p.hdr.is_dirty();
+        for gpu in self.gpus.values_mut() {
+            for p in gpu.outputs.values_mut() {
+                p.leave_hdr(&mut gpu.card);
+            }
         }
     }
 }

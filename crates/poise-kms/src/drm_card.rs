@@ -178,6 +178,10 @@ impl Kernel for DrmCard {
         self.0.destroy_property_blob(id)
     }
 
+    fn blob(&self, id: u64) -> io::Result<Vec<u8>> {
+        self.0.get_property_blob(id)
+    }
+
     fn add_framebuffer(&self, buffer: &Dmabuf, opaque: bool) -> io::Result<framebuffer::Handle> {
         let (mut handles, mut pitches, mut offsets) = ([0; 4], [0; 4], [0; 4]);
         let mut modifiers = [0; 4];

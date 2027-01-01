@@ -1,194 +1,56 @@
-//! Linux DRM/KMS HDR10 connector metadata (`HDR_OUTPUT_METADATA`, `Colorspace`, `max bpc`).
+//! When a screen gets an HDR10 signal, and what the signal says of the picture.
 //!
-//! Matches `<drm/drm_mode.h>` CTA-861-G static metadata type 1 (`struct hdr_output_metadata`).
-//! Gracefully no-ops on connectors that do not expose HDR properties (e.g. SDR panels or `vkms`).
+//! Nothing here asks the kernel: what a screen is to carry is a [`Signal`], a part of its state like the
+//! mode, and `screen.rs` shows it. So all of this is tested without a card.
 
 use std::time::{Duration, Instant};
 
+use poise_kms::{HdrMetadata, Signal, SignalColors};
 use poise_math::{Chromaticity, ColorDescription, ColorPrimaries, TransferFunction};
-use smithay::reexports::drm::control::atomic::AtomicModeReq;
-use smithay::reexports::drm::control::{
-    AtomicCommitFlags, Device as ControlDevice, PropertyValueSet, connector, property,
-};
-use tracing::warn;
 
 use crate::drm::edid::EdidHdr;
 use crate::outputs::HDR_BY_DEFAULT;
 
-/// Linux DRM `DRM_STATIC_METADATA_TYPE1`.
-pub const DRM_STATIC_METADATA_TYPE1: u32 = 0;
-/// CTA-861-G EOTF values (`enum hdmi_eotf`).
-pub const HDMI_EOTF_TRADITIONAL_GAMMA_SDR: u8 = 0;
-pub const HDMI_EOTF_SMPTE_ST2084: u8 = 2;
-pub const HDMI_EOTF_BT_2100_HLG: u8 = 3;
+/// CTA-861-G.
+const EOTF_PQ: u8 = 2;
+const EOTF_HLG: u8 = 3;
 
-/// Exact C-ABI match to Linux kernel `struct hdr_metadata_infoframe` (`<drm/drm_mode.h>`).
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HdrMetadataInfoframe {
-    pub eotf: u8,
-    pub metadata_type: u8,
-    /// `[R, G, B]` chromaticity pairs in units of `0.00002` (`0..=50000`).
-    pub display_primaries: [[u16; 2]; 3],
-    /// White point chromaticity in units of `0.00002`.
-    pub white_point: [u16; 2],
-    /// Max display mastering luminance in `cd/m²` (1-nit units).
-    pub max_display_mastering_luminance: u16,
-    /// Min display mastering luminance in `0.0001 cd/m²` units.
-    pub min_display_mastering_luminance: u16,
-    /// Max content light level in `cd/m²`.
-    pub max_cll: u16,
-    /// Max frame-average light level in `cd/m²`.
-    pub max_fall: u16,
-}
-
-/// Exact C-ABI match to Linux kernel `struct hdr_output_metadata` (`<drm/drm_mode.h>`).
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HdrOutputMetadata {
-    pub metadata_type: u32,
-    pub hdmi_metadata_type1: HdrMetadataInfoframe,
-}
-
-// Verified against `libdrm-2.4.134/include/libdrm/drm_mode.h`.
-const _: () = {
-    assert!(std::mem::size_of::<HdrMetadataInfoframe>() == 26);
-    assert!(std::mem::size_of::<HdrOutputMetadata>() == 32);
-};
-
-impl HdrOutputMetadata {
-    /// Encode a Poise `ColorDescription` into a CTA-861-G `HDR_OUTPUT_METADATA` kernel blob.
-    ///
-    /// Returns `None` for standard SDR descriptions (where HDR metadata should be cleared).
-    #[must_use]
-    pub fn from_color_description(desc: &ColorDescription) -> Option<Self> {
-        if !desc.is_hdr() {
-            return None;
-        }
-        let eotf = match desc.transfer {
-            TransferFunction::St2084Pq | TransferFunction::ExtendedLinear => HDMI_EOTF_SMPTE_ST2084,
-            TransferFunction::Hlg => HDMI_EOTF_BT_2100_HLG,
-            _ => HDMI_EOTF_TRADITIONAL_GAMMA_SDR,
-        };
-        let tp = desc.target_primaries();
-        let (rx, ry) = tp.red.to_cea861_u16();
-        let (gx, gy) = tp.green.to_cea861_u16();
-        let (bx, by) = tp.blue.to_cea861_u16();
-        let (wx, wy) = tp.white.to_cea861_u16();
-        let (min_nits, max_nits) = desc.target_luminance_range();
-
-        let max_lum = max_nits.round().clamp(1.0, f32::from(u16::MAX)) as u16;
-        let min_lum = (min_nits * 10_000.0)
-            .round()
-            .clamp(0.0, f32::from(u16::MAX)) as u16;
-        let max_cll = desc
-            .content_light_level
-            .max_cll_nits
-            .map_or(max_lum, |v| v.min(u32::from(u16::MAX)) as u16);
-        let max_fall = desc.content_light_level.max_fall_nits.map_or(
-            (u32::from(max_cll) / 2).min(u32::from(u16::MAX)) as u16,
-            |v| v.min(u32::from(u16::MAX)) as u16,
-        );
-
-        Some(Self {
-            metadata_type: DRM_STATIC_METADATA_TYPE1,
-            hdmi_metadata_type1: HdrMetadataInfoframe {
-                eotf,
-                metadata_type: 0,
-                display_primaries: [[rx, ry], [gx, gy], [bx, by]],
-                white_point: [wx, wy],
-                max_display_mastering_luminance: max_lum,
-                min_display_mastering_luminance: min_lum,
-                max_cll,
-                max_fall,
-            },
+/// What goes over the cable for a picture with these colours. `None`: SDR.
+#[must_use]
+pub fn signal(picture: Option<&ColorDescription>) -> Signal {
+    picture
+        .and_then(metadata)
+        .map_or_else(Signal::default, |hdr| Signal {
+            hdr: Some(hdr),
+            colors: SignalColors::Bt2020Rgb,
+            max_bpc: None,
         })
-    }
-
-    /// The metadata in a connector's `HDR_OUTPUT_METADATA` blob.
-    #[must_use]
-    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        (bytes.len() == std::mem::size_of::<Self>()).then(|| {
-            // SAFETY: `#[repr(C)]` of plain integers, any bit pattern is valid, the length is
-            // checked and the read does not need alignment.
-            unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<Self>()) }
-        })
-    }
-
-    /// Raw little-endian bytes for `drmModeCreatePropertyBlob`.
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
-        // SAFETY: `HdrOutputMetadata` is `#[repr(C)]` POD with well-defined layout.
-        unsafe {
-            std::slice::from_raw_parts(
-                (self as *const Self).cast::<u8>(),
-                std::mem::size_of::<Self>(),
-            )
-        }
-    }
 }
 
-/// Discovered HDR/wide-gamut DRM properties on one physical connector.
-#[derive(Debug, Clone, Default)]
-pub struct ConnectorHdrCaps {
-    pub hdr_metadata_prop: Option<property::Handle>,
-    pub colorspace_prop: Option<property::Handle>,
-    pub colorspace_default_val: Option<u64>,
-    pub colorspace_bt2020_rgb_val: Option<u64>,
-    pub max_bpc_prop: Option<property::Handle>,
-    pub max_bpc_range: Option<(u64, u64)>,
-}
-
-impl ConnectorHdrCaps {
-    /// True when the connector exposes `HDR_OUTPUT_METADATA` and a BT.2020 RGB colorspace enum.
-    #[must_use]
-    pub fn supports_hdr10(&self) -> bool {
-        self.hdr_metadata_prop.is_some() && self.colorspace_bt2020_rgb_val.is_some()
+fn metadata(picture: &ColorDescription) -> Option<HdrMetadata> {
+    if !picture.is_hdr() {
+        return None;
     }
-
-    /// Probe DRM connector properties for HDR10 and wide-gamut support.
-    pub fn probe<D: ControlDevice>(dev: &D, conn: connector::Handle) -> Self {
-        let Ok(props) = dev.get_properties(conn) else {
-            return Self::default();
-        };
-        Self::from_property_set(dev, &props)
-    }
-
-    fn from_property_set<D: ControlDevice>(dev: &D, props: &PropertyValueSet) -> Self {
-        let mut caps = Self::default();
-        for &handle in props.as_props_and_values().0 {
-            let Ok(info) = dev.get_property(handle) else {
-                continue;
-            };
-            let name = info.name().to_string_lossy();
-            match name.as_ref() {
-                "HDR_OUTPUT_METADATA" => {
-                    caps.hdr_metadata_prop = Some(handle);
-                }
-                "Colorspace" => {
-                    caps.colorspace_prop = Some(handle);
-                    if let property::ValueType::Enum(enums) = info.value_type() {
-                        for item in enums.values().1 {
-                            let ename = item.name().to_string_lossy();
-                            if ename == "Default" {
-                                caps.colorspace_default_val = Some(item.value());
-                            } else if ename == "BT2020_RGB" {
-                                caps.colorspace_bt2020_rgb_val = Some(item.value());
-                            }
-                        }
-                    }
-                }
-                "max bpc" => {
-                    caps.max_bpc_prop = Some(handle);
-                    if let property::ValueType::UnsignedRange(lo, hi) = info.value_type() {
-                        caps.max_bpc_range = Some((lo, hi));
-                    }
-                }
-                _ => {}
-            }
-        }
-        caps
-    }
+    let all = f32::from(u16::MAX);
+    let target = picture.target_primaries();
+    let point = |of: Chromaticity| <[u16; 2]>::from(of.to_cea861_u16());
+    let (darkest, brightest) = picture.target_luminance_range();
+    let max_luminance = brightest.round().clamp(1.0, all) as u16;
+    let nits = |v: u32| v.min(u32::from(u16::MAX)) as u16;
+    let light = picture.content_light_level;
+    let max_cll = light.max_cll_nits.map_or(max_luminance, nits);
+    Some(HdrMetadata {
+        eotf: match picture.transfer {
+            TransferFunction::Hlg => EOTF_HLG,
+            _ => EOTF_PQ,
+        },
+        primaries: [target.red, target.green, target.blue].map(point),
+        white: point(target.white),
+        max_luminance,
+        min_luminance: (darkest * 10_000.0).round().clamp(0.0, all) as u16,
+        max_cll,
+        max_fall: light.max_fall_nits.map_or(max_cll / 2, nits),
+    })
 }
 
 /// What a screen's EDID makes of an HDR10 signal.
@@ -245,39 +107,13 @@ impl DisplayHdr {
     }
 }
 
-/// `POISE_TEST_HDR` on a seat of its own (vkms): act as if the connector took HDR10, and refuse it
-/// at one step, so the way back to SDR runs as it does on a real screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PretendHdr {
-    Accept,
-    /// The kernel's test commit says no.
-    RefuseTest,
-    /// The test passes and the frame that turns HDR on is refused.
-    RefuseFrame,
-}
-
-impl PretendHdr {
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "accept" => Some(Self::Accept),
-            "refuse-test" => Some(Self::RefuseTest),
-            "refuse-frame" => Some(Self::RefuseFrame),
-            _ => None,
-        }
-    }
-
-    /// The screen that is pretended.
-    #[must_use]
-    pub const fn display() -> DisplayHdr {
-        DisplayHdr {
-            peak_nits: 993.0,
-            frame_average_nits: Some(497.0),
-            min_nits: 0.000_2,
-            primaries: ColorPrimaries::DISPLAY_P3,
-        }
-    }
-}
+/// The screen for `POISE_TEST_HDR`, where the card only pretends HDR.
+pub const PRETENDED: DisplayHdr = DisplayHdr {
+    peak_nits: 993.0,
+    frame_average_nits: Some(497.0),
+    min_nits: 0.000_2,
+    primaries: ColorPrimaries::DISPLAY_P3,
+};
 
 /// How long a VT switch may take to pause the session before HDR comes back.
 const LEAVE_LIMIT: Duration = Duration::from_secs(2);
@@ -299,22 +135,16 @@ enum SdrFirst {
     Until(Instant),
 }
 
-/// HDR on one connector: what is asked for, what the kernel has, and whether a frame has shown.
-///
-/// The connector is switched only while its CRTC is dark (`KmsOutputPresenter::sync_color`), so no
-/// frame is ever shown with the other encoding: sRGB white read as PQ is 10000 cd/m².
+/// HDR on one screen: what is asked for, and how the frames with it went.
 #[derive(Debug, Default)]
-pub struct ConnectorHdrState {
-    pub caps: ConnectorHdrCaps,
+pub struct ScreenHdr {
     /// `None`: this screen stays SDR.
     display: Option<DisplayHdr>,
-    pretend: Option<PretendHdr>,
     /// `hdr on|off`, `None` when not set: [`HDR_BY_DEFAULT`].
     setting: Option<bool>,
     sdr_white_nits: f32,
-    /// What the connector carries, `Some(None)` for SDR. `None`: unknown, set it anew.
-    applied: Option<Option<HdrOutputMetadata>>,
-    blob: Option<u64>,
+    /// What the frames are drawn for.
+    on: bool,
     /// A frame has been shown since HDR was turned on, or the output lit.
     shown: bool,
     ever_shown: bool,
@@ -326,27 +156,16 @@ pub struct ConnectorHdrState {
     dirty: bool,
 }
 
-impl ConnectorHdrState {
-    /// `ten_bit`: the primary plane and the renderer share a 10-bit format.
-    pub fn probe<D: ControlDevice>(
-        dev: &D,
-        conn: connector::Handle,
-        display: Option<DisplayHdr>,
-        pretend: Option<PretendHdr>,
-        ten_bit: bool,
-    ) -> Self {
-        let caps = ConnectorHdrCaps::probe(dev, conn);
-        let supported = pretend.is_some() || (caps.supports_hdr10() && ten_bit);
-        let mut hdr = Self {
-            display: display.filter(|_| supported),
-            pretend,
+impl ScreenHdr {
+    /// `display`: what the screen makes of HDR10, when the card can send it.
+    #[must_use]
+    pub fn new(display: Option<DisplayHdr>) -> Self {
+        Self {
+            display,
             sdr_white_nits: DEFAULT_SDR_WHITE_NITS,
-            caps,
             dirty: true,
             ..Self::default()
-        };
-        hdr.applied = hdr.read_connector(dev, conn);
-        hdr
+        }
     }
 
     #[must_use]
@@ -354,16 +173,10 @@ impl ConnectorHdrState {
         self.display.is_some()
     }
 
-    /// The metadata that the connector carries. `None`: SDR, or nobody knows.
-    #[must_use]
-    pub fn applied(&self) -> Option<HdrOutputMetadata> {
-        self.applied.flatten().filter(|_| self.pretend.is_none())
-    }
-
-    /// Whether the connector carries HDR10 now.
+    /// Whether frames are drawn for HDR10.
     #[must_use]
     pub const fn on(&self) -> bool {
-        matches!(self.applied, Some(Some(_)))
+        self.on
     }
 
     #[must_use]
@@ -392,7 +205,7 @@ impl ConnectorHdrState {
     /// The output's colours as they should be now: HDR10, or `None` for SDR.
     #[must_use]
     pub fn target(&self) -> Option<ColorDescription> {
-        let leaving = self.left_at.is_some_and(|t| t.elapsed() < LEAVE_LIMIT);
+        let leaving = self.leaves_for(Instant::now()).is_some();
         let wanted = self.setting.unwrap_or(HDR_BY_DEFAULT);
         if !wanted || self.refused.is_some() || leaving || self.sdr_first.is_some() {
             return None;
@@ -403,7 +216,7 @@ impl ConnectorHdrState {
     /// Whether the presenter must look at [`Self::target`] again.
     #[must_use]
     pub fn take_dirty(&mut self) -> bool {
-        if self.left_at.is_some_and(|t| t.elapsed() >= LEAVE_LIMIT) {
+        if self.left_at.is_some() && self.leaves_for(Instant::now()).is_none() {
             self.left_at = None;
             self.dirty = true;
         }
@@ -415,185 +228,34 @@ impl ConnectorHdrState {
         self.dirty
     }
 
-    pub const fn mark_dirty(&mut self) {
-        self.dirty = true;
+    /// From now on frames are drawn for HDR, or not.
+    pub const fn draw_for(&mut self, hdr: bool) {
+        if self.on != hdr {
+            self.on = hdr;
+            self.shown = false;
+            self.ever_shown = false;
+            self.failures = 0;
+        }
     }
 
-    /// Whether the connector must be switched to show `target`.
-    #[must_use]
-    pub fn must_switch(&self, target: Option<&ColorDescription>) -> bool {
-        self.applied != Some(target.and_then(HdrOutputMetadata::from_color_description))
-    }
-
-    /// Ask the kernel whether it would take `target` on the lit output, without changing anything.
-    pub fn test<D: ControlDevice>(
-        &self,
-        dev: &D,
-        conn: connector::Handle,
-        target: Option<&ColorDescription>,
-    ) -> Result<(), String> {
-        if self.pretend.is_some() {
-            return if target.is_some() && self.pretend == Some(PretendHdr::RefuseTest) {
-                Err("refused by POISE_TEST_HDR".to_string())
-            } else {
-                Ok(())
-            };
-        }
-        self.request(
-            dev,
-            conn,
-            target,
-            AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET,
-        )
-        .map(|blob| {
-            if let Some(blob) = blob {
-                let _ = dev.destroy_property_blob(blob);
-            }
-        })
-    }
-
-    /// Set the connector for `target`: metadata, colour space and depth in one commit, so it never
-    /// has one without the others.
-    pub fn switch<D: ControlDevice>(
-        &mut self,
-        dev: &D,
-        conn: connector::Handle,
-        target: Option<&ColorDescription>,
-    ) -> Result<(), String> {
-        self.applied = None;
-        self.shown = false;
-        self.ever_shown = false;
-        self.failures = 0;
-        if self.pretend.is_none() {
-            let blob = self.request(dev, conn, target, AtomicCommitFlags::ALLOW_MODESET)?;
-            if let Some(old) = std::mem::replace(&mut self.blob, blob) {
-                let _ = dev.destroy_property_blob(old);
-            }
-        }
-        self.applied = Some(target.and_then(HdrOutputMetadata::from_color_description));
-        Ok(())
-    }
-
-    /// Commit the three connector properties. Returns the metadata blob, which the caller owns.
-    fn request<D: ControlDevice>(
-        &self,
-        dev: &D,
-        conn: connector::Handle,
-        target: Option<&ColorDescription>,
-        flags: AtomicCommitFlags,
-    ) -> Result<Option<u64>, String> {
-        let meta = target.and_then(HdrOutputMetadata::from_color_description);
-        let Some(meta_prop) = self.caps.hdr_metadata_prop else {
-            return if meta.is_none() {
-                Ok(None)
-            } else {
-                Err("the connector has no HDR_OUTPUT_METADATA".to_string())
-            };
-        };
-        let blob = match &meta {
-            Some(m) => match dev.create_property_blob(m) {
-                Ok(property::Value::Blob(id)) => Some(id),
-                Ok(_) => return Err("HDR metadata blob has no id".to_string()),
-                Err(err) => return Err(format!("HDR metadata blob: {err}")),
-            },
-            None => None,
-        };
-        let conn_id = conn.into();
-        let mut req = AtomicModeReq::new();
-        req.add_raw_property(conn_id, meta_prop, blob.unwrap_or(0));
-        let space = if meta.is_some() {
-            self.caps.colorspace_bt2020_rgb_val
-        } else {
-            self.caps.colorspace_default_val
-        };
-        if let (Some(prop), Some(val)) = (self.caps.colorspace_prop, space) {
-            req.add_raw_property(conn_id, prop, val);
-        }
-        // An upper limit, so it is only ever raised.
-        if meta.is_some()
-            && let (Some(prop), Some((_, hi))) = (self.caps.max_bpc_prop, self.caps.max_bpc_range)
-            && raw_property(dev, conn, prop).is_some_and(|bpc| bpc < 10)
-        {
-            req.add_raw_property(conn_id, prop, hi.min(10));
-        }
-        dev.atomic_commit(flags, req).map_err(|err| {
-            if let Some(blob) = blob {
-                let _ = dev.destroy_property_blob(blob);
-            }
-            format!("HDR connector commit: {err}")
-        })?;
-        Ok(blob)
-    }
-
-    /// What the kernel has on the connector: another Poise, or another compositor, may have set it.
-    fn read_connector<D: ControlDevice>(
-        &self,
-        dev: &D,
-        conn: connector::Handle,
-    ) -> Option<Option<HdrOutputMetadata>> {
-        if self.pretend.is_some() {
-            return Some(None);
-        }
-        let Some(meta_prop) = self.caps.hdr_metadata_prop else {
-            return Some(None);
-        };
-        let blob = raw_property(dev, conn, meta_prop)?;
-        let space = self
-            .caps
-            .colorspace_prop
-            .and_then(|p| raw_property(dev, conn, p));
-        if blob == 0 {
-            return (space == self.caps.colorspace_default_val).then_some(None);
-        }
-        let bytes = dev.get_property_blob(blob).ok()?;
-        let meta = HdrOutputMetadata::from_bytes(&bytes)?;
-        let deep = self
-            .caps
-            .max_bpc_prop
-            .and_then(|p| raw_property(dev, conn, p))
-            .is_none_or(|bpc| bpc >= 10);
-        (space == self.caps.colorspace_bt2020_rgb_val && deep).then_some(Some(meta))
-    }
-
-    /// The session is back (VT switch, resume): somebody else may have changed the connector.
-    pub fn session_back<D: ControlDevice>(&mut self, dev: &D, conn: connector::Handle) {
+    /// The session is back (VT switch, resume): somebody else may have had the screen.
+    pub const fn session_back(&mut self) {
         self.left_at = None;
         self.sdr_first = None;
-        if self.pretend.is_none() {
-            self.applied = self.read_connector(dev, conn);
-        }
         self.shown = false;
         self.dirty = true;
     }
 
-    /// The computer slept. A screen that is to show HDR, and every dark one, is set anew, whatever
-    /// the kernel says that its connector has. A lit SDR screen goes dark only when its connector is
-    /// not as it was. Returns whether HDR comes back later, after an SDR picture.
-    pub fn after_sleep<D: ControlDevice>(
-        &mut self,
-        dev: &D,
-        conn: connector::Handle,
-        lit: bool,
-    ) -> bool {
-        if self.forget_after_sleep(lit) && self.pretend.is_none() {
-            self.applied = self.read_connector(dev, conn);
-        }
-        self.sdr_first.is_some()
-    }
-
-    /// Returns whether the kernel is to be asked what the connector has.
-    fn forget_after_sleep(&mut self, lit: bool) -> bool {
+    /// The computer slept. `at_once`: HDR comes back with the first picture. Else a screen that is to
+    /// show HDR shows an SDR picture first. Returns whether it does.
+    pub fn after_sleep(&mut self, at_once: bool) -> bool {
         self.sdr_first = None;
-        if self.target().is_some() {
+        if !at_once && self.target().is_some() {
             self.sdr_first = Some(SdrFirst::Waiting);
         }
-        let ask = lit && self.sdr_first.is_none();
-        if !ask {
-            self.applied = None;
-        }
         self.shown = false;
         self.dirty = true;
-        ask
+        self.sdr_first.is_some()
     }
 
     /// Whether an SDR picture shows after a sleep, before HDR.
@@ -622,22 +284,25 @@ impl ConnectorHdrState {
         }
     }
 
-    /// Hand the screen over as SDR before a VT switch: the console, a greeter or another
-    /// compositor would draw sRGB onto a screen that reads PQ.
-    pub fn leave<D: ControlDevice>(&mut self, dev: &D, conn: connector::Handle) {
-        if self.sdr_first.take().is_some() {
-            // SDR already, and it stays so until the console has the screen.
-            self.left_at = Some(Instant::now());
-            return;
-        }
-        if !self.on() {
-            return;
-        }
-        if let Err(err) = self.switch(dev, conn, None) {
-            warn!("could not turn HDR off before the VT switch: {err}");
-        }
+    /// Whether HDR waits for the end of the SDR picture after a sleep.
+    #[must_use]
+    pub const fn comes_back(&self) -> bool {
+        self.sdr_first.is_some()
+    }
+
+    /// Before a VT switch: no HDR from now on, until the session is back or [`LEAVE_LIMIT`] is over, when
+    /// no switch came.
+    pub fn leave(&mut self) {
+        self.sdr_first = None;
         self.left_at = Some(Instant::now());
         self.dirty = true;
+    }
+
+    /// How much longer a VT switch may take.
+    #[must_use]
+    pub fn leaves_for(&self, now: Instant) -> Option<Duration> {
+        let left = LEAVE_LIMIT.checked_sub(now.saturating_duration_since(self.left_at?))?;
+        Some(left).filter(|left| !left.is_zero())
     }
 
     /// The output went dark; the next frame must light it again.
@@ -647,7 +312,8 @@ impl ConnectorHdrState {
 
     /// A frame is on the screen. Returns `true` for the first one after HDR was turned on.
     pub fn frame_shown(&mut self) -> bool {
-        if self.sdr_first == Some(SdrFirst::Waiting) && self.applied == Some(None) {
+        // One from before the sleep does not count: nobody has looked since.
+        if self.sdr_first == Some(SdrFirst::Waiting) && !self.on && !self.dirty {
             self.sdr_first = Some(SdrFirst::Until(Instant::now() + SDR_AFTER_SLEEP));
         }
         let first = self.on() && !self.ever_shown;
@@ -679,12 +345,6 @@ impl ConnectorHdrState {
         self.dirty = true;
     }
 
-    /// `POISE_TEST_HDR=refuse-frame`: whether to refuse this frame's commit.
-    #[must_use]
-    pub fn pretend_refusal(&self) -> bool {
-        self.pretend == Some(PretendHdr::RefuseFrame) && self.on()
-    }
-
     #[must_use]
     pub fn debug_json(&self) -> serde_json::Value {
         serde_json::json!({
@@ -695,101 +355,83 @@ impl ConnectorHdrState {
             "sdr_first": self.sdr_first.is_some(),
             "sdr_white_nits": self.sdr_white_nits,
             "peak_nits": self.display.map(|d| d.peak_nits),
-            "pretend": self.pretend.map(|p| format!("{p:?}")),
         })
     }
-}
-
-fn raw_property<D: ControlDevice>(
-    dev: &D,
-    conn: connector::Handle,
-    prop: property::Handle,
-) -> Option<u64> {
-    let props = dev.get_properties(conn).ok()?;
-    let (handles, values) = props.as_props_and_values();
-    handles
-        .iter()
-        .zip(values)
-        .find_map(|(h, v)| (*h == prop).then_some(*v))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn oled() -> DisplayHdr {
-        PretendHdr::display()
+    fn oled() -> ScreenHdr {
+        let mut hdr = ScreenHdr::new(Some(PRETENDED));
+        hdr.set_setting(Some(true));
+        hdr.set_sdr_white(496.0);
+        hdr
     }
 
-    fn state(pretend: PretendHdr) -> ConnectorHdrState {
-        ConnectorHdrState {
-            display: Some(oled()),
-            pretend: Some(pretend),
-            sdr_white_nits: 496.0,
-            applied: Some(None),
-            setting: Some(true),
-            ..ConnectorHdrState::default()
+    /// What the presenter does before a frame. Returns whether that frame is HDR.
+    fn draw(hdr: &mut ScreenHdr) -> bool {
+        if hdr.take_dirty() {
+            let on = hdr.target().is_some();
+            hdr.draw_for(on);
         }
+        hdr.on()
     }
 
-    /// The switch as the presenter does it, without a device.
-    fn turn_on(hdr: &mut ConnectorHdrState) {
-        let target = hdr.target().expect("HDR wanted");
-        assert!(hdr.must_switch(Some(&target)));
-        hdr.applied = Some(HdrOutputMetadata::from_color_description(&target));
+    /// On, and a frame has shown.
+    fn shows_hdr() -> ScreenHdr {
+        let mut hdr = oled();
+        assert!(draw(&mut hdr) && hdr.frame_shown());
+        hdr
     }
 
     #[test]
     fn hdr_waits_for_the_setting_and_needs_support() {
-        let mut unset = state(PretendHdr::Accept);
-        unset.set_setting(None);
+        let mut unset = ScreenHdr::new(Some(PRETENDED));
         assert!(unset.target().is_none(), "SDR until `hdr on`");
         unset.set_setting(Some(true));
         assert!(unset.target().is_some());
-        let mut on = ConnectorHdrState::default();
+        let mut on = ScreenHdr::new(None);
         on.set_setting(Some(true));
         assert!(on.target().is_none(), "asked for, but not supported");
     }
 
     #[test]
     fn off_and_on_at_runtime() {
-        let mut hdr = state(PretendHdr::Accept);
-        turn_on(&mut hdr);
+        let mut hdr = shows_hdr();
         hdr.set_setting(Some(false));
-        assert!(hdr.take_dirty() && hdr.target().is_none() && hdr.must_switch(None));
-        hdr.applied = Some(None);
+        assert!(!draw(&mut hdr));
         hdr.set_setting(Some(true));
-        assert!(hdr.take_dirty() && hdr.target().is_some());
+        assert!(draw(&mut hdr) && hdr.unproven());
     }
 
     #[test]
-    fn a_new_sdr_white_does_not_switch_the_connector() {
-        let mut hdr = state(PretendHdr::Accept);
-        turn_on(&mut hdr);
+    fn a_new_sdr_white_changes_nothing_on_the_cable() {
+        let mut hdr = shows_hdr();
+        let before = signal(hdr.target().as_ref());
         hdr.set_sdr_white(120.0);
-        assert!(hdr.take_dirty());
+        assert!(hdr.is_dirty());
         let target = hdr.target().unwrap();
         assert_eq!(target.luminances.reference_white_nits, 120.0);
-        assert!(!hdr.must_switch(Some(&target)));
+        assert_eq!(signal(Some(&target)), before);
     }
 
     #[test]
     fn a_new_sdr_white_costs_an_sdr_screen_nothing() {
-        let mut sdr = state(PretendHdr::Accept);
+        let mut sdr = oled();
         sdr.set_setting(Some(false));
-        let _ = sdr.take_dirty();
+        assert!(!draw(&mut sdr));
         sdr.set_sdr_white(120.0);
         assert!(!sdr.is_dirty() && sdr.target().is_none());
     }
 
     #[test]
     fn the_first_frame_refused_means_sdr_until_the_setting_changes() {
-        let mut hdr = state(PretendHdr::RefuseFrame);
-        turn_on(&mut hdr);
-        assert!(hdr.pretend_refusal());
-        assert!(hdr.frame_failed());
+        let mut hdr = oled();
+        assert!(draw(&mut hdr) && hdr.frame_failed());
         hdr.refuse("no".into());
-        assert!(hdr.target().is_none());
+        assert!(!draw(&mut hdr));
         hdr.set_setting(Some(true));
         assert!(hdr.target().is_none(), "a reload does not try again");
         hdr.set_setting(Some(false));
@@ -799,9 +441,7 @@ mod tests {
 
     #[test]
     fn a_frame_that_fails_later_is_not_the_fault_of_hdr() {
-        let mut hdr = state(PretendHdr::Accept);
-        turn_on(&mut hdr);
-        assert!(hdr.frame_shown());
+        let mut hdr = shows_hdr();
         assert!(!hdr.frame_shown());
         assert!(!hdr.frame_failed());
         // Lighting it again may fail once, not twice.
@@ -810,19 +450,13 @@ mod tests {
         assert!(hdr.frame_failed());
     }
 
-    /// The bug: HDR was on before the sleep, the kernel still has it on the connector, and lighting
-    /// the screen with nothing set anew left it black.
+    /// The bug: HDR was on before the sleep, and lighting the screen with it left it black.
     #[test]
     fn after_a_sleep_the_screen_shows_sdr_before_hdr_comes_on_again() {
-        let mut hdr = state(PretendHdr::Accept);
-        turn_on(&mut hdr);
-        assert!(hdr.frame_shown());
-        let _ = hdr.take_dirty();
+        let mut hdr = shows_hdr();
         hdr.went_dark();
 
-        assert!(!hdr.forget_after_sleep(false));
-        assert!(hdr.take_dirty() && hdr.target().is_none());
-        assert!(hdr.must_switch(None), "set anew");
+        assert!(hdr.after_sleep(false));
         let now = Instant::now();
         assert!(
             !hdr.sdr_first_is_over(now + SDR_AFTER_SLEEP * 9),
@@ -834,72 +468,69 @@ mod tests {
             "a dark screen needs no timer"
         );
 
-        hdr.applied = Some(None);
-        assert!(!hdr.frame_shown());
+        assert!(!draw(&mut hdr) && !hdr.frame_shown());
         assert!(!hdr.sdr_first_is_over(now) && hdr.target().is_none());
         assert!(hdr.sdr_first_ends_in(now).is_some());
         assert!(!hdr.frame_shown(), "more frames do not make it longer");
         let end = Instant::now() + SDR_AFTER_SLEEP;
-        assert!(hdr.sdr_first_is_over(end) && hdr.take_dirty());
+        assert!(hdr.sdr_first_is_over(end));
         assert_eq!(hdr.sdr_first_ends_in(end), None);
-        turn_on(&mut hdr);
-        assert!(hdr.on());
+        assert!(draw(&mut hdr));
+    }
+
+    /// `poise_hdr_switch direct`.
+    #[test]
+    fn after_a_sleep_hdr_can_come_with_the_first_picture() {
+        let mut hdr = shows_hdr();
+        hdr.went_dark();
+        assert!(!hdr.after_sleep(true));
+        assert!(draw(&mut hdr) && hdr.unproven());
     }
 
     #[test]
     fn a_frame_from_before_the_sleep_does_not_count_as_the_sdr_picture() {
-        let mut hdr = state(PretendHdr::Accept);
-        turn_on(&mut hdr);
-        assert!(!hdr.forget_after_sleep(true), "lit or not, HDR is set anew");
-        let _ = hdr.frame_shown();
-        assert_eq!(hdr.sdr_first_ends_in(Instant::now()), None);
-    }
-
-    #[test]
-    fn a_second_sleep_or_hdr_off_during_the_sdr_picture() {
-        let mut hdr = state(PretendHdr::Accept);
-        let sdr_shows = |hdr: &mut ConnectorHdrState| {
-            hdr.forget_after_sleep(false);
-            hdr.applied = Some(None);
+        let mut hdr = shows_hdr();
+        for _ in 0..2 {
+            assert!(hdr.after_sleep(false));
             let _ = hdr.frame_shown();
-            assert!(hdr.sdr_first_ends_in(Instant::now()).is_some());
-        };
-        sdr_shows(&mut hdr);
-        hdr.forget_after_sleep(true);
-        assert_eq!(hdr.sdr_first, Some(SdrFirst::Waiting), "from the start");
-        assert!(hdr.must_switch(None));
-
-        sdr_shows(&mut hdr);
-        hdr.set_setting(Some(false));
-        assert!(!hdr.must_switch(hdr.target().as_ref()));
-        assert!(hdr.sdr_first_is_over(Instant::now() + SDR_AFTER_SLEEP));
-        assert!(hdr.target().is_none(), "HDR does not come back");
+            assert_eq!(hdr.sdr_first_ends_in(Instant::now()), None);
+            // The second time the one before is SDR already.
+            assert!(!draw(&mut hdr));
+        }
     }
 
     #[test]
-    fn a_screen_in_sdr_is_set_anew_after_a_sleep_and_nothing_more() {
+    fn hdr_off_during_the_sdr_picture_stays_off() {
+        let mut hdr = shows_hdr();
+        assert!(hdr.after_sleep(false) && !draw(&mut hdr));
+        let _ = hdr.frame_shown();
+        hdr.set_setting(Some(false));
+        assert!(!draw(&mut hdr));
+        assert!(hdr.sdr_first_is_over(Instant::now() + SDR_AFTER_SLEEP));
+        assert!(!draw(&mut hdr), "HDR does not come back");
+    }
+
+    #[test]
+    fn a_screen_in_sdr_waits_for_nothing_after_a_sleep() {
         for setting in [None, Some(false)] {
-            let mut sdr = state(PretendHdr::Accept);
+            let mut sdr = oled();
             sdr.set_setting(setting);
-            let _ = sdr.take_dirty();
-            assert!(sdr.forget_after_sleep(true));
-            assert!(!sdr.must_switch(None), "a lit screen does not blink");
-            assert!(!sdr.forget_after_sleep(false));
-            assert!(sdr.take_dirty() && sdr.must_switch(None));
-            sdr.applied = Some(None);
+            assert!(!draw(&mut sdr) && !sdr.after_sleep(false));
+            assert!(!draw(&mut sdr));
             let _ = sdr.frame_shown();
             assert_eq!(sdr.sdr_first_ends_in(Instant::now()), None);
         }
     }
 
     #[test]
-    fn power_off_and_on_without_a_sleep_switches_nothing() {
-        let mut hdr = state(PretendHdr::Accept);
-        turn_on(&mut hdr);
-        let _ = (hdr.frame_shown(), hdr.take_dirty());
-        hdr.went_dark();
-        assert!(!hdr.is_dirty());
-        assert!(!hdr.must_switch(hdr.target().as_ref()));
+    fn hdr_is_back_when_no_console_came() {
+        let mut hdr = shows_hdr();
+        hdr.leave();
+        let now = Instant::now();
+        assert!(hdr.target().is_none() && hdr.leaves_for(now).is_some());
+        assert_eq!(hdr.leaves_for(now + LEAVE_LIMIT), None);
+        hdr.session_back();
+        assert!(hdr.leaves_for(now).is_none() && hdr.target().is_some());
     }
 
     #[test]
@@ -936,48 +567,30 @@ mod tests {
     }
 
     #[test]
-    fn metadata_reads_back_from_its_bytes() {
-        let meta = HdrOutputMetadata::from_color_description(&oled().description(496.0)).unwrap();
-        assert_eq!(HdrOutputMetadata::from_bytes(meta.as_bytes()), Some(meta));
-        assert_eq!(HdrOutputMetadata::from_bytes(&[0; 4]), None);
+    fn the_signal_has_what_the_screen_says_of_itself() {
+        let of = signal(Some(&PRETENDED.description(496.0)));
+        let hdr = of.hdr.expect("HDR10");
+        assert_eq!(of.colors, SignalColors::Bt2020Rgb);
         assert_eq!(
-            meta.hdmi_metadata_type1.max_display_mastering_luminance,
-            993
+            (hdr.max_luminance, hdr.max_fall, hdr.min_luminance),
+            (993, 497, 2)
         );
-        assert_eq!(meta.hdmi_metadata_type1.max_fall, 497);
-        assert_eq!(meta.hdmi_metadata_type1.min_display_mastering_luminance, 2);
     }
 
     #[test]
-    fn hdr10_metadata_encodes_bt2020_pq_cta861_fields() {
-        let sdr = ColorDescription::srgb();
-        assert!(HdrOutputMetadata::from_color_description(&sdr).is_none());
-
+    fn a_signal_is_in_the_units_of_the_standard() {
+        assert_eq!(signal(None), Signal::default());
+        assert_eq!(signal(Some(&ColorDescription::srgb())), Signal::default());
         let hdr10 = ColorDescription::hdr10_bt2020_pq(1000.0, 203.0);
-        let meta = HdrOutputMetadata::from_color_description(&hdr10).expect("HDR10 metadata");
-        assert_eq!(meta.metadata_type, DRM_STATIC_METADATA_TYPE1);
-        assert_eq!(meta.hdmi_metadata_type1.eotf, HDMI_EOTF_SMPTE_ST2084);
-        // BT.2020 Red (0.708, 0.292) * 50000 = (35400, 14600)
-        assert_eq!(
-            meta.hdmi_metadata_type1.display_primaries[0],
-            [35_400, 14_600]
-        );
-        // D65 White (0.3127, 0.3290) * 50000 = (15635, 16450)
-        assert_eq!(meta.hdmi_metadata_type1.white_point, [15_635, 16_450]);
-        assert_eq!(
-            meta.hdmi_metadata_type1.max_display_mastering_luminance,
-            1000
-        );
-        // 0.005 nits * 10000 = 50
-        assert_eq!(meta.hdmi_metadata_type1.min_display_mastering_luminance, 50);
-        assert_eq!(meta.hdmi_metadata_type1.max_cll, 1000);
-        assert_eq!(meta.as_bytes().len(), 32);
-    }
-
-    #[test]
-    fn hlg_metadata_uses_hlg_eotf() {
-        let hlg = ColorDescription::hdr_hlg(1000.0);
-        let meta = HdrOutputMetadata::from_color_description(&hlg).expect("HLG metadata");
-        assert_eq!(meta.hdmi_metadata_type1.eotf, HDMI_EOTF_BT_2100_HLG);
+        let hdr = signal(Some(&hdr10)).hdr.expect("HDR10");
+        assert_eq!(hdr.eotf, EOTF_PQ);
+        // BT.2020 red (0.708, 0.292) * 50000, and white (0.3127, 0.3290) * 50000.
+        assert_eq!(hdr.primaries[0], [35_400, 14_600]);
+        assert_eq!(hdr.white, [15_635, 16_450]);
+        // 0.005 cd/m² * 10000.
+        assert_eq!((hdr.max_luminance, hdr.min_luminance), (1000, 50));
+        assert_eq!(hdr.max_cll, 1000);
+        let hlg = signal(Some(&ColorDescription::hdr_hlg(1000.0)));
+        assert_eq!(hlg.hdr.expect("HLG").eotf, EOTF_HLG);
     }
 }
