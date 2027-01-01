@@ -23,6 +23,10 @@ pub trait Kernel {
     fn add_framebuffer(&self, buffer: &Dmabuf, opaque: bool) -> io::Result<framebuffer::Handle>;
     /// It leaves the screen too, if it is shown.
     fn remove_framebuffer(&self, id: framebuffer::Handle) -> io::Result<()>;
+    /// All that were made on this open file, by whoever had it, and not taken back.
+    fn framebuffers(&self) -> io::Result<Vec<framebuffer::Handle>>;
+    /// It stays on the screen, and the kernel frees it once nothing shows it. Linux before 6.8 cannot.
+    fn close_framebuffer(&self, id: framebuffer::Handle) -> io::Result<()>;
 
     /// `number` comes back with the event of each screen that the request names.
     fn commit(&self, request: &Request, flags: AtomicCommitFlags, number: u64) -> io::Result<()>;

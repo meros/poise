@@ -22,7 +22,7 @@ mod state;
 #[cfg(test)]
 mod testing;
 
-pub use card::{Card, CommitId, End, Outcome};
+pub use card::{Card, CommitId, End, Left, Outcome};
 pub use drm_card::DrmCard;
 pub use kernel::{Flip, Kernel};
 pub use plan::{Refusal, Update, Wanted, Way};

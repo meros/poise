@@ -47,6 +47,8 @@ struct Inner {
     last_id: u32,
     blobs: Things<Vec<u8>>,
     framebuffers: Things<Buffer>,
+    /// Linux 6.8 or later.
+    closes: bool,
     calls: Calls,
 }
 
@@ -159,6 +161,7 @@ impl FakeCard {
             last_id: 200,
             blobs: Things::default(),
             framebuffers: Things::default(),
+            closes: true,
             calls: Calls::default(),
         })))
     }
@@ -204,6 +207,12 @@ impl FakeCard {
             waiting.due = Some(now);
         }
         inner.refresh();
+    }
+
+    /// From now on it is that of a Linux before 6.8, which takes a framebuffer only together with the
+    /// picture on the screen.
+    pub fn cannot_close(&self) {
+        self.inner().closes = false;
     }
 
     /// Another session gets the card.
@@ -800,6 +809,25 @@ impl Kernel for FakeCard {
             }
         }
         Ok(())
+    }
+
+    fn framebuffers(&self) -> io::Result<Vec<framebuffer::Handle>> {
+        let inner = self.inner();
+        inner.is_there()?;
+        Ok(inner
+            .framebuffers
+            .live
+            .iter()
+            .map(|id| object(*id))
+            .collect())
+    }
+
+    fn close_framebuffer(&self, id: framebuffer::Handle) -> io::Result<()> {
+        let mut inner = self.inner();
+        if !inner.closes {
+            return Err(INVALID.into());
+        }
+        inner.framebuffers.remove(id.into())
     }
 
     fn commit(&self, request: &Request, flags: Flags, number: u64) -> io::Result<()> {

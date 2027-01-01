@@ -18,7 +18,7 @@ use poise_buffer::{
     Layouts, Modifier, NodeType,
 };
 use poise_kms::pretend::PretendHdr;
-use poise_kms::{Card, DrmCard};
+use poise_kms::{Card, DrmCard, Kernel};
 use poise_render::gles::{GlDevice, GlesRenderer, WallpaperWaker};
 use poise_render::{Renderer, RendererPreference, RendererSelectionReport, VulkanDevicePreference};
 use smithay::backend::session::Session;
@@ -28,7 +28,7 @@ use smithay::reexports::rustix::fs::OFlags;
 use tracing::{debug, error, info, warn};
 
 use super::connectors::ConnectorMeta;
-use super::takeover::{drain_kms_events, release_foreign_framebuffers};
+use super::takeover;
 use super::{DrmRuntime, card_retry};
 use crate::auto_renderer::Guard;
 use crate::drm::card_retry::Tried;
@@ -248,23 +248,20 @@ impl DrmRuntime {
         rt.opened_cards.insert(dev_id, path.to_path_buf());
         let drm_fd = CardFile::new(fd);
         let hosted = rt.session.host().is_some();
-        if rt.takeover.is_some() {
-            // Events of the last Poise's flips wait on the shared file; they are not ours.
-            let stale = drain_kms_events(&drm_fd);
-            debug!(path = %path.display(), stale, "dropped the last Poise's DRM events");
-        }
-        if hosted {
-            // The host makes no framebuffers, so any on the shared file are the last Poise's.
-            // Each holds the dead Poise's memory.
-            release_foreign_framebuffers(&drm_fd, path);
-        }
 
         let driver = driver_of(&drm_fd);
         let card = DrmCard::new(drm_fd.clone()).and_then(|kernel| {
-            Card::new(match rt.pretend_hdr {
+            let kernel: Box<dyn Kernel> = match rt.pretend_hdr {
                 Some(answer) => Box::new(PretendHdr::new(kernel, answer)),
                 None => Box::new(kernel),
-            })
+            };
+            if !hosted {
+                return Card::new(kernel);
+            }
+            // The host makes no framebuffers, so any on the shared file are the last Poise's.
+            let (card, left) = Card::taking_over(kernel)?;
+            takeover::tell(path, left);
+            Ok(card)
         });
         let mut card = match card {
             Ok(card) => card,

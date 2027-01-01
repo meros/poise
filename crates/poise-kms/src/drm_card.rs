@@ -30,6 +30,8 @@ pub struct DrmCard(CardFile);
 
 /// `DRM_IOCTL_MODE_ATOMIC`
 const ATOMIC: ioctl::Opcode = ioctl::opcode::read_write::<drm_mode_atomic>(b'd', 0xBC);
+/// `DRM_IOCTL_MODE_CLOSEFB`, with a `struct drm_mode_closefb`: the number, and a zero.
+const CLOSEFB: ioctl::Opcode = ioctl::opcode::read_write::<[u32; 2]>(b'd', 0xD0);
 /// `DRM_MODE_PROP_SIGNED_RANGE`: one of the types that are a number and no bit.
 const SIGNED_RANGE: u32 = 2 << 6;
 
@@ -233,6 +235,23 @@ impl Kernel for DrmCard {
 
     fn remove_framebuffer(&self, id: framebuffer::Handle) -> io::Result<()> {
         self.0.destroy_framebuffer(id)
+    }
+
+    fn framebuffers(&self) -> io::Result<Vec<framebuffer::Handle>> {
+        Ok(self.0.resource_handles()?.framebuffers().to_vec())
+    }
+
+    fn close_framebuffer(&self, id: framebuffer::Handle) -> io::Result<()> {
+        let mut close = [u32::from(id), 0];
+        loop {
+            // SAFETY: the ioctl's struct, which outlives the call.
+            let answer =
+                unsafe { ioctl::ioctl(&self.0, ioctl::Updater::<CLOSEFB, _>::new(&mut close)) };
+            match answer {
+                Err(rustix::io::Errno::INTR) => {}
+                answer => return Ok(answer?),
+            }
+        }
     }
 
     fn commit(&self, request: &Request, flags: AtomicCommitFlags, number: u64) -> io::Result<()> {

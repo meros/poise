@@ -19,7 +19,6 @@ WRITER = "poise-kms"
 # File -> why it may.
 EXCEPTIONS = {
     "crates/poise-host/src/kms.rs": "makes the screens dark when no Poise runs",
-    "crates/poise-backend/src/drm/takeover.rs": "takes away what the last Poise showed, until #429 has it in Card",
 }
 
 WRITES = re.compile(
@@ -66,7 +65,7 @@ def main():
         print(f"error: {error}", file=sys.stderr)
     if errors:
         sys.exit(1)
-    print(f"only {WRITER} changes screens, {len(EXCEPTIONS)} exceptions")
+    print(f"only {WRITER} changes screens, {len(EXCEPTIONS)} exception")
 
 
 if __name__ == "__main__":
