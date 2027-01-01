@@ -1,17 +1,12 @@
 # Which modules of vendor/smithay each crate names. This list only gets shorter (dev/check-smithay-uses.py).
 poise-backend: backend::input
-poise-backend: backend::libinput
 poise-backend: backend::renderer
 poise-backend: backend::renderer::utils
-poise-backend: backend::session
-poise-backend: backend::session::libseat
-poise-backend: backend::udev
 poise-backend: input
 poise-backend: input::keyboard
 poise-backend: input::pointer
 poise-backend: reexports::calloop
 poise-backend: reexports::drm
-poise-backend: reexports::input
 poise-backend: reexports::rustix
 poise-backend: reexports::wayland_protocols
 poise-backend: reexports::wayland_protocols_misc

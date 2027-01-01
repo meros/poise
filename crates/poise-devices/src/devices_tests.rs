@@ -336,7 +336,7 @@ impl User {
                     _ => assert!(self.has.remove(&event.device).is_some()),
                 },
             }
-            assert!(self.devices.is_here() || !self.here);
+            assert_eq!(self.devices.is_here(), self.here);
         }
         let world = self.world.borrow();
         assert_eq!(world.unanswered, 0, "the seat still waits for an answer");
@@ -385,7 +385,8 @@ impl User {
     }
 
     fn works(&self) {
-        assert!(self.here && self.devices.is_here());
+        assert!(self.here);
+        assert_eq!(self.devices.ids().len(), self.has.len());
         let world = self.world.borrow();
         let plugged: Vec<_> = world.plugged.keys().collect();
         let mut alive: Vec<_> = world.open.iter().map(|(node, ..)| node).collect();

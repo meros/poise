@@ -52,7 +52,7 @@ crates/
 ├── poise-types         ids, output settings, materials
 ├── poise-buffer        pixels in GPU memory: formats, buffers, the swapchain, fences, the open card; depends on no other crate here
 ├── poise-kms           what a screen shows as a value, and what the kernel is told for it
-├── poise-devices       keyboards, mice, touchscreens and pens as plain events, and the file they can be recorded in
+├── poise-devices       the session and its devices: who has the seat, which cards there are, and input as plain events
 ├── poise-wayland       the protocol objects of the apps and their state; tells its host what an app did
 ├── poise-scene         the scene graph: nodes, damage, motion, clones
 ├── poise-shell         contract 1: World, Event, Effect, Plan, trait Shell
@@ -137,7 +137,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | What a command asks of a layout, tree or flat | `poise-wm/src/arrangement.rs`; what moves tiles: `poise-wm/src/arrangement/change.rs` |
 | Which key does what | `poise-shell-i3/src/bindings.rs` (decides), `poise-backend/src/keys.rs` (reads and forwards) |
 | Shortcuts that apps register | `poise-shell-i3/src/app_shortcuts/` (decides), `poise-wayland/src/global_shortcuts.rs` (the protocol), `poise-portal/src/dbus.rs` (speaks with the portal) |
-| What devices can report | `poise-types/src/input.rs` (the events), `poise-backend/src/take_input.rs` (where they go); from libinput: `poise-backend/src/drm/input.rs` |
+| What devices can report | `poise-types/src/input.rs` (the events), `poise-devices/src/libinput.rs` (from libinput), `poise-backend/src/take_input.rs` (where they go) |
 | What the pointer holds, and what ends that | `poise-shell-i3/src/hold.rs`; who gets a press: `poise-shell-i3/src/pointer_events.rs` |
 | Moving a window with the pointer | `poise-shell-i3/src/carry.rs`; where a tile lands: `poise-wm/src/tiled_drop.rs` |
 | Swipes on the touchpad | `poise-shell-i3/src/gesture.rs` and `poise-shell-i3/src/swipe.rs` |

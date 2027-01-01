@@ -9,12 +9,13 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use poise_devices::Signal;
 use poise_host::control::{FromHost, FromPoise, Hello, MAX_FRAME, PROTOCOL, Welcome, Xwayland};
 use poise_host::wire::{Conn, FdCount, Link};
 use poise_shell::config::XwaylandMode;
 use tracing::{error, warn};
 
-use super::{Pretend, SeatSignal};
+use super::Pretend;
 use crate::xwayland::find_satellite;
 
 /// How long the host may take to open a device (one logind round trip, usually a millisecond).
@@ -33,7 +34,7 @@ pub struct Channel {
     /// Messages read while waiting for a device, with their descriptors, in order.
     pub(super) waiting: VecDeque<(FromHost, Vec<OwnedFd>)>,
     /// `Pause` and `Activate`, for the DRM backend.
-    pub(super) seat: VecDeque<SeatSignal>,
+    pub(super) seat: VecDeque<Signal>,
     next_id: u64,
 }
 
@@ -157,9 +158,9 @@ impl Channel {
         }
     }
 
-    /// `Pause` and `Activate` since the last call.
-    pub fn take_seat_signals(&mut self) -> Vec<SeatSignal> {
-        self.seat.drain(..).collect()
+    /// The next `Pause` or `Activate` that came.
+    pub fn take_seat_signal(&mut self) -> Option<Signal> {
+        self.seat.pop_front()
     }
 }
 

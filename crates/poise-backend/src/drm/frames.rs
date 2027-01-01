@@ -129,14 +129,14 @@ impl DrmRuntime {
         // cursor, and the frame below must show the window at that same position.
         let animating = state.scene.has_active_animations();
         let held = state.plan.dragging
-            && self.session_active
+            && self.devices.is_here()
             && self.pointer_presenter(state) == Some((dev_id, crtc_handle));
         if held && self.draw_later(dev_id, crtc_handle, kernel_flip) {
             // Drawn by `post_dispatch` when it is due, with where the pointer is then.
             return;
         }
         if (should_render || animating || state.look_animating())
-            && self.session_active
+            && self.devices.is_here()
             && !state.plan.dragging
             && !state.is_session_locked()
             && self.give_way(dev_id, crtc_handle, kernel_flip)
@@ -146,7 +146,7 @@ impl DrmRuntime {
         let started = held.then(crate::desktop_compat::monotonic_now);
         // The look's own effects too: what a pass between two refreshes made of them is
         // older than this frame.
-        if self.session_active && (animating || state.plan.dragging || state.look_animating()) {
+        if self.devices.is_here() && (animating || state.plan.dragging || state.look_animating()) {
             let dt = if state.motion_runs() {
                 let follows = self.refresh_to_follow(dev_id, crtc_handle, timestamp);
                 self.springs.to_refresh(follows, frame)
@@ -173,7 +173,7 @@ impl DrmRuntime {
             p.evenness.nothing_to_show();
         }
 
-        if should_render && self.session_active {
+        if should_render && self.devices.is_here() {
             self.render_single_output(state, dev_id, crtc_handle);
             if let Some(read) = started {
                 self.drew_held(dev_id, crtc_handle, read);
@@ -462,7 +462,7 @@ impl DrmRuntime {
             shown &= !since.is_some_and(|t| presenter.holds_back_lock(t));
         }
         // While switched away another VT has the screens; coming back starts with a new frame.
-        state.confirm_session_lock(shown || !self.session_active);
+        state.confirm_session_lock(shown || !self.devices.is_here());
     }
 
     /// Frame callbacks for outputs that have no flip coming: a client that asks for a frame

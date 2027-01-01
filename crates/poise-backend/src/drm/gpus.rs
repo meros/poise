@@ -21,10 +21,8 @@ use poise_kms::pretend::{PretendHdr, PretendRefusals, Refusals};
 use poise_kms::{Card, DrmCard, Kernel};
 use poise_render::gles::{GlDevice, GlesRenderer, WallpaperWaker};
 use poise_render::{Renderer, RendererPreference, RendererSelectionReport, VulkanDevicePreference};
-use smithay::backend::session::Session;
 use smithay::reexports::drm::control::{PlaneType, connector, crtc};
 use smithay::reexports::drm::{Device as _, DriverCapability};
-use smithay::reexports::rustix::fs::OFlags;
 use tracing::{debug, error, info, warn};
 
 use super::connectors::ConnectorMeta;
@@ -244,12 +242,11 @@ impl DrmRuntime {
             return Ok(());
         }
         let node = DrmNode::from_path(path).map_err(|err| format!("no DRM node: {err}"))?;
-        let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
-        let opened = rt.session.open(path, flags);
+        let opened = rt.session.borrow_mut().open(path);
         let fd = opened.map_err(|err| format!("the seat does not open it: {err}"))?;
         rt.opened_cards.insert(dev_id, path.to_path_buf());
         let drm_fd = CardFile::new(fd);
-        let hosted = rt.session.host().is_some();
+        let hosted = rt.host.is_some();
 
         let driver = driver_of(&drm_fd);
         // Only on a seat for tests.
@@ -528,7 +525,7 @@ impl DrmRuntime {
     pub(super) fn remove_gpu_device(&mut self, state: &mut PoiseState, dev_id: libc::dev_t) {
         self.forget_card_retry(dev_id);
         if let Some(path) = self.opened_cards.remove(&dev_id)
-            && let Some(host) = self.session.host()
+            && let Some(host) = &self.host
         {
             host.card_gone(&path);
         }

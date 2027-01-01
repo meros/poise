@@ -18,7 +18,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use poise_types::input::{DeviceId, DeviceSettings, InputEvent};
+use poise_types::input::{DeviceId, DeviceSettings, Input, InputEvent};
 use tracing::{debug, warn};
 
 use crate::opener::{Loss, Opener};
@@ -73,6 +73,30 @@ pub trait Reader {
     fn set_lights(&mut self, lights: Lights);
 }
 
+/// For a session that reads no devices.
+#[derive(Debug)]
+pub struct NoReader;
+
+impl Reader for NoReader {
+    fn dispatch(&mut self) {}
+
+    fn next(&mut self) -> Option<InputEvent> {
+        None
+    }
+
+    fn close_all(&mut self) {}
+
+    fn open_all(&mut self) -> bool {
+        true
+    }
+
+    fn set(&mut self, _: DeviceId, _: &DeviceSettings) -> Option<DeviceSettings> {
+        None
+    }
+
+    fn set_lights(&mut self, _: Lights) {}
+}
+
 /// When to look again for what is lost.
 #[derive(Debug, Clone, Copy)]
 struct Look {
@@ -86,6 +110,10 @@ pub struct Devices {
     opener: Rc<RefCell<Opener>>,
     reader: Box<dyn Reader>,
     here: bool,
+    /// What the last [`News`] said of it.
+    told_here: bool,
+    /// The devices that were told of.
+    ids: Vec<DeviceId>,
     /// The seat waits to hear that the devices are not in use.
     owes_answer: bool,
     /// The source of the devices has something to read.
@@ -110,6 +138,8 @@ impl Devices {
             opener,
             reader,
             here: true,
+            told_here: true,
+            ids: Vec::new(),
             owes_answer: false,
             readable: true,
             look: None,
@@ -119,10 +149,16 @@ impl Devices {
         }
     }
 
-    /// Whether the session has the seat, as far as anyone can tell.
+    /// Whether the session has the seat, as of the last [`News`].
     #[must_use]
     pub const fn is_here(&self) -> bool {
-        self.here
+        self.told_here
+    }
+
+    /// The devices that are there.
+    #[must_use]
+    pub fn ids(&self) -> &[DeviceId] {
+        &self.ids
     }
 
     /// There is something to read from the devices.
@@ -151,9 +187,15 @@ impl Devices {
         }
         loop {
             if let Some(news) = self.next.pop_front() {
+                self.told_here = news == News::Back;
                 return Some(news);
             }
             if let Some(event) = self.reader.next() {
+                match event.input {
+                    Input::Added(_) => self.ids.push(event.device),
+                    Input::Removed => self.ids.retain(|id| *id != event.device),
+                    _ => {}
+                }
                 return Some(News::Input(event));
             }
             let signal = self.pretended.pop_front();

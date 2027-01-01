@@ -21,7 +21,7 @@ impl DrmRuntime {
             .slept()
             .or(pretended.then_some(std::time::Duration::ZERO));
         // Away on another console, the return does more than this.
-        if let Some(slept) = slept.filter(|_| self.session_active) {
+        if let Some(slept) = slept.filter(|_| self.devices.is_here()) {
             let direct = state.output_mgmt.hdr_switch == HdrSwitch::Direct;
             for gpu in self.gpus.values_mut() {
                 // Firmware and drivers may have changed anything.
