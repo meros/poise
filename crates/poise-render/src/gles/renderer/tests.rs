@@ -38,10 +38,15 @@ fn make_solid_rgba(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
     buf
 }
 
+fn luma(img: &RgbaFrame, x: u32, y: u32) -> f32 {
+    let [r, g, b, _] = img.pixel(x, y);
+    (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)) / 255.0
+}
+
 fn region_luma_mean(img: &RgbaFrame, x0: u32, y0: u32, x1: u32, y1: u32) -> f32 {
     let sum: f32 = (y0..y1)
         .flat_map(|y| (x0..x1).map(move |x| (x, y)))
-        .map(|(x, y)| img.luma(x, y))
+        .map(|(x, y)| luma(img, x, y))
         .sum();
     sum / ((x1 - x0) * (y1 - y0)) as f32
 }
@@ -50,7 +55,7 @@ fn region_luma_variance(img: &RgbaFrame, x0: u32, y0: u32, x1: u32, y1: u32) -> 
     let mut vals = Vec::new();
     for y in y0..y1 {
         for x in x0..x1 {
-            vals.push(img.luma(x, y));
+            vals.push(luma(img, x, y));
         }
     }
     let mean = vals.iter().sum::<f32>() / (vals.len().max(1) as f32);
@@ -211,11 +216,11 @@ fn llvmpipe_liquid_glass_blur_refraction_bezel_feather_and_alpha() {
         .expect("render feathered glass");
     // Near the outer boundary (y=42), feathered variance stays closer to crisp backdrop than interior.
     let edge_diff: f32 = (120..200)
-        .map(|x| (feather_img.luma(x, 42) - bare_img.luma(x, 42)).abs())
+        .map(|x| (luma(&feather_img, x, 42) - luma(&bare_img, x, 42)).abs())
         .sum::<f32>()
         / 80.0;
     let hard_edge_diff: f32 = (120..200)
-        .map(|x| (glass_img.luma(x, 42) - bare_img.luma(x, 42)).abs())
+        .map(|x| (luma(&glass_img, x, 42) - luma(&bare_img, x, 42)).abs())
         .sum::<f32>()
         / 80.0;
     assert!(
@@ -316,8 +321,8 @@ fn llvmpipe_liquid_glass_photochromic_adapts_over_bright_backdrop() {
     let img_off = render_with_photochromic(&mut offscreen, 0.0);
     let img_on = render_with_photochromic(&mut offscreen, 0.75);
 
-    let bright_drop = img_off.luma(64, 64) - img_on.luma(64, 64);
-    let dark_drop = (img_off.luma(192, 64) - img_on.luma(192, 64)).abs();
+    let bright_drop = luma(&img_off, 64, 64) - luma(&img_on, 64, 64);
+    let dark_drop = (luma(&img_off, 192, 64) - luma(&img_on, 192, 64)).abs();
     assert!(
         bright_drop > 0.15,
         "photochromic glass should darken bright white backdrop: drop={bright_drop:.3}"

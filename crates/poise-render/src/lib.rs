@@ -49,7 +49,7 @@ pub use graph::{
 pub use kept::KeptGraph;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 pub use pipeline::RendererSelectionReport;
-pub use png::{GoldenDiff, PngError, RgbaFrame};
+pub use png::{PngError, RgbaFrame};
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 pub use renderer::{CaptureLook, PixelRect, Pixels, Renderer, RendererMemory};
 #[cfg(any(feature = "gles", feature = "vulkan"))]

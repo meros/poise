@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use poise_golden::Golden as _;
 use poise_harness::capture::CaptureClient;
 use poise_harness::common::flat_config;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};

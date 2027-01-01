@@ -37,7 +37,7 @@ EXCEPTIONS = {
     "crates/poise-config/src/lib.rs": "the terminal that Poise starts if nothing is set",
     "crates/poise-shell-i3/src/switcher.rs": "what the switcher calls some apps",
 }
-ONLY_TESTS = {"poise-harness", "poise-bench", "poise-testkit"}
+ONLY_TESTS = {"poise-harness", "poise-bench", "poise-golden", "poise-testkit"}
 
 NAME = re.compile(rf"(?<![a-z0-9])(?:{'|'.join(DRIVERS + APPS)})(?![a-z0-9])", re.I)
 EXTENSION = re.compile(r"(?:EGL|GL|VK)_[A-Z]+_\w+")

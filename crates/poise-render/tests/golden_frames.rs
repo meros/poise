@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 // Vulkan draws every scene here too, and its picture is compared.
 use mirror::Mirror as Gpu;
+use poise_golden::Golden as _;
 use poise_look_edge::{EdgeStyle, ReconcilerConfig, SceneReconciler};
 use poise_math::{Oklch, Rect, Srgba};
 use poise_presence::ProvenanceKind;

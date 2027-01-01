@@ -28,6 +28,7 @@ use std::os::unix::fs::MetadataExt;
 use std::time::Instant;
 
 use poise_buffer::{CardFile, Dmabuf, GbmDevice};
+use poise_golden::Golden as _;
 use poise_math::{Rect, TransferFunction, YuvCoding, pq_to_nits};
 use poise_render::gles::{GlDevice, GlesRenderer, ImportedTexture, TargetFormat, WallpaperSource};
 use poise_render::{

@@ -1,6 +1,7 @@
 //! A picture that an app hands over turned (`wl_surface.set_buffer_transform`) looks as the same one
 //! that is not: in every place where Poise draws a client's picture, with both renderers.
 
+use poise_golden::Golden as _;
 use poise_harness::HeadlessCompositor;
 use poise_harness::capture::CaptureClient;
 use poise_harness::common::{flat_config, run};

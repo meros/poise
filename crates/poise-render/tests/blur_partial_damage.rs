@@ -10,6 +10,7 @@ use crate::support::mirror;
 use std::collections::{BTreeMap, HashMap};
 
 use mirror::Mirror;
+use poise_golden::Golden as _;
 use poise_math::Rect;
 use poise_render::{KmsCapabilities, RenderGraph, RgbaFrame};
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};

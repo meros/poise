@@ -9,6 +9,7 @@ use crate::support::mirror;
 use std::collections::HashMap;
 
 use mirror::Mirror;
+use poise_golden::Golden as _;
 use poise_math::{LinearRgba, Rect, Srgba};
 use poise_render::{KeptGraph, KmsCapabilities, RenderGraph, RgbaFrame};
 use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind};

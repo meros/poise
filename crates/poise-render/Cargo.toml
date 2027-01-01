@@ -42,6 +42,7 @@ poise-presence = { workspace = true }
 poise-shell = { workspace = true }
 poise-shell-i3 = { workspace = true }
 poise-look-edge = { workspace = true }
+poise-golden = { workspace = true }
 poise-testkit = { workspace = true }
 proptest = { workspace = true }
 poise-wm = { workspace = true, features = ["test-support"] }

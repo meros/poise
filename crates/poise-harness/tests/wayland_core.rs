@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use poise_config::PoiseConfig;
+use poise_golden::Golden as _;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use poise_math::Rect;
 use poise_scene::EffectShape;

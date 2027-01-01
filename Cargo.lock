@@ -1801,6 +1801,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-golden"
+version = "0.10.0"
+dependencies = [
+ "image",
+ "poise-math",
+ "poise-render",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "poise-harness"
 version = "0.10.0"
 dependencies = [
@@ -1812,6 +1823,7 @@ dependencies = [
  "poise-buffer",
  "poise-config",
  "poise-devices",
+ "poise-golden",
  "poise-host",
  "poise-input",
  "poise-ipc",
@@ -1912,6 +1924,7 @@ version = "0.10.0"
 dependencies = [
  "poise-buffer",
  "poise-desktop",
+ "poise-golden",
  "poise-input",
  "poise-math",
  "poise-render",
@@ -1968,6 +1981,7 @@ dependencies = [
  "poise-buffer",
  "poise-config",
  "poise-desktop",
+ "poise-golden",
  "poise-look-edge",
  "poise-math",
  "poise-presence",
