@@ -9,7 +9,10 @@
 //! is used again when it comes back.
 
 use poise_math::Point;
-use smithay::backend::input::{ButtonState, TabletToolDescriptor, TabletToolType};
+use poise_types::input::{self, Device, PenAction, PenAxes, PenKind, PenTool};
+use smithay::backend::input::{
+    ButtonState, TabletToolCapabilities, TabletToolDescriptor, TabletToolType,
+};
 use smithay::input::pointer::CursorImageStatus;
 use smithay::reexports::wayland_protocols::wp::tablet::zv2::server::{
     zwp_tablet_manager_v2::{self, ZwpTabletManagerV2},
@@ -30,14 +33,14 @@ use smithay::wayland::tablet_manager::{
 };
 
 use super::PoiseState;
-use super::screen_input::{BTN_LEFT, Hold, Place, ScreenDevice, ScreenInputKind};
+use super::screen_input::{BTN_LEFT, Hold, Place};
 
 const BTN_RIGHT: u32 = 0x111;
 
 pub(super) struct Pen {
     pub(super) device: u32,
-    desc: TabletToolDescriptor,
-    tool: TabletToolHandle,
+    tool: PenTool,
+    handle: TabletToolHandle,
     tablet: TabletHandle,
     /// The surface that gets the pen's events.
     over: Option<WlSurface>,
@@ -61,34 +64,34 @@ impl Pen {
     }
 }
 
-/// What changed about a pen beside its place.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct PenAxes {
-    /// From 0 to 1, as the distance.
-    pub pressure: Option<f64>,
-    pub distance: Option<f64>,
-    /// In degrees.
-    pub tilt: Option<(f64, f64)>,
-    pub rotation: Option<f64>,
-    pub slider: Option<f64>,
-    /// Degrees and clicks.
-    pub wheel: Option<(f64, i32)>,
+/// As Smithay announces it.
+fn tool_descriptor(tool: &PenTool) -> TabletToolDescriptor {
+    let mut can = TabletToolCapabilities::empty();
+    can.set(TabletToolCapabilities::PRESSURE, tool.pressure);
+    can.set(TabletToolCapabilities::DISTANCE, tool.distance);
+    can.set(TabletToolCapabilities::TILT, tool.tilt);
+    can.set(TabletToolCapabilities::ROTATION, tool.rotation);
+    can.set(TabletToolCapabilities::SLIDER, tool.slider);
+    can.set(TabletToolCapabilities::WHEEL, tool.wheel);
+    TabletToolDescriptor {
+        tool_type: match tool.kind {
+            PenKind::Pen => TabletToolType::Pen,
+            PenKind::Eraser => TabletToolType::Eraser,
+            PenKind::Brush => TabletToolType::Brush,
+            PenKind::Pencil => TabletToolType::Pencil,
+            PenKind::Airbrush => TabletToolType::Airbrush,
+            PenKind::Mouse => TabletToolType::Mouse,
+            PenKind::Lens => TabletToolType::Lens,
+            PenKind::Totem => TabletToolType::Totem,
+            PenKind::Unknown => TabletToolType::Unknown,
+        },
+        hardware_serial: tool.serial,
+        hardware_id_wacom: tool.wacom_id,
+        capabilities: can,
+    }
 }
 
-/// What every event of a pen has.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PenEvent {
-    pub device: u32,
-    pub tool: TabletToolDescriptor,
-    /// On the device, each from 0 to 1.
-    pub at: (f64, f64),
-    /// How far it moved, for a tablet's mouse.
-    pub delta: (f64, f64),
-    pub axes: PenAxes,
-    pub time: u32,
-}
-
-fn tablet_descriptor(device: &ScreenDevice) -> TabletDescriptor {
+fn tablet_descriptor(device: &Device) -> TabletDescriptor {
     TabletDescriptor {
         name: device.name.clone(),
         // The protocol has the vendor first; Smithay sends the two as they come.
@@ -98,7 +101,7 @@ fn tablet_descriptor(device: &ScreenDevice) -> TabletDescriptor {
 }
 
 impl PoiseState {
-    pub(super) fn announce_tablet(&mut self, device: &ScreenDevice) {
+    pub(super) fn announce_tablet(&mut self, device: &Device) {
         self.seat
             .tablet_seat()
             .add_tablet::<Self>(&self.display_handle, &tablet_descriptor(device));
@@ -110,21 +113,21 @@ impl PoiseState {
             .is_some_and(|c| self.screen_input.tablet_seats.contains_key(&c.id()))
     }
 
-    fn pen(&mut self, event: &PenEvent) -> Option<usize> {
+    fn known_pen(&mut self, device: u32, tool: &PenTool) -> Option<usize> {
         let mut pens = self.screen_input.pens.iter();
-        let known = pens.position(|p| p.device == event.device && p.desc == event.tool);
+        let known = pens.position(|p| p.device == device && p.tool == *tool);
         if known.is_some() {
             return known;
         }
-        let descriptor = tablet_descriptor(self.screen_device(event.device)?);
+        let descriptor = tablet_descriptor(self.screen_device(device)?);
         let seat = self.seat.tablet_seat();
         let display = self.display_handle.clone();
         let tablet = seat.add_tablet::<Self>(&display, &descriptor);
-        let tool = seat.add_tool(self, &display, &event.tool);
+        let handle = seat.add_tool(self, &display, &tool_descriptor(tool));
         self.screen_input.pens.push(Pen {
-            device: event.device,
-            desc: event.tool.clone(),
-            tool,
+            device,
+            tool: *tool,
+            handle,
             tablet,
             over: None,
             hold: None,
@@ -136,46 +139,42 @@ impl PoiseState {
     }
 
     /// Bring the pen to its new place. `None` where it has no effect.
-    fn move_pen(&mut self, event: &PenEvent) -> Option<usize> {
+    fn move_pen(&mut self, device: u32, event: &input::Pen, time: u32) -> Option<usize> {
         if self.input_held {
             return None;
         }
-        let i = self.pen(event)?;
-        let relative = matches!(
-            event.tool.tool_type,
-            TabletToolType::Mouse | TabletToolType::Lens
-        );
+        let i = self.known_pen(device, &event.tool)?;
+        let relative = matches!(event.tool.kind, PenKind::Mouse | PenKind::Lens);
         let at = if relative {
             let to = Point::new(
-                self.pointer_pos.x + event.delta.0 as f32,
-                self.pointer_pos.y + event.delta.1 as f32,
+                self.pointer_pos.x + event.by.0 as f32,
+                self.pointer_pos.y + event.by.1 as f32,
             );
             self.along_screens(self.pointer_pos, to)
         } else {
-            match self.place_of(event.device, event.at.0, event.at.1) {
+            match self.place_of(device, event.at) {
                 Place::At(at) => at,
                 Place::Dark => {
                     self.clients.user_acted(self.now_ms());
-                    self.pen_leaves(i, event.time);
+                    self.pen_leaves(i, time);
                     return None;
                 }
                 Place::Nowhere => {
-                    self.pen_leaves(i, event.time);
+                    self.pen_leaves(i, time);
                     return None;
                 }
             }
         };
         self.clients.user_acted(self.now_ms());
-        if self.screen_input.pens[i].is_pointer() || !self.pen_to_client(i, at, event) {
-            self.pen_off_client(i, event.time);
-            self.forward_pointer_motion(at, event.time);
+        if self.screen_input.pens[i].is_pointer() || !self.pen_to_client(i, at, &event.axes, time) {
+            self.pen_off_client(i, time);
+            self.forward_pointer_motion(at, time);
         }
         Some(i)
     }
 
     /// Give the pen's motion to the app under it. `false` when there is none that takes it.
-    fn pen_to_client(&mut self, i: usize, at: Point, event: &PenEvent) -> bool {
-        let time = event.time;
+    fn pen_to_client(&mut self, i: usize, at: Point, axes: &PenAxes, time: u32) -> bool {
         let (surface, local) = if let Some((surface, hold)) = &self.screen_input.pens[i].hold {
             (surface.clone(), hold.local(at))
         } else {
@@ -210,26 +209,25 @@ impl PoiseState {
         }
         let pen = &mut self.screen_input.pens[i];
         pen.over = Some(surface.clone());
-        let axes = event.axes;
-        axes.pressure.inspect(|v| pen.tool.pressure(*v));
-        axes.distance.inspect(|v| pen.tool.distance(*v));
-        axes.tilt.inspect(|v| pen.tool.tilt(*v));
-        axes.rotation.inspect(|v| pen.tool.rotation(*v));
-        axes.slider.inspect(|v| pen.tool.slider_position(*v));
-        axes.wheel.inspect(|v| pen.tool.wheel(v.0, v.1));
+        axes.pressure.inspect(|v| pen.handle.pressure(*v));
+        axes.distance.inspect(|v| pen.handle.distance(*v));
+        axes.tilt.inspect(|v| pen.handle.tilt(*v));
+        axes.rotation.inspect(|v| pen.handle.rotation(*v));
+        axes.slider.inspect(|v| pen.handle.slider_position(*v));
+        axes.wheel.inspect(|v| pen.handle.wheel(v.0, v.1));
         let location = (f64::from(at.x), f64::from(at.y));
         let origin = (
             location.0 - f64::from(local.x),
             location.1 - f64::from(local.y),
         );
         // The first motion on a surface only brings the pen there; the axes wait for the next.
-        let times = if entered && axes != PenAxes::default() {
+        let times = if entered && *axes != PenAxes::default() {
             2
         } else {
             1
         };
         for _ in 0..times {
-            pen.tool.motion(
+            pen.handle.motion(
                 location.into(),
                 Some((surface.clone(), origin.into())),
                 &pen.tablet,
@@ -247,17 +245,17 @@ impl PoiseState {
             return;
         }
         if pen.hold.take().is_some() {
-            pen.tool.tip_up(time);
+            pen.handle.tip_up(time);
         }
         for button in std::mem::take(&mut pen.buttons) {
-            pen.tool.button(
+            pen.handle.button(
                 button,
                 ButtonState::Released,
                 SERIAL_COUNTER.next_serial(),
                 time,
             );
         }
-        pen.tool.proximity_out(time);
+        pen.handle.proximity_out(time);
         self.set_cursor_image(CursorImageStatus::default_named());
     }
 
@@ -275,31 +273,33 @@ impl PoiseState {
         self.pen_off_client(i, time);
     }
 
-    /// The pen came near the screen, or went away from it.
-    pub fn pen_near(&mut self, event: &PenEvent, near: bool) {
-        if near {
-            self.move_pen(event);
-        } else if let Some(i) = self.pen(event) {
-            self.pen_leaves(i, event.time);
+    /// A pen did something on the tablet or screen `device`.
+    pub(crate) fn pen(&mut self, device: u32, event: &input::Pen, time: u32) {
+        if event.action == PenAction::Away {
+            if let Some(i) = self.known_pen(device, &event.tool) {
+                self.pen_leaves(i, time);
+            }
+            return;
+        }
+        let Some(i) = self.move_pen(device, event, time) else {
+            return;
+        };
+        match event.action {
+            PenAction::Near | PenAction::Away | PenAction::Move => {}
+            PenAction::TipDown => self.pen_tip(i, true, time),
+            PenAction::TipUp => self.pen_tip(i, false, time),
+            PenAction::Button { code, pressed } => self.pen_button(i, code, pressed, time),
         }
     }
 
-    pub fn pen_moved(&mut self, event: &PenEvent) {
-        self.move_pen(event);
-    }
-
     /// The tip (or the eraser) went down or came up.
-    pub fn pen_tip(&mut self, event: &PenEvent, down: bool) {
-        let Some(i) = self.move_pen(event) else {
-            return;
-        };
-        let time = event.time;
+    fn pen_tip(&mut self, i: usize, down: bool, time: u32) {
         if !down {
             let pen = &mut self.screen_input.pens[i];
             if std::mem::take(&mut pen.tip_is_button) {
                 self.forward_pointer_button(BTN_LEFT, false, time);
             } else if pen.hold.take().is_some() {
-                pen.tool.tip_up(time);
+                pen.handle.tip_up(time);
             }
             return;
         }
@@ -326,24 +326,21 @@ impl PoiseState {
             && pen.over.as_ref() == Some(&surface)
         {
             let serial = SERIAL_COUNTER.next_serial();
-            pen.tool.tip_down(serial, time);
+            pen.handle.tip_down(serial, time);
             pen.hold = Some((surface.clone(), hold));
             self.user_acted_on(Some(&surface), serial);
         }
     }
 
     /// A button on the side of the pen.
-    pub fn pen_button(&mut self, event: &PenEvent, button: u32, pressed: bool) {
-        let Some(i) = self.move_pen(event) else {
-            return;
-        };
-        let time = event.time;
+    fn pen_button(&mut self, i: usize, button: u32, pressed: bool, time: u32) {
         let pen = &mut self.screen_input.pens[i];
         if pressed {
             if let Some(over) = pen.over.clone() {
                 let serial = SERIAL_COUNTER.next_serial();
                 pen.buttons.push(button);
-                pen.tool.button(button, ButtonState::Pressed, serial, time);
+                pen.handle
+                    .button(button, ButtonState::Pressed, serial, time);
                 self.user_acted_on(Some(&over), serial);
                 return;
             }
@@ -354,7 +351,7 @@ impl PoiseState {
             }
         } else if let Some(n) = pen.buttons.iter().position(|b| *b == button) {
             pen.buttons.remove(n);
-            pen.tool.button(
+            pen.handle.button(
                 button,
                 ButtonState::Released,
                 SERIAL_COUNTER.next_serial(),
@@ -367,59 +364,13 @@ impl PoiseState {
             }
         }
     }
-
-    pub(super) fn test_pen(&mut self, words: &[&str], time: u32) -> Option<()> {
-        use smithay::backend::input::TabletToolCapabilities as Can;
-        let [device, tool, what, x, y, rest @ ..] = words else {
-            return None;
-        };
-        let number = |i: usize| rest.get(i)?.parse::<f64>().ok();
-        let event = PenEvent {
-            device: self.screen_device_named(ScreenInputKind::Pen, device)?,
-            tool: TabletToolDescriptor {
-                tool_type: match *tool {
-                    "pen" => TabletToolType::Pen,
-                    "eraser" => TabletToolType::Eraser,
-                    "mouse" => TabletToolType::Mouse,
-                    _ => return None,
-                },
-                hardware_serial: 7,
-                hardware_id_wacom: 0,
-                capabilities: Can::PRESSURE | Can::TILT,
-            },
-            at: (x.parse().ok()?, y.parse().ok()?),
-            delta: (0.0, 0.0),
-            axes: PenAxes {
-                pressure: number(0),
-                tilt: number(1).zip(number(2)),
-                ..PenAxes::default()
-            },
-            time,
-        };
-        match *what {
-            "in" => self.pen_near(&event, true),
-            "out" => self.pen_near(&event, false),
-            "move" => self.pen_moved(&event),
-            "down" => self.pen_tip(&event, true),
-            "up" => self.pen_tip(&event, false),
-            "press" | "release" => {
-                let event = PenEvent {
-                    axes: PenAxes::default(),
-                    ..event
-                };
-                self.pen_button(&event, number(0)? as u32, *what == "press");
-            }
-            _ => return None,
-        }
-        Some(())
-    }
 }
 
 impl TabletSeatHandler for PoiseState {
     /// The app under a pen (Smithay checks that it is) sets the cursor.
     fn tablet_tool_image(&mut self, tool: &TabletToolDescriptor, image: CursorImageStatus) {
         let mut pens = self.screen_input.pens.iter();
-        if !pens.any(|p| p.desc == *tool && p.over.is_some()) {
+        if !pens.any(|p| tool_descriptor(&p.tool) == *tool && p.over.is_some()) {
             return;
         }
         let surface = match &image {

@@ -1,8 +1,6 @@
 //! Touchpad gestures: the shell is asked first, and the client gets what the shell lets go.
 
-use poise_input::GestureKind;
-use poise_math::Point;
-use poise_shell::{Gesture, GesturePhase, Handled};
+use poise_shell::{Gesture, GestureKind, GesturePhase, Handled};
 use smithay::input::pointer::{
     GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent,
     GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
@@ -28,7 +26,7 @@ impl PoiseState {
     /// swipe's direction, the engine holds the begin and the updates; when the shell lets the
     /// gesture go, they are replayed to the client in order, so no swipe is lost. While the session
     /// is locked the shell gets nothing.
-    fn gesture_phase(&mut self, kind: GestureKind, phase: GesturePhase, time: u32) {
+    pub(crate) fn gesture_phase(&mut self, kind: GestureKind, phase: GesturePhase, time: u32) {
         self.pointer_is_back(true);
         if let GesturePhase::Begin { .. } = phase {
             self.clients.user_acted(self.now_ms());
@@ -93,11 +91,6 @@ impl PoiseState {
 
     /// The shell's answer to one phase: it runs what the gesture does itself.
     fn ask_shell(&mut self, kind: GestureKind, phase: GesturePhase, time: u32) -> Handled {
-        let kind = match kind {
-            GestureKind::Swipe => poise_shell::GestureKind::Swipe,
-            GestureKind::Pinch => poise_shell::GestureKind::Pinch,
-            GestureKind::Hold => poise_shell::GestureKind::Hold,
-        };
         let event = poise_shell::Event::Gesture(Gesture {
             kind,
             phase,
@@ -201,47 +194,5 @@ impl PoiseState {
             (GestureKind::Hold, GesturePhase::Update { .. }) => return,
         }
         pointer.frame(self);
-    }
-
-    pub fn gesture_swipe_begin(&mut self, fingers: u32, time: u32) {
-        self.gesture_phase(GestureKind::Swipe, GesturePhase::Begin { fingers }, time);
-    }
-
-    pub fn gesture_swipe_update(&mut self, dx: f64, dy: f64, time: u32) {
-        let phase = GesturePhase::Update {
-            delta: Point::new(dx as f32, dy as f32),
-            scale: 1.0,
-            rotation: 0.0,
-        };
-        self.gesture_phase(GestureKind::Swipe, phase, time);
-    }
-
-    pub fn gesture_swipe_end(&mut self, cancelled: bool, time: u32) {
-        self.gesture_phase(GestureKind::Swipe, GesturePhase::End { cancelled }, time);
-    }
-
-    pub fn gesture_pinch_begin(&mut self, fingers: u32, time: u32) {
-        self.gesture_phase(GestureKind::Pinch, GesturePhase::Begin { fingers }, time);
-    }
-
-    pub fn gesture_pinch_update(&mut self, dx: f64, dy: f64, scale: f64, rotation: f64, time: u32) {
-        let phase = GesturePhase::Update {
-            delta: Point::new(dx as f32, dy as f32),
-            scale,
-            rotation,
-        };
-        self.gesture_phase(GestureKind::Pinch, phase, time);
-    }
-
-    pub fn gesture_pinch_end(&mut self, cancelled: bool, time: u32) {
-        self.gesture_phase(GestureKind::Pinch, GesturePhase::End { cancelled }, time);
-    }
-
-    pub fn gesture_hold_begin(&mut self, fingers: u32, time: u32) {
-        self.gesture_phase(GestureKind::Hold, GesturePhase::Begin { fingers }, time);
-    }
-
-    pub fn gesture_hold_end(&mut self, cancelled: bool, time: u32) {
-        self.gesture_phase(GestureKind::Hold, GesturePhase::End { cancelled }, time);
     }
 }

@@ -49,6 +49,7 @@ pub mod spring_clock;
 pub(crate) mod stall;
 pub mod state;
 pub(crate) mod suspend;
+mod take_input;
 pub mod toplevel_policy;
 pub mod transaction;
 pub mod virtual_input;

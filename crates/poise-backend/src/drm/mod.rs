@@ -55,6 +55,7 @@ use std::time::{Duration, Instant};
 use calloop::{LoopHandle, RegistrationToken};
 use poise_kms::pretend;
 use poise_render::{Renderer, RendererPreference};
+use poise_types::input::DeviceId;
 use serde_json::json;
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
 use smithay::backend::session::Event as SessionEvent;
@@ -78,7 +79,7 @@ use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
 use crate::spring_clock::SpringClock;
-use crate::state::{PoiseState, ScreenInputKind};
+use crate::state::PoiseState;
 
 use connectors::object_property;
 use gpus::{GpuDevice, canonical_device_list, no_card};
@@ -166,10 +167,7 @@ struct DrmRuntime {
     ignored_secondary_gpus: HashSet<libc::dev_t>,
     last_health_log: Instant,
     /// Live libinput devices, re-configured when the input config generation changes.
-    /// Each with its number in the state ([`PoiseState::input_device_added`]).
-    input_devices: Vec<(libinput_rs::Device, u32)>,
-    /// Those of them that are touchscreens or take pens, with the number the state knows them by.
-    screen_devices: Vec<(libinput_rs::Device, ScreenInputKind, u32)>,
+    input_devices: Vec<(libinput_rs::Device, DeviceId)>,
     applied_input_generation: u64,
     /// `state.keyboard_leds` generation last set on the libinput keyboards.
     applied_led_generation: u64,
@@ -426,7 +424,6 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         ignored_secondary_gpus: HashSet::new(),
         last_health_log: Instant::now(),
         input_devices: Vec::new(),
-        screen_devices: Vec::new(),
         applied_input_generation: 0,
         applied_led_generation: 0,
         device_allowlist,

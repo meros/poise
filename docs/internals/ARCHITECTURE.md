@@ -136,6 +136,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | What a command asks of a layout, tree or flat | `poise-wm/src/arrangement.rs`; what moves tiles: `poise-wm/src/arrangement/change.rs` |
 | Which key does what | `poise-shell-i3/src/bindings.rs` (decides), `poise-backend/src/keys.rs` (reads and forwards) |
 | Shortcuts that apps register | `poise-shell-i3/src/app_shortcuts/` (decides), `poise-backend/src/protocols/global_shortcuts.rs` (translates), `poise-portal/src/dbus.rs` (speaks with the portal) |
+| What devices can report | `poise-types/src/input.rs` (the events), `poise-backend/src/take_input.rs` (where they go); from libinput: `poise-backend/src/drm/input.rs` |
 | What the pointer holds, and what ends that | `poise-shell-i3/src/hold.rs`; who gets a press: `poise-shell-i3/src/pointer_events.rs` |
 | Moving a window with the pointer | `poise-shell-i3/src/carry.rs`; where a tile lands: `poise-wm/src/tiled_drop.rs` |
 | Swipes on the touchpad | `poise-shell-i3/src/gesture.rs` and `poise-shell-i3/src/swipe.rs` |
@@ -194,6 +195,9 @@ and a clip with round corners. Something that moves has a goal and a remaining d
 - The graph records which part of each screen changed, and only that part is drawn.
 
 ## Input
+
+Whatever reads devices, libinput's reader, the nested window or a test, turns them into the same plain events.
+From there on nobody asks where input came from.
 
 Hit-testing walks the scene as last drawn and maps the pointer back through each node's transform. A
 window that is drawn small, moved or cloned therefore takes clicks exactly where the user sees it.

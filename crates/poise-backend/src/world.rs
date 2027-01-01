@@ -9,9 +9,9 @@ use poise_shell::{
     Decoration, DecorationWish, DeviceKind, Effects, Event, InputDevice, OutputInfo, Shell,
     WindowCommit, WindowInfo, WindowStates, X11Properties,
 };
+use poise_types::input::{Device, DeviceType};
 use poise_types::{OutputId, SurfaceId, WindowId};
 use poise_wayland::{TitleBar, ToplevelWish};
-use smithay::backend::input::{Device, DeviceCapability};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
@@ -374,33 +374,32 @@ impl PoiseState {
         })
     }
 
-    /// A libinput device appeared (DRM). The nested and headless backends have their seat's
-    /// virtual keyboard and pointer instead ([`Self::add_virtual_devices`]).
-    pub fn world_device_added(&mut self, device: &impl Device) {
-        let caps = [
-            (DeviceCapability::Keyboard, DeviceKind::Keyboard),
-            (DeviceCapability::Pointer, DeviceKind::Pointer),
-            (DeviceCapability::Touch, DeviceKind::Touch),
-            (DeviceCapability::TabletTool, DeviceKind::Tablet),
-            (DeviceCapability::Switch, DeviceKind::Switch),
-        ];
-        let mut kinds: Vec<DeviceKind> = caps
-            .into_iter()
-            .filter(|(cap, _)| device.has_capability(*cap))
-            .map(|(_, kind)| kind)
-            .collect();
+    /// A device appeared. The nested and headless backends have their seat's virtual keyboard and
+    /// pointer instead ([`Self::add_virtual_devices`]).
+    pub(crate) fn world_device_added(&mut self, device: &Device) {
+        let mut kinds: Vec<DeviceKind> = Vec::new();
+        for ty in &device.types {
+            kinds.push(match ty {
+                DeviceType::Keyboard => DeviceKind::Keyboard,
+                DeviceType::Pointer | DeviceType::Touchpad => DeviceKind::Pointer,
+                DeviceType::Touch => DeviceKind::Touch,
+                DeviceType::TabletTool => DeviceKind::Tablet,
+                DeviceType::Switch => DeviceKind::Switch,
+                DeviceType::TabletPad => continue,
+            });
+        }
         if kinds.is_empty() {
             kinds.push(DeviceKind::Other);
         }
         self.world.add_device(InputDevice {
-            name: device.name(),
+            name: device.name.clone(),
             kinds,
             virtual_device: false,
         });
     }
 
-    pub fn world_device_removed(&mut self, device: &impl Device) {
-        self.world.remove_device(&device.name());
+    pub(crate) fn world_device_removed(&mut self, device: &Device) {
+        self.world.remove_device(&device.name);
     }
 
     /// The seat of a backend without libinput: one keyboard and one pointer.

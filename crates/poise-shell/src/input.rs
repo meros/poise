@@ -2,6 +2,7 @@
 //! reading types; the matching against bindings stays there.
 
 use poise_types::WindowId;
+pub use poise_types::input::{ScrollSource, Switch};
 use serde::{Deserialize, Serialize};
 
 /// Keyboard modifier bitflags.
@@ -150,34 +151,5 @@ pub struct Axis {
     /// Wheel clicks (120 per detent, as `wl_pointer.axis_value120`).
     pub horizontal_v120: i32,
     pub vertical_v120: i32,
-    pub source: AxisSource,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum AxisSource {
-    #[default]
-    Wheel,
-    Finger,
-    Continuous,
-    WheelTilt,
-}
-
-/// A hardware switch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Switch {
-    Lid,
-    Tablet,
-}
-
-impl Switch {
-    /// The trigger name sway's `bindswitch` uses: `lid:on`, `tablet:off`.
-    #[must_use]
-    pub const fn trigger(self, on: bool) -> &'static str {
-        match (self, on) {
-            (Self::Lid, true) => "lid:on",
-            (Self::Lid, false) => "lid:off",
-            (Self::Tablet, true) => "tablet:on",
-            (Self::Tablet, false) => "tablet:off",
-        }
-    }
+    pub source: ScrollSource,
 }

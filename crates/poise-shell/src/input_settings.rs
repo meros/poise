@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use poise_types::input::DeviceType;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AccelProfile, InputConfig};
@@ -243,15 +244,15 @@ pub struct KeymapSettings {
 }
 
 /// The types that sway knows, as in `type:touchpad`.
-pub const INPUT_TYPES: [&str; 7] = [
-    "keyboard",
-    "pointer",
-    "touchpad",
-    "touch",
-    "tablet_tool",
-    "tablet_pad",
-    "switch",
-];
+pub const INPUT_TYPES: [&str; DeviceType::ALL.len()] = {
+    let mut names = [""; DeviceType::ALL.len()];
+    let mut i = 0;
+    while i < names.len() {
+        names[i] = DeviceType::ALL[i].name();
+        i += 1;
+    }
+    names
+};
 
 /// An input device, and what is in force for it: `None` where the device has no such setting.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
