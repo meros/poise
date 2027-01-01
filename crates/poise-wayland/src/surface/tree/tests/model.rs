@@ -260,7 +260,7 @@ impl Model {
     fn newest(&self, surface: SurfaceId) -> Option<u32> {
         let sent = self.sent.iter().flat_map(|(batch, _)| batch);
         let committed = sent.chain(&self.loose).filter(|r| r.surface == surface);
-        let committed = committed.filter_map(|r| r.stays).last();
+        let committed = committed.filter_map(|r| r.stays).next_back();
         self.all[&surface].stays.or(committed)
     }
 }

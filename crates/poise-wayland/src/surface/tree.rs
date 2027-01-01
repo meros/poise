@@ -32,7 +32,7 @@ use poise_types::SurfaceId;
 /// It holds only what the app said since its last commit, so a part that did not change is empty. Two
 /// kinds of parts are in it. Some stay until the app changes them, such as the scale. Others count
 /// once, such as damage.
-pub(crate) trait Parts: Default + Debug {
+pub(crate) trait Carried: Default + Debug {
     /// Of the parts that stay, what counts now.
     type Stays: Default + Debug;
 
@@ -90,7 +90,7 @@ struct Commit<X> {
     order: Vec<Place>,
 }
 
-impl<X: Parts> Commit<X> {
+impl<X: Carried> Commit<X> {
     fn clear(&mut self) {
         self.parts.clear();
         self.restacked = false;
@@ -115,7 +115,7 @@ impl<X> Default for Commits<X> {
     }
 }
 
-impl<X: Parts> Commits<X> {
+impl<X: Carried> Commits<X> {
     /// How many empty commits a list keeps for later.
     const SPARE: usize = 64;
 
@@ -164,7 +164,7 @@ impl<X> Default for Applied<X> {
     }
 }
 
-impl<X: Parts> Applied<X> {
+impl<X: Carried> Applied<X> {
     /// Hand each commit to `each`, with whether the children of its surface changed: which there are,
     /// where, or in which order. What `each` leaves in it is dropped, so nothing counts twice.
     pub(crate) fn take(&mut self, mut each: impl FnMut(SurfaceId, &mut X, bool)) {
@@ -184,7 +184,7 @@ struct Batch<X> {
 }
 
 #[derive(Debug, Default)]
-struct Node<X: Parts> {
+struct Node<X: Carried> {
     parent: Option<SurfaceId>,
     /// It goes with its parent. Says nothing without one.
     sync: bool,
@@ -208,7 +208,7 @@ struct Node<X: Parts> {
 
 /// All surfaces.
 #[derive(Debug)]
-pub(crate) struct Tree<X: Parts> {
+pub(crate) struct Tree<X: Carried> {
     all: BTreeMap<SurfaceId, Node<X>>,
     /// The oldest first.
     waiting: Vec<Batch<X>>,
@@ -223,7 +223,7 @@ pub(crate) struct Tree<X: Parts> {
     stack: Vec<SurfaceId>,
 }
 
-impl<X: Parts> Default for Tree<X> {
+impl<X: Carried> Default for Tree<X> {
     fn default() -> Self {
         Self {
             all: BTreeMap::new(),
@@ -239,7 +239,7 @@ impl<X: Parts> Default for Tree<X> {
 }
 
 /// What a command is told of a surface that is not there changes nothing.
-impl<X: Parts> Tree<X> {
+impl<X: Carried> Tree<X> {
     /// How many empty batches are kept for later.
     const SPARE: usize = 8;
 
@@ -632,7 +632,7 @@ impl<X: Parts> Tree<X> {
 }
 
 /// `commit` counts from now on.
-fn apply<X: Parts>(
+fn apply<X: Carried>(
     surface: SurfaceId,
     stays: &mut X::Stays,
     order: &mut Vec<Place>,

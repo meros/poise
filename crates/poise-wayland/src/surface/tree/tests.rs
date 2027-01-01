@@ -14,7 +14,7 @@ struct Said {
     once: Vec<u32>,
 }
 
-impl Parts for Said {
+impl Carried for Said {
     type Stays = Option<u32>;
 
     fn put(&mut self, later: &mut Self) {
@@ -241,7 +241,7 @@ fn surfaces_are_told_from_the_bottom_up_with_their_place() {
 fn nothing_read_or_gone_is_kept() {
     #[derive(Debug, Default)]
     struct Picture(Option<Rc<()>>);
-    impl Parts for Picture {
+    impl Carried for Picture {
         type Stays = ();
         fn put(&mut self, later: &mut Self) {
             self.0 = later.0.take().or(self.0.take());
