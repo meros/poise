@@ -24,6 +24,10 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **A busy app is no longer closed when much happens at once:** Without `poise-host`, as when you try Poise in a
   window, an app that stood still for a moment under a fast mouse could lose its connection, and with it all its
   windows. Now Poise keeps what the app has not read yet.
+- **HDR comes on together with its picture:** The mode, the colours and the picture reach the screen in one step. If the
+  screen or a dock refuses HDR, the picture stays as it is and does not blink. Before you go to a console, a screen in
+  HDR goes dark and the console shows in ordinary colours. To try HDR without turning the screen off for it, also after
+  a sleep, send `poisectl poise_hdr_switch direct` ([HARDWARE.md](HARDWARE.md#hdr)).
 - **Night light changes the colours without a hitch:** A new colour temperature goes to the screen together with the
   picture, and Poise no longer stands still for it. A card with a finer colour table gets finer steps. If you log in
   after another desktop that left its own colours in the card, they are gone with Poise's first picture.

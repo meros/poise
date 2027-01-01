@@ -6,6 +6,7 @@ use poise_math::{Rect, YuvCoding};
 use poise_render::OverlayPlanePlan;
 use poise_types::OutputTransform;
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
+use tracing::info;
 
 use super::KmsOutputPresenter;
 use crate::drm::health::FrameError;
@@ -170,9 +171,6 @@ impl KmsOutputPresenter {
         overlays: &[PreparedOverlay],
         cursor_at: Option<(i32, i32)>,
     ) -> Result<(), FrameError> {
-        if self.hdr.pretend_refusal() {
-            return Err(FrameError::Other("refused by POISE_TEST_HDR".to_string()));
-        }
         let sets_mode = self.screen.sets_mode(card);
         let refused = |refusal| FrameError::Refused { refusal, sets_mode };
         if sets_mode && self.pretend_late_refusal() {
@@ -180,8 +178,24 @@ impl KmsOutputPresenter {
         }
         let overlays: Vec<_> = overlays.iter().map(PreparedOverlay::picture).collect();
         let pointer = self.pointer_at(cursor_at);
+        let link_was = self.link_before_switch(card);
         let shown = self.screen.show(card, main, &overlays, pointer.as_ref());
+        if shown.is_err() && self.power.lit() && !card.is_lit(self.screen.crtc) {
+            self.went_dark();
+        }
         self.flip = Some(shown.map_err(refused)?);
+        if let Some(link_was) = link_was {
+            let hdr = self.screen.signal.hdr;
+            info!(
+                output = %self.name,
+                hdr = hdr.is_some(),
+                peak_nits = hdr.map(|hdr| hdr.max_luminance),
+                max_bpc = self.screen.signal.max_bpc,
+                direct = self.screen.direct,
+                link_was,
+                "connector switched"
+            );
+        }
         Ok(())
     }
 }

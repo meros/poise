@@ -233,12 +233,18 @@ primaries come from the EDID.
   frame, or alone when the picture stays. An app always sees 256 steps or what the kernel says for its old
   call, as it keeps the first number over a live switch; Poise stretches its ramp to the card's table. The
   last Poise's ramp stays on the screen until the apps are back.
-- **Switching** happens only while the CRTC is dark and after a test commit, so no frame is shown with
-  the wrong encoding. A refusal at the test, the switch or the first frame returns the output to SDR
-  until the `hdr` setting changes. Poise turns HDR off before its own VT switch. After a sleep
-  (`drm/sleep.rs`: `CLOCK_BOOTTIME` ran ahead of `CLOCK_MONOTONIC`) it lights the screen in SDR for a
-  second and then switches, because one panel stayed black when HDR came first. After a crash the
-  connector stays in PQ until the next compositor sets it.
+- **The signal is a part of what a screen shows**, like its mode (`poise-kms`, `Signal`). The first frame
+  in HDR brings it along: mode, metadata, colour space, bits, ramp and picture are one commit, so no frame
+  is shown with the wrong encoding. `drm/hdr.rs` only decides when.
+- **Switching** is asked of the kernel with that very frame, so a screen that cannot do it never blinks.
+  Then the screen is turned off, and the commit lights it again. `poise_hdr_switch direct` over IPC leaves
+  out the dark moment, for a panel that does not need it. A refusal at the test, the commit or the first
+  frame returns the output to SDR until the `hdr` setting changes.
+- **After a sleep** (`drm/sleep.rs`: `CLOCK_BOOTTIME` ran ahead of `CLOCK_MONOTONIC`) or another session,
+  nothing is taken as known, and the first frame sends everything. With HDR on, the screen shows SDR for a
+  second and then switches, because one panel stayed black when HDR came first; not with `direct`.
+- **Before its own VT switch** Poise turns a screen in HDR off and has its connector carry SDR. After a
+  crash the connector stays in PQ until the next compositor sets it.
 
 Which hardware this works on is in [HARDWARE.md](../HARDWARE.md). `dev/run-vkms-hdr.sh` tests the
 switching on a virtual screen.

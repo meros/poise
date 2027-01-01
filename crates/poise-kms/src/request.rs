@@ -53,7 +53,10 @@ impl Request {
 
     /// Properties of one object follow each other.
     pub(crate) fn set(&mut self, object: impl Into<RawResourceHandle>, property: Id, value: u64) {
-        let object = u32::from(object.into());
+        self.set_raw(u32::from(object.into()), property, value);
+    }
+
+    pub(crate) fn set_raw(&mut self, object: u32, property: Id, value: u64) {
         if self.objects.last() != Some(&object) {
             self.objects.push(object);
             self.counts.push(0);
@@ -249,5 +252,9 @@ mod tests {
         assert_eq!(bytes[..6], [0, 0, 0, 0, 2, 0]);
         let numbers: Vec<u8> = bytes[6..].iter().copied().step_by(2).collect();
         assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0]);
+        assert_eq!(HdrMetadata::from_bytes(&bytes), Some(hdr));
+        assert_eq!(HdrMetadata::from_bytes(&bytes[..30]), None, "cut off");
+        let other = [&[1], &bytes[1..]].concat();
+        assert_eq!(HdrMetadata::from_bytes(&other), None, "of another type");
     }
 }

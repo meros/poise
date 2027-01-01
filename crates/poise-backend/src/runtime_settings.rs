@@ -11,7 +11,7 @@ use poise_shell::config::{OutputConfig, or_default};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::outputs::HdrDimming;
+use crate::outputs::{HdrDimming, HdrSwitch};
 use crate::state::PoiseState;
 
 /// Every field is read by itself: a value that another build wrote differently is left out, and
@@ -30,6 +30,9 @@ pub(crate) struct EngineSettings {
     /// `poise_hdr_dimming`.
     #[serde(deserialize_with = "or_default")]
     pub(crate) hdr_dimming: HdrDimming,
+    /// `poise_hdr_switch`.
+    #[serde(deserialize_with = "or_default")]
+    pub(crate) hdr_switch: HdrSwitch,
     #[serde(deserialize_with = "or_default")]
     pub(crate) caps_lock: bool,
     /// `None` when it is as `xkb_numlock` says.
@@ -57,6 +60,7 @@ impl PoiseState {
             outputs: self.output_mgmt.lasting_overrides(),
             arranged: Some(self.output_mgmt.arranged.clone()),
             hdr_dimming: self.output_mgmt.hdr_dimming,
+            hdr_switch: self.output_mgmt.hdr_switch,
             caps_lock: locks.caps == Some(true),
             num_lock: locks.num.filter(|on| *on != num_lock),
         }
@@ -82,6 +86,7 @@ mod tests {
                 },
             )]),
             hdr_dimming: HdrDimming::Panel,
+            hdr_switch: HdrSwitch::Direct,
             ..EngineSettings::default()
         };
         let mut snapshot = json!({ "settings": settings });

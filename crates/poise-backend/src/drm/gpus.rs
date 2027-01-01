@@ -17,6 +17,7 @@ use poise_buffer::{
     Allocator, CardFile, DrmNode, Fence, FormatSet, GbmAllocator, GbmBufferFlags, GbmDevice,
     Layouts, Modifier, NodeType,
 };
+use poise_kms::pretend::PretendHdr;
 use poise_kms::{Card, DrmCard};
 use poise_render::gles::{GlesRenderBackend, WallpaperWaker};
 use poise_render::{RendererPreference, RendererSelectionReport, VulkanDevicePreference};
@@ -243,7 +244,12 @@ impl DrmRuntime {
         }
 
         let driver = driver_of(&drm_fd);
-        let card = DrmCard::new(drm_fd.clone()).and_then(|kernel| Card::new(Box::new(kernel)));
+        let card = DrmCard::new(drm_fd.clone()).and_then(|kernel| {
+            Card::new(match rt.pretend_hdr {
+                Some(answer) => Box::new(PretendHdr::new(kernel, answer)),
+                None => Box::new(kernel),
+            })
+        });
         let mut card = match card {
             Ok(card) => card,
             Err(err) => {

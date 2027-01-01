@@ -1,10 +1,9 @@
 //! What the kernel has for a CRTC and a connector, for `poisectl debug dump`: why a screen is black
 //! although Poise draws on it. Read when asked for, and never changed here.
 
+use poise_kms::HdrMetadata;
 use serde_json::{Value, json};
 use smithay::reexports::drm::control::{Device as ControlDevice, ResourceHandle, crtc, property};
-
-use super::hdr::HdrOutputMetadata;
 
 /// The value of a property, as its name where the kernel gives it one.
 enum Prop {
@@ -80,10 +79,10 @@ fn matrix(bytes: &[u8]) -> Value {
 }
 
 fn metadata(bytes: &[u8]) -> Value {
-    HdrOutputMetadata::from_bytes(bytes).map_or(json!("unknown"), |m| {
-        let m = m.hdmi_metadata_type1;
-        json!({ "eotf": m.eotf, "max_nits": m.max_display_mastering_luminance, "max_cll": m.max_cll })
-    })
+    HdrMetadata::from_bytes(bytes).map_or(
+        json!("unknown"),
+        |m| json!({ "eotf": m.eotf, "max_nits": m.max_luminance, "max_cll": m.max_cll }),
+    )
 }
 
 /// In every field `null` is "not set" and `"none"` is "the driver has no such property".

@@ -45,7 +45,7 @@ use tracing::{debug, trace};
 
 use crate::desktop_compat::monotonic_now;
 use crate::drm::evenness::{Evenness, Shown};
-use crate::drm::hdr::ConnectorHdrState;
+use crate::drm::hdr::ScreenHdr;
 use crate::drm::health::{FrameError, OutputStats, refresh_period};
 use crate::drm::late_draw::LateDraw;
 use crate::drm::link::Link;
@@ -181,7 +181,7 @@ pub enum NightRamp {
 pub struct KmsOutputPresenter {
     /// Its mode, its planes, and how a frame gets there.
     pub screen: Screen,
-    /// The card, for what does not go through [`Card`] yet: HDR.
+    /// The card, for the pointer's buffers and what a connector says.
     pub(super) file: CardFile,
     pub output_id: OutputId,
     pub name: String,
@@ -261,8 +261,8 @@ pub struct KmsOutputPresenter {
     pub log_rebuild_frame: bool,
     /// Output transform, realised with the primary plane's KMS `rotation` property.
     pub transform: OutputTransform,
-    /// HDR10 on the connector (`HDR_OUTPUT_METADATA`, `Colorspace`, `max bpc`).
-    pub hdr: ConnectorHdrState,
+    /// Whether the picture is HDR10.
+    pub hdr: ScreenHdr,
     /// What the buffers may be in SDR, and in HDR if there is a format with 10 bits.
     sdr_layouts: Layouts,
     hdr_layouts: Option<Layouts>,
@@ -424,7 +424,7 @@ impl KmsOutputPresenter {
             slow_frames: (None, 0),
             log_rebuild_frame: false,
             transform: OutputTransform::Normal,
-            hdr: ConnectorHdrState::default(),
+            hdr: ScreenHdr::default(),
             sdr_layouts,
             hdr_layouts,
             hdr_ramp: None,
@@ -476,6 +476,7 @@ impl KmsOutputPresenter {
                 || self.screen.gamma_due()
                 || (self.cursor_dirty && self.vrr.cursor_wait(now).is_none()))
             && self.power.may_render(now)
+            && (self.power.lit() || self.hdr.leaves_for(now).is_none())
             && self.stats.ready(now)
     }
 
@@ -701,14 +702,12 @@ impl KmsOutputPresenter {
         self.cursor_dirty = true;
     }
 
-    /// The computer slept: the next frame sets up the connector ([`ConnectorHdrState::after_sleep`]).
-    /// Returns whether HDR comes back only after an SDR picture.
-    pub fn after_sleep(&mut self) -> bool {
+    /// The computer slept: the next frame sends all that the screen is set to. `direct`: with HDR, if it
+    /// was on. Returns whether HDR comes back only after an SDR picture.
+    pub fn after_sleep(&mut self, direct: bool) -> bool {
         self.pending_damage.mark_full();
         self.needs_redraw = true;
-        let sdr_first = self
-            .hdr
-            .after_sleep(&self.file, self.screen.connector, self.power.lit());
+        let sdr_first = self.hdr.after_sleep(direct);
         self.awake_since = sdr_first.then(Instant::now);
         sdr_first
     }
@@ -716,7 +715,7 @@ impl KmsOutputPresenter {
     /// Reset internal KMS state after VT switch reactivation (`SessionEvent::ActivateSession`).
     pub fn reset_after_vt_switch(&mut self, card: &Card) {
         self.power.kernel_state_reset(card.is_lit(self.screen.crtc));
-        self.hdr.session_back(&self.file, self.screen.connector);
+        self.hdr.session_back();
         self.flip = None;
         self.pending_frame = None;
         self.active_frame = None;
@@ -752,7 +751,7 @@ impl KmsOutputPresenter {
             self.screen.set_mode_again();
             self.link.mode_set(Instant::now());
         }
-        self.sync_color(card, state)?;
+        self.sync_color(card, state);
 
         let Some(output_rect) = state.output_rect_for(self.output_id) else {
             return Ok(PresentOutcome::WaitingVBlank);

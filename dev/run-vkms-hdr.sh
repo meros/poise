@@ -162,6 +162,23 @@ sleep 0.5
 ipc 'output * power on'
 wait_for "power off and on without a sleep" "$back and all(.[]; .lit)"
 switched "nothing is switched without a sleep" 0
+# The other way: a screen that is still in HDR stays there, and nothing is switched.
+ipc 'poise_hdr_switch direct'
+for lit in dark lit; do
+    BEFORE="$(switches)"
+    [[ "$lit" == lit ]] || { ipc 'output * power off'; wait_for "dark" 'all(.[]; .lit | not)'; }
+    ipc poise_test_session sleep
+    [[ "$lit" == lit ]] || ipc 'output * power on'
+    wait_for "HDR at once after a sleep (direct, $lit)" "$back and all(.[]; .lit)"
+    draws "it draws after a sleep (direct, $lit)"
+    switched "nothing is switched (direct, $lit)" 0
+done
+ipc 'output * hdr off'
+wait_for "'hdr off' (direct)" "$sdr"
+draws "it draws after 'hdr off' (direct)"
+ipc 'output * hdr on'
+wait_for "'hdr on' (direct)" "$back"
+ipc 'poise_hdr_switch dark'
 for v in 40 300; do
     ipc "output * sdr_brightness $v"
     wait_for "SDR white at $v cd/m²" "$on and all(.[]; .hdr.sdr_white_nits == $v)"

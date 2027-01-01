@@ -11,9 +11,9 @@ use rustix::time::{ClockId, clock_gettime};
 
 use crate::kernel::{Flip, Kernel};
 use crate::plan::{CardState, Known, Refusal, Update, Wanted, Way, left_on, plan};
-use crate::properties::{Plane, Properties};
+use crate::properties::{Objects, Plane, Properties};
 use crate::request::Request;
-use crate::state::{Framebuffer, OutputState};
+use crate::state::{Framebuffer, OutputState, Signal, SignalColors};
 
 /// A commit that the kernel took. Each has its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,6 +45,9 @@ struct Kept {
     shown: Framebuffer,
 }
 
+/// `None`: something that Poise does not know.
+type Carried = Vec<(connector::Handle, Option<Signal>)>;
+
 /// The screens of one graphics card.
 ///
 /// When it goes, it leaves the screens and the framebuffers as they are: under `poise-host` the next
@@ -53,6 +56,8 @@ pub struct Card {
     kernel: Box<dyn Kernel>,
     has: Properties,
     now: CardState,
+    /// What each cable carries. It stays over a time in the dark.
+    carried: Carried,
     /// The screens that have not shown a commit yet, the oldest first.
     pending: Vec<(CommitId, crtc::Handle)>,
     ended: Vec<Outcome>,
@@ -72,8 +77,10 @@ impl Card {
     /// The kernel does not say what the card has, or the card has no atomic commits.
     pub fn new(kernel: Box<dyn Kernel>) -> io::Result<Self> {
         let objects = kernel.objects()?;
+        let has = Properties::of(&objects)?;
         Ok(Self {
-            has: Properties::of(&objects)?,
+            carried: carried(&*kernel, &objects, &has),
+            has,
             now: left_on(&objects),
             kernel,
             pending: Vec::new(),
@@ -117,6 +124,29 @@ impl Card {
             Known::As(state) => state.lit().is_some(),
             Known::Left { dark, .. } => !dark,
         })
+    }
+
+    /// What goes over the cable of `connector`, and will when it is lit again. Another program may have
+    /// set it. `None`: nobody knows.
+    #[must_use]
+    pub fn carries(&self, connector: connector::Handle) -> Option<Signal> {
+        self.carried.iter().find(|c| c.0 == connector)?.1
+    }
+
+    /// Whether the card can send HDR10 over the cable of `connector`. What the screen makes of it is
+    /// another matter.
+    #[must_use]
+    pub fn sends_hdr10(&self, connector: connector::Handle) -> bool {
+        let has = self.has.connector(connector);
+        has.is_some_and(|has| has.hdr.is_some() && has.colors(SignalColors::Bt2020Rgb).is_some())
+    }
+
+    /// [`Signal::max_bpc`] for 10 bits a colour. `None`: as it is will do, or the card does not say.
+    #[must_use]
+    pub fn bits_for_hdr10(&self, connector: connector::Handle) -> Option<u8> {
+        let now = self.carries(connector)?.max_bpc?;
+        let most = self.has.connector(connector)?.most_bpc;
+        (now < 10 && now < most).then(|| most.min(10))
     }
 
     /// Whether `plane` can be told to read YUV like this.
@@ -230,6 +260,9 @@ impl Card {
         self.last = id.0;
         self.pending.extend(lit().map(|s| (id, s.0)));
         for (screen, new) in screens {
+            if let Some(lit) = new.lit() {
+                self.now_carries(lit.connector, lit.signal);
+            }
             let known = self.now.iter_mut().find(|s| s.0 == *screen);
             match (known.map(|s| &mut s.1), new) {
                 (Some(Known::As(OutputState::On(old))), OutputState::On(new)) => {
@@ -241,6 +274,48 @@ impl Card {
         }
         self.sweep();
         Ok(id)
+    }
+
+    /// Turns `screen` off and has its cable carry SDR: whoever draws there next may not know HDR. The
+    /// call waits, also for a flip on its way.
+    ///
+    /// # Errors
+    ///
+    /// Everything is as before.
+    pub fn hand_over(
+        &mut self,
+        screen: crtc::Handle,
+        connector: connector::Handle,
+    ) -> Result<(), Refusal> {
+        let off = OutputState::Off;
+        self.plan(&[(screen, &off)], &[], Way::Modeset, false)?;
+        let has = self.has.connector(connector);
+        let has = has.ok_or(Refusal::NoSuch("connector"))?;
+        if let Some(hdr) = has.hdr {
+            self.request.set(connector, hdr, 0);
+        }
+        if let Some((colors, default)) = has.colors(SignalColors::Default) {
+            self.request.set(connector, colors, default);
+        }
+        if !self.request.is_empty() {
+            self.send(Way::Modeset.flag(), 0)?;
+        }
+        if let Some(known) = self.now.iter_mut().find(|s| s.0 == screen) {
+            known.1 = Known::As(off);
+        }
+        self.now_carries(connector, Signal::default());
+        self.sweep();
+        Ok(())
+    }
+
+    fn now_carries(&mut self, connector: connector::Handle, signal: Signal) {
+        if let Some((_, carried)) = self.carried.iter_mut().find(|c| c.0 == connector) {
+            let bits = carried.and_then(|old| old.max_bpc);
+            *carried = Some(Signal {
+                max_bpc: signal.max_bpc.or(bits),
+                ..signal
+            });
+        }
     }
 
     /// Turns off every screen of which nothing is known, but for those in `keep`. The call waits.
@@ -392,6 +467,13 @@ impl Card {
     pub fn rescan(&mut self) -> io::Result<()> {
         let objects = self.kernel.objects()?;
         self.has = Properties::of(&objects)?;
+        let mut carried = carried(&*self.kernel, &objects, &self.has);
+        for (connector, signal) in &mut carried {
+            if let Some(known) = self.carried.iter().find(|c| c.0 == *connector) {
+                *signal = known.1;
+            }
+        }
+        self.carried = carried;
         Ok(())
     }
 
@@ -404,9 +486,16 @@ impl Card {
     pub fn forget(&mut self) -> io::Result<()> {
         let objects = self.kernel.objects()?;
         self.has = Properties::of(&objects)?;
+        self.carried = carried(&*self.kernel, &objects, &self.has);
         self.now = left_on(&objects);
         Ok(())
     }
+}
+
+fn carried(kernel: &dyn Kernel, objects: &Objects, has: &Properties) -> Carried {
+    let all = has.connectors.iter().zip(&objects.connectors);
+    all.map(|((id, has), (_, all))| (*id, has.signal(all, |blob| kernel.blob(blob))))
+        .collect()
 }
 
 /// More than any that a card before this one gave. Another Poise may have had this open file, and

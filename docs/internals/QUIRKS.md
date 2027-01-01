@@ -22,7 +22,7 @@ code for screens, graphics, devices or a protocol.
 | A mode passes its test with a plain buffer, and the first real frame is refused: compressed layouts and 10 bits need more bandwidth. The screen stays dark | [Older Intel with two screens](https://gitlab.gnome.org/GNOME/mutter/-/commit/9fab8410d794344b6d953e577b1dedbb21b855b2), [niri](https://github.com/niri-wm/niri/commit/0bed2538351824ac31e20fad186099612c1af4ce) | On a refusal, plainer layouts first (`poise-buffer`, `layouts.rs` and `swapchain.rs`), then a lower mode. `dev/run-vkms.sh`, and on the fake card `a_mode_is_tested_with_a_real_picture` (`drm/screen/tests.rs`) |
 | Overlay layers change colours, stop flips or make tests slow | [Intel](https://github.com/KDE/kwin/commit/f67cedb5befa4f758453fea2c0a55c94e1e843c8), [NVIDIA](https://github.com/KDE/kwin/commit/c8465e96be7719e5956ab9453d26c13fc0217d37), some AMD | `output * overlays off` turns them off, and with NVIDIA's own driver they are off (`quirks.rs` in `poise-backend`). A frame is not tested first: a layer that is refused is drawn, `a_refused_layer_is_drawn_instead` (`drm/screen/tests.rs`) |
 | The screen goes black for 0.2 s when a frame repeats a property of the connector, though its value is the same | [Samsung TVs](https://github.com/hyprwm/aquamarine/commit/e33e0d8da2fa99efc34d38da112361146c0cb00e) | Rule: a frame sends no connector property that is the same. Test: `poise-kms/src/plan/tests.rs` |
-| A commit is refused because it sets `max bpc` | [Radeon 890M, built-in panel](https://github.com/hyprwm/aquamarine/commit/5a9a6da9dd31efd3c4141abf034c74a5e00a0fd9) | Tested with the rest of HDR before use; the screen stays in SDR. [#272](https://github.com/meros/poise/issues/272) tries without it. `poise-kms` sends it only with a mode |
+| A commit is refused because it sets `max bpc` | [Radeon 890M, built-in panel](https://github.com/hyprwm/aquamarine/commit/5a9a6da9dd31efd3c4141abf034c74a5e00a0fd9) | Asked with the first HDR frame before the screen goes dark; HDR goes without more bits then. Test: `drm/screen/tests.rs`. `poise-kms` sends it only with a mode |
 | A commit is refused because it has a fence | [NVIDIA](https://github.com/KDE/kwin/commit/50899f3f34bacb70c5fcdc0e6dea1803400d0b60) | The same frame goes again without it, and from then on Poise waits itself: `a_driver_that_takes_no_fence_has_the_frame_wait` (`drm/screen/tests.rs`) |
 | A larger mode is refused while the buffer has the old size | [virtio-gpu](https://github.com/hyprwm/aquamarine/commit/e68b8002b3c17478274d5e57002e460ccaf164a8) | Rule: a mode is tested and set with a buffer of its own size |
 | The cursor's layer cannot be turned off while tearing | [KWin](https://github.com/KDE/kwin/commit/21b11326959431073ca9a3d2a63e975be66ced00) | Rule: cursor layer off first, then tear, and never together with a mode |
@@ -60,7 +60,6 @@ code for screens, graphics, devices or a protocol.
 | `CTM` and `DEGAMMA_LUT` leave out the cursor | [NVIDIA](https://github.com/KDE/kwin/commit/fe5db7f97d25362c3fe63cfa07c183e666536455) | Rule: they are not used for looks |
 | More than 8 bits a colour fails behind docks | [KWin](https://github.com/KDE/kwin/commit/099a1cc31f3d7eff8c7631ec45ddbf260747f68a) | Rule: more bits only for HDR |
 | Commits fail with `content type` | [KWin](https://github.com/KDE/kwin/commit/b05fa94d327a61a61da56a59d8fadd4662c94a5b) | Rule: it is not set |
-| The backlight stays at its highest after HDR | [KWin](https://github.com/KDE/kwin/commit/f14e6d16f67b02b00b6fa01c6fef3e5c6c1736c7) | Test with [#272](https://github.com/meros/poise/issues/272) |
 
 ## Screens: time
 
@@ -119,6 +118,7 @@ These hurt most of those that apps bring. The protocols' own issues, from [#281]
 | Quirk of others | Why not |
 | --- | --- |
 | Damage of a turned screen given to the kernel in the wrong direction | A turned screen sends none |
+| The backlight [stays at its highest](https://github.com/KDE/kwin/commit/f14e6d16f67b02b00b6fa01c6fef3e5c6c1736c7) after HDR | Poise reads the backlight and never sets it |
 | The lowest brightness for HDR [in the wrong unit](https://gitlab.freedesktop.org/wlroots/wlroots/-/commit/f6a01b40d685ffadbcc5bda02741ca68ea76e863) | Poise sends the kernel's unit |
 | The kernel [ends a real-time thread](https://gitlab.gnome.org/GNOME/mutter/-/commit/d2be0b6950104dce8a17574bf43837eb57660b3e) that waits long in a mode change | That takes a time limit, which comes with a priority from rtkit. Poise asks the kernel itself, and `poise-host` steps back before its limit |
 | Cards without atomic commits | Not supported. Poise passes over such a card, and if no other works it ends and says so ([HARDWARE.md](../HARDWARE.md#support)) |

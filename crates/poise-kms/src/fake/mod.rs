@@ -751,6 +751,12 @@ impl Kernel for FakeCard {
         self.inner().blobs.remove(id as u32)
     }
 
+    fn blob(&self, id: u64) -> io::Result<Vec<u8>> {
+        let inner = self.inner();
+        let blob = inner.blobs.all.get(&(id as u32));
+        blob.cloned().ok_or_else(|| Errno::NOENT.into())
+    }
+
     fn add_framebuffer(&self, buffer: &Dmabuf, opaque: bool) -> io::Result<framebuffer::Handle> {
         let mut inner = self.inner();
         inner.calls.framebuffers += 1;

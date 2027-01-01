@@ -525,27 +525,215 @@ fn a_screen_that_is_away_keeps_its_plan() {
     assert_eq!(desk.seen().layers.len(), 2);
 }
 
+const METADATA: HdrMetadata = HdrMetadata {
+    eotf: 2,
+    primaries: [[34_000, 16_000], [13_250, 34_500], [7_500, 3_000]],
+    white: [15_635, 16_450],
+    max_luminance: 1000,
+    min_luminance: 50,
+    max_cll: 1000,
+    max_fall: 400,
+};
+
+impl Desk {
+    fn set_hdr(&mut self, on: bool) {
+        let signal = Signal {
+            hdr: on.then_some(METADATA),
+            colors: if on {
+                SignalColors::Bt2020Rgb
+            } else {
+                SignalColors::Default
+            },
+            max_bpc: None,
+        };
+        self.screen.set_signal(&self.card, signal);
+    }
+}
+
+/// Test with the real frame, off, and then all at once: the mode, the signal, its bits and the picture.
 #[test]
-fn the_colours_of_the_cable_go_with_the_frame() {
+fn hdr_comes_with_its_first_picture() {
     let mut desk = desk();
-    let metadata = HdrMetadata {
-        eotf: 2,
-        primaries: [[34_000, 16_000], [13_250, 34_500], [7_500, 3_000]],
-        white: [15_635, 16_450],
-        max_luminance: 1000,
-        min_luminance: 50,
-        max_cll: 1000,
-        max_fall: 400,
-    };
-    desk.screen.signal = Signal {
-        hdr: Some(metadata),
-        colors: SignalColors::Bt2020Rgb,
-        max_bpc: None,
-    };
-    desk.screen.set_mode_again();
+    assert!(!desk.screen.changes_signal(&desk.card));
+    for on in [true, false, true] {
+        desk.set_hdr(on);
+        assert!(desk.screen.changes_signal(&desk.card) && desk.screen.sets_mode(&desk.card));
+        let (calls, answer) = desk.calls(|desk| desk.show(true));
+        answer.expect("a frame");
+        assert_eq!((calls.tests, calls.commits), (1, 2));
+        assert_eq!(desk.after(FRAME).len(), 1);
+        assert_eq!((desk.seen().hdr, desk.seen().max_bpc), (on, Some(10)));
+        assert_eq!(desk.seen().layers.len(), 2);
+
+        desk.show(true).expect("its buffer is known now");
+        desk.after(FRAME);
+        let (calls, answer) = desk.calls(|desk| desk.show(true));
+        answer.expect("a frame");
+        assert_eq!(calls, ONE_COMMIT, "and nothing more from then on");
+        desk.after(FRAME);
+    }
+}
+
+/// `poise_hdr_switch direct`: in one commit, and where the driver can do that without a mode set.
+#[test]
+fn hdr_can_come_without_a_dark_moment() {
+    for needs_mode in [false, true] {
+        let mut desk = desk();
+        if needs_mode {
+            desk.refuse(Errno::INVAL, |a| {
+                a.sets("HDR_OUTPUT_METADATA") && !a.sets("MODE_ID")
+            });
+        }
+        let cable = desk.screen.connector;
+        desk.fake.meddle(cable, "max bpc", 10);
+        desk.card.forget().expect("it is there");
+        desk.show(true).expect("SDR");
+        desk.after(FRAME);
+        desk.screen.direct = true;
+        let before = desk.screen.modesets();
+        desk.set_hdr(true);
+        // A screen that was off for a moment would show here.
+        desk.fake
+            .rule(|a| a.screens.is_empty().then_some(Errno::INVAL));
+        let (calls, answer) = desk.calls(|desk| desk.show(true));
+        answer.expect("HDR");
+        assert_eq!(calls.commits, 1);
+        assert_eq!(desk.screen.modesets() - before, u32::from(needs_mode));
+        desk.after(FRAME);
+        assert!(desk.seen().hdr);
+    }
+}
+
+#[test]
+fn hdr_that_is_refused_leaves_the_screen_as_it_was() {
+    let mut desk = desk();
+    desk.refuse(Errno::INVAL, |a| a.sets("HDR_OUTPUT_METADATA"));
+    let before = desk.seen();
+    desk.set_hdr(true);
+    let (calls, answer) = desk.calls(|desk| desk.show(true));
+    assert!(wants_less(answer.expect_err("no HDR")));
+    assert_eq!(calls.commits, 0);
+    assert_eq!(desk.seen(), before);
+    desk.set_hdr(false);
+    let (calls, answer) = desk.calls(|desk| desk.show(true));
+    answer.expect("SDR goes on");
+    assert_eq!((calls.tests, calls.commits), (0, 1), "without a blink");
+}
+
+/// The test passes, and the commit does not. That costs a dark moment, and not the screen.
+#[test]
+fn hdr_that_is_refused_after_its_test_ends_in_sdr() {
+    let mut desk = desk();
+    desk.set_hdr(true);
+    // The first answer is for turning the screen off.
+    let hdr = Arc::new(AtomicBool::new(false));
+    desk.refuse(Errno::INVAL, {
+        let hdr = hdr.clone();
+        move |a| a.sets("HDR_OUTPUT_METADATA") && hdr.swap(true, SeqCst)
+    });
+    assert!(desk.show(true).is_err());
+    assert!(!desk.card.is_lit(desk.screen.crtc));
+    desk.set_hdr(false);
+    desk.show(true).expect("SDR");
+    desk.after(FRAME);
+    assert!(!desk.seen().hdr);
+    assert!(!desk.screen.changes_signal(&desk.card));
+}
+
+/// Docks: the link has no room for more bits.
+#[test]
+fn bits_that_are_refused_are_left_out_of_hdr() {
+    let mut desk = desk();
+    desk.refuse(Errno::INVAL, |a| {
+        a.screens.iter().any(|s| s.max_bpc > Some(8))
+    });
+    for _ in 0..2 {
+        desk.set_hdr(true);
+        desk.show(true).expect("HDR");
+        desk.after(FRAME);
+        assert_eq!((desk.seen().hdr, desk.seen().max_bpc), (true, Some(8)));
+    }
+    assert_eq!(desk.screen.modesets(), 2, "they are not asked for again");
+}
+
+/// The next Poise goes on in HDR, and so does a screen that was off.
+#[test]
+fn hdr_that_is_there_is_not_set_again() {
+    let mut desk = desk();
+    desk.set_hdr(true);
     desk.show(true).expect("HDR");
     desk.after(FRAME);
+    desk.card = Card::new(Box::new(desk.fake.clone())).expect("the next Poise");
+    desk.screen = screen(&desk.card, 0, planes(&desk.card, &[]));
+    desk.set_hdr(true);
+    assert!(!desk.screen.changes_signal(&desk.card));
+    desk.show(true).expect("a flip");
+    assert_eq!(desk.screen.modesets(), 0);
+    desk.after(FRAME);
+    desk.screen.turn_off(&mut desk.card).expect("off");
+    assert!(!desk.screen.changes_signal(&desk.card));
+    let (calls, answer) = desk.calls(|desk| desk.show(true));
+    answer.expect("lit");
+    assert_eq!((calls.tests, calls.commits), (0, 1));
+    desk.after(FRAME);
     assert!(desk.seen().hdr);
+}
+
+/// Issue #363: whatever happened meanwhile, the first picture comes with everything.
+#[test]
+fn after_a_sleep_everything_is_sent() {
+    let names = ["HDR_OUTPUT_METADATA", "Colorspace", "GAMMA_LUT", "CTM"];
+    for lit in [true, false] {
+        let mut desk = desk();
+        desk.set_hdr(true);
+        desk.show(true).expect("HDR");
+        desk.after(FRAME);
+        if !lit {
+            desk.screen.turn_off(&mut desk.card).expect("off");
+        }
+        let (screen, cable) = (desk.screen.crtc, desk.screen.connector);
+        desk.fake.meddle(cable, "Colorspace", 0);
+        desk.fake.meddle(screen, "CTM", 5);
+        desk.card.forget().expect("it is there");
+        assert!(desk.screen.changes_signal(&desk.card));
+        desk.show(true).expect("the first picture");
+        desk.after(FRAME);
+        let value = |name: &str| match name {
+            "GAMMA_LUT" | "CTM" => desk.fake.value(screen, name),
+            _ => desk.fake.value(cable, name),
+        };
+        let [metadata, colors, gamma, matrix] = names.map(value);
+        assert!(metadata != 0 && colors != 0 && gamma == 0 && matrix == 0);
+    }
+}
+
+/// The signal is a cause to send all, and no cause to go dark.
+#[test]
+fn an_sdr_screen_does_not_blink_after_a_sleep() {
+    let mut desk = desk();
+    desk.card.forget().expect("it is there");
+    let (calls, answer) = desk.calls(|desk| desk.show(true));
+    answer.expect("a flip");
+    assert_eq!((calls.tests, calls.commits), (0, 1));
+    assert_eq!(desk.screen.modesets(), 1, "only the one from the start");
+}
+
+/// Recovery from a first frame that the screen never showed.
+#[test]
+fn hdr_that_never_shows_goes_back_to_sdr() {
+    let mut desk = desk();
+    desk.set_hdr(true);
+    // The first answer is for turning the screen off.
+    desk.fake.odd_flip(Odd::NoTime);
+    desk.fake.odd_flip(Odd::Never);
+    desk.show(true).expect("the kernel takes it");
+    assert_eq!(desk.after(50 * FRAME), []);
+    desk.card.give_up(desk.screen.crtc);
+    desk.after(Duration::ZERO);
+    desk.set_hdr(false);
+    desk.show(true).expect("SDR");
+    assert_eq!(desk.after(FRAME).len(), 1);
+    assert!(!desk.seen().hdr);
 }
 
 /// A night light of an app that was told 256 steps.
