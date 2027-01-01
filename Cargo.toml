@@ -102,8 +102,6 @@ smithay = { package = "poise-smithay", path = "vendor/smithay", default-features
     "wayland_frontend",
     "backend_drm",
     "backend_gbm",
-    "backend_egl",
-    "renderer_gl",
 ] }
 # libinput, with `dwtp` (libinput 1.21).
 input = { version = "0.9", default-features = false, features = ["libinput_1_21"] }
