@@ -381,6 +381,8 @@ impl PoiseState {
         let Some(renderer_buffer) = renderer_buf_opt else {
             return;
         };
+        let now = self.now_ms();
+        (self.frame_waits.borrow_mut()).lent(surface_id, renderer_buffer.watch(), now);
         self.record_buffer(
             surface,
             surface_id,

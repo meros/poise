@@ -71,9 +71,11 @@ poisectl debug dump >dump.json
 ```
 
 Under `frame_waits` the dump has a line for each window. `waits_for_callback_ms` is how long Poise has not let it
-draw, and `waits_for_graphics_ms` how long its last picture has waited for the app's own graphics work. For a window
-in sight (`in_sight_ms`), both are normally missing or a few milliseconds. When both are missing and
-`last_commit_ms_ago` grows, the app has stopped by itself, or waits for one of the `buffers_kept`.
+draw, and `waits_for_graphics_ms` how long its last picture has waited for the app's own graphics work.
+`waits_for_old_buffer_ms` is how long Poise has kept a buffer that the app has replaced: some apps draw no more until
+it is back. For a window in sight (`in_sight_ms`), all three are normally missing or a few milliseconds. When they are
+missing and `last_commit_ms_ago` grows, the app has stopped by itself. Of the buffers in `buffers_lent`, those in
+`buffers_kept` belong to pictures that Poise still shows or fades out; a screen holds the others.
 
 **Everything stood still for a while, or Poise started again by itself.** The log says who waited, and
 for what:
