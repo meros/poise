@@ -220,9 +220,6 @@ impl PoiseState {
     fn drop_lock_surfaces(&mut self) {
         if let Some(surfaces) = self.session_lock.surfaces_mut() {
             for (_, entry) in surfaces.drain() {
-                let object = entry.lock_surface.wl_surface().id();
-                self.clients.surfaces.forget(&object);
-                self.activation.forget_surface(entry.surface_id);
                 self.scene.surfaces.remove(entry.surface_id);
             }
         }
@@ -350,7 +347,7 @@ impl SessionLockHandler for PoiseState {
         let wl_surface = surface.wl_surface().clone();
         let sid = self.ensure_surface_id(&wl_surface);
         let scale = f64::from(self.output_scale(output_id));
-        Self::set_surface_preferred_scale(&wl_surface, scale);
+        self.set_surface_preferred_scale(&wl_surface, scale);
 
         let rect = self
             .output_rect_for(output_id)

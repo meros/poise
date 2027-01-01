@@ -31,9 +31,6 @@ use smithay::wayland::compositor::{CompositorClientState, CompositorState};
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::{DmabufGlobal, DmabufState};
 use smithay::wayland::drm_syncobj::DrmSyncobjState;
-use smithay::wayland::fractional_scale::FractionalScaleManagerState;
-use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
-use smithay::wayland::idle_notify::IdleNotifierState;
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::selection::SelectionTarget;
 use smithay::wayland::selection::data_device::DataDeviceState;
@@ -100,7 +97,7 @@ pub use surfaces::TrackedSubsurface;
 pub struct PoiseClientState {
     pub compositor_state: CompositorClientState,
     /// Set for clients that connected through a `wp_security_context_v1` listener (Flatpak).
-    pub security_context: Option<smithay::wayland::security_context::SecurityContext>,
+    pub sandbox: Option<poise_wayland::Sandbox>,
     /// Set for clients that `poise-host` handed over.
     pub host: Option<poise_host::control::ClientInfo>,
     /// The process that connected, when it did so without `poise-host` in between.
@@ -124,7 +121,7 @@ impl PoiseClientState {
     fn log_name(&self) -> String {
         let pid = self.host.as_ref().map(|h| h.pid).or(self.pid);
         let sandboxed = self
-            .security_context
+            .sandbox
             .as_ref()
             .and_then(|c| c.app_id.clone())
             .or_else(|| self.host.as_ref()?.sandbox.as_ref()?.app_id.clone());
@@ -197,16 +194,12 @@ pub struct PoiseState {
     pub drm_syncobj_state: Option<DrmSyncobjState>,
     pub single_pixel_buffer_state: SinglePixelBufferState,
     pub session_lock_state: SessionLockManagerState,
-    pub fractional_scale_state: FractionalScaleManagerState,
     pub viewporter_state: ViewporterState,
     pub cursor_shape_state: CursorShapeManagerState,
     /// Every protocol that `poise-wayland` speaks, and the numbers of the surfaces.
     pub clients: Clients<Self>,
-    pub idle_notifier_state: IdleNotifierState<Self>,
-    pub idle_inhibit_state: IdleInhibitManagerState,
-    pub idle_inhibitors: HashSet<ObjectId>,
-    /// Which inhibitors are visible (`idle_inhibit.rs`).
-    pub(crate) idle_inhibit: crate::idle_inhibit::IdleInhibit,
+    /// An inhibitor can be seen, and the idle notifier knows (`idle_inhibit.rs`).
+    pub(crate) idle_inhibited: bool,
     pub foreign_toplevel_list: ForeignToplevelList,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
@@ -503,14 +496,11 @@ impl PoiseState {
             &display_handle,
             crate::desktop_compat::is_unsandboxed,
         );
-        let fractional_scale_state = FractionalScaleManagerState::new::<Self>(&display_handle);
         let viewporter_state = ViewporterState::new::<Self>(&display_handle);
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&display_handle);
         TabletManagerState::new::<Self>(&display_handle);
         let clients = Clients::new(&display_handle);
-        let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
         let fd_watch = crate::engine::LoopWatch::shared(loop_handle.clone());
-        let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&display_handle);
         let foreign_toplevel_list = ForeignToplevelList::new(&display_handle);
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&display_handle);
@@ -581,14 +571,10 @@ impl PoiseState {
             drm_syncobj_state: None,
             single_pixel_buffer_state,
             session_lock_state,
-            fractional_scale_state,
             viewporter_state,
             cursor_shape_state,
             clients,
-            idle_notifier_state,
-            idle_inhibit_state,
-            idle_inhibitors: HashSet::new(),
-            idle_inhibit: crate::idle_inhibit::IdleInhibit::default(),
+            idle_inhibited: false,
             foreign_toplevel_list,
             seat_state,
             data_device_state,

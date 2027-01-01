@@ -200,7 +200,8 @@ impl XdgShellHandler for PoiseState {
         if let Some(&window_id) = self.surface_to_window.get(&key) {
             let _ = self.unmap_toplevel(window_id, surface.wl_surface());
         }
-        if let Some(sid) = self.clients.surfaces.forget(&key) {
+        // The surface itself may live on, and become another window.
+        if let Some(sid) = self.clients.surfaces.id_of(&key) {
             self.activation.forget_surface(sid);
             self.surface_latest_buffer.remove(&sid);
             self.scene.surfaces.remove(sid);

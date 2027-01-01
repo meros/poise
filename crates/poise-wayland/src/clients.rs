@@ -2,10 +2,13 @@
 
 use std::marker::PhantomData;
 
-use wayland_server::DisplayHandle;
+use wayland_server::{Client, DisplayHandle};
 
 use crate::activation::Activation;
-use crate::dispatch::{Audience, Host, announce, wire};
+use crate::dispatch::{Host, announce, wire};
+use crate::idle_inhibit::Inhibitors;
+use crate::idle_notify::IdleNotify;
+use crate::security_context::Sandboxes;
 use crate::{ClientEvent, Surfaces};
 
 /// What Poise holds for an app that does not read, before it closes the connection. As much as
@@ -20,6 +23,12 @@ const UNREAD_BYTES: usize = 16 * 1024 * 1024;
 pub trait ClientHost: Sized + 'static {
     fn clients(&mut self) -> &mut Clients<Self>;
 
+    /// The host's clock. Every time that a command takes is of the same one.
+    fn now_ms(&self) -> u64;
+
+    /// Whether `client` may see what is not for apps in a sandbox.
+    fn trusts(client: &Client) -> bool;
+
     /// An app did something. Commands to [`Self::clients`] may be given in here.
     fn client_event(&mut self, event: ClientEvent);
 }
@@ -33,6 +42,11 @@ pub struct Clients<H> {
     /// Until #292, where the host still handles surfaces itself.
     pub surfaces: Surfaces,
     pub(crate) activation: Activation,
+    pub(crate) idle_notify: IdleNotify,
+    pub(crate) inhibitors: Inhibitors,
+    pub(crate) sandboxes: Sandboxes,
+    /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
+    pub(crate) feedbacks: usize,
     host: PhantomData<fn(&mut H)>,
 }
 
@@ -43,10 +57,20 @@ impl<H: Host> Clients<H> {
         display
             .backend_handle()
             .set_default_max_buffer_size(UNREAD_BYTES);
-        announce::<wire::XdgActivationV1, H>(display, Audience::All);
+        announce::<wire::ExtIdleNotifierV1, H>(display);
+        announce::<wire::WpContentTypeManagerV1, H>(display);
+        announce::<wire::WpFractionalScaleManagerV1, H>(display);
+        announce::<wire::WpPresentation, H>(display);
+        announce::<wire::WpSecurityContextManagerV1, H>(display);
+        announce::<wire::XdgActivationV1, H>(display);
+        announce::<wire::ZwpIdleInhibitManagerV1, H>(display);
         Self {
             surfaces: Surfaces::default(),
             activation: Activation::default(),
+            idle_notify: IdleNotify::default(),
+            inhibitors: Inhibitors::default(),
+            sandboxes: Sandboxes::default(),
+            feedbacks: 0,
             host: PhantomData,
         }
     }

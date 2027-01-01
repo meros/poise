@@ -144,7 +144,7 @@ impl PoiseState {
 
     /// Absolute pointer motion without pointer-constraint handling (see `input_protocols`).
     pub(crate) fn forward_pointer_motion_unconstrained(&mut self, pos: Point, time_msec: u32) {
-        self.idle_notifier_state.notify_activity(&self.seat);
+        self.clients.user_acted(self.now_ms());
         self.move_pointer(pos, time_msec, false);
     }
 
@@ -598,7 +598,7 @@ impl PoiseState {
 
     pub fn forward_pointer_button(&mut self, button_code: u32, pressed: bool, time_msec: u32) {
         self.pointer_is_back(true);
-        self.idle_notifier_state.notify_activity(&self.seat);
+        self.clients.user_acted(self.now_ms());
         if pressed {
             self.buttons_down.insert(button_code);
         } else {
@@ -707,7 +707,7 @@ impl PoiseState {
 
     pub fn forward_pointer_axis(&mut self, frame: AxisFrame) {
         self.pointer_is_back(true);
-        self.idle_notifier_state.notify_activity(&self.seat);
+        self.clients.user_acted(self.now_ms());
         if self.shell_pointer_capture {
             return;
         }

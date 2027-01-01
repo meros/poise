@@ -57,23 +57,17 @@ pub(crate) use log_ignored_once;
 
 pub mod buffer;
 pub mod compositor;
-pub mod content_type;
 pub mod cursor_shape;
 pub mod dmabuf;
 #[cfg(feature = "backend_drm")]
 pub mod drm_syncobj;
-pub mod fractional_scale;
-pub mod idle_inhibit;
-pub mod idle_notify;
 pub mod input_method;
 pub mod keyboard_shortcuts_inhibit;
 pub mod output;
 pub mod pointer_constraints;
 pub mod pointer_gestures;
-pub mod presentation;
 pub mod relative_pointer;
 pub mod seat;
-pub mod security_context;
 pub mod selection;
 pub mod session_lock;
 pub mod shell;

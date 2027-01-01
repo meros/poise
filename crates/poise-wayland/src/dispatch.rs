@@ -11,16 +11,48 @@ use crate::{ClientEvent, ClientHost, Clients};
 
 /// The objects by their names, for this crate and for [`delegate!`](crate::delegate).
 pub mod wire {
+    pub use wayland_protocols::ext::idle_notify::v1::server::{
+        ext_idle_notification_v1, ext_idle_notifier_v1,
+    };
+    pub use wayland_protocols::wp::content_type::v1::server::{
+        wp_content_type_manager_v1, wp_content_type_v1,
+    };
+    pub use wayland_protocols::wp::fractional_scale::v1::server::{
+        wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
+    };
+    pub use wayland_protocols::wp::idle_inhibit::zv1::server::{
+        zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1,
+    };
+    pub use wayland_protocols::wp::presentation_time::server::{
+        wp_presentation, wp_presentation_feedback,
+    };
+    pub use wayland_protocols::wp::security_context::v1::server::{
+        wp_security_context_manager_v1, wp_security_context_v1,
+    };
     pub use wayland_protocols::xdg::activation::v1::server::{
         xdg_activation_token_v1, xdg_activation_v1,
     };
 
+    pub use ext_idle_notification_v1::ExtIdleNotificationV1;
+    pub use ext_idle_notifier_v1::ExtIdleNotifierV1;
+    pub use wp_content_type_manager_v1::WpContentTypeManagerV1;
+    pub use wp_content_type_v1::WpContentTypeV1;
+    pub use wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+    pub use wp_fractional_scale_v1::WpFractionalScaleV1;
+    pub use wp_presentation::WpPresentation;
+    pub use wp_presentation_feedback::WpPresentationFeedback;
+    pub use wp_security_context_manager_v1::WpSecurityContextManagerV1;
+    pub use wp_security_context_v1::WpSecurityContextV1;
     pub use xdg_activation_token_v1::XdgActivationTokenV1;
     pub use xdg_activation_v1::XdgActivationV1;
+    pub use zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
+    pub use zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1;
 }
 
 /// The data of an object that needs none.
 pub type Plain = ();
+/// The data of an object that belongs to a surface. The surface may be gone before it.
+pub type OfSurface = poise_types::SurfaceId;
 
 /// Writes [`Host`] and [`delegate!`](crate::delegate) from one list. The first `$` is for the macro
 /// that it writes.
@@ -64,11 +96,29 @@ macro_rules! interfaces {
 interfaces! {
     $
     globals {
+        ExtIdleNotifierV1,
+        WpContentTypeManagerV1,
+        WpFractionalScaleManagerV1,
+        WpPresentation,
+        WpSecurityContextManagerV1,
         XdgActivationV1,
+        ZwpIdleInhibitManagerV1,
     }
     objects {
+        ExtIdleNotificationV1: Plain,
+        ExtIdleNotifierV1: Plain,
+        WpContentTypeManagerV1: Plain,
+        WpContentTypeV1: OfSurface,
+        WpFractionalScaleManagerV1: Plain,
+        WpFractionalScaleV1: OfSurface,
+        WpPresentation: Plain,
+        WpPresentationFeedback: Plain,
+        WpSecurityContextManagerV1: Plain,
+        WpSecurityContextV1: Plain,
         XdgActivationV1: Plain,
         XdgActivationTokenV1: Plain,
+        ZwpIdleInhibitManagerV1: Plain,
+        ZwpIdleInhibitorV1: Plain,
     }
 }
 
@@ -101,29 +151,37 @@ pub trait Interface: Resource + 'static {
 pub trait Global: Interface<Data = Plain> {
     /// The newest version that Poise speaks. A live switch counts on it not going down.
     const VERSION: u32;
+
+    /// Who may see it.
+    const AUDIENCE: Audience = Audience::All;
+
+    /// An app has it now.
+    fn bound(&self) {}
 }
 
 /// A request, and what there is to answer it with.
 pub struct Call<'a, I: Interface, H> {
     pub clients: &'a mut Clients<H>,
+    pub now_ms: u64,
     pub client: &'a Client,
     pub object: &'a I,
     pub data: &'a I::Data,
 }
 
 /// Which apps see a global.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Audience {
     All,
-    Only(fn(&Client) -> bool),
+    /// Those that [`ClientHost::trusts`]: no app in a sandbox.
+    Trusted,
 }
 
 /// Announces the globals.
-pub(crate) fn announce<I: Global, H>(display: &DisplayHandle, audience: Audience) -> GlobalId
+pub(crate) fn announce<I: Global, H>(display: &DisplayHandle) -> GlobalId
 where
     H: GlobalDispatch<I, Audience> + 'static,
 {
-    display.create_global::<H, I, Audience>(I::VERSION, audience)
+    display.create_global::<H, I, Audience>(I::VERSION, I::AUDIENCE)
 }
 
 impl<I, H> GlobalDispatch<I, Audience, H> for Clients<H>
@@ -139,13 +197,13 @@ where
         _: &Audience,
         new: &mut DataInit<'_, H>,
     ) {
-        new.init(object, ());
+        new.init(object, ()).bound();
     }
 
     fn can_view(client: Client, audience: &Audience) -> bool {
         match audience {
             Audience::All => true,
-            Audience::Only(allowed) => allowed(&client),
+            Audience::Trusted => H::trusts(&client),
         }
     }
 }
@@ -164,8 +222,10 @@ where
         _: &DisplayHandle,
         new: &mut DataInit<'_, H>,
     ) {
+        let now_ms = host.now_ms();
         let call = Call {
             clients: host.clients(),
+            now_ms,
             client,
             object,
             data,

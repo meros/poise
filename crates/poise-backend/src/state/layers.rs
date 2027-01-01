@@ -187,7 +187,8 @@ impl PoiseState {
                 layer.output_id = Some(output);
                 let surface = layer.layer_surface.wl_surface();
                 screen.smithay_output.enter(surface);
-                Self::set_surface_preferred_scale(surface, scale);
+                let surface = self.clients.surfaces.name(surface);
+                self.clients.set_scale(surface, scale);
             }
         }
     }
@@ -328,7 +329,7 @@ impl PoiseLayerShellHandler for PoiseState {
             .unwrap_or_else(|| self.output_rect());
         let scale =
             output_id.map_or_else(|| self.focused_output_scale(), |id| self.output_scale(id));
-        Self::set_surface_preferred_scale(&wl_surface, f64::from(scale));
+        self.set_surface_preferred_scale(&wl_surface, f64::from(scale));
 
         let scene_node = self.scene.add_node(
             self.scene.root,

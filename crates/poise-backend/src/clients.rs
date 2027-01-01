@@ -2,8 +2,11 @@
 //!
 //! The protocols that are still in the copy of Smithay have a handler each, where they are used.
 
-use poise_wayland::{ClientEvent, ClientHost, Clients};
+use poise_wayland::{ClientEvent, ClientHost, Clients, SurfaceEvent};
 
+use smithay::reexports::wayland_server::Client;
+
+use crate::desktop_compat::is_unsandboxed;
 use crate::state::PoiseState;
 
 poise_wayland::delegate!(PoiseState);
@@ -13,9 +16,20 @@ impl ClientHost for PoiseState {
         &mut self.clients
     }
 
+    fn now_ms(&self) -> u64 {
+        Self::now_ms(self)
+    }
+
+    fn trusts(client: &Client) -> bool {
+        is_unsandboxed(client)
+    }
+
     fn client_event(&mut self, event: ClientEvent) {
         match event {
+            ClientEvent::Surface(SurfaceEvent::ScaleAsked { surface }) => self.scale_asked(surface),
+            ClientEvent::Surface(SurfaceEvent::InhibitorsChanged) => self.refresh_idle_inhibit(),
             ClientEvent::Shell(event) => self.shell_event(event),
+            ClientEvent::Sandbox(event) => self.sandbox_event(event),
         }
     }
 }

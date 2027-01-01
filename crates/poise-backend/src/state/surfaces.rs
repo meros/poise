@@ -16,10 +16,9 @@ use smithay::wayland::compositor::{
     get_role, with_states, with_surface_tree_downward,
 };
 use smithay::wayland::drm_syncobj::DrmSyncobjCachedState;
-use smithay::wayland::fractional_scale::{self, FractionalScaleHandler};
 use smithay::wayland::shell::xdg::XDG_TOPLEVEL_ROLE;
 use smithay::wayland::viewporter::ViewportCachedState;
-use smithay::{delegate_compositor, delegate_fractional_scale, delegate_viewporter};
+use smithay::{delegate_compositor, delegate_viewporter};
 use wayland_server::Resource;
 
 use super::toplevels::take_acked;
@@ -212,12 +211,20 @@ impl PoiseState {
         self.clients.surfaces.id(toplevel.wl_surface())
     }
 
-    pub(crate) fn set_surface_preferred_scale(surface: &WlSurface, scale: f64) {
-        with_states(surface, |states| {
-            fractional_scale::with_fractional_scale(states, |fs| {
-                fs.set_preferred_scale(scale);
-            });
-        });
+    pub(crate) fn set_surface_preferred_scale(&mut self, surface: &WlSurface, scale: f64) {
+        let surface = self.clients.surfaces.name(surface);
+        self.clients.set_scale(surface, scale);
+    }
+
+    /// A surface without a role is on no output, so it hears its scale when it gets one, as under
+    /// wlroots and Mutter. A guess does harm: SDL makes the surface of a hidden window long before
+    /// its toplevel, and a scale then can be a size event, which ffplay takes for its window being
+    /// open. And GTK 4 crashes on any event for the cursor of a pen that a live switch removed.
+    pub(crate) fn scale_asked(&mut self, surface: SurfaceId) {
+        let object = self.clients.surfaces.object(surface);
+        if let Some((_, scale)) = object.and_then(|s| self.surface_output(s)) {
+            self.clients.set_scale(surface, f64::from(scale));
+        }
     }
 
     /// The surface that `surface` hangs from: the parent of a subsurface or popup, and so on up.
@@ -299,7 +306,7 @@ impl PoiseState {
     /// is on no output yet: `enter` comes when it maps. mpv 0.42 counts on that. It ignores a first
     /// `preferred_scale` of 1 on an entered surface, then divides by a scale of zero and sends
     /// `wp_viewport.set_destination(0, 0)`, a protocol error.
-    pub(crate) fn update_surface_output(&self, surface: &WlSurface) {
+    pub(crate) fn update_surface_output(&mut self, surface: &WlSurface) {
         let unmapped = self.in_unmapped_toplevel(surface);
         if unmapped {
             for out in self.outputs.values() {
@@ -309,7 +316,7 @@ impl PoiseState {
         let Some((output, scale)) = self.surface_output(surface) else {
             return;
         };
-        Self::set_surface_preferred_scale(surface, f64::from(scale));
+        self.set_surface_preferred_scale(surface, f64::from(scale));
         if unmapped {
             return;
         }
@@ -322,8 +329,9 @@ impl PoiseState {
         }
     }
 
-    pub(crate) fn update_all_surface_scales(&self) {
-        for surface in self.clients.surfaces.objects().filter(|s| s.is_alive()) {
+    pub(crate) fn update_all_surface_scales(&mut self) {
+        let all: Vec<_> = self.clients.surfaces.objects().cloned().collect();
+        for surface in all.iter().filter(|s| s.is_alive()) {
             self.update_surface_output(surface);
         }
     }
@@ -728,20 +736,7 @@ impl CompositorHandler for PoiseState {
     }
 }
 
-impl FractionalScaleHandler for PoiseState {
-    /// A surface without a role is on no output, so it hears its scale when it gets one, as under
-    /// wlroots and Mutter. A guess does harm: SDL makes the surface of a hidden window long before
-    /// its toplevel, and a scale then can be a size event, which ffplay takes for its window being
-    /// open. And GTK 4 crashes on any event for the cursor of a pen that a live switch removed.
-    fn new_fractional_scale(&mut self, surface: WlSurface) {
-        if let Some((_, scale)) = self.surface_output(&surface) {
-            Self::set_surface_preferred_scale(&surface, f64::from(scale));
-        }
-    }
-}
-
 delegate_compositor!(PoiseState);
-delegate_fractional_scale!(PoiseState);
 delegate_viewporter!(PoiseState);
 delegate_effect_shape!(PoiseState);
 delegate_alpha_modifier!(PoiseState);

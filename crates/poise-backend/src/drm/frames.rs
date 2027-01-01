@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use poise_kms::{End, Outcome};
 use poise_math::{Point, Rect};
 use smithay::reexports::drm::control::crtc;
-use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
 use tracing::{debug, error, info, warn};
 
 use super::connectors::mode_info;
@@ -114,14 +113,10 @@ impl DrmRuntime {
         (state.resize_times.borrow_mut()).shown(Some(output_id), timestamp);
         self.try_confirm_lock(state);
 
-        let mut flags =
-            wp_presentation_feedback::Kind::Vsync | wp_presentation_feedback::Kind::HwCompletion;
-        if has_hw_clock {
-            flags |= wp_presentation_feedback::Kind::HwClock;
-        }
-        if was_direct_scanout {
-            flags |= wp_presentation_feedback::Kind::ZeroCopy;
-        }
+        let flip = poise_wayland::Flip {
+            hw_clock: has_hw_clock,
+            direct: was_direct_scanout,
+        };
         let frame_time_ms = if has_hw_clock {
             timestamp.as_millis() as u32
         } else {
@@ -129,7 +124,7 @@ impl DrmRuntime {
         };
 
         state.send_frame_callbacks_for_output(output_id, frame_time_ms);
-        state.send_presentation_feedback_for_output(output_id, timestamp, hw_seq, flags);
+        state.send_presentation_feedback_for_output(output_id, timestamp, hw_seq, Some(flip));
 
         // Drive active animations directly from VBlank so springs run smoothly at exact
         // monitor refresh rate with zero perpetual timer wakeups.

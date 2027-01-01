@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fussy::client::RawClient;
+use poise_types::SurfaceId;
 use poise_wayland::{ClientEvent, ClientHost, Clients};
 use smithay::wayland::compositor::{CompositorClientState, CompositorHandler, CompositorState};
 use wayland_server::backend::ClientData;
@@ -18,6 +19,8 @@ use wayland_server::{
 pub struct TestHost {
     pub clients: Clients<Self>,
     pub heard: Vec<ClientEvent>,
+    /// What time it is, until a test says otherwise.
+    pub now: u64,
     compositor: CompositorState,
 }
 
@@ -33,6 +36,14 @@ impl ClientHost for TestHost {
         &mut self.clients
     }
 
+    fn now_ms(&self) -> u64 {
+        self.now
+    }
+
+    fn trusts(client: &Client) -> bool {
+        !client.get_data::<AppData>().expect("AppData").sandboxed
+    }
+
     fn client_event(&mut self, event: ClientEvent) {
         self.heard.push(event);
     }
@@ -43,7 +54,10 @@ poise_wayland::delegate!(TestHost);
 // Until #292: the copy of Smithay has the surfaces.
 
 #[derive(Default)]
-struct AppData(CompositorClientState);
+struct AppData {
+    surfaces: CompositorClientState,
+    sandboxed: bool,
+}
 
 impl ClientData for AppData {}
 
@@ -53,7 +67,7 @@ impl CompositorHandler for TestHost {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client.get_data::<AppData>().expect("AppData").0
+        &client.get_data::<AppData>().expect("AppData").surfaces
     }
 
     fn commit(&mut self, _: &WlSurface) {}
@@ -93,6 +107,18 @@ impl Dispatch<WlSeat, ()> for TestHost {
     }
 }
 
+/// The ways to take three things away: each of them first, and each second.
+pub const fn orders() -> [[usize; 3]; 6] {
+    [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ]
+}
+
 /// A server with its host. Everything happens when a test asks for it.
 pub struct Desk {
     display: Display<TestHost>,
@@ -103,10 +129,11 @@ impl Desk {
     pub fn new() -> Self {
         let display = Display::new().expect("display");
         let handle = display.handle();
-        handle.create_global::<TestHost, WlSeat, ()>(1, ());
+        handle.create_global::<TestHost, WlSeat, ()>(5, ());
         let host = TestHost {
             clients: Clients::new(&handle),
             heard: Vec::new(),
+            now: 0,
             compositor: CompositorState::new::<TestHost>(&handle),
         };
         Self { display, host }
@@ -114,10 +141,22 @@ impl Desk {
 
     /// An app that is connected and knows the globals.
     pub fn app(&mut self) -> RawClient {
+        self.connect(AppData::default())
+    }
+
+    /// The same for an app in a sandbox.
+    pub fn sandboxed_app(&mut self) -> RawClient {
+        self.connect(AppData {
+            sandboxed: true,
+            ..AppData::default()
+        })
+    }
+
+    fn connect(&mut self, data: AppData) -> RawClient {
         let (ours, theirs) = UnixStream::pair().expect("sockets");
         self.display
             .handle()
-            .insert_client(ours, Arc::new(AppData::default()))
+            .insert_client(ours, Arc::new(data))
             .expect("client");
         let mut app = RawClient::on(theirs);
         self.roundtrip(&mut app);
@@ -167,6 +206,14 @@ impl Desk {
     pub fn crash(&mut self, app: RawClient) {
         drop(app);
         self.serve();
+    }
+
+    /// The number of the one surface that there is.
+    #[track_caller]
+    pub fn only_surface(&self) -> SurfaceId {
+        let all: Vec<_> = self.host.clients.surfaces.ids().collect();
+        assert_eq!(all.len(), 1, "{all:?}");
+        all[0]
     }
 
     /// What the host heard since the last time.

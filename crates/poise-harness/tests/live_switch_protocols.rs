@@ -680,3 +680,30 @@ fn activation_tokens_go_on_after_a_switch() {
     app.call(open, "destroy", vec![]);
     app.roundtrip();
 }
+
+/// Idle and not idle take turns also over a switch, and a video goes on keeping the screen awake.
+#[test]
+fn who_waits_for_idleness_goes_on_waiting_after_a_switch() {
+    let desk = HostedDesk::start();
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let window = app.window("video");
+    let seat = app.global("wl_seat");
+    let notifier = app.global("ext_idle_notifier_v1");
+    let wait = || vec![A::U(50), A::O(seat)];
+    let all = app.call(notifier, "get_idle_notification", wait());
+    let hands = app.call(notifier, "get_input_idle_notification", wait());
+    app.expect(all, "idled");
+    app.expect(hands, "idled");
+
+    let manager = app.global("zwp_idle_inhibit_manager_v1");
+    let inhibitor = app.call(manager, "create_inhibitor", vec![A::O(window.surface)]);
+    app.expect(all, "resumed");
+    desk.kill_and_wait();
+    assert!(app.wait(|c| c.count(hands, "idled") == 2));
+    assert_eq!(app.count(hands, "resumed"), 1);
+    assert_eq!(app.count(all, "idled"), 1, "the video still plays");
+
+    app.call(inhibitor, "destroy", vec![]);
+    assert!(app.wait(|c| c.count(all, "idled") == 2));
+    assert_eq!(app.count(all, "resumed"), 1);
+}
