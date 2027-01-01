@@ -370,7 +370,10 @@ where
             code: Fourcc::Argb8888,
             modifier: Modifier::Linear,
         };
-        state.init_dmabuf_v3([format].into_iter().collect());
+        // A server that draws reads more than that, and has said so above.
+        if offscreen.is_none() {
+            state.init_dmabuf_v3([format].into_iter().collect());
+        }
         state.init_drm_syncobj(device.clone());
     }
     let mut x = cfg.width as i32;

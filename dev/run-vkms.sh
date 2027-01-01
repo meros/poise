@@ -885,6 +885,12 @@ if [[ -n "$WAYLAND_NAME" && -x "$SCANOUT_WINDOW" ]]; then
     went "enlarged, it goes to the screen or is drawn after the card refused it" ".direct + .kms_test > 0"
     direct opaque ".direct > 10"
     went "and straight to the screen again" ".direct > 10"
+    # Its new buffers change nothing that is seen, and still it must get the old ones back: an app that
+    # waits for them, as Chrome does, would stand still from here on.
+    direct unseen ".direct > 0"
+    went "buffers that change nothing in sight do not keep the old ones on the screen" ".direct > 0"
+    direct opaque ".direct > 10"
+    went "and the window draws on after them" ".direct > 10"
     # A video: the plane must read it as Poise would draw it. The card may have no such plane.
     refused_video() { jq -e '.direct == 0 and .coding > 0' "$OUT/scanout.json" >/dev/null; }
     direct video '(.direct > 10 and .format == "NV12") or (.direct == 0 and .coding > 0)'

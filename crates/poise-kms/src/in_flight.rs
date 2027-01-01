@@ -47,7 +47,7 @@ struct Coming<B> {
 
 #[derive(Debug)]
 struct Held<B> {
-    _buffers: B,
+    buffers: B,
     rendered: Instant,
 }
 
@@ -89,7 +89,7 @@ impl<B> InFlight<B> {
         self.coming = Some(Coming {
             commit,
             frame: Some(Held {
-                _buffers: frame.buffers,
+                buffers: frame.buffers,
                 rendered: frame.rendered,
             }),
             direct: frame.look.direct,
@@ -158,6 +158,14 @@ impl<B> InFlight<B> {
         if let Some(earlier) = self.lost.replace(frame) {
             self.on_screen = Some(earlier);
         }
+    }
+
+    /// The buffers of the last picture that the kernel took. They come back only after one more.
+    #[must_use]
+    pub fn newest(&self) -> Option<&B> {
+        let coming = self.coming.as_ref().and_then(|c| c.frame.as_ref());
+        let held = coming.or(self.lost.as_ref()).or(self.on_screen.as_ref());
+        held.map(|frame| &frame.buffers)
     }
 
     /// The screen shows nothing of this any more: it is dark, or another program has it.

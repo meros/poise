@@ -102,7 +102,8 @@ pub enum PresentOutcome {
 #[derive(Debug)]
 pub enum FrameBuffer {
     Drawn(Slot<GbmBuffer>),
-    Client(RendererBuffer),
+    /// An app's own, with the number of the commit that brought it.
+    Client(u64, RendererBuffer),
 }
 
 /// What a night light has set for an output.
@@ -329,6 +330,21 @@ impl KmsOutputPresenter {
     #[must_use]
     pub fn has_changes(&self) -> bool {
         self.needs_redraw || self.pending_damage.is_dirty()
+    }
+
+    /// Asks for a new picture when the one that the screen has holds an app's buffer that is not
+    /// shown any more. Most new buffers bring a change that is drawn anyway. One that changes
+    /// nothing in sight does not, and an app that waits for the old buffer, as Chrome does, would
+    /// stand still for good.
+    pub fn give_old_buffers_back(&mut self, state: &PoiseState) {
+        let Some((main, windows)) = self.show.frames().newest() else {
+            return;
+        };
+        let old = |buffer: &FrameBuffer| match buffer {
+            FrameBuffer::Client(id, _) => !state.committed_buffers.contains_key(id),
+            FrameBuffer::Drawn(_) => false,
+        };
+        self.needs_redraw |= old(main) || windows.iter().any(old);
     }
 
     /// Whether this output has pending primary-plane or cursor-plane work to present.

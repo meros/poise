@@ -303,3 +303,31 @@ fn a_pointer_that_moves_keeps_the_picture_and_how_it_got_there() {
     assert_eq!(Rc::strong_count(&held), 2);
     assert_eq!(desk.show(false).map(|_| ()), Ok::<(), Refusal>(()));
 }
+
+/// A screen looks at these to see whether it keeps a buffer that its app wants back.
+#[test]
+fn the_newest_picture_is_the_one_on_its_way() {
+    let mut desk = dark_desk();
+    let mut frames = InFlight::default();
+    assert_eq!(frames.newest(), None);
+    frames.sent(desk.show(true).expect("a frame"), frame(1));
+    assert_eq!(frames.newest(), Some(&1));
+    let commit = desk.after(FRAME)[0].commit;
+    assert!(frames.shown(commit).is_some());
+    assert_eq!(frames.newest(), Some(&1));
+
+    // The pointer brings no picture.
+    let pointer = desk.pointer((7, 7));
+    let commit = desk.screen.point(&mut desk.card, Some(&pointer));
+    frames.sent_without_picture(commit.expect("it moves"), true);
+    assert_eq!(frames.newest(), Some(&1));
+    let commit = desk.after(FRAME)[0].commit;
+    assert!(frames.shown(commit).is_some());
+
+    frames.sent(desk.show(false).expect("a frame"), frame(2));
+    assert_eq!(frames.newest(), Some(&2));
+    frames.lose();
+    assert_eq!(frames.newest(), Some(&2), "the screen may show it");
+    frames.gone();
+    assert_eq!(frames.newest(), None);
+}

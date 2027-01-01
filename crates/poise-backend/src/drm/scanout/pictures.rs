@@ -110,7 +110,7 @@ impl KmsOutputPresenter {
             opaque: buffer.opaque,
             coding: record.coding,
             ready: ready.and_then(|point| point.fence().ok()),
-            buffer: FrameBuffer::Client(record.renderer_buffer.clone()),
+            buffer: FrameBuffer::Client(buffer.id, record.renderer_buffer.clone()),
         };
         self.show
             .window(card, plane, window, layout)
