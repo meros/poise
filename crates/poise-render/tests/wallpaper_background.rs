@@ -52,7 +52,7 @@ fn near(got: [u8; 3], want: [u8; 3]) -> bool {
 fn show(gpu: &mut OffscreenGlesRenderer, path: &Path) {
     let wallpaper = Wallpaper::Image(path.to_path_buf());
     gpu.backend.ensure_wallpaper_in_background(
-        &mut gpu.renderer,
+        &mut gpu.device,
         Some(&wallpaper),
         std::iter::once(OUT),
     );

@@ -50,7 +50,7 @@ fn draw(
     outputs: &[(u32, u32)],
 ) -> RgbaFrame {
     gpu.backend
-        .ensure_wallpaper(&mut gpu.renderer, Some(wallpaper), outputs.iter().copied());
+        .ensure_wallpaper(&mut gpu.device, Some(wallpaper), outputs.iter().copied());
     let rect = Rect::new(0.0, 0.0, out.0 as f32, out.1 as f32);
     let graph = RenderGraph::compile(&SceneGraph::new(), rect, vec![rect]);
     gpu.render_rgba_with_age(&graph, &HashMap::new(), 0)

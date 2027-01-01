@@ -164,13 +164,13 @@ fn blur_makes_two_copies_and_the_pyramid_and_trim_frees_them() {
 
     // Still in use: a trim that keeps what was used in the last minute frees nothing.
     gpu.backend
-        .trim(&mut gpu.renderer, Duration::from_secs(60))
+        .trim(&mut gpu.device, Duration::from_secs(60))
         .expect("trim");
     assert_eq!(gpu.backend().gpu_memory(), memory);
 
     std::thread::sleep(Duration::from_millis(5));
     gpu.backend
-        .trim(&mut gpu.renderer, Duration::ZERO)
+        .trim(&mut gpu.device, Duration::ZERO)
         .expect("trim");
     let trimmed = gpu.backend().gpu_memory();
     assert_eq!(trimmed.blur_pyramid, 0, "{trimmed:?}");

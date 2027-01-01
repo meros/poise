@@ -1,9 +1,8 @@
-use poise_render::gles::OffscreenGlesRenderer;
+use poise_render::gles::{GlDevice, OffscreenGlesRenderer};
 
 /// A GLES renderer on the first GPU render node through GBM, as the DRM backend makes it.
 pub fn render_node(width: u32, height: u32) -> OffscreenGlesRenderer {
     use poise_buffer::{CardFile, GbmDevice};
-    use smithay::backend::egl::EGLDisplay;
     use std::os::fd::OwnedFd;
 
     let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
@@ -23,7 +22,6 @@ pub fn render_node(width: u32, height: u32) -> OffscreenGlesRenderer {
         .expect("open the render node");
     let fd = CardFile::new(OwnedFd::from(file));
     let gbm = GbmDevice::new(fd).expect("GBM");
-    // SAFETY: `gbm` is a valid GBM device; the display keeps its own clone of it.
-    let display = unsafe { EGLDisplay::new(gbm) }.expect("EGL on GBM");
-    OffscreenGlesRenderer::from_egl_display_sized(display, width, height).expect("GLES")
+    let device = GlDevice::on_gbm(gbm).expect("EGL on GBM");
+    OffscreenGlesRenderer::sized(device, width, height).expect("GLES")
 }

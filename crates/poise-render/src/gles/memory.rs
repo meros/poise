@@ -4,8 +4,6 @@
 
 use std::collections::HashMap;
 
-use smithay::backend::renderer::Texture;
-
 use super::pool::{FboTarget, OutputFboPool};
 use super::{GlesRenderBackend, ImportedTexture};
 use crate::memory::{ClientTextureMemory, GpuMemory};
@@ -15,7 +13,7 @@ fn fbo_bytes(fbo: &FboTarget) -> u64 {
 }
 
 fn texture_bytes(texture: &ImportedTexture) -> u64 {
-    u64::from(texture.texture.width()) * u64::from(texture.texture.height()) * 4
+    u64::from(texture.texture.size().0) * u64::from(texture.texture.size().1) * 4
 }
 
 impl GpuMemory {

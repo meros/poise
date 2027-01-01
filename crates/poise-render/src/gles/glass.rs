@@ -1,11 +1,11 @@
 //! Blur and glass: the picture behind a window, made soft, and what is drawn from it.
 
+use super::device::ffi;
+use super::device::ffi::types::{GLenum, GLint, GLsizei, GLuint};
 use poise_math::{LinearRgba, Mat4, Rect, Squircle};
 use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
 use poise_types::OutputTransform;
 use poise_types::{GlassSurfaceKind, LayerEffects, WindowBlur};
-use smithay::backend::renderer::gles::ffi;
-use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLsizei, GLuint};
 use tracing::debug;
 
 use super::ImportedTexture;
@@ -624,7 +624,7 @@ impl GlesPipeline {
                     ffi::TEXTURE_2D
                 };
                 gl.ActiveTexture(ffi::TEXTURE3);
-                gl.BindTexture(target, stex.texture.tex_id());
+                gl.BindTexture(target, stex.texture.id());
                 gl.TexParameteri(target, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as GLint);
                 gl.TexParameteri(target, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as GLint);
                 gl.TexParameteri(target, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as GLint);

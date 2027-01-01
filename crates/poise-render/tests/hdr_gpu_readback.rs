@@ -11,12 +11,10 @@ use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Rect, RenderingIntent, SDR_DISPLAY_GAMMA,
     nits_to_pq,
 };
-use poise_render::gles::TargetFormat;
+use poise_render::gles::{FirstRow, TargetFormat};
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeKind};
 use poise_types::OutputTransform;
-use smithay::backend::renderer::Bind;
-use smithay::utils::Transform;
 
 const W: u32 = 2880;
 const H: u32 = 1800;
@@ -142,17 +140,17 @@ fn gles_leaves_a_pq_picture_in_a_ten_bit_screen_buffer() {
     check_every_layout("GLES", |gpu, graph, buffer| {
         let mut dmabuf = buffer.export().expect("a dmabuf");
         let gles = &mut **gpu;
-        let mut target = gles.renderer.bind(&mut dmabuf).expect("bind");
+        let mut target = gles.device.target_in(&mut dmabuf).expect("bind");
         let (_, done) = gles
             .backend
             .render_output_frame_with_options(
-                &mut gles.renderer,
+                &mut gles.device,
                 &mut target,
                 graph,
                 &gles.textures,
-                (W as i32, H as i32).into(),
+                (W, H),
                 1.0,
-                Transform::Normal,
+                FirstRow::Top,
                 LinearRgba::BLACK,
                 None,
                 0,

@@ -2,7 +2,6 @@
 
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -11,9 +10,7 @@ use calloop::{EventSource, Interest, Mode as CalloopMode, PostAction};
 use poise_buffer::{
     CardFile, Dmabuf, Fence, Format as DrmFormat, FormatSet, Fourcc, Modifier, Timeline,
 };
-use smithay::backend::egl::EGLDevice;
-use smithay::backend::renderer::ImportDma;
-use smithay::backend::renderer::gles::GlesRenderer;
+use poise_render::gles::GlDevice;
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{
@@ -64,14 +61,14 @@ impl PoiseState {
         Ok(())
     }
 
-    /// Advertise `zwp-linux-dmabuf-v1` backed by the active `GlesRenderer`'s EGL import formats.
-    pub fn init_dmabuf_from_renderer(&mut self, renderer: &GlesRenderer) {
-        let node = render_node_of(renderer)
+    /// Advertise `zwp-linux-dmabuf-v1` with the formats that GLES reads.
+    pub fn init_dmabuf_from_gles(&mut self, device: &GlDevice) {
+        let node = (device.render_node())
             .and_then(|path| std::fs::metadata(path).ok())
             .map(|meta| meta.rdev() as libc::dev_t)
             .filter(|&dev_t| dev_t != 0);
-        let captures = renderer.egl_context().dmabuf_render_formats();
-        self.init_dmabufs(renderer.dmabuf_formats(), captures, node);
+        let captures = device.dmabuf_render_formats();
+        self.init_dmabufs(device.dmabuf_formats(), &captures, node);
     }
 
     /// The same for the Vulkan renderer. A window shows its frames through `presenter`, which may
@@ -79,10 +76,10 @@ impl PoiseState {
     pub(crate) fn init_dmabuf_from_vulkan(
         &mut self,
         scene: &crate::renderer::VulkanScene,
-        presenter: Option<&GlesRenderer>,
+        presenter: Option<&GlDevice>,
     ) {
         let (clients, captures) = scene.formats();
-        let both = presenter.map(ImportDma::dmabuf_formats);
+        let both = presenter.map(GlDevice::dmabuf_formats);
         let clients = both.map_or_else(|| clients.clone(), |b| clients.intersection(&b));
         let node = scene.vk.capabilities().render_node;
         self.init_dmabufs(clients, &captures, node);
@@ -296,15 +293,6 @@ pub fn default_dmabuf_formats() -> FormatSet {
     let both =
         |code| [Modifier::Linear, Modifier::Invalid].map(|modifier| DrmFormat { code, modifier });
     codes.into_iter().flat_map(both).collect()
-}
-
-/// The device file of the GPU that `renderer` draws with: its render node, if it has one.
-pub(crate) fn render_node_of(renderer: &GlesRenderer) -> Option<PathBuf> {
-    let device = EGLDevice::device_for_display(renderer.egl_context().display()).ok()?;
-    device
-        .render_device_path()
-        .ok()
-        .or_else(|| device.drm_device_path().ok())
 }
 
 impl DmabufHandler for PoiseState {

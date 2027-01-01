@@ -9,8 +9,7 @@ use std::time::{Duration, Instant};
 use poise_buffer::Fourcc;
 use poise_math::Point;
 use poise_render::gles::{
-    GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer, import_dmabuf, new_texture,
-    own_copy, release_uploads, trim_uploads, update_texture,
+    GlDevice, GlTarget, GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer, PixelRect,
 };
 use poise_render::{
     CursorPlanePlan, DrawOp, PassKind, RenderGraph, RendererPreference, RgbaFrame,
@@ -20,14 +19,12 @@ use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, Event as InputBackendEvent,
     InputEvent as SmithayInput, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
 };
-use smithay::backend::renderer::ImportMem;
-use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend};
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::winit::dpi::LogicalSize;
 use smithay::reexports::winit::window::Window as WinitWindow;
-use smithay::utils::{Physical, Rectangle, Size};
+use smithay::utils::{Physical, Rectangle};
 use smithay::wayland::shm::with_buffer_contents;
 use tracing::{debug, info, warn};
 
@@ -80,11 +77,11 @@ impl Default for NestedConfig {
     }
 }
 
-/// Upload newly committed `wp_single_pixel_buffer_v1` and `wl_shm` buffers into `GlesRenderer`.
+/// Upload newly committed `wp_single_pixel_buffer_v1` and `wl_shm` buffers into textures.
 ///
-/// Honors `wl_surface.damage_buffer` via `ImportMem::update_memory` when reusing an existing
+/// Honors `wl_surface.damage_buffer` when reusing an existing
 /// surface texture, and uploads straight from the SHM pool without a 33 MB commit-time copy.
-pub(crate) fn flush_pending_shm_uploads_gles(renderer: &mut GlesRenderer, state: &mut PoiseState) {
+pub(crate) fn flush_pending_shm_uploads_gles(device: &mut GlDevice, state: &mut PoiseState) {
     if state.pending_shm_uploads.is_empty() {
         return;
     }
@@ -96,7 +93,7 @@ pub(crate) fn flush_pending_shm_uploads_gles(renderer: &mut GlesRenderer, state:
                 opaque,
                 rgba,
                 ..
-            } => match renderer.import_memory(&rgba, Fourcc::Abgr8888, Size::from((1, 1)), false) {
+            } => match device.upload(&rgba, Fourcc::Abgr8888, (1, 1)) {
                 Ok(tex) => {
                     state
                         .gles_textures
@@ -115,7 +112,7 @@ pub(crate) fn flush_pending_shm_uploads_gles(renderer: &mut GlesRenderer, state:
                 ..
             } => {
                 upload_shm_buffer_to_gles(
-                    renderer,
+                    device,
                     state,
                     buffer_id,
                     reuse_existing,
@@ -128,13 +125,13 @@ pub(crate) fn flush_pending_shm_uploads_gles(renderer: &mut GlesRenderer, state:
             }
         }
     }
-    trim_uploads(renderer);
+    device.trim_uploads();
     state.prune_unused_textures();
 }
 
 #[allow(clippy::too_many_arguments)]
 fn upload_shm_buffer_to_gles(
-    renderer: &mut GlesRenderer,
+    device: &mut GlDevice,
     state: &mut PoiseState,
     buffer_id: u64,
     reuse_existing: bool,
@@ -174,7 +171,7 @@ fn upload_shm_buffer_to_gles(
                 && !damage_rects.is_empty()
                 && let Some(existing) = state.gles_textures.get(&buffer_id)
             {
-                match update_texture(renderer, &existing.texture, slice, damage_rects) {
+                match device.update(&existing.texture, slice, &pixel_rects(damage_rects)) {
                     Ok(()) => {
                         uploaded = true;
                         return;
@@ -182,8 +179,7 @@ fn upload_shm_buffer_to_gles(
                     Err(err) => debug!("a new texture, as the old one takes no pixels: {err}"),
                 }
             }
-            if let Ok(tex) = new_texture(renderer, slice, fourcc, Size::from((w as i32, h as i32)))
-            {
+            if let Ok(tex) = device.upload_for_app(slice, fourcc, (w, h)) {
                 state
                     .gles_textures
                     .insert(buffer_id, ImportedTexture::from_2d(tex, opaque));
@@ -194,12 +190,8 @@ fn upload_shm_buffer_to_gles(
 
     // Fallback for padded strides or drivers lacking `GL_BGRA_EXT`: pack to RGBA8 once.
     if !uploaded && let Some(frame) = decode_shm_buffer_rgba(buffer) {
-        match new_texture(
-            renderer,
-            &frame.data,
-            Fourcc::Abgr8888,
-            Size::from((frame.width as i32, frame.height as i32)),
-        ) {
+        let size = (frame.width, frame.height);
+        match device.upload_for_app(&frame.data, Fourcc::Abgr8888, size) {
             Ok(tex) => {
                 state
                     .gles_textures
@@ -210,12 +202,24 @@ fn upload_shm_buffer_to_gles(
     }
 }
 
-/// Lazily import ONLY the client DMA-BUFs referenced by `graph` into `GlesRenderer`.
+/// Damage in the terms of a renderer. What lies outside of the picture is cut off there, so a corner
+/// below zero needs only its own size to follow.
+fn pixel_rects(damage: &[Rectangle<i32, smithay::utils::Buffer>]) -> Vec<PixelRect> {
+    let from_zero = |at: i32, len: i32| (at.max(0) as u32, (len + at.min(0)).max(0) as u32);
+    (damage.iter())
+        .map(|r| {
+            let ((x, w), (y, h)) = (from_zero(r.loc.x, r.size.w), from_zero(r.loc.y, r.size.h));
+            (x, y, w, h)
+        })
+        .collect()
+}
+
+/// Lazily import ONLY the client DMA-BUFs referenced by `graph`.
 ///
 /// Fullscreen surfaces that qualify for zero-copy KMS Direct Scanout never reach this function,
 /// avoiding redundant EGLImage imports on every frame.
 pub(crate) fn ensure_graph_dmabufs_imported(
-    renderer: &mut GlesRenderer,
+    device: &mut GlDevice,
     state: &mut PoiseState,
     graph: &RenderGraph,
 ) {
@@ -237,7 +241,7 @@ pub(crate) fn ensure_graph_dmabufs_imported(
         else {
             continue;
         };
-        match import_dmabuf(renderer, &dmabuf, coding, opaque) {
+        match device.import(&dmabuf, coding, opaque) {
             Ok(texture) => {
                 state.gles_textures.insert(buffer_id, texture);
                 imported_any = true;
@@ -260,7 +264,7 @@ pub(crate) fn ensure_graph_dmabufs_imported(
         let (Some(of), Some(dmabuf)) = (of, dmabuf) else {
             continue;
         };
-        match own_copy(renderer, of, dmabuf.format().code) {
+        match device.copy_of(of, dmabuf.format().code) {
             Ok(Some(copy)) => {
                 state.gles_textures.insert(buffer_id, copy);
                 state.copied_buffers.push(buffer_id);
@@ -348,7 +352,7 @@ fn save_screenshot(picture: &RgbaFrame, path: &Path) {
 }
 
 struct NestedHooks {
-    backend: WinitGraphicsBackend<GlesRenderer>,
+    backend: WinitGraphicsBackend<GlDevice>,
     gles_backend: GlesRenderBackend,
     /// Draws the frames when Vulkan was asked for and works; `gles_backend` then has nothing to do.
     vulkan: Option<VulkanWindow>,
@@ -376,7 +380,7 @@ impl BackendLoopHooks for NestedHooks {
         if let Some(vulkan) = &mut self.vulkan {
             vulkan.scene.release_uploads();
         }
-        release_uploads(self.backend.renderer());
+        self.backend.renderer().release_uploads();
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {
@@ -415,7 +419,7 @@ impl BackendLoopHooks for NestedHooks {
                 state.wallpaper_output_sizes(),
             );
             let mut scene = GlesScene {
-                renderer: self.backend.renderer(),
+                device: self.backend.renderer(),
                 backend: &mut self.gles_backend,
                 textures: CaptureTextures::State,
             };
@@ -454,15 +458,16 @@ impl BackendLoopHooks for NestedHooks {
         let wallpaper = state.wallpaper.clone();
 
         let mut rendered = true;
-        let bound_ok = if let Ok((renderer, mut framebuffer)) = self.backend.bind() {
+        let bound_ok = if let Ok((device, framebuffer)) = self.backend.bind() {
+            let mut framebuffer = GlTarget::from(framebuffer);
             self.gles_backend.ensure_wallpaper(
-                renderer,
+                device,
                 wallpaper.as_ref(),
                 state.wallpaper_output_sizes(),
             );
             if let Some(path) = screenshot_path {
                 match self.gles_backend.render_into_frame_with_readback(
-                    renderer,
+                    device,
                     &mut framebuffer,
                     &graph,
                     &state.gles_textures,
@@ -488,7 +493,7 @@ impl BackendLoopHooks for NestedHooks {
                 }
             } else {
                 match self.gles_backend.render_into_frame(
-                    renderer,
+                    device,
                     &mut framebuffer,
                     &graph,
                     &state.gles_textures,
@@ -536,7 +541,7 @@ impl BackendLoopHooks for NestedHooks {
 }
 
 pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
-    let (mut backend, winit_evt_loop) = winit::init_from_attributes::<GlesRenderer>(
+    let (mut backend, winit_evt_loop) = winit::init_from_attributes::<GlDevice>(
         WinitWindow::default_attributes()
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
             .with_title("Poise"),
@@ -571,7 +576,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     );
     match &vulkan {
         Some(vulkan) => state.init_dmabuf_from_vulkan(&vulkan.scene, Some(backend.renderer())),
-        None => state.init_dmabuf_from_renderer(backend.renderer()),
+        None => state.init_dmabuf_from_gles(backend.renderer()),
     }
     state.renderer = Some(report);
     if let Some(id) = state.primary_output_id {
@@ -816,7 +821,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         cfg.height,
     );
     match &offscreen {
-        Offscreen::Gles(gles) => state.init_dmabuf_from_renderer(&gles.renderer),
+        Offscreen::Gles(gles) => state.init_dmabuf_from_gles(&gles.device),
         Offscreen::Vulkan(scene) => state.init_dmabuf_from_vulkan(scene, None),
     }
     state.renderer = Some(report);

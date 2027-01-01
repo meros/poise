@@ -1,9 +1,7 @@
 # Which modules of vendor/smithay each crate names. This list only gets shorter (dev/check-smithay-uses.py).
-poise-backend: backend::egl
 poise-backend: backend::input
 poise-backend: backend::libinput
 poise-backend: backend::renderer
-poise-backend: backend::renderer::gles
 poise-backend: backend::renderer::utils
 poise-backend: backend::session
 poise-backend: backend::session::libseat

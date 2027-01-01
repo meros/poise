@@ -4,11 +4,10 @@ use std::time::Instant;
 
 use poise_buffer::Fence;
 use poise_math::LinearRgba;
-use poise_render::gles::DEFAULT_CLEAR_LINEAR;
+use poise_render::gles::{DEFAULT_CLEAR_LINEAR, FirstRow};
 use poise_render::{CursorPlanePlan, RenderGraph};
-use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
-use smithay::utils::{Physical, Size, Transform};
+use smithay::utils::{Physical, Size};
 
 use super::cursor::software_pointer;
 use super::mode::is_10bit;
@@ -30,14 +29,14 @@ impl KmsOutputPresenter {
         physical_size: Size<i32, Physical>,
         buffer_age: u8,
     ) -> Result<Option<Fence>, String> {
-        let (renderer, gles_backend) = match screen {
-            ScreenRenderer::Gles { renderer, backend } => (&mut **renderer, &mut **backend),
+        let (device, gles_backend) = match screen {
+            ScreenRenderer::Gles { device, backend } => (&mut **device, &mut **backend),
             ScreenRenderer::Vulkan(scene) => {
                 return self.render_graph_with_vulkan(state, scene, dmabuf, graph, buffer_age);
             }
         };
         let started = Instant::now();
-        ensure_graph_dmabufs_imported(renderer, state, graph);
+        ensure_graph_dmabufs_imported(device, state, graph);
         let imported = Instant::now();
         self.frame_steps.import += imported - started;
         let sampled_buffers = collect_graph_buffers(graph, state);
@@ -47,14 +46,14 @@ impl KmsOutputPresenter {
             graph.kms_plan.cursor,
             CursorPlanePlan::SoftwareComposite { .. }
         ) {
-            self.ensure_software_cursor_texture(renderer, state)
+            self.ensure_software_cursor_texture(device, state)
         } else {
             None
         };
         self.frame_steps.cursor += cursor_started.elapsed();
 
-        let mut target = renderer
-            .bind(dmabuf)
+        let mut target = device
+            .target_in(dmabuf)
             .map_err(|e| format!("gles bind swapchain dmabuf failed: {e}"))?;
 
         let clear_color = clear_color(state);
@@ -63,7 +62,7 @@ impl KmsOutputPresenter {
         let wallpaper_started = Instant::now();
         let wallpaper = state.wallpaper.clone();
         gles_backend.ensure_wallpaper_in_background(
-            renderer,
+            device,
             wallpaper.as_ref(),
             state.wallpaper_output_sizes(),
         );
@@ -73,13 +72,13 @@ impl KmsOutputPresenter {
 
         let (frame_stats, done) = gles_backend
             .render_output_frame_with_options(
-                renderer,
+                device,
                 &mut target,
                 graph,
                 &state.gles_textures,
-                physical_size,
+                (physical_size.w.max(1) as u32, physical_size.h.max(1) as u32),
                 self.scale,
-                Transform::Normal,
+                FirstRow::Top,
                 clear_color,
                 sw_cursor_tex.as_ref(),
                 buffer_age,

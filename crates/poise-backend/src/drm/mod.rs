@@ -310,7 +310,7 @@ impl BackendLoopHooks for DrmHooks {
         for gpu in rt.gpus.values_mut() {
             match &mut gpu.vulkan {
                 Some(scene) => scene.release_uploads(),
-                None => poise_render::gles::release_uploads(&mut gpu.renderer),
+                None => gpu.gl.release_uploads(),
             }
         }
     }
@@ -823,7 +823,7 @@ impl DrmRuntime {
                 service_captures(state, &mut **scene);
             } else {
                 let mut scene = GlesScene {
-                    renderer: &mut gpu.renderer,
+                    device: &mut gpu.gl,
                     backend: &mut gpu.gles_backend,
                     textures: CaptureTextures::State,
                 };

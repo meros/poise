@@ -1,4 +1,4 @@
-//! Stage 1 GLES3 linear-light `F16` compositor backend built on Smithay's `GlesRenderer`.
+//! Stage 1 GLES3 linear-light `F16` compositor backend, on a GL context of its own ([`GlDevice`]).
 //!
 //! Pipeline per frame:
 //! 1. Per-output keyed FBO pools (`OutputPoolKey`) with persistent linear `RGBA16F` scene FBOs,
@@ -12,12 +12,12 @@
 //!    `wp-color-management-v1` `SurfaceColorTransform` decoding, batched `cosmic-text`/`swash`
 //!    HiDPI typography (1 draw call per text run), and `TEXTURE_2D` + `TEXTURE_EXTERNAL_OES` Liquid
 //!    Glass.
-//! 4. Present linear `F16` scene to the output `GlesTarget` via `OutputColorTransform` (3×3 gamut
+//! 4. Present linear `F16` scene to the output [`GlTarget`] via `OutputColorTransform` (3×3 gamut
 //!    matrix, BT.2408 tone-mapping, target OETF) and IGN triangular dithering, scissored by
 //!    buffer-age damage history.
 
 mod copies;
-mod dmabufs;
+mod device;
 mod frame;
 mod glass;
 mod memory;
@@ -27,10 +27,8 @@ mod programs;
 mod shapes;
 mod state_cache;
 mod surfaces;
-mod uploads;
 
 use std::collections::HashMap;
-use std::ptr;
 use std::time::{Duration, Instant};
 
 use crate::geometry::Sampling;
@@ -38,10 +36,6 @@ use poise_buffer::{Fence, Fourcc};
 use poise_math::{LinearRgba, Rect};
 use poise_types::OutputTransform;
 use poise_types::Wallpaper;
-use smithay::backend::renderer::gles::ffi::types::GLint;
-use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture, ffi};
-use smithay::backend::renderer::{Frame, ImportMem, Renderer, Texture};
-use smithay::utils::{Physical, Size, Transform};
 use tracing::warn;
 
 use self::programs::SavedGlState;
@@ -52,9 +46,9 @@ use crate::wallpaper::WallpaperSource;
 use frame::{GlesFrame, lap_time};
 use pipeline::GlesPipeline;
 
-pub use self::dmabufs::{import_dmabuf, own_copy};
+use self::device::ffi;
+pub use self::device::{GlDevice, GlTarget, GlTexture, HelperContext, PixelRect, SpareContext};
 pub use self::pool::target_allocations;
-pub use self::uploads::{new_texture, release_uploads, trim_uploads, update_texture};
 pub use crate::memory::{ClientTextureMemory, GpuMemory};
 pub use crate::offscreen::OffscreenGlesRenderer;
 pub use crate::targets::{FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for};
@@ -63,7 +57,7 @@ pub use crate::wallpaper::{WallpaperWaker, prefetch_wallpaper, wallpaper_upload_
 /// Imported GPU texture with target-type metadata (2D vs DMA-BUF `TEXTURE_EXTERNAL_OES`).
 #[derive(Debug, Clone)]
 pub struct ImportedTexture {
-    pub texture: GlesTexture,
+    pub texture: GlTexture,
     pub is_external: bool,
     pub opaque: bool,
     /// Imported from a client's DMA-BUF (shared memory), not uploaded by Poise.
@@ -74,7 +68,7 @@ pub struct ImportedTexture {
 
 impl ImportedTexture {
     #[must_use]
-    pub fn from_2d(texture: GlesTexture, opaque: bool) -> Self {
+    pub fn from_2d(texture: GlTexture, opaque: bool) -> Self {
         Self {
             y_inverted: texture.is_y_inverted(),
             texture,
@@ -85,7 +79,7 @@ impl ImportedTexture {
     }
 
     #[must_use]
-    pub fn from_dmabuf(texture: GlesTexture, is_external: bool, opaque: bool) -> Self {
+    pub fn from_dmabuf(texture: GlTexture, is_external: bool, opaque: bool) -> Self {
         Self {
             y_inverted: texture.is_y_inverted(),
             texture,
@@ -97,13 +91,13 @@ impl ImportedTexture {
 
     /// Where a quad reads that shows `src`, or all of it, of a picture stored with `turn`.
     fn sampling(&self, src: Option<Rect>, turn: OutputTransform) -> Sampling {
-        let stored = (self.texture.width(), self.texture.height());
+        let stored = self.texture.size();
         Sampling::of(src, stored, turn, self.y_inverted)
     }
 }
 
-impl From<GlesTexture> for ImportedTexture {
-    fn from(texture: GlesTexture) -> Self {
+impl From<GlTexture> for ImportedTexture {
+    fn from(texture: GlTexture) -> Self {
         Self::from_2d(texture, false)
     }
 }
@@ -111,45 +105,23 @@ impl From<GlesTexture> for ImportedTexture {
 /// Default Poise deep-slate linear clear color (~#0f121a sRGB).
 pub const DEFAULT_CLEAR_LINEAR: LinearRgba = LinearRgba::new(0.005, 0.006, 0.011, 1.0);
 
+/// Which row of a picture comes first in the memory of its target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstRow {
+    /// A buffer of a screen or of a client.
+    Top,
+    /// A window of EGL, and what is read back.
+    Bottom,
+}
+
 /// Target parameters for [`GlesRenderBackend::render_capture`].
 #[derive(Debug, Clone, Copy)]
 pub struct CaptureParams {
-    pub physical_size: Size<i32, Physical>,
+    pub size: (u32, u32),
     pub scale: f32,
-    /// `Transform::Normal` for DMA-BUF targets (row 0 = top), `Transform::Flipped180` for readback.
-    pub transform: Transform,
+    pub first_row: FirstRow,
     pub clear_color: LinearRgba,
     pub draw_wallpaper: bool,
-}
-
-/// Make Mesa give freed buffers back to the kernel. It keeps them for a second to use them again,
-/// and only looks at them when another buffer is freed (a real one, not a piece of a shared slab,
-/// so the texture here is not tiny). Nothing is submitted to the GPU, so this
-/// does not bring back memory that was pushed out.
-///
-/// # Safety
-///
-/// The context of `gl` must be current on this thread.
-pub unsafe fn trim_freed_buffers(gl: &ffi::Gles2) {
-    let mut tex = 0;
-    // SAFETY: the caller keeps the context current.
-    unsafe {
-        gl.GenTextures(1, &mut tex);
-        gl.BindTexture(ffi::TEXTURE_2D, tex);
-        gl.TexImage2D(
-            ffi::TEXTURE_2D,
-            0,
-            ffi::RGBA8 as GLint,
-            1024,
-            1024,
-            0,
-            ffi::RGBA,
-            ffi::UNSIGNED_BYTE,
-            ptr::null(),
-        );
-        gl.BindTexture(ffi::TEXTURE_2D, 0);
-        gl.DeleteTextures(1, &tex);
-    }
 }
 
 /// Draw the bound quad; one that writes every pixel it covers opaquely (`over`) skips blending,
@@ -280,18 +252,14 @@ impl GlesRenderBackend {
     /// Free the GPU targets that no frame has needed for `idle_for`: blur, glass, x-ray, snapshot
     /// and band targets, offscreen group slots and mipmap pyramids. Frames do this themselves
     /// with a 10 s limit; this is for an idle compositor and for tests. Output pools stay.
-    pub fn trim(
-        &mut self,
-        renderer: &mut GlesRenderer,
-        idle_for: Duration,
-    ) -> Result<(), RenderError> {
+    pub fn trim(&mut self, device: &mut GlDevice, idle_for: Duration) -> Result<(), RenderError> {
         let cache = self.gl_cache.clone();
         let now = self.fixed_now.unwrap_or_else(Instant::now);
         let Some(pipe) = self.pipeline.as_mut() else {
             return Ok(());
         };
-        renderer
-            .with_context(|gl| {
+        device
+            .with_gl(|gl| {
                 pipe.release_idle(&CachedGl::new(gl, &cache), None, now, idle_for);
             })
             .map_err(|e| RenderError::Backend(format!("trim GPU targets: {e}")))
@@ -300,12 +268,12 @@ impl GlesRenderBackend {
     /// Free the GPU memory that the next frame can make again: effect targets, downscaled copies
     /// and group targets of every output. For a session in the background, where it would only be
     /// pushed out to the swap disk and read back.
-    pub fn release_rebuildable(&mut self, renderer: &mut GlesRenderer) -> Result<(), RenderError> {
+    pub fn release_rebuildable(&mut self, device: &mut GlDevice) -> Result<(), RenderError> {
         let Some(pipe) = self.pipeline.as_mut() else {
             return Ok(());
         };
-        renderer
-            .with_context(|gl| {
+        device
+            .with_gl(|gl| {
                 for (_, pool) in pipe.output_pools.drain() {
                     pool.destroy(gl);
                 }
@@ -330,11 +298,11 @@ impl GlesRenderBackend {
     /// Waits until the picture is decoded: for captures and tests, whose frame must show it.
     pub fn ensure_wallpaper(
         &mut self,
-        renderer: &mut GlesRenderer,
+        device: &mut GlDevice,
         wanted: Option<&Wallpaper>,
         outputs: impl Iterator<Item = (u32, u32)> + Clone,
     ) {
-        self.update_wallpaper(renderer, wanted, outputs, true);
+        self.update_wallpaper(device, wanted, outputs, true);
     }
 
     /// As `ensure_wallpaper`, for the screen: a picture is decoded and sized on its own
@@ -344,11 +312,11 @@ impl GlesRenderBackend {
     /// where a picture belongs; `prefetch_wallpaper` has usually decoded it by then.
     pub fn ensure_wallpaper_in_background(
         &mut self,
-        renderer: &mut GlesRenderer,
+        device: &mut GlDevice,
         wanted: Option<&Wallpaper>,
         outputs: impl Iterator<Item = (u32, u32)> + Clone,
     ) {
-        self.update_wallpaper(renderer, wanted, outputs, false);
+        self.update_wallpaper(device, wanted, outputs, false);
     }
 
     /// Called from another thread when a picture `ensure_wallpaper_in_background` waits for
@@ -365,7 +333,7 @@ impl GlesRenderBackend {
 
     fn update_wallpaper(
         &mut self,
-        renderer: &mut GlesRenderer,
+        device: &mut GlDevice,
         wanted: Option<&Wallpaper>,
         outputs: impl Iterator<Item = (u32, u32)> + Clone,
         wait: bool,
@@ -375,9 +343,8 @@ impl GlesRenderBackend {
         };
         self.wallpaper_texture = loaded.and_then(|loaded| {
             let uploading = Instant::now();
-            let dims = Size::from((loaded.size.0 as i32, loaded.size.1 as i32));
-            let tex = renderer
-                .import_memory(&loaded.pixels, Fourcc::Abgr8888, dims, false)
+            let tex = device
+                .upload(&loaded.pixels, Fourcc::Abgr8888, loaded.size)
                 .map_err(|err| warn!("failed to upload wallpaper texture: {err}"))
                 .ok()?;
             loaded.log_uploaded(uploading.elapsed());
@@ -394,21 +361,21 @@ impl GlesRenderBackend {
     /// GLES3 shader pipeline.
     pub fn render_into_frame(
         &mut self,
-        renderer: &mut GlesRenderer,
-        target: &mut GlesTarget<'_>,
+        device: &mut GlDevice,
+        target: &mut GlTarget<'_>,
         graph: &RenderGraph,
         textures: &HashMap<u64, ImportedTexture>,
     ) -> Result<FrameStats, RenderError> {
-        let out_w = graph.output_rect.w.round().max(1.0) as i32;
-        let out_h = graph.output_rect.h.round().max(1.0) as i32;
+        let out_w = graph.output_rect.w.round().max(1.0) as u32;
+        let out_h = graph.output_rect.h.round().max(1.0) as u32;
         let (stats, _done) = self.render_internal(
-            renderer,
+            device,
             target,
             graph,
             textures,
-            Size::from((out_w, out_h)),
+            (out_w, out_h),
             graph.kms_plan.scale,
-            Transform::Flipped180,
+            FirstRow::Bottom,
             DEFAULT_CLEAR_LINEAR,
             None,
             None,
@@ -419,33 +386,32 @@ impl GlesRenderBackend {
     }
 
     /// Execute `graph` onto `target` with explicit physical output size, fractional scale,
-    /// transform (`Transform::Normal` for DRM/KMS scanout FBOs, `Transform::Flipped180` for
-    /// winit/windowed EGL), clear color, and optional software cursor texture. The fence signals when
+    /// first row, clear color, and optional software cursor texture. The fence signals when
     /// the picture is there; `None` when it is already. `buffer_age` is the swapchain buffer's
     /// age for the damage history, and `is_10bit_target` selects the dithering.
     #[allow(clippy::too_many_arguments)]
     pub fn render_output_frame_with_options(
         &mut self,
-        renderer: &mut GlesRenderer,
-        target: &mut GlesTarget<'_>,
+        device: &mut GlDevice,
+        target: &mut GlTarget<'_>,
         graph: &RenderGraph,
         textures: &HashMap<u64, ImportedTexture>,
-        physical_size: Size<i32, Physical>,
+        size: (u32, u32),
         scale: f32,
-        output_transform: Transform,
+        first_row: FirstRow,
         clear_color: LinearRgba,
         software_cursor_texture: Option<&ImportedTexture>,
         buffer_age: u8,
         is_10bit_target: bool,
     ) -> Result<(FrameStats, Option<Fence>), RenderError> {
         self.render_internal(
-            renderer,
+            device,
             target,
             graph,
             textures,
-            physical_size,
+            size,
             scale,
-            output_transform,
+            first_row,
             clear_color,
             software_cursor_texture,
             None,
@@ -457,36 +423,36 @@ impl GlesRenderBackend {
     /// Execute `graph` onto `target` and read back top-down sRGB `RGBA8` pixels directly from GL.
     pub fn render_into_frame_with_readback(
         &mut self,
-        renderer: &mut GlesRenderer,
-        target: &mut GlesTarget<'_>,
+        device: &mut GlDevice,
+        target: &mut GlTarget<'_>,
         graph: &RenderGraph,
         textures: &HashMap<u64, ImportedTexture>,
     ) -> Result<(FrameStats, Vec<u8>), RenderError> {
-        self.render_into_frame_with_readback_and_age(renderer, target, graph, textures, 1)
+        self.render_into_frame_with_readback_and_age(device, target, graph, textures, 1)
     }
 
     /// Execute `graph` onto `target` with explicit swapchain `buffer_age` and read back top-down
     /// `RGBA8` pixels directly from GL.
     pub fn render_into_frame_with_readback_and_age(
         &mut self,
-        renderer: &mut GlesRenderer,
-        target: &mut GlesTarget<'_>,
+        device: &mut GlDevice,
+        target: &mut GlTarget<'_>,
         graph: &RenderGraph,
         textures: &HashMap<u64, ImportedTexture>,
         buffer_age: u8,
     ) -> Result<(FrameStats, Vec<u8>), RenderError> {
         let scale = graph.kms_plan.scale.clamp(0.25, 8.0);
-        let out_w = (graph.output_rect.w * scale).round().max(1.0) as i32;
-        let out_h = (graph.output_rect.h * scale).round().max(1.0) as i32;
+        let out_w = (graph.output_rect.w * scale).round().max(1.0) as u32;
+        let out_h = (graph.output_rect.h * scale).round().max(1.0) as u32;
         let mut rgba = Vec::new();
         let (stats, _done) = self.render_internal(
-            renderer,
+            device,
             target,
             graph,
             textures,
-            Size::from((out_w, out_h)),
+            (out_w, out_h),
             scale,
-            Transform::Flipped180,
+            FirstRow::Bottom,
             DEFAULT_CLEAR_LINEAR,
             None,
             Some(&mut rgba),
@@ -498,11 +464,11 @@ impl GlesRenderBackend {
 
     /// Render `graph` for a screen capture (`zwlr_screencopy`, `ext-image-copy-capture`) onto
     /// `target`, optionally skipping the wallpaper (toplevel captures) and optionally reading
-    /// back top-down sRGB `RGBA8` pixels (requires `Transform::Flipped180`).
+    /// back top-down sRGB `RGBA8` pixels (requires `FirstRow::Bottom`).
     pub fn render_capture(
         &mut self,
-        renderer: &mut GlesRenderer,
-        target: &mut GlesTarget<'_>,
+        device: &mut GlDevice,
+        target: &mut GlTarget<'_>,
         graph: &RenderGraph,
         textures: &HashMap<u64, ImportedTexture>,
         params: CaptureParams,
@@ -514,13 +480,13 @@ impl GlesRenderBackend {
             Some(self.wallpaper_texture.take())
         };
         let result = self.render_internal(
-            renderer,
+            device,
             target,
             graph,
             textures,
-            params.physical_size,
+            params.size,
             params.scale,
-            params.transform,
+            params.first_row,
             params.clear_color,
             None,
             readback_out,
@@ -536,33 +502,27 @@ impl GlesRenderBackend {
     #[allow(clippy::too_many_arguments)]
     fn render_internal(
         &mut self,
-        renderer: &mut GlesRenderer,
-        target: &mut GlesTarget<'_>,
+        device: &mut GlDevice,
+        target: &mut GlTarget<'_>,
         graph: &RenderGraph,
         textures: &HashMap<u64, ImportedTexture>,
-        physical_size: Size<i32, Physical>,
+        size: (u32, u32),
         scale: f32,
-        output_transform: Transform,
+        first_row: FirstRow,
         clear_color: LinearRgba,
         software_cursor_texture: Option<&ImportedTexture>,
         readback_out: Option<&mut Vec<u8>>,
         buffer_age: u8,
         is_10bit_target: bool,
     ) -> Result<(FrameStats, Option<Fence>), RenderError> {
-        let out_w = physical_size.w.max(1);
-        let out_h = physical_size.h.max(1);
-        let out_size = Size::<i32, Physical>::from((out_w, out_h));
+        let (out_w, out_h) = (size.0.max(1) as i32, size.1.max(1) as i32);
         let scale = scale.clamp(0.25, 8.0);
-        // DRM/KMS GBM scanout FBOs (Transform::Normal) scan out memory row 0 at the top of the
-        // monitor, whereas winit EGL windows and flipped ReadPixels (Transform::Flipped180) treat
-        // GL NDC +1 as top.
-        let flip_y_on_present = matches!(output_transform, Transform::Normal);
+        // GL has the bottom row first.
+        let flip_y_on_present = first_row == FirstRow::Top;
 
-        let uploaded = uploads::take_uploaded(renderer);
+        let uploaded = device.take_uploaded();
         let mut lap = Instant::now();
-        let mut frame = renderer
-            .render(target, out_size, Transform::Normal)
-            .map_err(|e| RenderError::Backend(format!("gles render start failed: {e}")))?;
+        let mut frame = device.begin(target, (out_w, out_h))?;
         let start = lap_time(&mut lap);
 
         let mut stats = FrameStats {
@@ -591,22 +551,18 @@ impl GlesRenderBackend {
             uploaded,
         };
         let mut render_res: Result<(), RenderError> = Ok(());
-        frame
-            .with_context(|gl| {
-                let cache = self.gl_cache.clone();
-                render_res = self.execute_in_gl(
-                    &CachedGl::new(gl, &cache),
-                    &gles_frame,
-                    &mut stats,
-                    readback_out,
-                );
-            })
-            .map_err(|e| RenderError::Backend(format!("gles with_context failed: {e}")))?;
+        frame.with_gl(|gl| {
+            let cache = self.gl_cache.clone();
+            render_res = self.execute_in_gl(
+                &CachedGl::new(gl, &cache),
+                &gles_frame,
+                &mut stats,
+                readback_out,
+            );
+        })?;
 
         lap = Instant::now();
-        let done = frame
-            .finish()
-            .map_err(|e| RenderError::Backend(format!("gles finish failed: {e}")))?;
+        let done = frame.finish()?;
         stats.cpu.finish = lap_time(&mut lap);
 
         render_res?;
@@ -614,16 +570,14 @@ impl GlesRenderBackend {
             && !pipe.next_copies.is_empty()
         {
             let cache = self.gl_cache.clone();
-            renderer
-                .with_context(|gl| {
-                    let gl = CachedGl::new(gl, &cache);
-                    // SAFETY: the renderer has made its context current.
-                    let saved = unsafe { SavedGlState::capture(&gl) };
-                    pipe.make_room_for_copies(&gl);
-                    // SAFETY: the same.
-                    unsafe { saved.restore(&gl) };
-                })
-                .map_err(|e| RenderError::Backend(format!("gles with_context failed: {e}")))?;
+            device.with_gl(|gl| {
+                let gl = CachedGl::new(gl, &cache);
+                // SAFETY: the device has made its context current.
+                let saved = unsafe { SavedGlState::capture(&gl) };
+                pipe.make_room_for_copies(&gl);
+                // SAFETY: the same.
+                unsafe { saved.restore(&gl) };
+            })?;
         }
         Ok((stats, done))
     }

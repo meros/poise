@@ -2,12 +2,11 @@
 
 use std::collections::HashMap;
 
+use crate::gles::device::ffi::types::GLuint;
 use poise_math::{ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, Squircle};
 use poise_scene::HeavySides;
 use poise_types::FontFamily;
 use poise_types::OutputTransform;
-use smithay::backend::renderer::Texture;
-use smithay::backend::renderer::gles::ffi::types::GLuint;
 
 use super::{Scissor, apply_scissor};
 use crate::OutputPoolKey;
@@ -70,7 +69,7 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn wallpaper_id(&self) -> Option<GLuint> {
-        self.wallpaper.map(|t| t.texture.tex_id())
+        self.wallpaper.map(|t| t.texture.id())
     }
 
     /// `r` of the desktop in pixels of the canvas.
@@ -563,7 +562,7 @@ impl GlesPipeline {
             );
             let turn = buffer.turn;
             // As it shows, like `src_rect`.
-            let size = turn.transformed_size(tex.texture.width(), tex.texture.height());
+            let size = turn.transformed_size(tex.texture.size().0, tex.texture.size().1);
             let size = (size.0 as f32, size.1 as f32);
             let shown = whole_shown(shown_size(qsize, world_transform), *src_rect, size);
             if *mipmapped
@@ -576,7 +575,7 @@ impl GlesPipeline {
                 && let Some(lvl) = pyramid.select_level(turned(shown, turn))
             {
                 // The rows of a copy run as those of every target.
-                let stored = (tex.texture.width(), tex.texture.height());
+                let stored = (tex.texture.size().0, tex.texture.size().1);
                 let src = Sampling::of(*src_rect, stored, turn, true);
                 let opaque = tex.opaque || buffer.opaque;
                 let decoding =
