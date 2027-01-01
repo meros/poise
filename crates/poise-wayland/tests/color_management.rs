@@ -243,7 +243,8 @@ fn what_is_wrong_with_a_description() {
             });
         }
         let corners = || CORNERS.map(A::I).into();
-        let all: [(&str, fn() -> Vec<A<'static>>); 7] = [
+        type Args = fn() -> Vec<A<'static>>;
+        let all: [(&str, Args); 7] = [
             ("set_tf_named", || words(&[PQ])),
             ("set_primaries_named", || words(&[SRGB])),
             ("set_luminances", || words(&[1, 2, 2])),
