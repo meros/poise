@@ -1,0 +1,694 @@
+An override-redirect window that names no parent (WM_TRANSIENT_FOR) and takes no focus by its type, such as
+a notification, is a layer surface at its own place when its app is not in use. It was a toplevel, or a popup
+of the last window in use, whichever app that was of.
+
+diff --git a/src/server/clientside.rs b/src/server/clientside.rs
+index 664c909..2edafc0 100644
+--- a/src/server/clientside.rs
++++ b/src/server/clientside.rs
+@@ -2,6 +2,9 @@ use super::decoration::DecorationMarker;
+ 
+ use super::{GlobalName, ObjectEvent};
+ use hecs::{Entity, World};
++use smithay_client_toolkit::reexports::protocols_wlr::layer_shell::v1::client::{
++    zwlr_layer_shell_v1::ZwlrLayerShellV1, zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
++};
+ use smithay_client_toolkit::{
+     activation::{ActivationHandler, RequestData, RequestDataExt},
+     data_device_manager::{
+@@ -193,6 +196,7 @@ delegate_noop!(MyWorld: ZxdgDecorationManagerV1);
+ delegate_noop!(MyWorld: WpFractionalScaleManagerV1);
+ delegate_noop!(MyWorld: ZwpPrimarySelectionDeviceManagerV1);
+ delegate_noop!(MyWorld: WlSubsurface);
++delegate_noop!(MyWorld: ZwlrLayerShellV1);
+ delegate_noop!(MyWorld: WpLinuxDrmSyncobjManagerV1);
+ delegate_noop!(MyWorld: WpLinuxDrmSyncobjSurfaceV1);
+ delegate_noop!(MyWorld: WpLinuxDrmSyncobjTimelineV1);
+@@ -290,6 +294,7 @@ push_events!(WlBuffer);
+ push_events!(XdgSurface);
+ push_events!(XdgToplevel);
+ push_events!(XdgPopup);
++push_events!(ZwlrLayerSurfaceV1);
+ push_events!(WlSeat);
+ push_events!(WlPointer);
+ push_events!(WlOutput);
+diff --git a/src/server/dispatch.rs b/src/server/dispatch.rs
+index d641d8e..f5b3e57 100644
+--- a/src/server/dispatch.rs
++++ b/src/server/dispatch.rs
+@@ -85,8 +85,7 @@ fn is_configured(surface: &EntityRef) -> bool {
+     // A surface with a serial that no window has yet will get a role with its window.
+     let waits_for_window = surface.has::<SurfaceSerial>() && !surface.has::<x::Window>();
+     let role = surface.get::<&SurfaceRole>();
+-    let xdg = role.as_ref().and_then(|role| role.xdg());
+-    !waits_for_window && xdg.is_none_or(|xdg| xdg.configured)
++    !waits_for_window && role.is_none_or(|role| role.is_configured())
+ }
+ 
+ impl<S: X11Selection> Dispatch<WlSurface, Entity> for InnerServerState<S> {
+diff --git a/src/server/event.rs b/src/server/event.rs
+index 06fbc4f..e0cf6c9 100644
+--- a/src/server/event.rs
++++ b/src/server/event.rs
+@@ -4,6 +4,7 @@ use super::*;
+ use hecs::{CommandBuffer, World};
+ use log::{debug, error, trace, warn};
+ use macros::simple_event_shunt;
++use smithay_client_toolkit::reexports::protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
+ use std::os::fd::AsFd;
+ use wayland_client::{Proxy, protocol as client};
+ use wayland_protocols::{
+@@ -71,6 +72,7 @@ pub(crate) enum SurfaceEvents {
+     XdgSurface(xdg_surface::Event),
+     Toplevel(xdg_toplevel::Event),
+     Popup(xdg_popup::Event),
++    Layer(zwlr_layer_surface_v1::Event),
+     FractionalScale(wp_fractional_scale_v1::Event),
+     DecorationEvent(zxdg_toplevel_decoration_v1::Event),
+ }
+@@ -87,6 +89,7 @@ impl_from!(client::wl_surface::Event, WlSurface);
+ impl_from!(xdg_surface::Event, XdgSurface);
+ impl_from!(xdg_toplevel::Event, Toplevel);
+ impl_from!(xdg_popup::Event, Popup);
++impl_from!(zwlr_layer_surface_v1::Event, Layer);
+ impl_from!(wp_fractional_scale_v1::Event, FractionalScale);
+ impl_from!(zxdg_toplevel_decoration_v1::Event, DecorationEvent);
+ 
+@@ -97,6 +100,7 @@ impl Event for SurfaceEvents {
+             SurfaceEvents::XdgSurface(event) => Self::xdg_event(event, target, state),
+             SurfaceEvents::Toplevel(event) => Self::toplevel_event(event, target, state),
+             SurfaceEvents::Popup(event) => Self::popup_event(event, target, state),
++            SurfaceEvents::Layer(event) => Self::layer_event(event, target, state),
+             SurfaceEvents::FractionalScale(event) => match event {
+                 wp_fractional_scale_v1::Event::PreferredScale { scale } => {
+                     let state = state.deref_mut();
+@@ -353,6 +357,42 @@ impl SurfaceEvents {
+             update_surface_viewport(&state.world, state.world.query_one(target).unwrap());
+         }
+ 
++        Self::commit_held(target, state);
++    }
++
++    fn layer_event<C: XConnection>(
++        event: zwlr_layer_surface_v1::Event,
++        target: Entity,
++        state: &mut ServerState<C>,
++    ) {
++        match event {
++            // The size is the one that was asked for.
++            zwlr_layer_surface_v1::Event::Configure { serial, .. } => {
++                {
++                    let Ok(mut role) = state.world.get::<&mut SurfaceRole>(target) else {
++                        return;
++                    };
++                    let SurfaceRole::Layer(layer) = &mut *role else {
++                        return;
++                    };
++                    layer.surface.ack_configure(serial);
++                    layer.configured = true;
++                }
++                update_surface_viewport(&state.world, state.world.query_one(target).unwrap());
++                Self::commit_held(target, &mut state.inner);
++            }
++            zwlr_layer_surface_v1::Event::Closed => {
++                let window = state.world.get::<&x::Window>(target).map(|w| *w);
++                if let Ok(window) = window {
++                    state.connection.unmap_window(window);
++                }
++            }
++            other => warn!("unhandled layer surface event: {other:?}"),
++        }
++    }
++
++    /// Commit a surface that was just configured, with the buffer that waited for it.
++    fn commit_held(target: Entity, state: &mut InnerServerState<impl X11Selection + 'static>) {
+         let (surface, attach, held_sync_points, callback) = state
+             .world
+             .query_one_mut::<(
+@@ -602,6 +642,10 @@ pub(super) fn update_surface_viewport(
+         viewport.set_destination(width, height);
+     }
+ 
++    if let Some(SurfaceRole::Layer(layer)) = role.as_deref() {
++        layer.place(window_data, scale_factor.0);
++    }
++
+     let mut toplevel_data = match &mut role {
+         Some(SurfaceRole::Toplevel(Some(data))) => Some(data),
+         _ => None,
+@@ -765,11 +809,12 @@ impl Event for client::wl_pointer::Event {
+                 cmd.insert(target, (*scale,));
+ 
+                 let surface_is_popup = matches!(role, SurfaceRole::Popup(_));
++                let owns_popups = matches!(role, SurfaceRole::Toplevel(_));
+                 let mut do_enter = || {
+                     debug!("pointer entering {} ({serial} {})", surface.id(), scale.0);
+                     server.enter(serial, surface, surface_x * scale.0, surface_y * scale.0);
+                     connection.raise_to_top(*window);
+-                    if !surface_is_popup {
++                    if owns_popups {
+                         state.last_hovered = Some(*window);
+                     }
+                     cmd.insert_one(target, CurrentSurface::Xwayland(surface_entity.unwrap()));
+@@ -1180,6 +1225,17 @@ pub(super) struct OutputDimensions {
+     rotated_90: bool,
+ }
+ 
++impl OutputDimensions {
++    /// In X11, where an output has all its pixels.
++    pub fn size(&self) -> (i32, i32) {
++        if self.rotated_90 {
++            (self.height, self.width)
++        } else {
++            (self.width, self.height)
++        }
++    }
++}
++
+ impl Default for OutputDimensions {
+     fn default() -> Self {
+         Self {
+diff --git a/src/server/mod.rs b/src/server/mod.rs
+index 9ad99e7..d56a200 100644
+--- a/src/server/mod.rs
++++ b/src/server/mod.rs
+@@ -19,6 +19,10 @@ use log::{debug, error, warn};
+ use rustix::event::{PollFd, PollFlags, poll};
+ use rustix::fs::Timespec;
+ use smithay_client_toolkit::activation::ActivationState;
++use smithay_client_toolkit::reexports::protocols_wlr::layer_shell::v1::client::{
++    zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
++    zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
++};
+ use std::collections::{HashMap, HashSet};
+ use std::ops::{Deref, DerefMut};
+ use std::os::fd::{AsFd, BorrowedFd};
+@@ -117,6 +121,8 @@ struct WindowAttributes {
+     group: Option<x::Window>,
+     decorations: Option<Decorations>,
+     transient_for: Option<x::Window>,
++    /// What an override-redirect window without `WM_TRANSIENT_FOR` is, if not a window to type in.
++    unowned: Option<Unowned>,
+     /// The app draws for scale 1 whatever the scale is.
+     ignores_scale: bool,
+     /// The states that the app gave the window before it mapped.
+@@ -129,6 +135,16 @@ impl WindowAttributes {
+     }
+ }
+ 
++/// An override-redirect window that names no parent and says by its type that it takes no focus.
++#[derive(Debug, PartialEq, Eq, Copy, Clone)]
++pub(crate) enum Unowned {
++    /// A menu or tooltip. It belongs to the window in use, also if another process draws it, as an
++    /// input method does.
++    Menu,
++    /// A notification, for example. It belongs to the window in use only if that is of its own app.
++    Notice,
++}
++
+ #[derive(Debug, Default, PartialEq, Eq, Copy, Clone)]
+ struct WindowOutputOffset {
+     x: i32,
+@@ -141,12 +157,18 @@ struct WindowData {
+     attrs: WindowAttributes,
+     output_offset: WindowOutputOffset,
+     activation_token: Option<String>,
++    pid: Option<u32>,
+     /// The compositor enlarges the window: one of its pixels is a logical one.
+     enlarged: bool,
+ }
+ 
+ impl WindowData {
+-    fn new(override_redirect: bool, dims: WindowDims, activation_token: Option<String>) -> Self {
++    fn new(
++        override_redirect: bool,
++        dims: WindowDims,
++        activation_token: Option<String>,
++        pid: Option<u32>,
++    ) -> Self {
+         Self {
+             mapped: false,
+             attrs: WindowAttributes {
+@@ -157,6 +179,7 @@ impl WindowData {
+             },
+             output_offset: WindowOutputOffset::default(),
+             activation_token,
++            pid,
+             enlarged: false,
+         }
+     }
+@@ -212,6 +235,7 @@ struct HeldSyncPoints(
+ enum SurfaceRole {
+     Toplevel(Option<ToplevelData>),
+     Popup(Option<PopupData>),
++    Layer(LayerData),
+ }
+ 
+ impl SurfaceRole {
+@@ -219,6 +243,15 @@ impl SurfaceRole {
+         match self {
+             SurfaceRole::Toplevel(t) => t.as_ref().map(|t| &t.xdg),
+             SurfaceRole::Popup(p) => p.as_ref().map(|p| &p.xdg),
++            SurfaceRole::Layer(_) => None,
++        }
++    }
++
++    /// Whether the surface can take a buffer.
++    fn is_configured(&self) -> bool {
++        match self {
++            SurfaceRole::Layer(layer) => layer.configured,
++            _ => self.xdg().is_none_or(|xdg| xdg.configured),
+         }
+     }
+ 
+@@ -226,6 +259,7 @@ impl SurfaceRole {
+         match self {
+             SurfaceRole::Toplevel(t) => t.as_mut().map(|t| &mut t.xdg),
+             SurfaceRole::Popup(p) => p.as_mut().map(|p| &mut p.xdg),
++            SurfaceRole::Layer(_) => None,
+         }
+     }
+ 
+@@ -243,6 +277,7 @@ impl SurfaceRole {
+                 p.popup.destroy();
+                 p.xdg.surface.destroy();
+             }
++            SurfaceRole::Layer(layer) => layer.surface.destroy(),
+             _ => {}
+         }
+     }
+@@ -271,6 +306,33 @@ struct ToplevelData {
+     decoration: decoration::DecorationsData,
+ }
+ 
++/// A window at its own place on an output, which belongs to no other window.
++#[derive(Debug)]
++struct LayerData {
++    surface: ZwlrLayerSurfaceV1,
++    configured: bool,
++}
++
++impl LayerData {
++    fn place(&self, window: &WindowData, scale: f64) {
++        let WindowDims {
++            x,
++            y,
++            width,
++            height,
++        } = window.attrs.dims;
++        let logical = |pixels: i32| (pixels as f64 / scale) as i32;
++        let size = |pixels: u16| (pixels as f64 / scale).ceil().max(1.0) as u32;
++        self.surface.set_size(size(width), size(height));
++        self.surface.set_margin(
++            logical(y as i32 - window.output_offset.y),
++            0,
++            0,
++            logical(x as i32 - window.output_offset.x),
++        );
++    }
++}
++
+ #[derive(Debug)]
+ struct PopupData {
+     popup: XdgPopup,
+@@ -506,8 +568,11 @@ pub struct InnerServerState<S: X11Selection> {
+     unfocus: bool,
+     last_focused_toplevel: Option<x::Window>,
+     last_hovered: Option<x::Window>,
++    /// The window that has the keyboard now.
++    focused: Option<x::Window>,
+ 
+     xdg_wm_base: XdgWmBase,
++    layer_shell: Option<ZwlrLayerShellV1>,
+     compositor: client::wl_compositor::WlCompositor,
+     subcompositor: WlSubcompositor,
+     shm: client::wl_shm::WlShm,
+@@ -584,6 +649,10 @@ impl<S: X11Selection> ServerState<NoConnection<S>> {
+             .bind::<ZxdgDecorationManagerV1, _, _>(&qh, 1..=1, ())
+             .ok();
+ 
++        let layer_shell = global_list
++            .bind::<ZwlrLayerShellV1, _, _>(&qh, 1..=4, ())
++            .ok();
++
+         let selection_states = selection::SelectionStates::new(&global_list, &qh);
+ 
+         dh.create_global::<InnerServerState<S>, XwaylandShellV1, _>(1, ());
+@@ -608,7 +677,9 @@ impl<S: X11Selection> ServerState<NoConnection<S>> {
+             unfocus: false,
+             last_focused_toplevel: None,
+             last_hovered: None,
++            focused: None,
+             xdg_wm_base,
++            layer_shell,
+             compositor,
+             subcompositor,
+             shm,
+@@ -786,6 +857,9 @@ impl<C: XConnection> ServerState<C> {
+                     "focusing (take_focus={has_take_focus:?}) {} {window:?}",
+                     if is_popup { "popup" } else { "window" }
+                 );
++                if !is_popup {
++                    self.focused = Some(window);
++                }
+                 if has_take_focus {
+                     self.connection.send_take_focus(window);
+                 } else {
+@@ -795,6 +869,7 @@ impl<C: XConnection> ServerState<C> {
+                     }
+                 }
+             } else if self.unfocus {
++                self.focused = None;
+                 self.connection.focus_window(x::WINDOW_NONE, None);
+             }
+             self.unfocus = false;
+@@ -924,7 +999,7 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+ 
+         let id = self.world.spawn((
+             window,
+-            WindowData::new(override_redirect, dims, activation_token),
++            WindowData::new(override_redirect, dims, activation_token, pid),
+         ));
+ 
+         self.windows.insert(window, id);
+@@ -954,6 +1029,13 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+         self.world.get::<&mut WindowData>(id).unwrap().attrs.role = role;
+     }
+ 
++    pub(crate) fn set_unowned(&mut self, window: x::Window, unowned: Option<Unowned>) {
++        let Some(id) = self.windows.get(&window).copied() else {
++            return;
++        };
++        self.world.get::<&mut WindowData>(id).unwrap().attrs.unowned = unowned;
++    }
++
+     pub fn set_ignores_scale(&mut self, window: x::Window, ignores_scale: bool) {
+         let Some(id) = self.windows.get(&window).copied() else {
+             return;
+@@ -1211,6 +1293,17 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+                 );
+                 popup.popup.reposition(&popup.positioner, 0);
+             }
++            SurfaceRole::Layer(layer) => {
++                let configured = layer.configured;
++                drop(query);
++                drop(win);
++                update_surface_viewport(&self.world, self.world.query_one(data.entity()).unwrap());
++                if configured {
++                    data.get::<&client::wl_surface::WlSurface>()
++                        .unwrap()
++                        .commit();
++                }
++            }
+             SurfaceRole::Toplevel(Some(_)) => {
+                 win.attrs.dims.width = dims.width;
+                 win.attrs.dims.height = dims.height;
+@@ -1260,6 +1353,9 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+             if self.last_hovered == Some(window) {
+                 self.last_hovered.take();
+             }
++            if self.focused == Some(window) {
++                self.focused.take();
++            }
+             win.mapped = false;
+         }
+ 
+@@ -1531,11 +1627,51 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+         }
+     }
+ 
+-    /// Creates the appropriate xdg role (toplevel or popup) for the given window.
++    /// Whether the pointer or the keyboard is on a window that `counts`.
++    fn is_in_use(&self, counts: impl Fn(&WindowData) -> bool) -> bool {
++        let counts = |entity: Entity| {
++            let window = self.world.get::<&WindowData>(entity);
++            window.is_ok_and(|window| counts(&window))
++        };
++        let focused = self.focused.and_then(|w| self.windows.get(&w).copied());
++        focused.is_some_and(counts)
++            || (self.world.query::<&CurrentSurface>().iter())
++                .any(|(_, on)| matches!(on, CurrentSurface::Xwayland(on) if counts(*on)))
++    }
++
++    /// The output that a window at `dims` is on, or is nearest to, and where that is in X11.
++    fn output_at(&self, dims: WindowDims) -> Option<(Entity, WindowOutputOffset)> {
++        let (x, y) = (
++            dims.x as i32 + dims.width as i32 / 2,
++            dims.y as i32 + dims.height as i32 / 2,
++        );
++        let away = |at: i32, start: i32, length: i32| {
++            (start - at).max(at - (start + length - 1)).max(0) as i64
++        };
++        let mut outputs = self
++            .world
++            .query::<&OutputDimensions>()
++            .with::<&client::wl_output::WlOutput>();
++        outputs
++            .iter()
++            .map(|(entity, output)| {
++                let offset = WindowOutputOffset {
++                    x: output.x - self.global_output_offset.x.value,
++                    y: output.y - self.global_output_offset.y.value,
++                };
++                let (width, height) = output.size();
++                let (dx, dy) = (away(x, offset.x, width), away(y, offset.y, height));
++                (dx * dx + dy * dy, entity, offset)
++            })
++            .min_by_key(|(distance, ..)| *distance)
++            .map(|(_, entity, offset)| (entity, offset))
++    }
++
++    /// Creates the appropriate role (toplevel, popup or layer surface) for the given window.
+     /// Returns `true` if the created window is a toplevel.
+     fn create_role_window(&mut self, window: x::Window, entity: Entity) -> bool {
+-        let xdg_surface;
+         let mut popup_for = None;
++        let on_layer;
+         let mut fullscreen = false;
+         let splash;
+ 
+@@ -1545,10 +1681,16 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+             surface.attach(None, 0, 0);
+             surface.commit();
+ 
+-            xdg_surface = self.xdg_wm_base.get_xdg_surface(&surface, &self.qh, entity);
+-
+             let window_data = data.get::<&WindowData>().unwrap();
+-            if window_data.attrs.role.is_popup() {
++            let same_app = |other: &WindowData| other.pid == window_data.pid;
++            // With layer-shell, such a window needs no parent that it has nothing to do with.
++            let unowned = (window_data.attrs.unowned).filter(|_| self.layer_shell.is_some());
++            let has_owner = match unowned {
++                None => true,
++                Some(Unowned::Menu) => self.is_in_use(|_| true),
++                Some(Unowned::Notice) => self.is_in_use(same_app),
++            };
++            if window_data.attrs.role.is_popup() && has_owner {
+                 // The parent's surface can be gone while its unmap is still on its way over X11.
+                 let is_alive = |window: &x::Window| {
+                     self.windows.get(window).is_some_and(|id| {
+@@ -1561,8 +1703,28 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+                     let parent = self.world.get::<&WindowData>(self.windows[window]).unwrap();
+                     parent.attrs.ignores_scale == window_data.attrs.ignores_scale
+                 };
+-                let candidates =
+-                    [self.last_hovered, self.last_focused_toplevel].map(|w| w.filter(is_alive));
++                let may_own = |window: &x::Window| {
++                    is_alive(window)
++                        && (unowned != Some(Unowned::Notice)
++                            || (self.world.get::<&WindowData>(self.windows[window]))
++                                .is_ok_and(|window| same_app(&window)))
++                };
++                // First those in use: the others can be out of sight.
++                let hovered = self.last_hovered.filter(|window| {
++                    let entity = self.windows.get(window);
++                    (self.world.query::<&CurrentSurface>().iter()).any(
++                        |(_, on)| matches!(on, CurrentSurface::Xwayland(on) if Some(on) == entity),
++                    )
++                });
++                let in_use = [hovered, self.focused].map(|w| w.filter(|_| unowned.is_some()));
++                let [hovered, focused] = in_use;
++                let candidates = [
++                    hovered,
++                    focused,
++                    self.last_hovered,
++                    self.last_focused_toplevel,
++                ]
++                .map(|w| w.filter(may_own));
+                 popup_for = candidates
+                     .iter()
+                     .flatten()
+@@ -1580,6 +1742,7 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+                     break;
+                 }
+             }
++            on_layer = unowned.is_some() && popup_for.is_none() && !fullscreen;
+         }
+ 
+         match popup_for {
+@@ -1594,10 +1757,21 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+             None => event::update_enlarged(&self.world, entity),
+         }
+ 
+-        let (role, is_toplevel) = if let Some(parent) = popup_for {
++        let surface = self
++            .world
++            .query_one_mut::<&client::wl_surface::WlSurface>(entity)
++            .unwrap()
++            .clone();
++        let xdg_surface = || self.xdg_wm_base.get_xdg_surface(&surface, &self.qh, entity);
++        let (role, is_toplevel) = if on_layer {
++            let data = self.create_layer(entity, &surface);
++            (SurfaceRole::Layer(data), false)
++        } else if let Some(parent) = popup_for {
++            let xdg_surface = xdg_surface();
+             let data = self.create_popup(entity, xdg_surface, parent);
+             (SurfaceRole::Popup(Some(data)), false)
+         } else {
++            let xdg_surface = xdg_surface();
+             let data = self.create_toplevel(entity, xdg_surface, fullscreen, splash);
+             (SurfaceRole::Toplevel(Some(data)), true)
+         };
+@@ -1622,6 +1796,41 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+         is_toplevel
+     }
+ 
++    fn create_layer(&self, entity: Entity, surface: &client::wl_surface::WlSurface) -> LayerData {
++        let mut window = self.world.get::<&mut WindowData>(entity).unwrap();
++        debug!(
++            "creating layer surface for {:?} {:?}",
++            *self.world.get::<&x::Window>(entity).unwrap(),
++            window.attrs.dims
++        );
++        let output = self.output_at(window.attrs.dims).map(|(output, offset)| {
++            window.output_offset = offset;
++            self.world
++                .get::<&client::wl_output::WlOutput>(output)
++                .unwrap()
++        });
++        let layer = self.layer_shell.as_ref().unwrap().get_layer_surface(
++            surface,
++            output.as_deref(),
++            // Over fullscreen windows too, as X11 has it.
++            zwlr_layer_shell_v1::Layer::Overlay,
++            "xwayland".into(),
++            &self.qh,
++            entity,
++        );
++        layer.set_anchor(zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Left);
++        // Its place is one on the output, whatever panels there are.
++        layer.set_exclusive_zone(-1);
++        layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
++        let layer = LayerData {
++            surface: layer,
++            configured: false,
++        };
++        let scale = self.world.get::<&SurfaceScaleFactor>(entity).unwrap().0;
++        layer.place(&window, scale);
++        layer
++    }
++
+     fn create_toplevel(
+         &mut self,
+         entity: Entity,
+diff --git a/src/xstate/mod.rs b/src/xstate/mod.rs
+index 12dc0db..6b12251 100644
+--- a/src/xstate/mod.rs
++++ b/src/xstate/mod.rs
+@@ -8,6 +8,7 @@ mod tests;
+ mod xresources;
+ 
+ use crate::XConnection;
++use crate::server::Unowned;
+ use bitflags::bitflags;
+ use log::{debug, trace, warn};
+ use std::cell::RefCell;
+@@ -715,7 +716,9 @@ impl XState {
+                 heuristics.log(&self.connection)
+             );
+         }
++        let unowned = heuristics.guess_unowned(&self.window_atoms);
+         server_state.set_window_role(window, role);
++        server_state.set_unowned(window, unowned);
+         server_state.set_ignores_scale(window, self.ignores_scale(window));
+         let states = get_net_wm_state(&self.connection, &self.atoms, window)?;
+         let has = |state| states.contains(&state);
+@@ -1002,6 +1005,7 @@ xcb::atoms_struct! {
+         utility => b"_NET_WM_WINDOW_TYPE_UTILITY" only_if_exists = false,
+         tooltip => b"_NET_WM_WINDOW_TYPE_TOOLTIP" only_if_exists = false,
+         combo => b"_NET_WM_WINDOW_TYPE_COMBO" only_if_exists = false,
++        notification => b"_NET_WM_WINDOW_TYPE_NOTIFICATION" only_if_exists = false,
+     }
+ }
+ 
+@@ -1285,6 +1289,30 @@ impl WindowRoleHeuristics {
+         WindowRole::Toplevel
+     }
+ 
++    /// The types are those of EWMH that take no focus. A window without one may be to type in, as
++    /// dmenu is.
++    fn guess_unowned(&self, atoms: &WindowTypes) -> Option<Unowned> {
++        if !self.override_redirect || self.has_transient_for {
++            return None;
++        }
++        let notices = [atoms.utility, atoms.notification, atoms.splash];
++        let menus = [
++            atoms.menu,
++            atoms.popup_menu,
++            atoms.dropdown_menu,
++            atoms.tooltip,
++            atoms.drag_n_drop,
++            atoms.combo,
++        ];
++        self.window_types.iter().find_map(|ty| {
++            if notices.contains(ty) {
++                Some(Unowned::Notice)
++            } else {
++                menus.contains(ty).then_some(Unowned::Menu)
++            }
++        })
++    }
++
+     fn log(&self, connection: &xcb::Connection) -> String {
+         format!(
+             "override_redirect: {}, has_transient_for: {}, window_types: {:?}, \
+diff --git a/src/xstate/tests.rs b/src/xstate/tests.rs
+index d59099c..82ee624 100644
+--- a/src/xstate/tests.rs
++++ b/src/xstate/tests.rs
+@@ -15,6 +15,7 @@ impl WindowTypes {
+             utility: Atom::new(0x109),
+             tooltip: Atom::new(0x109),
+             combo: Atom::new(0x10a),
++            notification: Atom::new(0x10b),
+         }
+     }
+ }
+@@ -530,4 +531,27 @@ mod window_role_heuristics {
+         };
+         assert_eq!(win.guess_window_role(&win_types), WindowRole::Splash);
+     }
++
++    #[test]
++    fn unowned_windows() {
++        use crate::server::Unowned;
++        let types = WindowTypes::new();
++        let guess = |override_redirect, has_transient_for, window_types: &[_]| {
++            let heuristics = WindowRoleHeuristics {
++                override_redirect,
++                has_transient_for,
++                window_types: window_types.to_vec(),
++                ..Default::default()
++            };
++            heuristics.guess_unowned(&types)
++        };
++        let notice = Some(Unowned::Notice);
++        assert_eq!(guess(true, false, &[types.notification]), notice);
++        assert_eq!(guess(true, false, &[types.splash]), notice);
++        assert_eq!(guess(true, false, &[types.menu]), Some(Unowned::Menu));
++        assert_eq!(guess(true, false, &[types.normal]), None);
++        assert_eq!(guess(true, false, &[]), None);
++        assert_eq!(guess(true, true, &[types.notification]), None);
++        assert_eq!(guess(false, false, &[types.notification]), None);
++    }
+ }

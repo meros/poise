@@ -303,7 +303,7 @@ X11 apps run through [`xwayland-satellite`](https://github.com/Supreeeme/xwaylan
 Poise starts on demand (`poise-backend/src/xwayland.rs`). Satellite is a rootless X11 window manager
 and a Wayland client in one process. It runs `Xwayland`, manages its windows, and presents each to
 Poise as an ordinary `xdg_toplevel`; menus, tooltips and override-redirect windows arrive as
-`xdg_popup`. Poise itself never speaks X11.
+`xdg_popup`, and an app's own notifications as layer surfaces. Poise itself never speaks X11.
 
 ### Why satellite
 
@@ -363,9 +363,16 @@ Every toplevel of that client is reported as sway reports an X11 window: `shell:
 | X11 hint | Through satellite | Placement |
 | --- | --- | --- |
 | Override-redirect, or a window type for a menu, tooltip, combo box, drag icon or notification | `xdg_popup` | Above the windows at its own position, never in the tree |
+| The same with a type that takes no focus and no `WM_TRANSIENT_FOR`, while its app is not in use | a layer surface (`overlay`) | Where the app put it on the output, without the keyboard |
 | `WM_TRANSIENT_FOR`, untyped transients, `_NET_WM_WINDOW_TYPE_DIALOG` | a parent | Floating |
 | `WM_NORMAL_HINTS` with minimum equal to maximum | minimum and maximum size | Floating, centred at that size |
 | Anything else | | Tiled |
+
+The layer surface is for what an app shows by itself (`nix/patches/xwayland-satellite-unowned-on-a-layer.patch`).
+An `xdg_popup` needs a parent, and the window in use may have nothing to do with a notification, or be on a
+hidden workspace. "In use" means that the pointer or the keyboard is on a window of the same process. For a
+menu or a tooltip any X11 window will do, because an input method draws them for other apps. While its app
+is in use, a notification is a popup too: apps give menus the same type and place them by their own window.
 
 `for_window` rules run afterwards and can override the result. Popups, Wayland and X11 alike, are placed
 by `poise-backend/src/popups.rs`: kept inside the parent's output, drawn above windows and the `top`

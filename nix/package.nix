@@ -48,6 +48,8 @@ let
     # - apps-that-ignore-scale: windows of Wine and Proton are enlarged by the compositor.
     # - maximize-and-minimize: it passes on only fullscreen, so those buttons of an X11 app do
     #   nothing. Goes after apps-that-ignore-scale.
+    # - unowned-on-a-layer: an app's own notification opens as a window and takes the focus, or is a
+    #   popup of a window that it has nothing to do with. Goes last.
     patches = (old.patches or [ ]) ++ [
       (pkgs.fetchpatch {
         name = "drain-x11-events-before-sleep.patch";
@@ -63,6 +65,7 @@ let
       })
       ./patches/xwayland-satellite-apps-that-ignore-scale.patch
       ./patches/xwayland-satellite-maximize-and-minimize.patch
+      ./patches/xwayland-satellite-unowned-on-a-layer.patch
     ];
   });
 
