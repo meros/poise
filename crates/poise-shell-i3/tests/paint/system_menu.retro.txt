@@ -1,0 +1,36 @@
+solid #2f4f4fff at 0,0 960x540
+solid #c4c2bcff at 12,12 464x2
+solid #c4c2bcff at 484,12 464x2
+solid #c4c2bcff at 12,14 2x512
+solid #c4c2bcff at 484,14 2x250
+solid #c4c2bcff at 484,264 464x2
+solid #c4c2bcff at 946,14 2x250
+window "shell" at 486,14 460x250
+solid #1c307eff at 484,274 464x2
+solid #1c307eff at 484,276 2x250
+solid #c4c2bcff at 12,526 464x2
+solid #c4c2bcff at 474,14 2x512
+window "main.rs" at 14,14 460x512
+solid #1c307eff at 484,526 464x2
+solid #1c307eff at 946,276 2x250
+window "log of the last build, which is long" at 486,276 460x250
+solid #000000ff at 484,276 180x1
+solid #000000ff at 484,277 1x68
+solid #000000ff at 664,278 2x70
+solid #000000ff at 486,346 178x2
+solid #000000ff at 484,345 180x1
+solid #000000ff at 663,277 1x68
+solid #ffffffff at 485,277 178x20
+text "Super+g" #000000ff 13px weight 700 SansSerif at 592,277 56x20
+text "Minimize" #000000ff 13px weight 700 SansSerif at 500,277 92x20
+solid #ffffffff at 485,297 178x20
+text "Maximize" #000000ff 13px weight 700 SansSerif at 500,297 148x20
+solid #ffffffff at 485,317 178x8
+solid #82807aff at 485,320 178x1
+solid #c4c2bcff at 485,321 178x1
+solid #1c307eff at 485,325 178x20
+solid #ffffffff at 485,325 178x1
+solid #ffffffff at 485,326 1x18
+solid #82807aff at 485,344 178x1
+text "Close" #ffffffff 13px weight 700 SansSerif at 500,325 148x20
+solid #82807aff at 662,326 1x18

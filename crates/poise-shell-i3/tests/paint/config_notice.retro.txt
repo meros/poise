@@ -1,0 +1,28 @@
+solid #2f4f4fff at 0,0 960x540
+solid #c4c2bcff at 12,12 464x2
+solid #c4c2bcff at 484,12 464x2
+solid #c4c2bcff at 12,14 2x512
+solid #c4c2bcff at 484,14 2x250
+solid #c4c2bcff at 484,264 464x2
+solid #c4c2bcff at 946,14 2x250
+window "shell" at 486,14 460x250
+solid #1c307eff at 484,274 464x2
+solid #1c307eff at 484,276 2x250
+solid #c4c2bcff at 12,526 464x2
+solid #c4c2bcff at 474,14 2x512
+window "main.rs" at 14,14 460x512
+solid #ffffffff at 170,8 620x231
+outline #000000ff 1 at 170,8 620x231
+text "The config has 5 errors" #000000ff 13px weight 700 SansSerif at 184,22 572x19
+text "×" #000000ff 13px weight 700 SansSerif at 766,22 10x19
+text "These lines are left out, and the rest of the file counts." #000000ff 13px weight 700 SansSerif at 184,41 592x19
+text "config:28" #000000ff 13px weight 700 SansSerif at 184,68 592x19
+text "bogus: no setting has the name 'bogus'" #000000ff 13px weight 700 SansSerif at 184,87 592x19
+text "config:29" #000000ff 13px weight 700 SansSerif at 184,114 592x19
+text "bogus: no setting has the name 'bogus'" #000000ff 13px weight 700 SansSerif at 184,133 592x19
+text "config:30" #000000ff 13px weight 700 SansSerif at 184,160 592x19
+text "gaps inner lots: must be 0 to 500, keeping 8" #000000ff 13px weight 700 SansSerif at 184,179 592x19
+text "2 more: poise --check-config names them all" #000000ff 13px weight 700 SansSerif at 184,206 592x19
+solid #1c307eff at 484,526 464x2
+solid #1c307eff at 946,276 2x250
+window "log of the last build, which is long" at 486,276 460x250

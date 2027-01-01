@@ -1,0 +1,34 @@
+solid #2c303cff at 0,0 1280x720
+outline #000000ff 1 at 13,13 462x514, opacity 0.5, corners 11^2
+outline #000000ff 1 at 485,13 462x252, opacity 0.5, corners 11^2
+window "main.rs" at 14,14 460x512, corners 10^2
+outline #ebdbb2ff 1 at 14,14 460x512, opacity 0.1, corners 10^2
+window "shell" at 486,14 460x250, corners 10^2
+outline #ebdbb2ff 1 at 486,14 460x250, opacity 0.1, corners 10^2
+outline #285577ff 2 at 484,274 464x254, corners 12^2
+outline #ffffffff 1 at 483,273 466x256, opacity 0.6, corners 13^2
+window "log of the last build, which is long" at 486,276 460x250, corners 10^2
+solid #000000ff at 0,0 960x540, opacity 0.55
+solid #32302fff at 326,155 308x166, corners 6^2
+copy of "shell" small cut from 0,0 460x250 round 8.96/8.96/8.96/8.96 in 0,0 460x247.92 at 326,155 308x166, scale 0.67x0.67, part 0,0 460x247.92
+outline #285577ff 3 at 321,150 318x176, corners 11^2
+solid #32302fff at 661.15,172.55 117.7x130.9, corners 3.3^2
+copy of "main.rs" small cut from 0,0 460x512 round 12.9/12.9/12.9/12.9 in 0,0 460x511.59 at 661.15,172.55 117.7x130.9, scale 0.26x0.26, part 0,0 460x511.59
+solid #32302fff at 140.6,192.35 169.4x91.3, corners 3.3^2
+copy of "log of the last build, which is long" small cut from 0,0 460x250 round 8.96/8.96/8.96/8.96 in 0,0 460x247.92 at 140.6,192.35 169.4x91.3, scale 0.37x0.37, part 0,0 460x247.92
+solid #32302fff at 806,194.55 169.4x86.9, corners 3.3^2
+copy of "numbers" small cut from 0,0 932x478 round 18.15/18.15/18.15/18.15 in 0,0 931.8x478 at 806,194.55 169.4x86.9, scale 0.18x0.18, part 0,0 931.8x478
+solid #32302fff at 854.7,295 71x23, corners 10^2
+solid #32302fff at 140.3,298 169.4x23, corners 10^2
+text "numbers" #ebdbb2ff 13px weight 500 at 862.7,299 55x15
+text "log of the last build, which is long" #ebdbb2ff 13px weight 500 at 148.3,302 153.4x15
+solid #32302fff at 689,317 62x23, corners 10^2
+text "main.rs" #ebdbb2ff 13px weight 500 at 697,321 46x15
+solid #32302fff at 408,335 143x52, opacity 0.85, corners 10^2
+text "shell" #ebdbb2ff 16px weight 600 at 460,339 39x18
+solid #ebdbb2ff at 416,359 24x24, corners 6^2
+outline #ebdbb2ff 1 at 416,359 24x24, opacity 0.45, corners 6^2
+text "A" #32302fff 13px weight 600 at 422.5,359 11x24
+text "1 · term · 2 of 6" #c5b79aff 13px weight 500 at 450,359 93x24
+solid #32302fff at 358,443 244x23, corners 10^2
+text "Tab moves · Enter goes · Esc cancels" #ebdbb2ff 13px weight 500 at 366,447 228x15

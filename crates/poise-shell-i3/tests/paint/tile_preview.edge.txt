@@ -1,0 +1,18 @@
+solid #2c303cff at 0,0 1280x720
+outline #000000ff 1 at 13,13 462x514, opacity 0.5, corners 11^2
+outline #000000ff 1 at 485,13 462x252, opacity 0.5, corners 11^2
+window "main.rs" at 14,14 460x512, corners 10^2
+outline #ebdbb2ff 1 at 14,14 460x512, opacity 0.1, corners 10^2
+window "shell" at 486,14 460x250, corners 10^2
+outline #ebdbb2ff 1 at 486,14 460x250, opacity 0.1, corners 10^2
+solid #000000c0 at 484,274 464x254, corners 12^2
+outline #000000ff 1 at 484,274 464x254, opacity 0.5, corners 12^2
+glass round 12/12/12/12 feather 0.75 absorb=0 bezel=18 contact_angle=85 dispersion=0.012 fill_alpha=0.56 fill_color="#32302f" frost=0.35 frost_radius=18 lensing=0.05 liquid_glass=true mask_threshold=0.4 photochromic=0.89 reflect_blur=0.07 reflection=0.08 refraction=1.56 samples=8 shine=4096 specular=0 surface="droplet" tail=0.25 tail_length=0.15 thickness=84 at 12,12 464x516, glass ResolvedGlass { shapes: [EffectShape { rect: Rect { x: 0.0, y: 0.0, w: 464.0, h: 516.0 }, radii: [12.0, 12.0, 12.0, 12.0], feather: 0.75 }], material: LayerEffects { blur: false, blur_ignore_transparent: true, corner_radius: 0.0, liquid_glass: true, surface: Droplet, refraction: 1.56, dispersion: 0.012, samples: 8.0, reflection: 0.08, lensing: 0.05, frost_radius: 18.0, absorb: 0.0, photochromic: 0.89, specular: 0.0, frost: 0.35, shine: 4096.0, reflect_blur: 0.07, contact_angle: 85.0, tail: 0.25, tail_length: 0.15, bezel: 18.0, thickness: 84.0, mask_threshold: 0.4, fill_color: "#32302f", fill_alpha: 0.56, fill_key: "none", fill_key_alpha: 1.0, fill_key_tolerance: 0.0, fill_key_ramp: 0.0 }, effective_alpha: 1.0 }
+outline #ebdbb2ff 1 at 12,12 464x516, opacity 0.1, corners 12^2
+solid #2855772e at 12,12 464x516, corners 12^2
+outline #285577ff 2 at 12,12 464x516, corners 12^2
+shadow #00000033 3.3 off 0,1.1 at 177.9,228.5 261.8x146.3, corners 6.6^2
+shadow #0000006b 33 off 0,12.1 at 148.2,209.8 321.2x205.7, corners 6.6^2
+outline #285577ff 2 at 180.3,229.8 257x141.5, corners 7.5^2
+outline #ffffffff 0.55 at 179.75,229.25 258.1x142.6, opacity 0.6, corners 8.05^2
+window "log of the last build, which is long" at 182.3,231.8 253x137.5, scale 0.55x0.55, corners 5.5^2

@@ -1,0 +1,27 @@
+solid #2f4f4fff at 0,0 960x540
+solid #c4c2bcff at 12,12 384x2
+solid #c4c2bcff at 404,12 544x2
+solid #000000ff at 396,12 8x1
+solid #c4c2bcff at 12,14 2x512
+solid #c4c2bcff at 404,14 2x250
+solid #c4c2bcff at 404,264 544x2
+solid #c4c2bcff at 946,14 2x250
+window "shell" at 406,14 540x250
+solid #1c307eff at 404,274 544x2
+solid #1c307eff at 404,276 2x250
+solid #c4c2bcff at 12,526 384x2
+solid #c4c2bcff at 394,14 2x512
+solid #000000ff at 396,13 1x514
+window "main.rs" at 14,14 380x512
+solid #1c307eff at 404,526 544x2
+solid #1c307eff at 946,276 2x250
+window "log of the last build, which is long" at 406,276 540x250
+solid #000000ff at 396,527 8x1
+solid #000000ff at 403,13 1x514
+solid #1c307eff at 397,13 6x514
+solid #000000ff at 354,110 93x1
+solid #000000ff at 354,111 1x18
+solid #000000ff at 354,129 93x1
+solid #000000ff at 446,111 1x18
+solid #ffffffff at 355,111 91x18
+text "41 % | 59 %" #000000ff 13px weight 700 SansSerif at 364,110 73x20

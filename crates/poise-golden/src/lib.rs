@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::{ExtendedColorType, ImageEncoder as _};
 use poise_math::Rect;
 use poise_render::RgbaFrame;
 use thiserror::Error;
@@ -274,7 +276,7 @@ impl Golden for RgbaFrame {
     ) -> Result<GoldenDiff, GoldenError> {
         let path = golden_path.as_ref();
         if std::env::var_os("POISE_UPDATE_GOLDENS").is_some() {
-            self.save_png(path)?;
+            save_small(self, path)?;
             return Ok(GoldenDiff::identical(
                 (self.width as usize) * (self.height as usize),
             ));
@@ -325,6 +327,15 @@ impl Golden for RgbaFrame {
             picture.into_rgba8().into_raw(),
         )?)
     }
+}
+
+/// A PNG for the repository. Poise's own are made fast and are many times as large.
+fn save_small(frame: &RgbaFrame, path: &Path) -> Result<(), GoldenError> {
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let encoder = PngEncoder::new_with_quality(file, CompressionType::Best, FilterType::Adaptive);
+    let (w, h) = (frame.width, frame.height);
+    encoder.write_image(&frame.data, w, h, ExtendedColorType::Rgba8)?;
+    Ok(())
 }
 
 #[cfg(test)]

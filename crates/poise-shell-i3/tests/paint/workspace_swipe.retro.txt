@@ -1,0 +1,26 @@
+solid #2f4f4fff at 0,0 960x540
+solid #c4c2bcff at -138,12 464x2, only in 0,12 326x2
+solid #c4c2bcff at 334,12 464x2
+solid #000000ff at 822,12 468x1, only in 822,12 138x1
+solid #000000ff at 822,13 1x19
+solid #c4c2bcff at 334,14 2x250
+solid #c4c2bcff at 822,33 936x2, only in 822,33 138x2
+solid #000000ff at 822,32 468x1, only in 822,32 138x1
+solid #c4c2bcff at 823,13 467x19, only in 823,13 137x19
+solid #ffffffff at 823,13 467x1, only in 823,13 137x1
+solid #ffffffff at 823,14 1x17
+solid #82807aff at 823,31 467x1, only in 823,31 137x1
+solid #c4c2bcff at 822,35 2x491
+solid #c4c2bcff at 334,264 464x2
+solid #c4c2bcff at 796,14 2x250
+window "shell" at 336,14 460x250
+solid #1c307eff at 334,274 464x2
+solid #1c307eff at 334,276 2x250
+solid #c4c2bcff at -138,526 464x2, only in 0,526 326x2
+solid #c4c2bcff at 324,14 2x512
+window "main.rs" at -136,14 460x512, only in 0,14 324x512
+solid #1c307eff at 334,526 464x2
+solid #1c307eff at 796,276 2x250
+window "log of the last build, which is long" at 336,276 460x250
+solid #c4c2bcff at 822,526 936x2, only in 822,526 138x2
+window "numbers" at 824,35 932x491, only in 824,35 136x491

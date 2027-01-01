@@ -1,0 +1,14 @@
+solid #2c303cff at 0,0 1280x720
+solid #32302fff at 290,158 380x224, corners 10^2
+outline #c5b79aff 1 at 290,158 380x224, corners 10^2
+text "Welcome to Poise" #ebdbb2ff 13px weight 700 at 318,186 324x19
+text "Super + Return" #ebdbb2ff 13px at 318,213 122x19
+text "Start term" #c5b79aff 13px at 440,213 202x19
+text "Super + Q" #ebdbb2ff 13px at 318,232 122x19
+text "Close the window" #c5b79aff 13px at 440,232 202x19
+text "Super + Tab" #ebdbb2ff 13px at 318,251 122x19
+text "See all workspaces" #c5b79aff 13px at 440,251 202x19
+text "Your own settings start with" #c5b79aff 13px at 318,278 324x19
+text "mkdir -p ~/.config/poise" #c5b79aff 13px at 318,297 324x19
+text "poise --default-config > ~/.config/poise/config" #c5b79aff 13px at 318,316 324x19
+text "This goes away with the first window, or with a click." #c5b79aff 13px at 318,335 324x19

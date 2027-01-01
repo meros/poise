@@ -1,0 +1,30 @@
+solid #2f4f4fff at 0,0 960x540
+solid #c4c2bcff at 12,12 464x2
+solid #c4c2bcff at 484,12 464x2
+solid #c4c2bcff at 12,14 2x512
+solid #c4c2bcff at 484,14 2x250
+solid #c4c2bcff at 484,264 464x2
+solid #c4c2bcff at 946,14 2x250
+window "shell" at 486,14 460x250
+solid #1c307eff at 484,274 464x2
+solid #1c307eff at 484,276 2x250
+solid #c4c2bcff at 12,526 464x2
+solid #c4c2bcff at 474,14 2x512
+window "main.rs" at 14,14 460x512
+solid #1c307eff at 484,526 464x2
+solid #1c307eff at 946,276 2x250
+window "log of the last build, which is long" at 486,276 460x250
+solid #ffffffff at 220,162 520x216
+outline #ffb000ff 2 at 220,162 520x216
+text "org.example.Talk wants 2 shortcuts" #000000ff 13px weight 700 SansSerif at 241,183 478x19
+text "It hears these keys also while you use another app." #000000ff 13px weight 700 SansSerif at 241,202 478x19
+solid #000000ff at 233,233 494x27, opacity 0.18
+text "Turn the microphone on and off" #000000ff 13px weight 700 SansSerif at 241,237 381x19
+text "Ctrl+Shift+M" #000000ff 13px weight 700 SansSerif at 634,237 85x19
+text "Talk while it is held" #000000ff 13px weight 700 SansSerif at 241,264 416x19
+text "no keys" #000000ff 13px weight 700 SansSerif at 669,264 50x19
+text "Up and Down choose one, other keys replace its own." #000000ff 13px weight 700 SansSerif at 241,299 478x19
+outline #000000ff 1 at 460,330 112x27
+outline #000000ff 1 at 584,330 135x27
+text "Allow  (Enter)" #000000ff 13px weight 700 SansSerif at 472,334 88x19
+text "Don't allow  (Esc)" #000000ff 13px weight 700 SansSerif at 596,334 111x19

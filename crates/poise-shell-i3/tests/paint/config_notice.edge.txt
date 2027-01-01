@@ -1,0 +1,22 @@
+solid #2c303cff at 0,0 1280x720
+outline #000000ff 1 at 13,13 462x514, opacity 0.5, corners 11^2
+outline #000000ff 1 at 485,13 462x252, opacity 0.5, corners 11^2
+window "main.rs" at 14,14 460x512, corners 10^2
+outline #ebdbb2ff 1 at 14,14 460x512, opacity 0.1, corners 10^2
+window "shell" at 486,14 460x250, corners 10^2
+outline #ebdbb2ff 1 at 486,14 460x250, opacity 0.1, corners 10^2
+solid #32302fff at 170,8 620x231, corners 10^2
+outline #fb6a5aff 1 at 170,8 620x231, corners 10^2
+text "The config has 5 errors" #fb6a5aff 13px weight 700 at 184,22 572x19
+text "×" #c5b79aff 13px at 766,22 10x19
+text "These lines are left out, and the rest of the file counts." #c5b79aff 13px at 184,41 592x19
+text "config:28" #c5b79aff 13px at 184,68 592x19
+text "bogus: no setting has the name 'bogus'" #ebdbb2ff 13px at 184,87 592x19
+text "config:29" #c5b79aff 13px at 184,114 592x19
+text "bogus: no setting has the name 'bogus'" #ebdbb2ff 13px at 184,133 592x19
+text "config:30" #c5b79aff 13px at 184,160 592x19
+text "gaps inner lots: must be 0 to 500, keeping 8" #ebdbb2ff 13px at 184,179 592x19
+text "2 more: poise --check-config names them all" #c5b79aff 13px at 184,206 592x19
+outline #285577ff 2 at 484,274 464x254, corners 12^2
+outline #ffffffff 1 at 483,273 466x256, opacity 0.6, corners 13^2
+window "log of the last build, which is long" at 486,276 460x250, corners 10^2

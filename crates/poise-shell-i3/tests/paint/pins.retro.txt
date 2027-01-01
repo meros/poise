@@ -1,0 +1,19 @@
+solid #2f4f4fff at 0,0 960x540
+solid #1c307eff at 12,12 936x2
+solid #1c307eff at 12,14 2x512
+solid #1c307eff at 12,526 936x2
+solid #ffffffff at 946,14 2x512
+window "mail" at 14,14 932x512
+solid #ffffffff at 528,208 416x268
+copy of "main.rs" small cut from 0,0 460x512 round 0/0/0/0 in 0,0 460x512 at 536,216 197.42x219.74, scale 0.43x0.43
+copy of "shell" small cut from 0,0 460x250 round 0/0/0/0 in 0,0 460x250 at 738.58,216 197.42x107.3, scale 0.43x0.43
+solid #ffffffff at 100,217 416x259
+copy of "numbers" small cut from 0,0 932x491 round 0/0/0/0 in 0,0 465.4x245.5 at 108,225 400x211, scale 0.86x0.86, part 0,0 465.4x245.5
+outline #000000ff 1 at 100,217 416x259
+copy of "log of the last build, which is long" small cut from 0,0 460x250 round 0/0/0/0 in 0,0 460x250 at 738.58,328.45 197.42x107.3, scale 0.43x0.43
+outline #000000ff 1 at 528,208 416x268
+solid #000000ff at 910,443 26x26, opacity 0.07
+text "sheets · 2" #000000ff 13px weight 700 SansSerif at 112,449 63x15
+text "1" #000000ff 13px weight 700 SansSerif at 540,449 8x15
+text "Click to go" #000000ff 13px weight 700 SansSerif at 558,449 69x15
+text "×" #000000ff 13px weight 700 SansSerif at 918,449 10x15

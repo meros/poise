@@ -1,0 +1,47 @@
+solid #2f4f4fff at 0,0 960x540
+solid #c4c2bcff at -316.8,63.6 371.2x1.6, opacity 0.85, only in 0,63.6 54.4x1.6
+solid #000000ff at 105.6,63.6 374.4x0.8
+solid #c4c2bcff at 905.6,63.6 748.8x1.6, opacity 0.85, only in 905.6,63.6 54.4x1.6
+solid #c4c2bcff at 905.6,65.2 1.6x409.6, opacity 0.85
+solid #c4c2bcff at 105.6,80.4 748.8x1.6
+solid #000000ff at 105.6,64.4 0.8x15.2
+solid #000000ff at 105.6,79.6 374.4x0.8
+solid #c4c2bcff at 106.4,64.4 373.6x15.2
+solid #ffffffff at 106.4,64.4 373.6x0.8
+solid #ffffffff at 106.4,65.2 0.8x13.6
+solid #82807aff at 106.4,78.8 373.6x0.8
+text "report" #000000ff 13px weight 700 SansSerif at 276.8,64.4 32.8x15.2
+solid #82807aff at 479.2,65.2 0.8x13.6
+solid #000000ff at 480,63.6 374.4x0.8
+solid #000000ff at 480,64.4 0.8x15.2
+solid #000000ff at 480,79.6 374.4x0.8
+solid #000000ff at 853.6,64.4 0.8x15.2
+solid #ffffffff at 480.8,64.4 372.8x15.2
+solid #82807aff at 480.8,64.4 372.8x0.8
+solid #82807aff at 480.8,65.2 0.8x13.6
+solid #ffffffff at 480.8,78.8 372.8x0.8
+text "numbers" #000000ff 13px weight 700 SansSerif at 644,64.4 46.4x15.2
+solid #ffffffff at 852.8,65.2 0.8x13.6
+solid #c4c2bcff at 105.6,82 1.6x392.8
+solid #c4c2bcff at -316.8,265.2 371.2x1.6, opacity 0.85, only in 0,265.2 54.4x1.6
+solid #c4c2bcff at 52.8,65.2 1.6x200, opacity 0.85
+window "shell" at -315.2,65.2 368x200, scale 0.8x0.8, opacity 0.85, only in 0,65.2 52.8x200
+solid #1c307eff at -316.8,273.2 371.2x1.6, opacity 0.85, only in 0,273.2 54.4x1.6
+solid #1c307eff at -316.8,474.8 371.2x1.6, opacity 0.85, only in 0,474.8 54.4x1.6
+solid #1c307eff at 52.8,274.8 1.6x200, opacity 0.85
+window "log of the last build, which is long" at -315.2,274.8 368x200, scale 0.8x0.8, opacity 0.85, only in 0,274.8 52.8x200
+solid #c4c2bcff at 105.6,474.8 748.8x1.6
+solid #c4c2bcff at 852.8,82 1.6x392.8
+window "numbers" at 107.2,82 745.6x392.8, scale 0.8x0.8
+solid #c4c2bcff at 905.6,474.8 748.8x1.6, opacity 0.85, only in 905.6,474.8 54.4x1.6
+window "mail" at 907.2,65.2 745.6x409.6, scale 0.8x0.8, opacity 0.85, only in 907.2,65.2 52.8x409.6
+solid #000000ff at 410,508 20x1
+solid #c4c2bcff at 434,508 18x20
+text "2" #000000ff 13px weight 700 SansSerif at 438,508 10x20
+solid #c4c2bcff at 452,508 97x20
+text "writer, sheets" #000000ff 13px weight 700 SansSerif at 456,508 89x20
+solid #000000ff at 410,509 1x18
+solid #000000ff at 410,527 20x1
+solid #000000ff at 429,509 1x18
+solid #c4c2bcff at 411,509 18x18
+text "B" #000000ff 13px weight 700 SansSerif at 415,508 10x20

@@ -53,6 +53,10 @@ Put a test on the lowest level that can show the bug.
 
 - **Golden pictures.** `just update-goldens` draws them again. Look at each one that changed before you commit
   it.
+- **What is drawn, as text.** For each part that Poise draws beside windows (the overview, the switchers, pins,
+  notices, questions), `crates/poise-shell-i3/tests/paint/` lists what is painted, from the back to the front, in
+  both looks. They find a colour that is off by one step, which a picture allows as rounding. `just update-goldens`
+  writes these lists too. A new part needs a line in `tests/pictures/beside_windows.rs`.
 - **One program per crate.** The test files of `poise-harness` are one program, and so are those of
   `poise-render`, because linking the compositor for each file would take most of a test build. A new file needs
   a line `mod <name>;` in `tests/main.rs`, and a test fails until it is there. Run one file by its module's name:
@@ -254,7 +258,7 @@ These are environment variables. What a user can set is in [SETTINGS.md](../SETT
 | Variable | What it does |
 | --- | --- |
 | `POISE_FAILED_FRAMES=<dir>` | Saves the pictures of a failed comparison there |
-| `POISE_UPDATE_GOLDENS=1` | Draws the golden pictures again (`just update-goldens`), and writes the lists in `tests/told/` |
+| `POISE_UPDATE_GOLDENS=1` | Draws the golden pictures again (`just update-goldens`), and writes the lists in `tests/told/` and `tests/paint/` |
 | `POISE_TEST_RENDERER=vulkan` | The harness draws with Vulkan |
 | `POISE_TEST_TIMEOUT_SCALE=<n>` | Longer limits, for a slow computer |
 | `POISE_REQUIRE_XWAYLAND=1` | Fails instead of skipping where Xwayland is missing |

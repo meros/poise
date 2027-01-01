@@ -1,0 +1,23 @@
+solid #2c303cff at 0,0 1280x720
+outline #000000ff 0.8 at 906.4,64.4 747.2x411.2, opacity 0.43, corners 8.8^2, only in 906.4,64.4 53.6x411.2
+window "mail" at 907.2,65.2 745.6x409.6, scale 0.8x0.8, opacity 0.85, corners 8^2, only in 907.2,65.2 52.8x409.6
+outline #ebdbb2ff 0.8 at 907.2,65.2 745.6x409.6, opacity 0.09, corners 8^2, only in 907.2,65.2 52.8x409.6
+outline #000000ff 0.8 at 106.4,91.6 747.2x384, opacity 0.5, corners 8.8^2
+window "numbers" at 107.2,92.4 745.6x382.4, scale 0.8x0.8, corners 8^2
+outline #ebdbb2ff 0.8 at 107.2,92.4 745.6x382.4, opacity 0.1, corners 8^2
+glass round 12.8/12.8/12.8/12.8 feather 0.6 absorb=0 bezel=15 contact_angle=85 dispersion=0.012 fill_alpha=0.56 fill_color="#32302f" frost=0.35 frost_radius=18 lensing=0.05 liquid_glass=true mask_threshold=0.4 photochromic=0.89 reflect_blur=0.07 reflection=0.08 refraction=1.56 samples=8 shine=4096 specular=0 surface="droplet" tail=0.25 tail_length=0.15 thickness=84 at 105.6,63.6 748.8x25.6, glass ResolvedGlass { shapes: [EffectShape { rect: Rect { x: 0.0, y: 0.0, w: 748.8, h: 25.6 }, radii: [12.8, 12.8, 12.8, 12.8], feather: 0.6 }], material: LayerEffects { blur: false, blur_ignore_transparent: true, corner_radius: 0.0, liquid_glass: true, surface: Droplet, refraction: 1.56, dispersion: 0.012, samples: 8.0, reflection: 0.08, lensing: 0.05, frost_radius: 18.0, absorb: 0.0, photochromic: 0.89, specular: 0.0, frost: 0.35, shine: 4096.0, reflect_blur: 0.07, contact_angle: 85.0, tail: 0.25, tail_length: 0.15, bezel: 15.0, thickness: 84.0, mask_threshold: 0.4, fill_color: "#32302f", fill_alpha: 0.56, fill_key: "none", fill_key_alpha: 1.0, fill_key_tolerance: 0.0, fill_key_ramp: 0.0 }, effective_alpha: 1.0 }
+outline #ebdbb2ff 0.8 at 105.6,63.6 748.8x25.6, opacity 0.1, corners 12.8^2
+outline #000000ff 0.8 at -316,64.4 369.6x201.6, opacity 0.43, corners 8.8^2, only in 0,64.4 53.6x201.6
+window "shell" at -315.2,65.2 368x200, scale 0.8x0.8, opacity 0.85, corners 8^2, only in 0,65.2 52.8x200
+outline #ebdbb2ff 0.8 at -315.2,65.2 368x200, opacity 0.09, corners 8^2, only in 0,65.2 52.8x200
+text "report" #c5b79aff 13px weight 400 at 278.4,66.8 191.2x19.2
+tab #ebdbb20e at 480.8,66.8 370.4x19.2, corners 9.6^2
+text "numbers" #ebdbb2ff 13px weight 400 at 644,66.8 197.6x19.2
+outline #285577ff 1.6 at -316.8,273.2 371.2x203.2, opacity 0.85, corners 9.6^2, only in 0,273.2 54.4x203.2
+outline #ffffffff 0.8 at -317.6,272.4 372.8x204.8, opacity 0.51, corners 10.4^2, only in 0,272.4 55.2x204.8
+window "log of the last build, which is long" at -315.2,274.8 368x200, scale 0.8x0.8, opacity 0.85, corners 8^2, only in 0,274.8 52.8x200
+solid #32302fff at 403,502 151x32, opacity 0.85, corners 10^2
+outline #ebdbb2ff 1 at 407,506 24x24, opacity 0.45, corners 6^2
+text "B" #ebdbb2ff 13px weight 600 at 414.5,506 10x24
+text "2" #ebdbb2ff 13px weight 600 at 441,506 10x24
+text "writer, sheets" #c5b79aff 13px weight 500 at 461,506 85x24
