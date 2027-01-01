@@ -704,7 +704,7 @@ impl PoiseState {
                 .map(|(_, o)| o.name.clone())
                 .collect(),
             settings: self.engine_settings(),
-            keep_ready: self.keep_ready.told(),
+            keep_ready: self.programs.told(),
             hdr_proven,
         };
         snapshot.windows.sort_unstable_by_key(|(w, ..)| *w);
