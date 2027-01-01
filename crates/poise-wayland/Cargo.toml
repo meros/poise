@@ -11,6 +11,7 @@ description = "Speaks Wayland with the apps: every protocol object and its state
 workspace = true
 
 [dependencies]
+poise-math = { workspace = true }
 poise-types = { workspace = true }
 # Surfaces and the seat, until #290 and #292.
 smithay = { workspace = true }

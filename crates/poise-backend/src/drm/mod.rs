@@ -66,6 +66,7 @@ use smithay::reexports::input::{self as libinput_rs, Libinput};
 use tracing::{debug, info, warn};
 
 use crate::auto_renderer::Guard;
+use crate::capture::{CaptureTextures, service_captures};
 use crate::drm::gpu_restore::{GpuRestore, RESTORE_LIMIT, VulkanWaker};
 use crate::drm::health::FLIP_TIMEOUT;
 use crate::drm::host_session::{HostSession, SeatSession};
@@ -73,7 +74,6 @@ use crate::drm::scanout::KmsOutputPresenter;
 use crate::host::{Pretend, SeatSignal};
 use crate::keys::emergency::EmergencyChord;
 use crate::outputs::TestMonitor;
-use crate::protocols::screencopy::{CaptureTextures, service_captures};
 use crate::renderer::GlesScene;
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;

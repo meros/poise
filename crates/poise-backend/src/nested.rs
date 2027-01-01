@@ -31,8 +31,8 @@ use smithay::utils::{Physical, Rectangle, Size};
 use smithay::wayland::shm::with_buffer_contents;
 use tracing::{debug, info, warn};
 
+use crate::capture::{CaptureTextures, service_captures};
 use crate::host::Pretend;
-use crate::protocols::screencopy::{CaptureTextures, service_captures};
 use crate::renderer::{GlesScene, Offscreen};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::spring_clock::spring_step;
@@ -365,7 +365,7 @@ impl NestedHooks {
             || state.held_motion_waits()
             || state.motion_runs()
             || state.pending_screenshot_path.is_some()
-            || state.screencopy.pending_count() > 0
+            || state.captures.waiting_count() > 0
             || state.has_pending_frame_callbacks()
             || state.is_session_locked()
     }
@@ -702,7 +702,7 @@ impl OffscreenHooks {
             || state.held_motion_waits()
             || state.motion_runs()
             || state.pending_screenshot_path.is_some()
-            || state.screencopy.pending_count() > 0
+            || state.captures.waiting_count() > 0
             || state.has_pending_frame_callbacks()
             || state.is_session_locked()
     }
@@ -733,7 +733,7 @@ impl BackendLoopHooks for OffscreenHooks {
         if !self.force_render && elapsed < FRAME_INTERVAL_60HZ {
             // Between two frames too, as DRM does: a question that came just after a frame would
             // wait for a whole one.
-            if state.screencopy.pending_count() > 0 {
+            if state.captures.waiting_count() > 0 {
                 self.offscreen.service_captures(state);
             }
             return;

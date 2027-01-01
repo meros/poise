@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 use wayland_server::{Client, DisplayHandle};
 
 use crate::activation::Activation;
+use crate::capture::Captures;
 use crate::dispatch::{Host, announce, wire};
 use crate::gamma_control::Gammas;
 use crate::idle_inhibit::Inhibitors;
@@ -12,6 +13,7 @@ use crate::idle_notify::IdleNotify;
 use crate::output_management::OutputManagement;
 use crate::screens::Screens;
 use crate::security_context::Sandboxes;
+use crate::window_list::WindowList;
 use crate::{ClientEvent, Surfaces};
 
 /// What Poise holds for an app that does not read, before it closes the connection. As much as
@@ -51,6 +53,8 @@ pub struct Clients<H> {
     pub(crate) screens: Screens,
     pub(crate) output_management: OutputManagement,
     pub(crate) gammas: Gammas,
+    pub(crate) captures: Captures,
+    pub(crate) window_list: WindowList,
     /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
     pub(crate) feedbacks: usize,
     pub(crate) display: DisplayHandle,
@@ -64,7 +68,11 @@ impl<H: Host> Clients<H> {
         display
             .backend_handle()
             .set_default_max_buffer_size(UNREAD_BYTES);
+        announce::<wire::ExtForeignToplevelImageCaptureSourceManagerV1, H>(display);
+        announce::<wire::ExtForeignToplevelListV1, H>(display);
         announce::<wire::ExtIdleNotifierV1, H>(display);
+        announce::<wire::ExtImageCopyCaptureManagerV1, H>(display);
+        announce::<wire::ExtOutputImageCaptureSourceManagerV1, H>(display);
         announce::<wire::WpContentTypeManagerV1, H>(display);
         announce::<wire::WpFractionalScaleManagerV1, H>(display);
         announce::<wire::WpPresentation, H>(display);
@@ -72,6 +80,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::XdgActivationV1, H>(display);
         announce::<wire::ZwlrGammaControlManagerV1, H>(display);
         announce::<wire::ZwlrOutputManagerV1, H>(display);
+        announce::<wire::ZwlrScreencopyManagerV1, H>(display);
         announce::<wire::ZwpIdleInhibitManagerV1, H>(display);
         announce::<wire::ZxdgOutputManagerV1, H>(display);
         Self {
@@ -83,6 +92,8 @@ impl<H: Host> Clients<H> {
             screens: Screens::default(),
             output_management: OutputManagement::default(),
             gammas: Gammas::default(),
+            captures: Captures::default(),
+            window_list: WindowList::default(),
             feedbacks: 0,
             display: display.clone(),
             host: PhantomData,

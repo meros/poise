@@ -10,7 +10,11 @@ use poise_types::{OutputId, OutputModeInfo, OutputTransform, SurfaceId};
 use poise_wayland::{ClientEvent, ClientHost, Clients, Head, HeadState, ScreenInfo};
 use smithay::wayland::compositor::{CompositorClientState, CompositorHandler, CompositorState};
 use wayland_server::backend::ClientData;
+use wayland_server::protocol::wl_buffer::WlBuffer;
+use wayland_server::protocol::wl_pointer::WlPointer;
 use wayland_server::protocol::wl_seat::{self, WlSeat};
+use wayland_server::protocol::wl_shm::{self, WlShm};
+use wayland_server::protocol::wl_shm_pool::{self, WlShmPool};
 use wayland_server::protocol::wl_surface::WlSurface;
 use wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource,
@@ -79,33 +83,64 @@ impl CompositorHandler for TestHost {
 
 smithay::delegate_compositor!(TestHost);
 
-// Until #290: a seat that an app can name.
+// Until #290 and #291: a seat and buffers that an app can name. Nothing here looks at them.
 
-impl GlobalDispatch<WlSeat, ()> for TestHost {
-    fn bind(
-        _: &mut Self,
-        _: &DisplayHandle,
-        _: &Client,
-        seat: New<WlSeat>,
-        (): &(),
-        init: &mut DataInit<'_, Self>,
-    ) {
-        init.init(seat, ());
-    }
+/// Objects of these can be there. Each request that makes another object says which.
+macro_rules! stubs {
+    ($($object:ty $(, $request:pat => $new:expr)*;)*) => {
+        $(
+            impl Dispatch<$object, ()> for TestHost {
+                fn request(
+                    _: &mut Self,
+                    _: &Client,
+                    _: &$object,
+                    request: <$object as Resource>::Request,
+                    (): &(),
+                    _: &DisplayHandle,
+                    init: &mut DataInit<'_, Self>,
+                ) {
+                    match request {
+                        $($request => {
+                            init.init($new, ());
+                        })*
+                        _ => {
+                            let _ = init;
+                        }
+                    }
+                }
+            }
+        )*
+    };
 }
 
-impl Dispatch<WlSeat, ()> for TestHost {
-    fn request(
-        _: &mut Self,
-        _: &Client,
-        _: &WlSeat,
-        _: wl_seat::Request,
-        (): &(),
-        _: &DisplayHandle,
-        _: &mut DataInit<'_, Self>,
-    ) {
-    }
+stubs! {
+    WlSeat, wl_seat::Request::GetPointer { id } => id;
+    WlPointer;
+    WlShm, wl_shm::Request::CreatePool { id, .. } => id;
+    WlShmPool, wl_shm_pool::Request::CreateBuffer { id, .. } => id;
+    WlBuffer;
 }
+
+macro_rules! stub_globals {
+    ($($global:ty),*) => {
+        $(
+            impl GlobalDispatch<$global, ()> for TestHost {
+                fn bind(
+                    _: &mut Self,
+                    _: &DisplayHandle,
+                    _: &Client,
+                    object: New<$global>,
+                    (): &(),
+                    init: &mut DataInit<'_, Self>,
+                ) {
+                    init.init(object, ());
+                }
+            }
+        )*
+    };
+}
+
+stub_globals!(WlSeat, WlShm);
 
 /// The ways to take three things away: each of them first, and each second.
 pub const fn orders() -> [[usize; 3]; 6] {
@@ -175,6 +210,7 @@ impl Desk {
         let display = Display::new().expect("display");
         let handle = display.handle();
         handle.create_global::<TestHost, WlSeat, ()>(5, ());
+        handle.create_global::<TestHost, WlShm, ()>(1, ());
         let host = TestHost {
             clients: Clients::new(&handle),
             heard: Vec::new(),

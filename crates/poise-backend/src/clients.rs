@@ -31,6 +31,7 @@ impl ClientHost for PoiseState {
             ClientEvent::Shell(event) => self.shell_event(event),
             ClientEvent::Sandbox(event) => self.sandbox_event(event),
             ClientEvent::Screen(event) => self.screen_event(event),
+            ClientEvent::Capture(event) => self.capture_event(event),
         }
     }
 }

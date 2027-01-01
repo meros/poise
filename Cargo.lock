@@ -2111,6 +2111,7 @@ name = "poise-wayland"
 version = "0.10.0"
 dependencies = [
  "fussy",
+ "poise-math",
  "poise-smithay",
  "poise-types",
  "rand",

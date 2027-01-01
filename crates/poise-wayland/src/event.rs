@@ -2,9 +2,15 @@
 
 use std::os::fd::{AsRawFd as _, OwnedFd};
 
+use poise_math::Rect;
 use poise_types::{OutputId, SurfaceId};
+use wayland_server::Client;
+use wayland_server::protocol::wl_buffer::WlBuffer;
 
-use crate::{ClientId, HeadWish, LayoutId, Sandbox, Serial, Token};
+use crate::{
+    CaptureId, CaptureSource, ClientId, HeadWish, LayoutId, PictureId, PictureWhen, Sandbox,
+    Serial, Token,
+};
 
 /// Something an app did.
 #[derive(Debug, PartialEq)]
@@ -13,6 +19,7 @@ pub enum ClientEvent {
     Shell(ShellEvent),
     Sandbox(SandboxEvent),
     Screen(ScreenEvent),
+    Capture(CaptureEvent),
 }
 
 /// Of surfaces, whatever they are.
@@ -78,6 +85,46 @@ pub enum ScreenEvent {
 impl From<ScreenEvent> for ClientEvent {
     fn from(event: ScreenEvent) -> Self {
         Self::Screen(event)
+    }
+}
+
+/// Of pictures that apps take.
+#[derive(Debug, PartialEq)]
+pub enum CaptureEvent {
+    /// `client` is going to take pictures of `source`. The answer is how large they are,
+    /// [`Clients::set_capture_size`](crate::Clients::set_capture_size), or
+    /// [`Clients::end_capture`](crate::Clients::end_capture).
+    Started {
+        capture: CaptureId,
+        client: Client,
+        source: CaptureSource,
+        /// Only this part of the screen, from its corner. It can be outside.
+        part: Option<Rect>,
+        /// With the pointer.
+        pointer: bool,
+        /// A session: it takes pictures one after the other. Otherwise it takes one.
+        follows: bool,
+    },
+    /// A picture is wanted in `buffer`, which nobody has looked at. The answer is
+    /// [`Clients::picture_ready`](crate::Clients::picture_ready) or
+    /// [`Clients::picture_failed`](crate::Clients::picture_failed), when it is time for it.
+    PictureAsked {
+        capture: CaptureId,
+        picture: PictureId,
+        /// Until #291, where the buffers come here too.
+        buffer: WlBuffer,
+        when: PictureWhen,
+    },
+    /// The app waits for `picture` no more.
+    PictureGivenUp { picture: PictureId },
+    /// The app takes no more pictures of `capture`, and a session has to answer those that it still
+    /// waits for.
+    Ended { capture: CaptureId },
+}
+
+impl From<CaptureEvent> for ClientEvent {
+    fn from(event: CaptureEvent) -> Self {
+        Self::Capture(event)
     }
 }
 

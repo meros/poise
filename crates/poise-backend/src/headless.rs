@@ -13,9 +13,9 @@ use poise_render::{
 };
 use tracing::{info, warn};
 
+use crate::capture::{CaptureTextures, fail_all_captures, service_captures};
 use crate::host::Pretend;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
-use crate::protocols::screencopy::{CaptureTextures, fail_all_captures, service_captures};
 use crate::renderer::{GlesScene, Offscreen};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::spring_clock::spring_step;
@@ -136,7 +136,7 @@ impl HeadlessHooks {
             || state.scene.damage.is_dirty()
             || state.held_motion_waits()
             || (!self.manual_clock && state.motion_runs())
-            || state.screencopy.pending_count() > 0
+            || state.captures.waiting_count() > 0
             || state.has_pending_frame_callbacks()
             || state.is_session_locked()
     }
@@ -178,7 +178,7 @@ impl BackendLoopHooks for HeadlessHooks {
             && !state.scene.damage.is_dirty()
             && !state.held_motion_waits()
             && !state.motion_runs()
-            && state.screencopy.pending_count() == 0
+            && state.captures.waiting_count() == 0
             && !state.is_session_locked();
         self.force_tick = false;
         self.last_tick = Instant::now();

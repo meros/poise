@@ -193,7 +193,7 @@ impl PoiseState {
 
     /// Whether a client waits for a new picture of `window`. While locked it gets none.
     fn picture_awaited(&self, window: WindowId) -> bool {
-        !self.is_session_locked() && self.screencopy.awaited_windows().any(|w| w == window)
+        !self.is_session_locked() && self.captures.awaited_windows().any(|w| w == window)
     }
 
     /// In how long the next window has been out of sight long enough. `None` when none waits.

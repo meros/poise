@@ -50,7 +50,7 @@ impl PoiseState {
         if !self.is_session_locked() {
             let filmed = self.filmed.borrow();
             let next = filmed.may_draw.iter().copied();
-            for window in self.screencopy.awaited_windows().chain(next) {
+            for window in self.captures.awaited_windows().chain(next) {
                 if self.pace_output(window) == Some(output_id)
                     && let Some(sid) = self.window_surface_id(window)
                 {

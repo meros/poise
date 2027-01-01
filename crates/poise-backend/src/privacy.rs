@@ -13,11 +13,11 @@ use std::sync::Mutex;
 
 use poise_scene::{Covers, SurfaceSet};
 use poise_types::{Privacy, SurfaceId, WindowId};
+use poise_wayland::CaptureSource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::wayland::compositor::get_parent;
 
-use crate::protocols::screencopy::CaptureSource;
 use crate::state::{PoiseClientState, PoiseState};
 
 /// A window that closed this long ago is on no picture any more: its fade is over, and panels have
@@ -102,7 +102,7 @@ impl PoiseState {
             Privacy::Off => true,
             Privacy::Always => false,
             Privacy::On => client.is_some_and(|c| {
-                !portal(c) && (self.draws_panel(c) || !had(c, CaptureSource::Toplevel(window)))
+                !portal(c) && (self.draws_panel(c) || !had(c, CaptureSource::Window(window)))
             }),
         }
     }
@@ -142,10 +142,10 @@ impl PoiseState {
         };
         match source {
             // Also of one that is not private: it may become so while the picture is shown.
-            CaptureSource::Toplevel(window) => {
+            CaptureSource::Window(window) => {
                 self.privacy.pictured.entry(pid).or_default().insert(window);
             }
-            CaptureSource::Output(_) => {
+            CaptureSource::Screen(_) => {
                 let shown = (self.plan.windows.iter())
                     .filter(|(_, plan)| plan.private.is_private() && plan.private < without);
                 let shown: Vec<WindowId> = shown.map(|(&w, _)| w).collect();

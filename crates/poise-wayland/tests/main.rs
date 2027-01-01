@@ -2,6 +2,7 @@
 //! and the server share one thread, so nothing here waits for a time.
 
 mod activation;
+mod capture;
 mod content_type;
 mod fractional_scale;
 mod gamma_control;
@@ -13,3 +14,4 @@ mod screens;
 mod security_context;
 mod support;
 mod surfaces;
+mod window_list;

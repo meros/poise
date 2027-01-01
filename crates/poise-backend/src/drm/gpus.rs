@@ -491,9 +491,7 @@ impl DrmRuntime {
 
         match state.init_dmabuf_for_card(main_node.dev_id(), &client_formats, scanout_formats) {
             Ok(()) => {
-                state
-                    .screencopy
-                    .set_dmabuf_device(main_node.dev_id(), &gpu.screen_formats());
+                state.captures_into(main_node.dev_id(), &gpu.screen_formats());
             }
             Err(err) => {
                 warn!("failed to build dmabuf feedback ({err}); falling back to v3 dmabuf global");
