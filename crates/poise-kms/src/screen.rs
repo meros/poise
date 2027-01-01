@@ -5,19 +5,19 @@
 //! driver takes no fence. Where it changes what has to be drawn, the caller gets it. The screen shows
 //! what it did then, and stays lit.
 //!
-//! It knows no scene, renderer or app, so all of this is tested on the fake card of `poise-kms`.
+//! It knows no scene, renderer or app, so all of this is tested on the fake card.
 
 use std::os::fd::AsFd;
 use std::time::Duration;
 
-use poise_buffer::Fence;
-use poise_kms::{
+use crate::{
     Card, CommitId, Crop, Framebuffer, Gamma, Layer, Lit, OutputState, Place, Refusal, Signal,
     Update, Way,
 };
+use drm::control::{Mode, PlaneType, connector, crtc, plane};
+use poise_buffer::Fence;
 use poise_math::YuvCoding;
 use poise_types::OutputTransform;
-use smithay::reexports::drm::control::{Mode, PlaneType, connector, crtc, plane};
 use tracing::warn;
 
 /// How long a frame waits for its drawing where the driver does not. The GPU may hang.

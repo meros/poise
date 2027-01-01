@@ -51,8 +51,6 @@ use crate::drm::late_draw::LateDraw;
 use crate::drm::link::Link;
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::power::OutputPower;
-use crate::drm::screen::{Screen, fill};
-use crate::drm::showing::{Layered, NewFrame, Sent, Showing};
 use crate::drm::turns::{Came, Turns};
 use crate::drm::vrr::Vrr;
 use crate::nested::collect_graph_buffers;
@@ -60,6 +58,8 @@ use crate::outputs::HdrSwitch;
 use crate::renderer::AnyScene;
 use crate::state::PoiseState;
 use crate::xcursor::CursorThemeCache;
+use poise_kms::screen::{Screen, fill};
+use poise_kms::showing::{Layered, NewFrame, Sent, Showing};
 
 use pictures::{crop_of, place_of};
 

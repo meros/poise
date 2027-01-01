@@ -1905,6 +1905,7 @@ dependencies = [
  "proptest",
  "rustix 1.1.6",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]

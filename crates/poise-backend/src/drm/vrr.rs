@@ -11,7 +11,7 @@ use poise_kms::Card;
 use poise_types::AdaptiveSync;
 use tracing::{debug, warn};
 
-use super::screen::Screen;
+use poise_kms::screen::Screen;
 
 /// How long a pointer move may wait for the content's next frame while the rate varies: one frame
 /// at 30 Hz, about the longest a panel goes without a refresh, so waiting costs no extra one.
