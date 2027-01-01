@@ -83,6 +83,12 @@ the next one would wait as well. Before the host restarts Poise it logs where bo
 What can still hold the host: starting the next Poise, until the program is loaded (there is
 no Poise to relay to then), and closing a file that an app sent from a broken network or FUSE mount.
 
+### Apps that end with their parent
+
+An app can ask the kernel to kill it when its parent ends, and `bwrap --die-with-parent` does, which Nix
+packages such as Discord and Steam use. No protocol helps there. So Poise is the parent of no app: it
+starts each through a process that ends before the app runs (`poise-backend/src/launch.rs`), as sway does.
+
 ### A new host without a login
 
 `poise-host` is replaced only at login. This is not built, but it could work like this: The host

@@ -22,6 +22,7 @@ pub mod input_protocols;
 pub mod ipc_host;
 pub mod keyboard_leds;
 pub mod keys;
+mod launch;
 pub(crate) mod lock_fade;
 mod memory_pressure;
 pub mod nested;

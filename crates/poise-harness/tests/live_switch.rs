@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use poise_harness::WaylandTestClient;
 use poise_harness::capture::CaptureClient;
-use poise_harness::hosted::{HostedDesk, signal};
+use poise_harness::hosted::{HostedDesk, program, signal};
 use poise_harness::input_client::InputTestClient;
 use serde_json::{Value, json};
 
@@ -621,4 +621,39 @@ fn ctl_ends_quietly_when_nobody_reads_its_answer() {
     // The answer still decides the exit code.
     let out = desk.ctl_unread(&["vt", "99"]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
+}
+
+/// Discord, Steam and others run under `bwrap --die-with-parent`: the kernel kills them when the
+/// process that started them ends. That must not be Poise.
+#[test]
+fn an_app_that_ends_with_its_parent_stays() {
+    let desk = HostedDesk::start();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (script, pid_file) = (dir.path().join("app"), dir.path().join("pid"));
+    // The window ends with its stdin, and a pipe that it holds open itself never ends.
+    let text = format!(
+        "echo $$ > {0}\nmkfifo {1}\nexec {2} {3} <> {1}\n",
+        pid_file.display(),
+        dir.path().join("stdin").display(),
+        program("ends-with-parent").display(),
+        program("busy-window").display(),
+    );
+    std::fs::write(&script, text).expect("script");
+    let _ = desk.command(&format!("exec sh {}", script.display()));
+    let until = Instant::now() + T;
+    while names(&desk) != ["busy"] {
+        assert!(Instant::now() < until, "the app opened no window");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    desk.wait_until_saved();
+    let pid = std::fs::read_to_string(&pid_file).expect("pid");
+    let runs = || std::path::Path::new("/proc").join(pid.trim()).exists();
+
+    let (ok, answer) = desk.ctl(&["switch"]);
+    assert!(ok, "{answer}");
+    assert!(runs(), "the switch ended the app");
+    assert_eq!(names(&desk), ["busy"]);
+    desk.kill_and_wait();
+    assert!(runs(), "the crash ended the app");
+    assert_eq!(names(&desk), ["busy"]);
 }
