@@ -30,12 +30,12 @@ use smithay::utils::{Rectangle, Size, Transform};
 use smithay::wayland::shm::with_buffer_contents;
 use tracing::{info, warn};
 
+use crate::capture::{CaptureTextures, service_captures};
 use crate::memory_pressure::memory_pressure;
 use crate::nested::{
     collect_graph_buffer_ids, collect_graph_buffers, ensure_graph_dmabufs_imported,
     flush_pending_shm_uploads_gles,
 };
-use crate::protocols::screencopy::{CaptureTextures, service_captures};
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
 
 /// Makes Vulkan fail for tests: `start` as if there were no device, `frame` as if its first frame

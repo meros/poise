@@ -221,8 +221,8 @@ impl PoiseState {
         };
 
         let identifier = self.world.window_identifier(window_id);
-        self.foreign_toplevel_list
-            .add(window_id, identifier, &title, &app_id);
+        self.clients
+            .list_window(window_id, identifier, &title, &app_id);
 
         self.surface_to_window.insert(surface.id(), window_id);
         self.window_toplevels.insert(window_id, toplevel);
@@ -281,11 +281,9 @@ impl PoiseState {
         sid: SurfaceId,
     ) -> bool {
         let says = client_says(surface);
-        let mut world_changed = self.foreign_toplevel_list.update(
-            window_id,
-            says.title.as_deref(),
-            says.app_id.as_deref(),
-        );
+        let mut world_changed =
+            self.clients
+                .name_window(window_id, says.title.as_deref(), says.app_id.as_deref());
         let drawn = self.drawn_size(sid);
         let before = self.committed_size(window_id);
         let mut changes = self.world.commit_window(
@@ -347,7 +345,7 @@ impl PoiseState {
         if let Some(toplevel) = &toplevel {
             crate::suspend::set_suspended(toplevel, false);
         }
-        self.foreign_toplevel_list.remove(window);
+        self.clients.unlist_window(window);
         self.remove_wlr_foreign_toplevel(window);
         self.close_toplevel(window);
         toplevel

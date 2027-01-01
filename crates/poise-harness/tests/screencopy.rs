@@ -275,3 +275,48 @@ fn session_lock_hides_all_content_from_capture() {
         );
     }
 }
+
+/// Apps that wait for a picture and are gone: a recorder, and one that follows a screen and a window.
+/// Nobody else notices.
+#[test]
+fn an_app_goes_while_it_waits_for_a_picture() {
+    let comp = HeadlessCompositor::start_with_gles(W, H, flat_config(), true);
+    let (mut left, _right) = two_tiles(&comp);
+    let mut stays = CaptureClient::connect(&comp.wayland_socket);
+    assert_reddish(&stays.capture_wlr(None).expect("a picture"), 40, 90);
+
+    for _ in 0..3 {
+        let mut recorder = CaptureClient::connect(&comp.wayland_socket);
+        let frame = recorder.wlr_request(false, None);
+        let target = recorder.create_shm_target(W, H, wl_shm::Format::Xrgb8888);
+        frame.copy_with_damage(&target.buffer);
+        let _ = recorder.queue.roundtrip(&mut recorder.state);
+
+        let mut follows_screen = CaptureClient::connect(&comp.wayland_socket);
+        let screen = follows_screen.ext_output_session();
+        let first = follows_screen.capture_ext(&screen, wl_shm::Format::Argb8888);
+        first.expect("the first picture");
+        let _waits = follows_screen.ask_ext(&screen);
+
+        let mut follows_window = CaptureClient::connect(&comp.wayland_socket);
+        let window = follows_window.ext_toplevel_session("left");
+        let first = follows_window.capture_ext(&window, wl_shm::Format::Argb8888);
+        first.expect("the first picture");
+        let _waits = follows_window.ask_ext(&window);
+
+        for app in [&recorder, &follows_screen, &follows_window] {
+            assert!(!app.state.events.ready, "it has to wait");
+        }
+    }
+
+    // All of them are gone, and now there would be something to show.
+    left.commit_solid_shm_buffer(BLUE);
+    poise_harness::wait::wait_for("the blue window", || {
+        let seen = stays.capture_wlr(None).expect("a picture");
+        let pixel = &seen.data[(90 * W as usize + 40) * 4..][..3];
+        pixel[2] > pixel[0]
+    });
+    let session = stays.ext_toplevel_session("left");
+    let (window, _) = (stays.capture_ext(&session, wl_shm::Format::Argb8888)).expect("a picture");
+    assert_bluish(&window, 40, 90);
+}

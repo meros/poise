@@ -146,6 +146,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | When a new layout shows | `poise-backend/src/transaction.rs` (the settle rule) |
 | A Wayland protocol | `poise-wayland/src/`, a file for each ([how to add one](#protocols-and-sockets)), and what Poise does with it: `poise-backend/src/clients.rs`. Those that have not moved yet: `poise-backend/src/protocols/`, or by subject in `poise-backend/src/state/` |
 | A tab dragged out of a browser | `poise-backend/src/protocols/toplevel_drag.rs` (the protocol), `poise-backend/src/app_drag.rs` (the drag), `poise-wm/src/tiled_drag.rs` (the window in the hand) |
+| What is in a screenshot or a recording, and when | `poise-backend/src/capture.rs`; the protocols: `poise-wayland/src/capture/`; private windows: `poise-backend/src/privacy.rs` |
 | The session lock | `poise-backend/src/state/lock.rs` and `poise-backend/src/session_lock.rs` |
 | Screens, modes and scale | `poise-backend/src/outputs.rs`; on real hardware: `poise-backend/src/drm/connectors.rs` |
 | When a real screen draws, and how the frame gets there | `poise-backend/src/drm/frames.rs`, then `poise-backend/src/drm/scanout.rs` |
@@ -253,8 +254,9 @@ switching on a virtual screen.
 
 - **Wayland, in `poise-wayland`.** Protocols move there one after the other
   ([#265](https://github.com/meros/poise/issues/265)). There are `xdg-activation`, content type,
-  fractional scale, idle inhibit, idle notify, presentation time, security context and the screens (`wl_output`,
-  `xdg-output`, output management, gamma control).
+  fractional scale, idle inhibit, idle notify, presentation time, security context, the screens (`wl_output`,
+  `xdg-output`, output management, gamma control), capture (`wlr-screencopy`, `ext-image-copy-capture`) and the
+  list of windows (`ext-foreign-toplevel-list`).
 
   ```text
   app ── request ──► Clients ── ClientEvent ──► the host (PoiseState, or the one of the tests)

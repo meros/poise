@@ -17,7 +17,7 @@
 //!    command returns. So no handler runs inside another by surprise. A command may be called
 //!    while an event is handled: that is how a question of an app is answered.
 //! 3. **Values are owned and plain.** A surface is a [`SurfaceId`](poise_types::SurfaceId). No
-//!    protocol object leaves the crate. What still does is marked "until #292" or "until #290".
+//!    protocol object leaves the crate. What still does is marked with the issue that ends it: #290, #291, #292.
 //! 4. **There is no clock and no loop here.** The host has both: it tells the time, asks when something
 //!    is due next, and then asks for that.
 //! 5. **State that changes is in [`Clients`],** as plain fields: Wayland is read on one thread. The
@@ -35,6 +35,7 @@
 //! when it binds (`bound`). The host calls [`delegate!`] once and needs no other change for it.
 
 mod activation;
+mod capture;
 mod clients;
 mod content_type;
 #[doc(hidden)]
@@ -50,11 +51,17 @@ mod screens;
 mod security_context;
 mod serial;
 mod surfaces;
+mod window_list;
 
 pub use activation::Token;
+pub use capture::{
+    CaptureFormats, CaptureId, CaptureSource, PictureDone, PictureFailure, PictureId, PictureWhen,
+};
 pub use clients::{ClientHost, Clients};
 pub use content_type::ContentType;
-pub use event::{ClientEvent, Handed, SandboxEvent, ScreenEvent, ShellEvent, SurfaceEvent};
+pub use event::{
+    CaptureEvent, ClientEvent, Handed, SandboxEvent, ScreenEvent, ShellEvent, SurfaceEvent,
+};
 pub use output_management::{Head, HeadState, HeadWish, LayoutId, LayoutResult, ModeWish};
 pub use presentation::{Flip, Refresh, Shown};
 pub use screens::ScreenInfo;

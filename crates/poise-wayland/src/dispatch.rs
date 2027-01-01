@@ -11,8 +11,19 @@ use crate::{ClientEvent, ClientHost, Clients};
 
 /// The objects by their names, for this crate and for [`delegate!`](crate::delegate).
 pub mod wire {
+    pub use wayland_protocols::ext::foreign_toplevel_list::v1::server::{
+        ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1,
+    };
     pub use wayland_protocols::ext::idle_notify::v1::server::{
         ext_idle_notification_v1, ext_idle_notifier_v1,
+    };
+    pub use wayland_protocols::ext::image_capture_source::v1::server::{
+        ext_foreign_toplevel_image_capture_source_manager_v1, ext_image_capture_source_v1,
+        ext_output_image_capture_source_manager_v1,
+    };
+    pub use wayland_protocols::ext::image_copy_capture::v1::server::{
+        ext_image_copy_capture_cursor_session_v1, ext_image_copy_capture_frame_v1,
+        ext_image_copy_capture_manager_v1, ext_image_copy_capture_session_v1,
     };
     pub use wayland_protocols::wp::content_type::v1::server::{
         wp_content_type_manager_v1, wp_content_type_v1,
@@ -42,10 +53,22 @@ pub mod wire {
         zwlr_output_configuration_head_v1, zwlr_output_configuration_v1, zwlr_output_head_v1,
         zwlr_output_manager_v1, zwlr_output_mode_v1,
     };
+    pub use wayland_protocols_wlr::screencopy::v1::server::{
+        zwlr_screencopy_frame_v1, zwlr_screencopy_manager_v1,
+    };
     pub use wayland_server::protocol::wl_output;
 
+    pub use ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
+    pub use ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1;
+    pub use ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
     pub use ext_idle_notification_v1::ExtIdleNotificationV1;
     pub use ext_idle_notifier_v1::ExtIdleNotifierV1;
+    pub use ext_image_capture_source_v1::ExtImageCaptureSourceV1;
+    pub use ext_image_copy_capture_cursor_session_v1::ExtImageCopyCaptureCursorSessionV1;
+    pub use ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1;
+    pub use ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1;
+    pub use ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1;
+    pub use ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
     pub use wl_output::WlOutput;
     pub use wp_content_type_manager_v1::WpContentTypeManagerV1;
     pub use wp_content_type_v1::WpContentTypeV1;
@@ -64,6 +87,8 @@ pub mod wire {
     pub use zwlr_output_head_v1::ZwlrOutputHeadV1;
     pub use zwlr_output_manager_v1::ZwlrOutputManagerV1;
     pub use zwlr_output_mode_v1::ZwlrOutputModeV1;
+    pub use zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1;
+    pub use zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
     pub use zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
     pub use zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1;
     pub use zxdg_output_manager_v1::ZxdgOutputManagerV1;
@@ -76,6 +101,9 @@ pub type Plain = ();
 pub type OfSurface = poise_types::SurfaceId;
 /// The data of an object that belongs to a screen, and of its global. The screen may be gone before it.
 pub type OfScreen = poise_types::OutputId;
+/// The data of an object that belongs to a window. The window may be gone before it.
+pub type OfWindow = poise_types::WindowId;
+pub use crate::capture::{CaptureId, CaptureSource, OfSession};
 pub use crate::output_management::{HeadMode, HeadName, LayoutHead};
 
 /// Writes [`Host`] and [`delegate!`](crate::delegate) from one list. The first `$` is for the macro
@@ -126,7 +154,11 @@ macro_rules! interfaces {
 interfaces! {
     $
     globals {
+        ExtForeignToplevelImageCaptureSourceManagerV1,
+        ExtForeignToplevelListV1,
         ExtIdleNotifierV1,
+        ExtImageCopyCaptureManagerV1,
+        ExtOutputImageCaptureSourceManagerV1,
         WpContentTypeManagerV1,
         WpFractionalScaleManagerV1,
         WpPresentation,
@@ -134,12 +166,22 @@ interfaces! {
         XdgActivationV1,
         ZwlrGammaControlManagerV1,
         ZwlrOutputManagerV1,
+        ZwlrScreencopyManagerV1,
         ZwpIdleInhibitManagerV1,
         ZxdgOutputManagerV1,
     }
     objects {
+        ExtForeignToplevelHandleV1: OfWindow,
+        ExtForeignToplevelImageCaptureSourceManagerV1: Plain,
+        ExtForeignToplevelListV1: Plain,
         ExtIdleNotificationV1: Plain,
         ExtIdleNotifierV1: Plain,
+        ExtImageCaptureSourceV1: CaptureSource,
+        ExtImageCopyCaptureCursorSessionV1: Plain,
+        ExtImageCopyCaptureFrameV1: OfSession,
+        ExtImageCopyCaptureManagerV1: Plain,
+        ExtImageCopyCaptureSessionV1: CaptureId,
+        ExtOutputImageCaptureSourceManagerV1: Plain,
         WlOutput: OfScreen,
         WpContentTypeManagerV1: Plain,
         WpContentTypeV1: OfSurface,
@@ -158,6 +200,8 @@ interfaces! {
         ZwlrOutputHeadV1: HeadName,
         ZwlrOutputManagerV1: Plain,
         ZwlrOutputModeV1: HeadMode,
+        ZwlrScreencopyFrameV1: CaptureId,
+        ZwlrScreencopyManagerV1: Plain,
         ZwpIdleInhibitManagerV1: Plain,
         ZwpIdleInhibitorV1: Plain,
         ZxdgOutputManagerV1: Plain,

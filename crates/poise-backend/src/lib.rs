@@ -5,6 +5,7 @@ pub use poise_host::child_env;
 mod activation;
 mod app_drag;
 pub mod auto_renderer;
+pub mod capture;
 mod clients;
 pub mod counters;
 pub mod desktop_compat;

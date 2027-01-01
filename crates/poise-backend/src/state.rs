@@ -50,10 +50,8 @@ use crate::protocols::background_effect::BackgroundEffectGlobalState;
 use crate::protocols::color_management::ColorManagementState;
 use crate::protocols::color_representation::ColorRepresentationState;
 use crate::protocols::effect_shape::EffectShapeGlobalState;
-use crate::protocols::foreign_toplevel_list::ForeignToplevelList;
 use crate::protocols::global_shortcuts::GlobalShortcuts;
 use crate::protocols::layer_shell::LayerShellGlobalState;
-use crate::protocols::screencopy::ScreencopyState;
 use crate::protocols::toplevel_drag::ToplevelDragState;
 use crate::protocols::window_view::WindowViewGlobalState;
 
@@ -199,7 +197,6 @@ pub struct PoiseState {
     pub clients: Clients<Self>,
     /// An inhibitor can be seen, and the idle notifier knows (`idle_inhibit.rs`).
     pub(crate) idle_inhibited: bool,
-    pub foreign_toplevel_list: ForeignToplevelList,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
@@ -216,7 +213,7 @@ pub struct PoiseState {
     pub(crate) input_devices: crate::input_devices::InputDevices,
     pub desktop_compat: DesktopCompatState,
     pub loop_handle: LoopHandle<'static, Self>,
-    pub screencopy: ScreencopyState,
+    pub captures: crate::capture::Captures,
     pub seat: Seat<Self>,
     /// Caps/Num/Scroll Lock lights (`keyboard_leds.rs`).
     pub keyboard_leds: crate::keyboard_leds::KeyboardLeds,
@@ -500,7 +497,6 @@ impl PoiseState {
         TabletManagerState::new::<Self>(&display_handle);
         let clients = Clients::new(&display_handle);
         let fd_watch = crate::engine::LoopWatch::shared(loop_handle.clone());
-        let foreign_toplevel_list = ForeignToplevelList::new(&display_handle);
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&display_handle);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
@@ -514,7 +510,6 @@ impl PoiseState {
         let toplevel_drag = ToplevelDragState::new::<Self>(&display_handle);
         let input_protocols = InputProtocolState::new(&display_handle, &config.input);
         let desktop_compat = DesktopCompatState::new(&display_handle, &primary_selection_state);
-        let screencopy = ScreencopyState::new(&display_handle);
 
         let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
         let keyboard = config.input.for_device("", "keyboard");
@@ -573,7 +568,6 @@ impl PoiseState {
             cursor_shape_state,
             clients,
             idle_inhibited: false,
-            foreign_toplevel_list,
             seat_state,
             data_device_state,
             primary_selection_state,
@@ -589,7 +583,7 @@ impl PoiseState {
             input_devices,
             desktop_compat,
             loop_handle,
-            screencopy,
+            captures: crate::capture::Captures::default(),
             seat,
             keyboard_leds,
             outputs: HashMap::new(),

@@ -108,7 +108,7 @@ impl PoiseState {
         }
         self.dmabuf_formats = formats.clone();
         if let Some(dev_t) = drm_dev {
-            self.screencopy.set_dmabuf_device(dev_t, captures);
+            self.captures_into(dev_t, captures);
         }
         let global = if let Some(dev_t) = drm_dev {
             match DmabufFeedbackBuilder::new(dev_t, formats.clone()).build() {
