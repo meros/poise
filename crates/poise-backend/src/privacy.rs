@@ -6,9 +6,8 @@
 //! for a share.
 //!
 //! A program that draws a panel gets live pictures of private windows. It shows them on the screen,
-//! so its layer surfaces are then left out of what is shared.
+//! so its layer surfaces are then left out of what is shared. `pictures` keeps who got which.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use poise_scene::{Covers, SurfaceSet};
@@ -18,9 +17,9 @@ use smithay::reexports::wayland_server::{Client, Resource};
 
 use crate::state::{PoiseClientState, PoiseState};
 
-/// A window that closed this long ago is on no picture any more: its fade is over, and panels have
-/// drawn again without it.
-const CLOSED_MS: u64 = 3_000;
+mod pictures;
+
+pub(crate) use pictures::Pictures;
 
 /// What one connection got pictures of.
 #[derive(Debug, Default)]
@@ -31,14 +30,6 @@ struct AskedInner {
     /// Whether its program is a portal, once that was looked up.
     portal: Option<bool>,
     had: Vec<CaptureSource>,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct PrivacyState {
-    /// By process, the windows whose pictures it got.
-    pictured: HashMap<i32, HashSet<WindowId>>,
-    /// Private windows that closed, and when.
-    closed: Vec<(WindowId, Privacy, u64)>,
 }
 
 /// Whether `pid` runs a portal, which takes pictures only to give them to others. All of them are
@@ -141,44 +132,31 @@ impl PoiseState {
         match source {
             // Also of one that is not private: it may become so while the picture is shown.
             CaptureSource::Window(window) => {
-                self.privacy.pictured.entry(pid).or_default().insert(window);
+                self.privacy.gave(pid, [window]);
             }
             CaptureSource::Screen(_) => {
                 let shown = (self.plan.windows.iter())
                     .filter(|(_, plan)| plan.private.is_private() && plan.private < without);
-                let shown: Vec<WindowId> = shown.map(|(&w, _)| w).collect();
-                if !shown.is_empty() {
-                    self.privacy.pictured.entry(pid).or_default().extend(shown);
-                }
+                self.privacy.gave(pid, shown.map(|(&w, _)| w));
             }
         }
     }
 
     /// `window` goes: what is still drawn of it stays private.
     pub(crate) fn private_window_goes(&mut self, window: WindowId) {
-        let privacy = self.window_privacy(window);
-        if privacy.is_private() && !self.privacy.closed.iter().any(|(w, ..)| *w == window) {
-            let now = self.now_ms();
-            self.privacy.closed.push((window, privacy, now));
-        }
+        let (privacy, now) = (self.window_privacy(window), self.now_ms());
+        self.privacy.closes(window, privacy, now);
     }
 
     /// What a picture is without that shows no window as private as `at_least`, or more. `None`:
     /// it shows everything.
     pub(crate) fn covers(&mut self, at_least: Privacy) -> Option<Covers> {
         let now = self.now_ms();
-        self.privacy
-            .closed
-            .retain(|(.., at)| now.saturating_sub(*at) < CLOSED_MS);
         let plan = &self.plan.windows;
-        let closed = &self.privacy.closed;
-        self.privacy.pictured.retain(|_, windows| {
-            windows.retain(|w| plan.contains_key(w) || closed.iter().any(|(c, ..)| c == w));
-            !windows.is_empty()
-        });
+        self.privacy.forget(now, |w| plan.contains_key(&w));
 
         let private = (plan.iter().map(|(&w, plan)| (w, plan.private)))
-            .chain(closed.iter().map(|&(w, privacy, _)| (w, privacy)))
+            .chain(self.privacy.closed())
             .filter(|(_, privacy)| *privacy >= at_least);
         let private: Vec<WindowId> = private.map(|(w, _)| w).collect();
         let share = at_least == Privacy::On;
@@ -276,10 +254,7 @@ impl PoiseState {
         // It lived through a live switch, and what it got before is not known.
         let data = client.get_data::<PoiseClientState>();
         let before = data.is_none_or(|d| d.host.as_ref().is_some_and(|h| h.replay));
-        before
-            || pid_of(client)
-                .and_then(|pid| self.privacy.pictured.get(&pid))
-                .is_some_and(|had| private.iter().any(|w| had.contains(w)))
+        before || pid_of(client).is_some_and(|pid| self.privacy.has_one_of(pid, private))
     }
 }
 
