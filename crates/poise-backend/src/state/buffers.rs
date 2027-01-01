@@ -766,19 +766,18 @@ impl PoiseState {
         if self.hidden_by_lock(surface_id) {
             return;
         }
-        let Some(wl_surf) = self.clients.surfaces.object(surface_id) else {
+        if self.clients.surfaces.object(surface_id).is_none() {
             self.scene.damage.mark_full();
             return;
-        };
-        let key = wl_surf.id();
+        }
         let projected =
             |node: Option<SceneNodeId>| node.is_some_and(|n| self.scene.get(n).is_some());
-        let bounds = if let Some(&win) = self.surface_to_window.get(&key) {
+        let bounds = if let Some(&win) = self.surface_to_window.get(&surface_id) {
             if projected(self.window_anchor(win)) {
                 return;
             }
             self.window_plan(win).map(|p| p.frame)
-        } else if let Some(layer) = self.layer_surfaces.get(&key) {
+        } else if let Some(layer) = self.layer_surfaces.get(&surface_id) {
             if projected(Some(layer.scene_node)) {
                 return;
             }
@@ -788,7 +787,7 @@ impl PoiseState {
                 return;
             }
             self.scene.world_bounds(sub.scene_node)
-        } else if let Some(node_id) = self.popups.scene_node_for(&key) {
+        } else if let Some(node_id) = self.popups.scene_node_for(surface_id) {
             if projected(Some(node_id)) {
                 return;
             }

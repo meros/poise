@@ -32,7 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_types::WindowId;
-use smithay::utils::Serial;
+use poise_wayland::Serial;
 
 /// How long a client may owe an answer, with no answer at all, before it is behind: sway's
 /// transaction timeout. (The wait for a new window's first buffer in the look is as long.)
@@ -225,7 +225,7 @@ impl Transactions {
                 self.owed
                     .entry(w)
                     .and_modify(|o| {
-                        if serial > o.latest {
+                        if o.latest.is_before(serial) {
                             o.latest = serial;
                         }
                     })
@@ -287,12 +287,12 @@ impl Transactions {
         let (Some(answer), Some(acked)) = (self.answers.get_mut(&window), acked) else {
             return false;
         };
-        if answer.is_some_and(|old| acked <= old) {
+        if answer.is_some_and(|old| !old.is_before(acked)) {
             return false;
         }
         *answer = Some(acked);
         if let Some(o) = self.owed.get_mut(&window) {
-            if acked >= o.latest {
+            if !acked.is_before(o.latest) {
                 self.owed.remove(&window);
                 self.resized.remove(&window);
             } else {
@@ -451,7 +451,7 @@ impl Transactions {
 fn done(need: Option<Serial>, committed: Option<Serial>) -> bool {
     match (need, committed) {
         (None, _) => true,
-        (Some(need), Some(c)) => c >= need,
+        (Some(need), Some(c)) => !c.is_before(need),
         (Some(_), None) => false,
     }
 }
@@ -465,7 +465,7 @@ mod tests {
     const C: WindowId = WindowId(3);
 
     fn s(n: u32) -> Serial {
-        Serial::from(n)
+        Serial::new(n).unwrap()
     }
 
     fn build(t: &mut Transactions, sends: &[(WindowId, u32)], now: u64) {
@@ -574,14 +574,14 @@ mod tests {
     fn a_window_lags_until_it_answers_the_newest_size() {
         let mut t = Transactions::default();
         t.begin();
-        t.send(A, Serial::from(1));
+        t.send(A, Serial::new(1).unwrap());
         t.finish(0);
         assert!(!t.lags(A), "only its states changed");
         t.begin();
-        t.send_size(A, Serial::from(2));
+        t.send_size(A, Serial::new(2).unwrap());
         t.finish(10);
         t.begin();
-        t.send_size(A, Serial::from(3));
+        t.send_size(A, Serial::new(3).unwrap());
         t.finish(20);
         t.tick(20);
         assert!(

@@ -136,10 +136,10 @@ impl PoiseState {
     fn carry_attached(&mut self) {
         let drag = self.app_drag.as_ref().filter(|drag| drag.runs());
         let attached = drag.and_then(|drag| self.toplevel_drag.attached(&drag.source));
-        let Some((surface, held)) = attached.map(|a| (a.surface.id(), a.offset)) else {
+        let Some((surface, held)) = attached.map(|a| (a.surface.clone(), a.offset)) else {
             return;
         };
-        if let Some(&window) = self.surface_to_window.get(&surface) {
+        if let Some(window) = self.window_of(&surface) {
             let event = self.carry_for_app(window, held);
             self.deliver(&event);
         }
@@ -272,12 +272,11 @@ impl ToplevelDragHandler for PoiseState {
     }
 
     fn surface_of(&self, toplevel: &XdgToplevel) -> Option<WlSurface> {
-        let toplevel = self.xdg_shell_state.get_toplevel(toplevel)?;
-        Some(toplevel.wl_surface().clone())
+        self.xdg.toplevel_of(toplevel)
     }
 
     fn is_window(&self, surface: &WlSurface) -> bool {
-        self.surface_to_window.contains_key(&surface.id())
+        self.window_of(surface).is_some()
     }
 
     fn toplevel_attached(&mut self, source: &WlDataSource) {

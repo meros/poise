@@ -184,13 +184,12 @@ impl PoiseState {
     ) -> Result<Delivered, InjectRefused> {
         self.refuse_while_locked("input injection")
             .map_err(|e| InjectRefused::Locked(e.to_string()))?;
-        let Some(toplevel) = self.window_toplevels.get(&window) else {
+        let Some(surface) = self.window_object(window).cloned() else {
             return Err(InjectRefused::NoTarget(format!(
                 "window {} has no active Wayland toplevel surface",
                 window.raw()
             )));
         };
-        let surface = toplevel.wl_surface().clone();
         let client = self.display_handle.get_client(surface.id()).map_err(|_| {
             InjectRefused::NoTarget(format!(
                 "window {} Wayland client is no longer connected",

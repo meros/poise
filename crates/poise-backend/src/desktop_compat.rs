@@ -23,10 +23,8 @@ use smithay::wayland::selection::primary_selection::PrimarySelectionState;
 use smithay::wayland::selection::wlr_data_control::{
     DataControlHandler as WlrDataControlHandler, DataControlState as WlrDataControlState,
 };
-use smithay::wayland::shell::xdg::ToplevelSurface;
-use smithay::wayland::shell::xdg::dialog::{XdgDialogHandler, XdgDialogState};
-use smithay::{delegate_data_control, delegate_ext_data_control, delegate_xdg_dialog};
-use tracing::{debug, warn};
+use smithay::{delegate_data_control, delegate_ext_data_control};
+use tracing::warn;
 
 use crate::delegate_wlr_foreign_toplevel;
 use crate::protocols::foreign_toplevel_management::{
@@ -67,7 +65,6 @@ const fn systemd_session_start() -> &'static str {
 pub struct DesktopCompatState {
     pub wlr_data_control: WlrDataControlState,
     pub ext_data_control: ExtDataControlState,
-    pub xdg_dialog: XdgDialogState,
     pub wlr_foreign_toplevel: WlrForeignToplevelState,
     presentation_seq_by_output: HashMap<OutputId, u64>,
 }
@@ -98,7 +95,6 @@ impl DesktopCompatState {
                 Some(primary_selection),
                 is_unsandboxed,
             ),
-            xdg_dialog: XdgDialogState::new::<PoiseState>(dh),
             wlr_foreign_toplevel: WlrForeignToplevelState::new::<PoiseState, _>(dh, is_unsandboxed),
             presentation_seq_by_output: HashMap::new(),
         }
@@ -313,8 +309,8 @@ impl WlrForeignToplevelHandler for PoiseState {
 
     fn foreign_close(&mut self, key: u64) {
         let window = Self::compat_window(key);
-        if let Some(toplevel) = self.window_toplevels.get(&window) {
-            toplevel.send_close();
+        if let Some(&surface) = self.window_toplevels.get(&window) {
+            self.xdg.close_toplevel(surface);
             self.ping_window(window, crate::xdg_ping::PingReason::Close);
         }
     }
@@ -369,22 +365,8 @@ impl ExtDataControlHandler for PoiseState {
     }
 }
 
-impl XdgDialogHandler for PoiseState {
-    fn modal_changed(&mut self, toplevel: ToplevelSurface, is_modal: bool) {
-        let Some(&window) = self.surface_to_window.get(&toplevel.wl_surface().id()) else {
-            return;
-        };
-        debug!(%window, is_modal, "xdg_dialog modal changed");
-        let changes = self.world.update_window(window, |w| w.modal = is_modal);
-        if changes.any() {
-            self.deliver(&Event::WindowChanged { window, changes });
-        }
-    }
-}
-
 delegate_data_control!(PoiseState);
 delegate_ext_data_control!(PoiseState);
-delegate_xdg_dialog!(PoiseState);
 delegate_wlr_foreign_toplevel!(PoiseState);
 
 #[cfg(test)]

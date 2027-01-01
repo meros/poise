@@ -16,7 +16,6 @@ use poise_scene::{Covers, HitTag, SceneNodeId};
 use poise_shell::Shell;
 use poise_types::{Privacy, SurfaceId, WindowId};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay::reexports::wayland_server::Resource;
 
 use super::PoiseState;
 
@@ -80,12 +79,7 @@ impl PoiseState {
         let Some(sub) = self.subsurfaces.get(&sid) else {
             return;
         };
-        let window = self
-            .clients
-            .surfaces
-            .object(sub.parent_surface)
-            .and_then(|wl| self.surface_to_window.get(&wl.id()))
-            .copied();
+        let window = self.surface_to_window.get(&sub.parent_surface).copied();
         if let Some(window) = window
             && self.leave_behind(sid, Some(window), (self.window_privacy(window), true))
         {

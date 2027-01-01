@@ -216,20 +216,20 @@ impl PoiseState {
     pub(super) fn sync_subsurface_tree(&mut self, root_surface: &WlSurface) {
         let root_sid = self.ensure_surface_id(root_surface);
         let root_key = root_surface.id();
-        let parent_scene_node = if let Some(&win) = self.surface_to_window.get(&root_key) {
+        let parent_scene_node = if let Some(&win) = self.surface_to_window.get(&root_sid) {
             self.window_anchor(win)
         } else {
             self.layer_surfaces
-                .get(&root_key)
+                .get(&root_sid)
                 .map(|l| l.scene_node)
-                .or_else(|| self.popups.scene_node_for(&root_key))
+                .or_else(|| self.popups.scene_node_for(root_sid))
                 .or_else(|| self.ime_popup_scene_node_for(&root_key))
         };
         let parent_window = self
             .surface_to_window
-            .get(&root_key)
+            .get(&root_sid)
             .copied()
-            .or_else(|| self.popups.window_for(&root_key));
+            .or_else(|| self.popups.window_for(root_sid));
 
         // Where a surface's (0, 0) lies in the root surface: its parent's offset plus its own
         // `wl_subsurface.set_position`. Smithay hands the filter and the processor the value the

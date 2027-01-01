@@ -3,7 +3,6 @@
 use poise_math::{ColorDescription, Point, Rect};
 use poise_types::{OutputId, OutputTransform, SurfaceId};
 use poise_wayland::ScreenInfo;
-use smithay::reexports::wayland_server::Resource;
 
 use super::PoiseState;
 
@@ -304,12 +303,11 @@ impl PoiseState {
     /// The colours that `surface` would best be drawn in: those of the screen that its window or
     /// panel is on, else of the focused one.
     pub(crate) fn best_colors_for(&self, surface: SurfaceId) -> ColorDescription {
-        let object = self.clients.surfaces.object(surface).map(Resource::id);
         let window = || {
-            let window = self.surface_to_window.get(object.as_ref()?)?;
+            let window = self.surface_to_window.get(&surface)?;
             self.output_at(self.window_plan(*window)?.frame.center())
         };
-        let panel = || self.layer_surfaces.get(object.as_ref()?)?.output_id;
+        let panel = || self.layer_surfaces.get(&surface)?.output_id;
         let there = |id: &OutputId| self.outputs.contains_key(id);
         let screen = (window().filter(there))
             .or_else(|| panel().filter(there))

@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use poise_math::{ColorDescription, Point};
 use poise_types::{OutputId, WindowId};
 use serde_json::json;
-use smithay::reexports::wayland_server::Resource;
 
 use super::PoiseState;
 
@@ -80,7 +79,7 @@ impl PoiseState {
                 .seat
                 .get_keyboard()
                 .and_then(|kb| kb.current_focus())
-                .and_then(|s| self.layer_surfaces.get(&s.id()))
+                .and_then(|s| self.layer_of(&s))
                 .map(|l| l.namespace.clone());
             let mut layers: Vec<_> = self
                 .layer_surfaces
@@ -226,12 +225,7 @@ impl PoiseState {
                 .ids()
                 .filter_map(|sid| {
                     let src = self.scene.surfaces.get(sid)?;
-                    let window_id = self
-                        .clients
-                        .surfaces
-                        .object(sid)
-                        .and_then(|wl| self.surface_to_window.get(&wl.id()))
-                        .map(|w| w.0);
+                    let window_id = self.surface_to_window.get(&sid).map(|w| w.0);
                     Some(json!({
                         "surface_id": sid.0,
                         "window_id": window_id,

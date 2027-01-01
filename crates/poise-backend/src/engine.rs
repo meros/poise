@@ -31,8 +31,7 @@ impl Engine for PoiseState {
     }
 
     fn window_surface(&self, window: WindowId) -> Option<SurfaceId> {
-        let toplevel = self.window_toplevels.get(&window)?;
-        self.clients.surfaces.id(toplevel.wl_surface())
+        self.window_surface_id(window)
     }
 
     fn held(&self) -> &BTreeSet<WindowId> {
