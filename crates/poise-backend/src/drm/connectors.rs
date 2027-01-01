@@ -20,7 +20,7 @@ use crate::drm::link::LinkFix;
 use crate::drm::output::{
     ModeCandidate, connector_name, mode_refresh_mhz, resolve_output_scale, select_mode_index,
 };
-use crate::drm::scanout::KmsOutputPresenter;
+use crate::drm::scanout::{KmsOutputPresenter, NightRamp};
 use crate::drm::screen::{Planes, Screen};
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan, Reread, TestRefusal};
 use crate::quirks::CardQuirks;
@@ -163,7 +163,6 @@ impl DrmRuntime {
                 state.report_output_power(presenter.output_id, presenter.power.wanted());
                 let _ = presenter.screen.turn_off(&mut gpu.card);
                 gpu.card.give_up(presenter.screen.crtc);
-                self.gamma_tables.remove(&presenter.output_id);
             }
             info!(output = %meta.name, "hot-unplugged DRM connector");
             gone.push(meta.name);
@@ -348,7 +347,6 @@ impl DrmRuntime {
             {
                 let _ = presenter.screen.turn_off(&mut gpu.card);
                 gpu.card.give_up(presenter.screen.crtc);
-                self.gamma_tables.remove(&presenter.output_id);
                 to_disable.push(p.name.clone());
             }
         }
@@ -492,10 +490,7 @@ impl DrmRuntime {
         let planes = Planes::claim(&gpu.card, crtc_handle, &taken)
             .ok_or("the card has no free plane for the screen")?;
         let screen = Screen::new(crtc_handle, conn, planes, kms_mode(&p)?);
-        let gamma_size = gpu
-            .file
-            .get_crtc(crtc_handle)
-            .map_or(0, |c| c.gamma_length());
+        let gamma_size = ramp_size(&gpu.file, &gpu.card, crtc_handle);
         let renderer_formats = gpu.screen_formats();
         let cfg = state.output_mgmt.heads.get(&p.name).and_then(|h| {
             state
@@ -550,6 +545,9 @@ impl DrmRuntime {
             meta.and_then(|m| m.backlight.as_ref()),
         );
         configure_overlays(&mut presenter, p, gpu.quirks);
+        if state.apps_come_back() {
+            presenter.set_ramp(&gpu.card, NightRamp::Left);
+        }
         if p.hdr == Some(true) && !presenter.hdr.supported() {
             info!(output = %p.name, "`hdr on`, but the screen does not take HDR10; it stays SDR");
         }
@@ -650,6 +648,16 @@ fn configure_overlays(presenter: &mut KmsOutputPresenter, p: &HeadPlan, card: Ca
     if std::mem::replace(&mut presenter.overlays_enabled, on) != on {
         info!(output = %p.name, on, "hardware overlays");
     }
+}
+
+/// How many steps an app's ramp for `crtc` has. An app is told once and keeps to it, also when another
+/// Poise takes over: so it is what the kernel says for its old call, and not how many the card has.
+fn ramp_size<D: ControlDevice>(drm: &D, card: &Card, crtc: crtc::Handle) -> u32 {
+    if card.gamma_steps(crtc) == 0 {
+        return 0;
+    }
+    let told = drm.get_crtc(crtc).map_or(0, |c| c.gamma_length());
+    if told == 0 { 256 } else { told }
 }
 
 /// Read a KMS object property's raw value by name.
@@ -774,10 +782,7 @@ fn describe_connector(
         crtcs.iter().any(|c| p.crtcs.contains(c))
             && object_property(drm, p.id, "rotation").is_some()
     });
-    let gamma_size = crtcs
-        .first()
-        .and_then(|c| drm.get_crtc(*c).ok())
-        .map_or(0, |c| c.gamma_length());
+    let gamma_size = crtcs.first().map_or(0, |c| ramp_size(drm, card, *c));
     let vrr_capable = object_property(drm, conn, "vrr_capable") == Some(1);
 
     HeadInfo {

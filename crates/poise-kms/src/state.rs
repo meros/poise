@@ -70,8 +70,34 @@ pub enum Gamma {
     Left,
     /// Colours go out as they are.
     Off,
-    /// As many steps as the card's table has.
+    /// As many steps as the card's table has, see [`Self::of_table`].
     Ramp(Arc<[GammaStep]>),
+}
+
+impl Gamma {
+    /// `table` has all steps of red, then of green, then of blue, as an app hands them over. They
+    /// become `steps`, with straight lines between those of the app: a ramp that rises still does.
+    #[must_use]
+    pub fn of_table(table: &[u16], steps: u32) -> Self {
+        let given = table.len() / 3;
+        if given == 0 {
+            return Self::Off;
+        }
+        let last = (given - 1) as u64;
+        let end = u64::from(steps).saturating_sub(1).max(1);
+        let value = |color: usize, step: u64| {
+            let at = |i: u64| u64::from(table[color * given + i as usize]);
+            let (below, part) = (step * last / end, step * last % end);
+            let (from, to) = (at(below), at((below + 1).min(last)));
+            ((from * (end - part) + to * part + end / 2) / end) as u16
+        };
+        let step = |step| GammaStep {
+            red: value(0, step),
+            green: value(1, step),
+            blue: value(2, step),
+        };
+        Self::Ramp((0..steps.into()).map(step).collect())
+    }
 }
 
 /// One step of a gamma ramp, `0..=0xffff`.
@@ -205,3 +231,43 @@ impl PartialEq for Framebuffer {
     }
 }
 impl Eq for Framebuffer {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn red(gamma: &Gamma) -> Vec<u16> {
+        let Gamma::Ramp(steps) = gamma else {
+            panic!("no ramp: {gamma:?}");
+        };
+        steps.iter().map(|step| step.red).collect()
+    }
+
+    #[test]
+    fn a_ramp_of_the_right_size_stays_as_it_is() {
+        let ramp = Gamma::of_table(&[0, 5, 9, 1, 6, 10, 2, 7, 11], 3);
+        let step = |red, green, blue| GammaStep { red, green, blue };
+        let same = [step(0, 1, 2), step(5, 6, 7), step(9, 10, 11)];
+        assert_eq!(ramp, Gamma::Ramp(same.into()));
+    }
+
+    #[test]
+    fn a_ramp_is_stretched_to_the_table_of_the_card() {
+        let table = [0, 100, 400].repeat(3);
+        assert_eq!(red(&Gamma::of_table(&table, 5)), [0, 50, 100, 250, 400]);
+        assert_eq!(red(&Gamma::of_table(&table, 2)), [0, 400]);
+        // Intel's largest.
+        let all: Vec<u16> = (0..256).map(|i| (i * 0xffff / 255) as u16).collect();
+        let long = red(&Gamma::of_table(&all.repeat(3), 262_145));
+        assert_eq!((long.len(), long[0], long[262_144]), (262_145, 0, 0xffff));
+        assert!(long.is_sorted());
+    }
+
+    #[test]
+    fn odd_sizes_do_no_harm() {
+        assert_eq!(Gamma::of_table(&[], 256), Gamma::Off);
+        assert_eq!(red(&Gamma::of_table(&[7, 7, 7], 3)), [7, 7, 7]);
+        assert_eq!(red(&Gamma::of_table(&[1, 2].repeat(3), 1)), [1]);
+        assert!(red(&Gamma::of_table(&[1, 2].repeat(3), 0)).is_empty());
+    }
+}

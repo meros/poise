@@ -129,6 +129,11 @@ pub struct Screen {
     pub mode: Mode,
     /// How the colours go over the cable.
     pub signal: Signal,
+    /// What the colours go through last. A night light sets it.
+    gamma: Gamma,
+    /// The next commit brings it.
+    gamma_due: bool,
+    gamma_refused: bool,
     vrr: bool,
     /// The next frame sets the mode, also the same.
     mode_due: bool,
@@ -152,6 +157,10 @@ impl Screen {
             planes,
             mode,
             signal: Signal::default(),
+            // Another program may have left its own.
+            gamma: Gamma::Off,
+            gamma_due: false,
+            gamma_refused: false,
             vrr: false,
             mode_due: false,
             fences: Fences::Untried,
@@ -170,6 +179,25 @@ impl Screen {
     #[must_use]
     pub const fn vrr(&self) -> bool {
         self.vrr
+    }
+
+    /// From the next commit on. Without a frame that is due, [`Self::recolor`] is that commit.
+    pub fn set_gamma(&mut self, gamma: Gamma) {
+        if self.gamma != gamma {
+            self.gamma = gamma;
+            self.gamma_due = true;
+        }
+    }
+
+    /// Whether the ramp waits for a commit.
+    #[must_use]
+    pub const fn gamma_due(&self) -> bool {
+        self.gamma_due
+    }
+
+    /// Whether the card refused the ramp since the last call. The colours go out as they are then.
+    pub const fn take_gamma_refusal(&mut self) -> bool {
+        std::mem::replace(&mut self.gamma_refused, false)
     }
 
     /// A link that went bad is trained anew by the mode that the next frame sets.
@@ -231,7 +259,7 @@ impl Screen {
             let mut layers = lit.layers.iter();
             layers.any(|layer| layer.plane != self.planes.primary)
         });
-        if others || self.sets_mode(card) {
+        if others || self.gamma_due || self.sets_mode(card) {
             return Err(Refusal::CannotTear);
         }
         self.want(primary, &[], None)?;
@@ -248,18 +276,21 @@ impl Screen {
         card: &mut Card,
         pointer: Option<&Pointer>,
     ) -> Result<CommitId, Refusal> {
-        if self.sets_mode(card) {
-            return Err(Refusal::NeedsModeset);
-        }
-        let (Some(now), Some(plane)) = (card.state(self.crtc), self.planes.cursor) else {
-            return Err(Refusal::NoSuch("cursor plane"));
-        };
-        self.wanted.clone_from(now);
-        if let OutputState::On(lit) = &mut self.wanted {
-            lit.layers.retain(|layer| layer.plane != plane);
-            lit.layers.extend(pointer.map(|p| p.on(plane)));
-        }
-        card.commit(&[(self.crtc, &self.wanted)], &[], Way::Flip)
+        let plane = self.planes.cursor.ok_or(Refusal::NoSuch("cursor plane"))?;
+        let lit = self.want_the_same(card)?;
+        lit.layers.retain(|layer| layer.plane != plane);
+        lit.layers.extend(pointer.map(|p| p.on(plane)));
+        self.commit(card, &[], Way::Flip)
+    }
+
+    /// Brings the ramp of [`Self::set_gamma`], and leaves all else.
+    ///
+    /// # Errors
+    ///
+    /// The screen shows what it did, and the ramp is still due.
+    pub fn recolor(&mut self, card: &mut Card) -> Result<CommitId, Refusal> {
+        self.want_the_same(card)?;
+        self.commit(card, &[], Way::Flip)
     }
 
     /// Turns the screen off, all of its layers too. The call waits for a flip on its way.
@@ -304,7 +335,7 @@ impl Screen {
             mode,
             connector: self.connector,
             vrr: false,
-            gamma: Gamma::Left,
+            gamma: self.gamma.clone(),
             signal: self.signal,
             layers: vec![layer],
         });
@@ -373,16 +404,58 @@ impl Screen {
             mode: self.mode,
             connector: self.connector,
             vrr: self.vrr,
-            gamma: Gamma::Left,
+            gamma: self.gamma.clone(),
             signal: self.signal,
             layers,
         });
         Ok(())
     }
 
+    /// What the screen shows, with the newest ramp.
+    fn want_the_same(&mut self, card: &Card) -> Result<&mut Lit, Refusal> {
+        if self.sets_mode(card) {
+            return Err(Refusal::NeedsModeset);
+        }
+        if let Some(now) = card.state(self.crtc) {
+            self.wanted.clone_from(now);
+        }
+        let OutputState::On(lit) = &mut self.wanted else {
+            return Err(Refusal::NeedsModeset);
+        };
+        lit.gamma.clone_from(&self.gamma);
+        Ok(lit)
+    }
+
+    /// A new ramp that the card refuses costs no frame: the same goes without it.
+    fn commit(
+        &mut self,
+        card: &mut Card,
+        pictures: &[(plane::Handle, &Picture<'_>)],
+        way: Way,
+    ) -> Result<CommitId, Refusal> {
+        let answer = self.ask(card, pictures, way);
+        let may_be_the_ramp = self.gamma_due && self.gamma != Gamma::Off;
+        let id = match answer {
+            Err(refusal) if may_be_the_ramp && wants_less(refusal) => {
+                if let OutputState::On(lit) = &mut self.wanted {
+                    lit.gamma = Gamma::Off;
+                }
+                let plain = self.ask(card, pictures, way);
+                // Refused as well: it is about something else, and the ramp may still be good.
+                let id = plain.map_err(|_| refusal)?;
+                self.gamma = Gamma::Off;
+                self.gamma_refused = true;
+                id
+            }
+            answer => answer?,
+        };
+        self.gamma_due = false;
+        Ok(id)
+    }
+
     /// With the fences where the driver takes them. Whether it does is known from the first commit
     /// with one: NVIDIA's has refused them.
-    fn commit(
+    fn ask(
         &mut self,
         card: &mut Card,
         pictures: &[(plane::Handle, &Picture<'_>)],

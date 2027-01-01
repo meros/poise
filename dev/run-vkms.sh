@@ -287,6 +287,32 @@ check "no flip timeouts" "$outputs | all(.stats.flip_timeouts == 0)"
 check "no present errors" "$outputs | all(.stats.present_errors == 0)"
 check "no DRM errors, session active" ".backend.state.drm_errors == 0 and .backend.state.session_active == true"
 
+# Night light: the ramp goes to the card with a commit of its own, as the picture stays, and sets no mode.
+if [[ -n "$WAYLAND_NAME" ]] && command -v gammastep >/dev/null; then
+    crtcs='[.backend.gpus[].crtcs[] | select(.active)]'
+    modesets="$(jq "[$outputs[].modesets] | add" "$OUT/dump.json")"
+    env -u LD_LIBRARY_PATH WAYLAND_DISPLAY="$WAYLAND_NAME" gammastep -m wayland -P -O 3000 >>"$OUT/clients.log" 2>&1 &
+    night=$!
+    for _ in $(seq 1 40); do
+        dump >"$OUT/dump-night.json"
+        jq -e "$crtcs | all(.gamma != null)" "$OUT/dump-night.json" >/dev/null && break
+        sleep 0.25
+    done
+    cp "$OUT/dump-night.json" "$OUT/dump.json"
+    check "night light is in the card's table, with less blue than red" \
+        "$crtcs | length > 0 and all(.gamma.entries == 256 and .gamma.last[2] < .gamma.last[0])"
+    kill "$night" && wait "$night" || true
+    for _ in $(seq 1 40); do
+        dump >"$OUT/dump.json"
+        jq -e "$crtcs | all(.gamma == null)" "$OUT/dump.json" >/dev/null && break
+        sleep 0.25
+    done
+    check "the colours are as they were without it, and no mode was set" \
+        "($crtcs | all(.gamma == null)) and ([$outputs[].modesets] | add) == $modesets"
+else
+    say "skip night light: gammastep not on PATH"
+fi
+
 # Client load: busy terminals plus pointer motion, so frames are rendered between a commit and the
 # next tick (bare-metal bug: such a frame drew the window as an empty placeholder, it flickered).
 TERM_BIN="$(command -v foot || command -v alacritty || true)"

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use poise_kms::{End, Outcome};
 use poise_math::{Point, Rect};
 use smithay::reexports::drm::control::crtc;
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
 use super::connectors::mode_info;
 use super::{DARK_FRAME_INTERVAL, DrmRuntime, health, scanout, stall_watch};
@@ -788,9 +788,13 @@ impl DrmRuntime {
                 "first frame after the hidden desktop's memory was freed"
             );
         }
-        let stale_gamma = (presenter.gamma_stale && presenter.power.lit())
-            .then(|| std::mem::take(&mut presenter.gamma_stale))
-            .map(|_| presenter.output_id);
+        if presenter.ramp_refused() {
+            warn!(output = %presenter.name, "the card refused the night light's ramp");
+            let controls = &mut state.output_mgmt.gamma_controls;
+            if let Some(control) = controls.remove(&presenter.output_id) {
+                control.failed();
+            }
+        }
         let frame_us = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
         if let Some(guard) = &mut self.vulkan_guard
             && matches!(
@@ -861,11 +865,6 @@ impl DrmRuntime {
         }
         if !was_lit {
             self.after_power_on(state, dev_id, crtc);
-        }
-        if let Some(oid) = stale_gamma
-            && let Err(err) = self.write_gamma(oid)
-        {
-            debug!(output = oid.0, "gamma after a colour change: {err}");
         }
     }
 

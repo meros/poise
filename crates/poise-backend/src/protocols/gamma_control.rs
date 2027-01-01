@@ -1,8 +1,8 @@
 //! Server implementation of `zwlr_gamma_control_manager_v1` (wlr-gamma-control, version 1).
 //!
 //! gammastep / wlsunset hand us a fd with `3 * gamma_size` little `u16` entries (red, green,
-//! blue ramps). The ramp is queued as a [`GammaChange`]; the DRM backend writes it to the CRTC
-//! (KMS `GAMMA_LUT` through the gamma ioctl), virtual backends keep it for inspection.
+//! blue ramps). The ramp is queued as a [`GammaChange`]; the DRM backend shows it with
+//! the next frame, virtual backends keep it for inspection.
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;

@@ -176,8 +176,6 @@ struct DrmRuntime {
     applied_led_generation: u64,
     /// `DrmConfig::devices`, canonicalized. Empty: every card on the seat.
     device_allowlist: Vec<PathBuf>,
-    /// Last gamma ramp per output, re-applied after VT switches.
-    gamma_tables: HashMap<poise_types::OutputId, Vec<u16>>,
     /// `POISE_TEST_HDR`, only on a seat of its own.
     pretend_hdr: Option<PretendHdr>,
     /// Brings the primary GPU's memory back after a return, off the main loop. `None` without a
@@ -437,7 +435,6 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         applied_input_generation: 0,
         applied_led_generation: 0,
         device_allowlist,
-        gamma_tables: HashMap::new(),
         pretend_hdr: std::env::var("LIBSEAT_BACKEND")
             .is_ok_and(|b| b == "noop")
             .then(|| std::env::var("POISE_TEST_HDR").ok())

@@ -34,6 +34,7 @@ pkgs.testers.runNixOSTest {
     # looks for that.
     environment.systemPackages = with pkgs; [
       foot
+      gammastep
       gnome-calculator
       grim
       jq

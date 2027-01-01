@@ -1,12 +1,15 @@
 //! What a screen is set to: its mode, its rotation, its colours, and the format of its buffers.
 
+use std::time::Instant;
+
 use poise_buffer::{Allocator, Fourcc, GbmAllocator, GbmBufferFlags};
-use poise_kms::{Card, HdrMetadata, Signal, SignalColors};
+use poise_kms::{Card, Gamma, HdrMetadata, Refusal, Signal, SignalColors};
 use poise_types::OutputTransform;
 use smithay::reexports::drm::control::Mode;
 use tracing::warn;
 
-use super::KmsOutputPresenter;
+use super::{KmsOutputPresenter, NightRamp, PresentOutcome};
+use crate::desktop_compat::monotonic_now;
 use crate::drm::connectors::{mode_info, object_property};
 use crate::drm::hdr::HdrOutputMetadata;
 use crate::drm::health::{FrameError, is_away_error};
@@ -40,8 +43,60 @@ fn signal(applied: Option<HdrOutputMetadata>) -> Signal {
 }
 
 impl KmsOutputPresenter {
-    /// The gamma ramp Poise applies itself; a new one needs the whole picture drawn again.
-    pub fn set_hdr_ramp(&mut self, ramp: Option<std::sync::Arc<[u16]>>) {
+    /// The night light of this output changed.
+    pub fn set_ramp(&mut self, card: &Card, ramp: NightRamp) {
+        self.ramp = ramp;
+        self.place_ramp(card);
+    }
+
+    /// The card applies the ramp, or Poise does.
+    fn place_ramp(&mut self, card: &Card) {
+        let hdr = self.hdr.on();
+        let steps = card.gamma_steps(self.screen.crtc);
+        self.screen.set_gamma(match &self.ramp {
+            NightRamp::Left if !hdr => Gamma::Left,
+            NightRamp::Set(table) if !hdr => Gamma::of_table(table, steps),
+            _ => Gamma::Off,
+        });
+        self.set_hdr_ramp(match &self.ramp {
+            NightRamp::Set(table) if hdr => Some(table.clone()),
+            _ => None,
+        });
+    }
+
+    /// Whether the card refused the night light's ramp, which is over then.
+    pub fn ramp_refused(&mut self) -> bool {
+        let refused = self.screen.take_gamma_refusal();
+        if refused {
+            self.ramp = NightRamp::None;
+        }
+        refused
+    }
+
+    /// A new ramp for a picture that stays. `None`: it needs a frame.
+    pub(super) fn try_ramp_only_update(
+        &mut self,
+        card: &mut Card,
+    ) -> Result<Option<PresentOutcome>, FrameError> {
+        match self.screen.recolor(card) {
+            Ok(commit) => self.flip = Some(commit),
+            Err(refusal @ (Refusal::Busy | Refusal::Away)) => {
+                return Err(FrameError::Refused {
+                    refusal,
+                    sets_mode: false,
+                });
+            }
+            Err(_) => return Ok(None),
+        }
+        self.pending_was_direct_scanout = self.last_direct_scanout;
+        self.ready_fence = None;
+        self.stats
+            .record_cursor_only_submit(Instant::now(), monotonic_now());
+        Ok(Some(PresentOutcome::CursorOnly))
+    }
+
+    /// The ramp Poise applies itself; a new one needs the whole picture drawn again.
+    fn set_hdr_ramp(&mut self, ramp: Option<std::sync::Arc<[u16]>>) {
         if self.hdr_ramp != ramp {
             self.hdr_ramp = ramp;
             self.cursor_signature = None;
@@ -95,7 +150,6 @@ impl KmsOutputPresenter {
         let _ = self.hdr.take_dirty();
         self.screen.signal = signal(self.hdr.applied());
         let ten_bit = target.is_some();
-        let was_hdr = state.output_color_description_for(self.output_id).is_hdr();
         let hdr_layouts = self.hdr_layouts.as_ref().filter(|_| ten_bit);
         self.swapchain
             .set_layouts(hdr_layouts.unwrap_or(&self.sdr_layouts));
@@ -103,9 +157,9 @@ impl KmsOutputPresenter {
             self.output_id,
             target.unwrap_or_else(poise_math::ColorDescription::srgb),
         );
-        // The cursor image and the gamma ramp depend on the encoding.
+        // The cursor image and the ramp depend on the encoding.
         self.cursor_signature = None;
-        self.gamma_stale |= was_hdr != ten_bit;
+        self.place_ramp(card);
         self.pending_damage.mark_full();
         self.needs_redraw = true;
         self.cursor_dirty = true;

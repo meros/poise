@@ -166,6 +166,17 @@ struct Drawn {
     fence: Option<Fence>,
 }
 
+/// What a night light has set for an output.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum NightRamp {
+    #[default]
+    None,
+    /// The last Poise's stays on the screen: the app that set it may not be back yet.
+    Left,
+    /// All of red, then of green, then of blue.
+    Set(std::sync::Arc<[u16]>),
+}
+
 /// Per-CRTC atomic KMS presenter wiring `poise-render`'s `KmsScanoutPlan` to hardware planes.
 pub struct KmsOutputPresenter {
     /// Its mode, its planes, and how a frame gets there.
@@ -224,8 +235,8 @@ pub struct KmsOutputPresenter {
     kept_graph: poise_render::KeptGraph,
     /// Wanted power state and whether the CRTC is really on.
     pub power: OutputPower,
-    /// The gamma ramp changed while the CRTC was off; write it once it is on.
-    pub gamma_stale: bool,
+    /// The night light's, of this output.
+    ramp: NightRamp,
     /// Since the computer woke up, until HDR is back.
     awake_since: Option<Instant>,
     /// When this output's clients last got their frame callbacks (vblank or idle tick).
@@ -255,9 +266,9 @@ pub struct KmsOutputPresenter {
     /// What the buffers may be in SDR, and in HDR if there is a format with 10 bits.
     sdr_layouts: Layouts,
     hdr_layouts: Option<Layouts>,
-    /// The gamma-control ramp while the output is HDR: Poise applies it to SDR light then, since
-    /// the CRTC's LUT would apply it to PQ codes.
-    pub hdr_ramp: Option<std::sync::Arc<[u16]>>,
+    /// The night light's ramp while the output is HDR: Poise applies it to SDR light then, since
+    /// the card's table would apply it to PQ codes.
+    hdr_ramp: Option<std::sync::Arc<[u16]>>,
     /// `sdr_brightness <nits>`; `None` follows the backlight.
     pub sdr_brightness: Option<f32>,
     /// Variable refresh rate: the setting, and whether it is on.
@@ -397,7 +408,7 @@ impl KmsOutputPresenter {
             unfinished_buffers: Vec::new(),
             kept_graph: poise_render::KeptGraph::new(),
             power,
-            gamma_stale: false,
+            ramp: NightRamp::None,
             awake_since: None,
             frame_done_at: Instant::now(),
             ready_fence: None,
@@ -461,7 +472,9 @@ impl KmsOutputPresenter {
     pub fn needs_work(&self) -> bool {
         let now = Instant::now();
         self.draw_at.is_none()
-            && (self.has_changes() || (self.cursor_dirty && self.vrr.cursor_wait(now).is_none()))
+            && (self.has_changes()
+                || self.screen.gamma_due()
+                || (self.cursor_dirty && self.vrr.cursor_wait(now).is_none()))
             && self.power.may_render(now)
             && self.stats.ready(now)
     }
@@ -753,6 +766,14 @@ impl KmsOutputPresenter {
             }
             // Hardware cursor plane unavailable or rejected: fall through to software composite
             // ONLY for this output.
+            self.needs_redraw = true;
+            self.pending_damage.mark_full();
+        }
+
+        if !self.has_changes() && self.screen.gamma_due() {
+            if let Some(outcome) = self.try_ramp_only_update(card)? {
+                return Ok(outcome);
+            }
             self.needs_redraw = true;
             self.pending_damage.mark_full();
         }
