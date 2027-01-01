@@ -24,6 +24,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **A button on the side of a pen comes up where you pressed it:** When you held it while the pen went from one window to
   another, the first window never heard that you let it go, and the next one heard only that. Apps now also hear the
   right serial number of a pen, so what you have set up for a pen in a drawing program may need to be set up once more.
+- **Discord and Steam stay open over a live switch:** Some packages start an app so that it is killed when the
+  program that started it ends, and that was Poise. Now no app belongs to Poise. An app that the build before
+  started still closes at the first switch to this one.
 - **A part of a window changes its fade and its colours together with its picture:** When an app drew a part of its
   window anew, such as a video in a browser, and said how it fades or what its colours mean, that could show one
   picture too early. Now it comes with the picture that it is for.

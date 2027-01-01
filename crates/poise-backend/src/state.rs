@@ -644,20 +644,8 @@ impl PoiseState {
         crate::child_env::sanitize_child_env(&mut child);
         crate::xcursor::apply_child_env(&mut child);
         self.apply_display_env(&mut child);
-        match child.spawn() {
-            Ok(mut child) => {
-                let pid = child.id();
-                // Until somebody waits for it, a program that ended stays in the process list,
-                // and whoever looks for it by name finds it running.
-                let waiting = std::thread::Builder::new()
-                    .name("poise-app-wait".into())
-                    .stack_size(64 * 1024)
-                    .spawn(move || child.wait());
-                if let Err(err) = waiting {
-                    warn!(command = %cmd_str, "cannot wait for its end: {err}");
-                }
-                Some(pid)
-            }
+        match crate::launch::orphan(child) {
+            Ok(pid) => Some(pid),
             Err(err) => {
                 warn!(command = %cmd_str, "failed to spawn: {err}");
                 None
