@@ -14,6 +14,7 @@ use poise_types::{OutputId, SurfaceId, WindowId};
 use poise_wayland::{TitleBar, ToplevelWish};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::wayland::input_method::InputMethodSeat as _;
 
 use tracing::debug;
 
@@ -78,7 +79,10 @@ impl PoiseState {
     }
 
     pub(crate) fn sync_world_lock(&mut self) {
-        self.world.set_locked(self.session_lock.is_locked());
+        let locked = self.session_lock.is_locked();
+        self.world.set_locked(locked);
+        // An input method would read the password.
+        self.seat.input_method().bypass(locked);
     }
 
     /// The size of what a client has drawn, which is that of its window when it sets no geometry.

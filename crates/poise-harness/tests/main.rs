@@ -69,6 +69,7 @@ mod live_switch_settings;
 mod live_switch_slow;
 mod live_switch_sync;
 mod lock_fade;
+mod lock_holds;
 mod logout;
 mod look_choice;
 mod look_inside;

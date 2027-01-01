@@ -106,6 +106,12 @@ impl InputMethodHandle {
         keyboard.grab.is_some()
     }
 
+    /// Whether keys go past an input method that has grabbed the keyboard, to the focus.
+    pub fn bypass(&self, bypassed: bool) {
+        let inner = self.inner.lock().unwrap();
+        inner.keyboard_grab.inner.lock().unwrap().bypassed = bypassed;
+    }
+
     pub(crate) fn set_text_input_rectangle<D: SeatHandler + 'static>(
         &self,
         state: &mut D,

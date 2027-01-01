@@ -1,0 +1,42 @@
+a lock destroyed while it holds
+    ext_session_lock_v1 error 0
+an unlock with a lock that was turned down
+    ext_session_lock_v1 error 1
+two lock surfaces for a screen
+    ext_session_lock_v1 error 3
+a lock surface for a window
+    ext_session_lock_v1 error 2
+a window for a lock surface
+    xdg_wm_base error 0
+a lock surface for a surface with a picture
+    goes on
+a lock surface for a surface that gets a picture
+    ext_session_lock_v1 error 4
+a commit before the first ack
+    ext_session_lock_surface_v1 error 0
+a picture of another size
+    ext_session_lock_surface_v1 error 2
+an empty picture
+    ext_session_lock_surface_v1 error 1
+a commit without a picture
+    goes on
+a picture of twice the size, at scale 2
+    goes on
+a turned picture
+    goes on
+a small picture that is stretched
+    goes on
+an ack that was never sent
+    ext_session_lock_surface_v1 error 3
+the same ack again
+    ext_session_lock_surface_v1 error 3
+the surface destroyed first
+    goes on
+an empty picture after the unlock
+    ext_session_lock_surface_v1 error 1
+a picture of another size after the unlock
+    ext_session_lock_surface_v1 error 2
+a commit for a lock that was turned down
+    ext_session_lock_surface_v1 error 0
+the manager destroyed first
+    goes on

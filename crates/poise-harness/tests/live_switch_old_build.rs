@@ -500,3 +500,98 @@ fn windows_dialogs_panels_and_menus_go_over_it() {
     app.roundtrip();
     assert_eq!(desk.windows().len(), 1);
 }
+
+/// A lock screen on the one output, drawn and confirmed: the lock, its surface's role, the surface.
+fn lock_the_screen(app: &mut RawClient) -> [u32; 3] {
+    let manager = app.global("ext_session_lock_manager_v1");
+    let output = app.global("wl_output");
+    let lock = app.call(manager, "lock", vec![]);
+    let surface = app.surface();
+    let args = vec![A::O(surface), A::O(output)];
+    let role = app.call(lock, "get_lock_surface", args);
+    app.expect(role, "configure");
+    draw_lock(app, [lock, role, surface]);
+    app.expect(lock, "locked");
+    [lock, role, surface]
+}
+
+/// A new picture of the lock screen, in the size that it was told last.
+fn draw_lock(app: &mut RawClient, [_, role, surface]: [u32; 3]) {
+    let size = app.of(role, "configure").last().expect("a configure");
+    let (w, h) = (size.word(1) as i32, size.word(2) as i32);
+    app.draw(surface, w, h, 0xffff_0000);
+    app.roundtrip();
+    assert!(app.error.is_none(), "{:?}", app.error);
+}
+
+/// Switch, and ask for pictures all the while: none is given of a locked screen.
+fn switch_unseen(desk: &HostedDesk, to: &[String]) {
+    let (over, is_over) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        let seen = s.spawn(move || {
+            let mut seen = false;
+            while is_over.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+                seen |= desk.picture().is_some();
+            }
+            seen
+        });
+        // Its end, also by a panic, ends the thread.
+        let over = over;
+        switch(desk, to);
+        std::thread::sleep(Duration::from_millis(200));
+        drop(over);
+        assert!(!seen.join().expect("pictures"), "a picture while locked");
+    });
+    is_locked(desk, true);
+}
+
+/// Both the host and the Poise that runs say so.
+fn is_locked(desk: &HostedDesk, locked: bool) {
+    assert_eq!(desk.status()["locked"], locked);
+    let dump: Value = serde_json::from_str(&desk.inspect("dump")).expect("json");
+    assert_eq!(dump["session_locked"], locked);
+}
+
+/// Locked under one build stays locked under the other, in both directions. The lock screen goes on
+/// drawing and is the one that opens; when it died, a new one takes over under either build.
+#[test]
+#[ignore = "needs an older build of Poise in POISE_OLD"]
+fn a_locked_screen_stays_locked_over_it() {
+    let args = ["--probation", "0", "--switch-limit", "20"];
+    let desk = HostedDesk::start_with(&args, &["--gles"]);
+    let new: Vec<String> =
+        serde_json::from_value(desk.status()["command"].clone()).expect("command");
+    let old = old_build(&desk);
+    for [from, to] in [[&old, &new], [&new, &old]] {
+        switch(&desk, from);
+        let mut app = RawClient::connect(&desk.wayland_socket);
+        let locker = lock_the_screen(&mut app);
+        for next in [to, from, to] {
+            switch_unseen(&desk, next);
+            draw_lock(&mut app, locker);
+            assert_eq!(app.count(locker[0], "locked"), 1);
+            assert_eq!(app.count(locker[0], "finished"), 0);
+        }
+        app.call(locker[0], "unlock_and_destroy", vec![]);
+        app.roundtrip();
+        assert!(app.error.is_none(), "{:?}", app.error);
+        is_locked(&desk, false);
+
+        // The lock screen dies: before the switch, and after it.
+        switch(&desk, from);
+        let mut dies = RawClient::connect(&desk.wayland_socket);
+        lock_the_screen(&mut dies);
+        drop(dies);
+        switch_unseen(&desk, to);
+        let mut dies = RawClient::connect(&desk.wayland_socket);
+        lock_the_screen(&mut dies);
+        switch_unseen(&desk, from);
+        drop(dies);
+        switch_unseen(&desk, to);
+        let mut app = RawClient::connect(&desk.wayland_socket);
+        let [lock, ..] = lock_the_screen(&mut app);
+        app.call(lock, "unlock_and_destroy", vec![]);
+        app.roundtrip();
+        is_locked(&desk, false);
+    }
+}
