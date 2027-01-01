@@ -31,10 +31,8 @@ use super::ImportedTexture;
 use crate::backend::RenderError;
 
 pub use self::helper::{HelperContext, SpareContext};
+pub use self::winit::InWindow;
 pub(crate) use smithay::backend::renderer::gles::ffi;
-
-/// `x`, `y`, width and height in pixels.
-pub type PixelRect = (u32, u32, u32, u32);
 
 /// A picture in the memory of the GPU. It goes when the last clone does.
 #[derive(Debug, Clone)]
@@ -48,6 +46,11 @@ impl GlTexture {
 
     pub(super) fn id(&self) -> GLuint {
         self.0.tex_id()
+    }
+
+    /// How its pixels are stored, where GL tells.
+    pub(super) fn format(&self) -> Option<Fourcc> {
+        self.0.format()
     }
 
     /// The first row in memory is the bottom one.
@@ -220,13 +223,12 @@ impl GlDevice {
         Ok(ImportedTexture::from_dmabuf(texture, is_external, opaque))
     }
 
-    /// A copy of the picture `of` a client's dmabuf in `format`, so that the client may have its
+    /// A copy of the picture `of` a client's dmabuf, so that the client may have its
     /// buffer back when the GPU has made it. `None` where GLES cannot copy it as it is: a video, a
     /// format it cannot draw into, and more than 8 bits.
     pub fn copy_of(
         &mut self,
         of: &ImportedTexture,
-        format: Fourcc,
     ) -> Result<Option<ImportedTexture>, RenderError> {
         const EIGHT_BITS: [Fourcc; 4] = [
             Fourcc::Argb8888,
@@ -234,7 +236,8 @@ impl GlDevice {
             Fourcc::Abgr8888,
             Fourcc::Xbgr8888,
         ];
-        if of.is_external || !EIGHT_BITS.contains(&format) {
+        let eight_bits = |format| EIGHT_BITS.contains(&format);
+        if of.is_external || !of.texture.format().is_some_and(eight_bits) {
             return Ok(None);
         }
         let size = of.texture.0.size();

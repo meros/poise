@@ -10,14 +10,13 @@ use smithay::reexports::drm::control::crtc;
 use tracing::{error, info, warn};
 
 use super::connectors::mode_info;
+use super::gpus::drawing;
 use super::{DARK_FRAME_INTERVAL, DrmRuntime, health, scanout, stall_watch};
 use crate::capture::record_damage;
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::drm::turns::{Mine, Other};
 use crate::memory_pressure::memory_pressure;
-use crate::nested::flush_pending_shm_uploads_gles;
-use crate::renderer::ScreenRenderer;
 use crate::spring_clock::refresh_before;
 use crate::stall;
 use crate::state::PoiseState;
@@ -445,7 +444,7 @@ impl DrmRuntime {
 
     /// Upload pending `wl_shm` and `wp_single_pixel_buffer_v1` buffers into the primary GPU
     /// renderer. Client DMA-BUFs are NOT eagerly imported here — they are imported lazily inside
-    /// `render_and_present` only when GLES3 actually composites them (skipping Direct Scanout).
+    /// `render_and_present` only when a frame is drawn from them (not for direct scanout).
     pub(super) fn upload_pending_shm_textures(&mut self, state: &mut PoiseState) {
         let Some(primary_id) = self.primary_gpu_id else {
             return;
@@ -453,10 +452,7 @@ impl DrmRuntime {
         let Some(gpu) = self.gpus.get_mut(&primary_id) else {
             return;
         };
-        match &mut gpu.vulkan {
-            Some(scene) => scene.flush_uploads(state),
-            None => flush_pending_shm_uploads_gles(&mut gpu.gl, state),
-        }
+        gpu.scene().flush_uploads(state);
     }
 
     /// Confirm a pending session lock once no screen shows a frame from before it. Also called
@@ -628,7 +624,7 @@ impl DrmRuntime {
         let _ = poise_render::take_driver_time();
         let started = Instant::now();
         let used = stall::ThreadUse::now();
-        let mut screen = ScreenRenderer::new(&mut gpu.vulkan, &mut gpu.gl, &mut gpu.gles_backend);
+        let screen = drawing(&mut gpu.vulkan, &mut gpu.gles);
         let fails = !was_lit && self.dark_release.released() && self.test_light_failures > 0;
         let mut result = if fails {
             self.test_light_failures -= 1;
@@ -636,9 +632,9 @@ impl DrmRuntime {
                 "POISE_TEST_LIGHT_FAILURES".to_string(),
             ))
         } else {
-            presenter.render_and_present(&mut gpu.card, state, &mut screen)
+            presenter.render_and_present(&mut gpu.card, state, screen)
         };
-        if screen.failed() {
+        if screen.failed.is_some() {
             drop(watched);
             // Not the screen's fault. Vulkan fails twice at most, then GLES draws this.
             self.replace_vulkan(state, dev_id);
@@ -655,7 +651,7 @@ impl DrmRuntime {
                 .commit_failed(&mut presenter.screen, &mut gpu.card, &presenter.name)
         {
             state.set_vrr_active(presenter.output_id, false);
-            result = presenter.render_and_present(&mut gpu.card, state, &mut screen);
+            result = presenter.render_and_present(&mut gpu.card, state, screen);
         }
         if let Err(err) = &result
             && !err.says_nothing()
@@ -663,13 +659,13 @@ impl DrmRuntime {
         {
             // Never a dark screen because of HDR: the same frame again, in SDR.
             presenter.refuse_hdr(&err.to_string());
-            result = presenter.render_and_present(&mut gpu.card, state, &mut screen);
+            result = presenter.render_and_present(&mut gpu.card, state, screen);
         }
         // The card took the mode in a test, and the frame it did not. Each turn
         // leaves something out, so this ends; after the plainest buffer a lower mode is tried below.
         let mut refusal: Option<health::FrameError> = None;
         while let Err(err) = &result
-            && !screen.failed()
+            && !screen.failed.is_some()
             && presenter.sets_mode(&gpu.card)
             && (err.refuses_mode()
                 // A plainer buffer that cannot be made or drawn counts as refused too.
@@ -688,9 +684,9 @@ impl DrmRuntime {
                 }
                 presenter.refuse_hdr(&err.to_string());
             }
-            result = presenter.render_and_present(&mut gpu.card, state, &mut screen);
+            result = presenter.render_and_present(&mut gpu.card, state, screen);
         }
-        if screen.failed() {
+        if screen.failed.is_some() {
             drop(watched);
             self.replace_vulkan(state, dev_id);
             self.render_single_output(state, dev_id, crtc);

@@ -16,6 +16,8 @@ use image::RgbaImage;
 use poise_types::Wallpaper;
 use tracing::{info, warn};
 
+use crate::renderer::{Pixels, Renderer};
+
 /// Called from the job's thread when a picture is ready, so the drawing thread draws again.
 pub type WallpaperWaker = Arc<dyn Fn() + Send + Sync>;
 
@@ -98,15 +100,15 @@ fn taken(path: &Path, decode: &Arc<Decode>) {
 }
 
 /// A picture decoded and sized, ready to upload.
-pub struct LoadedWallpaper {
-    pub pixels: Vec<u8>,
-    pub native: (u32, u32),
-    pub size: (u32, u32),
+struct LoadedWallpaper {
+    pixels: Vec<u8>,
+    native: (u32, u32),
+    size: (u32, u32),
     /// From the job's start until the decode was done (zero when the prefetch had finished).
-    pub decode_wait: Duration,
-    pub resize: Duration,
+    decode_wait: Duration,
+    resize: Duration,
     /// The picture's file and when its job started; `None` for a colour.
-    pub from: Option<(PathBuf, Instant)>,
+    from: Option<(PathBuf, Instant)>,
 }
 
 impl LoadedWallpaper {
@@ -123,7 +125,7 @@ impl LoadedWallpaper {
     }
 
     /// Logs how long a picture took, when its upload is done.
-    pub fn log_uploaded(&self, upload: Duration) {
+    fn log_uploaded(&self, upload: Duration) {
         let Some((path, started)) = &self.from else {
             return;
         };
@@ -243,7 +245,7 @@ pub struct WallpaperSource {
 }
 
 impl WallpaperSource {
-    /// Called from another thread when a picture [`Self::update`] did not wait for is ready; the
+    /// Called from another thread when a picture [`Self::show_on`] did not wait for is ready; the
     /// caller should then draw a frame.
     pub fn set_waker(&mut self, waker: WallpaperWaker) {
         self.waker = Some(waker);
@@ -255,12 +257,37 @@ impl WallpaperSource {
         self.job.is_some()
     }
 
+    /// Has `renderer` show the wallpaper that is `wanted` on `outputs`, which are the sizes in pixels
+    /// that it is drawn at. Without outputs it keeps its own size.
+    ///
+    /// With `wait` a new picture is there afterwards, as a capture needs it. Else the last one stays
+    /// until the new one is ready, and the waker asks for the frame that shows it. With none shown
+    /// yet this waits either way, so that no frame has the clear colour where a picture belongs.
+    pub fn show_on(
+        &mut self,
+        renderer: &mut (impl Renderer + ?Sized),
+        wanted: Option<&Wallpaper>,
+        outputs: impl Iterator<Item = (u32, u32)> + Clone,
+        wait: bool,
+    ) {
+        let Some(loaded) = self.update(wanted, outputs, wait) else {
+            return;
+        };
+        let uploading = Instant::now();
+        let pixels = loaded.as_ref().map(|l| Pixels::rgba(l.size, &l.pixels));
+        match (renderer.set_wallpaper(pixels.as_ref()), &loaded) {
+            (Ok(()), Some(loaded)) => loaded.log_uploaded(uploading.elapsed()),
+            (Ok(()), None) => {}
+            (Err(err), _) => warn!("failed to upload the wallpaper: {err}"),
+        }
+    }
+
     /// `None` while the renderer should go on with what it has. Else it drops that, and uploads what
     /// is in the answer, if anything.
     ///
     /// With `wait`, or with no picture shown yet, this waits for a new one. Else the picture shown
     /// so far stays until the new one is ready.
-    pub fn update(
+    fn update(
         &mut self,
         wanted: Option<&Wallpaper>,
         outputs: impl Iterator<Item = (u32, u32)> + Clone,

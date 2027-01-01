@@ -1,5 +1,5 @@
 //! Draws every frame of a test with both renderers, GLES on llvmpipe and Vulkan on Lavapipe, and
-//! fails when the two pictures differ. [`Mirror`] stands in for `OffscreenGlesRenderer`, so each
+//! fails when the two pictures differ. [`Mirror`] stands in for `GlesRenderer`, so each
 //! golden scene is also a parity check.
 //!
 //! The rule for a pair of frames:
@@ -27,14 +27,12 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::time::Instant;
 
-use poise_buffer::{CardFile, Dmabuf, Fourcc, GbmDevice};
+use poise_buffer::{CardFile, Dmabuf, GbmDevice};
 use poise_math::{Rect, TransferFunction, YuvCoding, pq_to_nits};
-use poise_render::gles::{
-    CaptureParams, FirstRow, GlDevice, ImportedTexture, OffscreenGlesRenderer, TargetFormat,
-};
+use poise_render::gles::{GlDevice, GlesRenderer, ImportedTexture, TargetFormat, WallpaperSource};
 use poise_render::{
-    CaptureLook, DrawOp, FrameStats, HdrFrame, PassKind, RenderError, RenderGraph, RgbaFrame,
-    VulkanDevicePreference, VulkanRenderBackend,
+    CaptureLook, DrawOp, FrameStats, HdrFrame, PassKind, RenderError, RenderGraph, Renderer,
+    RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_types::Wallpaper;
 
@@ -52,7 +50,7 @@ const MAX_NITS: f32 = 1.0;
 const MAX_SHARE: f32 = 0.001;
 
 pub struct Mirror {
-    gles: OffscreenGlesRenderer,
+    gles: GlesRenderer,
     /// `None` compares nothing.
     pub vulkan: Option<VulkanRenderBackend>,
     /// Share of pixels that may be beyond the tolerance. A test that raises it says why.
@@ -64,11 +62,11 @@ pub struct Mirror {
 
 impl Mirror {
     pub fn new_software() -> Result<Self, RenderError> {
-        Self::around(OffscreenGlesRenderer::new_software()?)
+        Self::around(GlesRenderer::new_software()?)
     }
 
     pub fn new_software_sized(width: u32, height: u32) -> Result<Self, RenderError> {
-        Self::around(OffscreenGlesRenderer::new_software_sized(width, height)?)
+        Self::around(GlesRenderer::new_software_sized(width, height)?)
     }
 
     /// Both on the first GPU with a render node, and that node. For tests that are asked for.
@@ -90,17 +88,17 @@ impl Mirror {
         let number = file.metadata().map_err(|e| err(&e))?.rdev();
         let fd = CardFile::new(OwnedFd::from(file));
         let gbm = GbmDevice::new(fd.clone()).map_err(|e| err(&e))?;
-        let gles = OffscreenGlesRenderer::sized(GlDevice::on_gbm(gbm)?, 64, 64)?;
+        let gles = GlesRenderer::sized(GlDevice::on_gbm(gbm)?, 64, 64)?;
         let device = VulkanDevicePreference::RenderNode(number);
         Ok((Self::with_vulkan(gles, device)?, fd))
     }
 
-    fn around(gles: OffscreenGlesRenderer) -> Result<Self, RenderError> {
+    fn around(gles: GlesRenderer) -> Result<Self, RenderError> {
         Self::with_vulkan(gles, VulkanDevicePreference::Software)
     }
 
     fn with_vulkan(
-        gles: OffscreenGlesRenderer,
+        gles: GlesRenderer,
         device: VulkanDevicePreference,
     ) -> Result<Self, RenderError> {
         Ok(Self {
@@ -115,7 +113,7 @@ impl Mirror {
     /// GLES alone, on the GPU, for measurements.
     pub fn gles_only() -> Result<Self, RenderError> {
         Ok(Self {
-            gles: OffscreenGlesRenderer::new_auto()?,
+            gles: GlesRenderer::new_auto()?,
             vulkan: None,
             max_outliers: MAX_OUTLIERS,
             ceiling: CEILING,
@@ -149,27 +147,20 @@ impl Mirror {
         coding: YuvCoding,
         opaque: bool,
     ) -> Result<(), RenderError> {
-        let texture = self.gles.device.import(dmabuf, coding, opaque)?;
-        self.gles.textures.insert(id, texture);
+        self.gles.import(id, dmabuf, coding, opaque)?;
         self.vulkan().import_dmabuf(id, dmabuf, coding, opaque)
     }
 
     /// Both draw a copy of the client's dmabuf `id` from the next frame on.
-    pub fn take_over(&mut self, id: u64, format: Fourcc) {
-        let of = &self.gles.textures[&id];
-        let copy = self.gles.device.copy_of(of, format);
-        let copy = copy.expect("a copy").expect("a format GLES copies");
-        self.gles.textures.insert(id, copy);
-        self.vulkan().take_over(id);
+    pub fn take_over(&mut self, id: u64) {
+        assert!(self.gles.take_over(id).expect("a copy"), "GLES copies none");
+        assert!(self.vulkan().take_over(id));
     }
 
     /// The same wallpaper for both, from an image file or a colour.
     pub fn set_wallpaper(&mut self, wallpaper: &Wallpaper) {
-        self.gles.backend.ensure_wallpaper(
-            &mut self.gles.device,
-            Some(wallpaper),
-            std::iter::empty(),
-        );
+        let nowhere = std::iter::empty();
+        WallpaperSource::default().show_on(&mut self.gles, Some(wallpaper), nowhere, true);
         let Some(vulkan) = &mut self.vulkan else {
             return;
         };
@@ -187,9 +178,7 @@ impl Mirror {
 
     /// No wallpaper for both, as while none is loaded.
     pub fn remove_wallpaper(&mut self) {
-        self.gles
-            .backend
-            .ensure_wallpaper(&mut self.gles.device, None, std::iter::empty());
+        self.gles.set_wallpaper(None).expect("remove");
         if let Some(vulkan) = &mut self.vulkan {
             vulkan.set_wallpaper_rgba(None).expect("remove");
         }
@@ -228,7 +217,7 @@ impl Mirror {
         graph: &RenderGraph,
     ) -> Result<(RgbaFrame, FrameStats), RenderError> {
         let (frame, stats) = self.gles.render_graph(graph)?;
-        // What `OffscreenGlesRenderer::render_graph` draws with.
+        // What `GlesRenderer::render_graph` draws with.
         self.compare(graph, &frame, 1)?;
         Ok((frame, stats))
     }
@@ -256,30 +245,7 @@ impl Mirror {
 
     /// `graph` as a screen capture of `look.size` pixels, drawn by both and compared.
     pub fn capture(&mut self, graph: &RenderGraph, look: CaptureLook) -> RgbaFrame {
-        let (w, h) = look.size;
-        let params = CaptureParams {
-            size: look.size,
-            scale: graph.kms_plan.scale,
-            first_row: FirstRow::Bottom,
-            clear_color: look.clear_color,
-            draw_wallpaper: look.wallpaper,
-        };
-        let gles = &mut self.gles;
-        let mut texture = gles.device.new_target(look.size).expect("a target");
-        let mut target = gles.device.target(&mut texture).expect("bind");
-        let mut rgba = Vec::new();
-        let _done = gles
-            .backend
-            .render_capture(
-                &mut gles.device,
-                &mut target,
-                graph,
-                &gles.textures,
-                params,
-                Some(&mut rgba),
-            )
-            .expect("GLES capture");
-        let gles = RgbaFrame::from_rgba(w, h, rgba).expect("GLES pixels");
+        let (_, gles) = self.gles.capture(graph, look).expect("GLES capture");
         let (_, vulkan) = self.vulkan().capture_rgba(graph, look).expect("capture");
         let (diff, _) = vulkan.diff(&gles, TOLERANCE).expect("one size");
         assert_eq!(diff.differing_pixels, 0, "the captures differ: {diff:?}");
@@ -341,7 +307,7 @@ impl Mirror {
 }
 
 impl Deref for Mirror {
-    type Target = OffscreenGlesRenderer;
+    type Target = GlesRenderer;
     fn deref(&self) -> &Self::Target {
         &self.gles
     }

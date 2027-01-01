@@ -119,8 +119,7 @@ impl PoiseState {
     /// upload again. Dmabufs are imported when a frame needs them. Pictures of buffers that a client
     /// has taken back or destroyed, as an animation may still show, are gone.
     pub(crate) fn upload_client_buffers_again(&mut self) {
-        self.vulkan_textures.clear();
-        self.gles_textures.clear();
+        self.pictures.clear();
         self.pending_shm_uploads.clear();
         for (surface_id, surface) in self.clients.surfaces.iter() {
             let Some(&buffer_id) = self.surface_latest_buffer.get(&surface_id) else {
@@ -218,8 +217,7 @@ impl PoiseState {
     pub(crate) fn forget_dmabuf_textures(&mut self) {
         for (id, buffer) in &self.committed_buffers {
             if buffer.dmabuf.is_some() {
-                self.gles_textures.remove(id);
-                self.vulkan_textures.remove(id);
+                self.pictures.remove(id);
             }
         }
     }
@@ -263,12 +261,11 @@ impl PoiseState {
 
     /// Whether the renderer that draws has a texture of this client buffer.
     fn has_texture(&self, buffer_id: u64) -> bool {
-        self.gles_textures.contains_key(&buffer_id) || self.vulkan_textures.contains(&buffer_id)
+        self.pictures.contains(&buffer_id)
     }
 
     pub(super) fn drop_texture(&mut self, buffer_id: u64) {
-        self.gles_textures.remove(&buffer_id);
-        self.vulkan_textures.remove(&buffer_id);
+        self.pictures.remove(&buffer_id);
     }
 
     /// Prune stale GPU textures and buffers no longer referenced by any live buffer, frozen
@@ -292,8 +289,7 @@ impl PoiseState {
         live_ids.extend(&retained);
         self.pruned_at = (self.scene.surfaces.generation(), retained);
         self.committed_buffers.retain(|id, _| live_ids.contains(id));
-        self.gles_textures.retain(|id, _| live_ids.contains(id));
-        self.vulkan_textures.retain(|id| live_ids.contains(id));
+        self.pictures.retain(|id| live_ids.contains(id));
         self.cpu_buffer_snapshots
             .retain(|id, _| live_ids.contains(id));
         self.pending_dmabuf_imports

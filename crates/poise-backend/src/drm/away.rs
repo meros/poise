@@ -10,6 +10,8 @@ use calloop::{LoopHandle, RegistrationToken};
 use smithay::reexports::drm::Device as _;
 use tracing::{debug, info, warn};
 
+use poise_render::Renderer as _;
+
 use super::gpus::GpuDevice;
 use super::{DrmRuntime, gpu_restore, hidden_release};
 use crate::drm::gpu_restore::{GpuMemory, GpuRestore, Outcome, RESTORE_LIMIT, VulkanWaker};
@@ -170,19 +172,10 @@ impl DrmRuntime {
         // The GPU brings back every buffer it knows before it draws anything, also those of windows
         // that the next frame does not show.
         state.forget_dmabuf_textures();
-        if let Err(err) = gpu.gles_backend.release_rebuildable(&mut gpu.gl) {
-            warn!("freeing render targets failed: {err}");
-        }
-        if let Err(err) = gpu.gl.free_unused() {
-            warn!("freeing texture cache failed: {err}");
-        }
+        // GLES has little of its own while Vulkan draws, but it has imported the screens' buffers.
+        gpu.gles.release_rebuildable(state);
         if let Some(scene) = &mut gpu.vulkan {
-            let wanted = &state.vulkan_textures;
-            scene.vk.retain_textures(|id| wanted.contains(&id));
-            scene.vk.release_rebuildable();
-            if let Err(err) = scene.vk.trim(Duration::ZERO) {
-                warn!("freeing Vulkan memory failed: {err}");
-            }
+            scene.release_rebuildable(state);
         }
         if swapchains {
             for presenter in gpu.outputs.values_mut() {
@@ -240,7 +233,7 @@ impl DrmRuntime {
     /// cached buffers purgeable, round 2 has it close them).
     fn trim_freed_buffers(&mut self, round: u8, whose: &str) {
         if let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) {
-            if let Err(err) = gpu.gl.trim_freed_buffers() {
+            if let Err(err) = gpu.gl().trim_freed_buffers() {
                 warn!("trimming freed GPU buffers failed: {err}");
             }
             // What hidden windows had uploaded went to the GPU with the release, and the
@@ -262,7 +255,7 @@ impl DrmRuntime {
             .primary_gpu_id
             .and_then(|id| self.gpus.get(&id)?.vulkan.as_ref())
         {
-            info!(memory = %scene.memory_json(), "what the renderer still holds, in bytes");
+            info!(memory = %serde_json::json!(scene.renderer.memory()), "what the renderer still holds, in bytes");
         }
     }
 
@@ -296,7 +289,7 @@ impl DrmRuntime {
         gpu: &GpuDevice,
         vulkan: VulkanWaker,
     ) -> Option<(GpuRestore, RegistrationToken)> {
-        let context = match gpu.gl.spare_context() {
+        let context = match gpu.gles.renderer.device.spare_context() {
             Ok(c) => c,
             Err(err) => {
                 warn!(

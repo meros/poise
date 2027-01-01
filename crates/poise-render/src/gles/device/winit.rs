@@ -15,9 +15,27 @@ use smithay::utils::{Physical, Size, Transform};
 
 use super::{GlDevice, GlTarget};
 
-impl From<GlesRenderer> for GlDevice {
+/// What draws in the window: `T` has the device.
+pub struct InWindow<T>(pub T);
+
+impl<T: From<GlDevice>> From<GlesRenderer> for InWindow<T> {
     fn from(gl: GlesRenderer) -> Self {
-        Self::around(gl)
+        Self(GlDevice::around(gl).into())
+    }
+}
+
+/// Has a device.
+pub trait HasDevice: AsRef<GlDevice> + AsMut<GlDevice> + 'static {}
+
+impl<T: AsRef<GlDevice> + AsMut<GlDevice> + 'static> HasDevice for T {}
+
+impl<T: HasDevice> InWindow<T> {
+    fn gl(&mut self) -> &mut GlesRenderer {
+        &mut self.0.as_mut().gl
+    }
+
+    fn gl_ref(&self) -> &GlesRenderer {
+        &self.0.as_ref().gl
     }
 }
 
@@ -27,13 +45,13 @@ impl<'a> From<GlesTarget<'a>> for GlTarget<'a> {
     }
 }
 
-impl fmt::Debug for GlDevice {
+impl<T: HasDevice> fmt::Debug for InWindow<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.gl.fmt(f)
+        self.gl_ref().fmt(f)
     }
 }
 
-impl RendererSuper for GlDevice {
+impl<T: HasDevice> RendererSuper for InWindow<T> {
     type Error = GlesError;
     type TextureId = GlesTexture;
     type Framebuffer<'buffer> = GlesTarget<'buffer>;
@@ -43,25 +61,25 @@ impl RendererSuper for GlDevice {
         'buffer: 'frame;
 }
 
-impl Renderer for GlDevice {
+impl<T: HasDevice> Renderer for InWindow<T> {
     fn context_id(&self) -> ContextId<GlesTexture> {
-        self.gl.context_id()
+        self.gl_ref().context_id()
     }
 
     fn downscale_filter(&mut self, filter: TextureFilter) -> Result<(), GlesError> {
-        self.gl.downscale_filter(filter)
+        self.gl().downscale_filter(filter)
     }
 
     fn upscale_filter(&mut self, filter: TextureFilter) -> Result<(), GlesError> {
-        self.gl.upscale_filter(filter)
+        self.gl().upscale_filter(filter)
     }
 
     fn set_debug_flags(&mut self, flags: DebugFlags) {
-        self.gl.set_debug_flags(flags);
+        self.gl().set_debug_flags(flags);
     }
 
     fn debug_flags(&self) -> DebugFlags {
-        self.gl.debug_flags()
+        self.gl_ref().debug_flags()
     }
 
     fn render<'frame, 'buffer>(
@@ -73,20 +91,20 @@ impl Renderer for GlDevice {
     where
         'buffer: 'frame,
     {
-        self.gl.render(target, size, transform)
+        self.gl().render(target, size, transform)
     }
 
     fn wait(&mut self, fence: &Fence) -> Result<(), GlesError> {
-        self.gl.wait(fence)
+        self.gl().wait(fence)
     }
 
     fn cleanup_texture_cache(&mut self) -> Result<(), GlesError> {
-        self.gl.cleanup_texture_cache()
+        self.gl().cleanup_texture_cache()
     }
 }
 
-impl Bind<EGLSurface> for GlDevice {
+impl<T: HasDevice> Bind<EGLSurface> for InWindow<T> {
     fn bind<'a>(&mut self, surface: &'a mut EGLSurface) -> Result<GlesTarget<'a>, GlesError> {
-        self.gl.bind(surface)
+        self.gl().bind(surface)
     }
 }

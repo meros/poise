@@ -24,6 +24,7 @@ mod memory;
 mod pipeline;
 mod pool;
 mod programs;
+mod renderer;
 mod shapes;
 mod state_cache;
 mod surfaces;
@@ -32,27 +33,26 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::geometry::Sampling;
-use poise_buffer::{Fence, Fourcc};
+use poise_buffer::Fence;
 use poise_math::{LinearRgba, Rect};
 use poise_types::OutputTransform;
-use poise_types::Wallpaper;
-use tracing::warn;
 
 use self::programs::SavedGlState;
 use self::state_cache::{CachedGl, GlStateCache};
 use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
 use crate::graph::RenderGraph;
-use crate::wallpaper::WallpaperSource;
 use frame::{GlesFrame, lap_time};
 use pipeline::GlesPipeline;
 
 use self::device::ffi;
-pub use self::device::{GlDevice, GlTarget, GlTexture, HelperContext, PixelRect, SpareContext};
+pub use self::device::{GlDevice, GlTarget, GlTexture, HelperContext, InWindow, SpareContext};
 pub use self::pool::target_allocations;
+pub use self::renderer::GlesRenderer;
 pub use crate::memory::{ClientTextureMemory, GpuMemory};
-pub use crate::offscreen::OffscreenGlesRenderer;
 pub use crate::targets::{FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for};
-pub use crate::wallpaper::{WallpaperWaker, prefetch_wallpaper, wallpaper_upload_size};
+pub use crate::wallpaper::{
+    WallpaperSource, WallpaperWaker, prefetch_wallpaper, wallpaper_upload_size,
+};
 
 /// Imported GPU texture with target-type metadata (2D vs DMA-BUF `TEXTURE_EXTERNAL_OES`).
 #[derive(Debug, Clone)]
@@ -150,7 +150,6 @@ const TEXT_VERTEX_FLOATS: usize = 5;
 /// `mat4 u_transform`, Dual-Kawase blur, and Liquid Glass (2D + DMA-BUF OES).
 pub struct GlesRenderBackend {
     pipeline: Option<GlesPipeline>,
-    wallpaper: WallpaperSource,
     wallpaper_texture: Option<ImportedTexture>,
     /// The GL state this backend set last (`state_cache.rs`); made again with the pipeline.
     gl_cache: std::rc::Rc<GlStateCache>,
@@ -169,7 +168,6 @@ impl Default for GlesRenderBackend {
     fn default() -> Self {
         Self {
             pipeline: None,
-            wallpaper: WallpaperSource::default(),
             wallpaper_texture: None,
             gl_cache: std::rc::Rc::default(),
             scene_format: TargetFormat::Srgb8A8,
@@ -291,65 +289,9 @@ impl GlesRenderBackend {
             .map_err(|e| RenderError::Backend(format!("releasing effect memory failed: {e}")))
     }
 
-    /// Lazily load and upload the wallpaper: an image (`PNG`/`JPEG`/`WebP`), or a colour as a
-    /// single texel. `outputs` are the drawn sizes in pixels of the outputs it fills: a picture
-    /// is uploaded only as large as the largest of them samples it (`wallpaper_upload_size`),
-    /// and loaded again when a larger output appears. With no outputs it keeps its own size.
-    /// Waits until the picture is decoded: for captures and tests, whose frame must show it.
-    pub fn ensure_wallpaper(
-        &mut self,
-        device: &mut GlDevice,
-        wanted: Option<&Wallpaper>,
-        outputs: impl Iterator<Item = (u32, u32)> + Clone,
-    ) {
-        self.update_wallpaper(device, wanted, outputs, true);
-    }
-
-    /// As `ensure_wallpaper`, for the screen: a picture is decoded and sized on its own
-    /// thread, the picture shown so far stays until the new one is ready, and the waker
-    /// (`set_wallpaper_waker`) asks for the frame that shows it. With no picture shown yet (the
-    /// start of a session, a live switch) this waits, so that no frame shows the clear colour
-    /// where a picture belongs; `prefetch_wallpaper` has usually decoded it by then.
-    pub fn ensure_wallpaper_in_background(
-        &mut self,
-        device: &mut GlDevice,
-        wanted: Option<&Wallpaper>,
-        outputs: impl Iterator<Item = (u32, u32)> + Clone,
-    ) {
-        self.update_wallpaper(device, wanted, outputs, false);
-    }
-
-    /// Called from another thread when a picture `ensure_wallpaper_in_background` waits for
-    /// is ready to upload; the caller should then draw a frame.
-    pub fn set_wallpaper_waker(&mut self, waker: WallpaperWaker) {
-        self.wallpaper.set_waker(waker);
-    }
-
-    /// Whether a wallpaper picture is being decoded or sized.
-    #[must_use]
-    pub fn wallpaper_loading(&self) -> bool {
-        self.wallpaper.loading()
-    }
-
-    fn update_wallpaper(
-        &mut self,
-        device: &mut GlDevice,
-        wanted: Option<&Wallpaper>,
-        outputs: impl Iterator<Item = (u32, u32)> + Clone,
-        wait: bool,
-    ) {
-        let Some(loaded) = self.wallpaper.update(wanted, outputs, wait) else {
-            return;
-        };
-        self.wallpaper_texture = loaded.and_then(|loaded| {
-            let uploading = Instant::now();
-            let tex = device
-                .upload(&loaded.pixels, Fourcc::Abgr8888, loaded.size)
-                .map_err(|err| warn!("failed to upload wallpaper texture: {err}"))
-                .ok()?;
-            loaded.log_uploaded(uploading.elapsed());
-            Some(ImportedTexture::from_2d(tex, true))
-        });
+    /// The picture behind all windows, or none.
+    pub(super) fn set_wallpaper(&mut self, texture: Option<ImportedTexture>) {
+        self.wallpaper_texture = texture;
         if let Some(pipe) = self.pipeline.as_mut() {
             for pool in pipe.output_pools.values_mut() {
                 pool.invalidate_scene();

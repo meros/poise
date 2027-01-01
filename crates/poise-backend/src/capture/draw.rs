@@ -3,7 +3,7 @@
 use poise_buffer::{Fence, Fourcc};
 use poise_math::{LinearRgba, Mat4};
 use poise_render::gles::DEFAULT_CLEAR_LINEAR;
-use poise_render::{KmsCapabilities, RenderGraph};
+use poise_render::{CaptureLook, KmsCapabilities, RenderGraph};
 use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride};
 use poise_types::Privacy;
 use poise_wayland::CaptureSource;
@@ -13,7 +13,7 @@ use smithay::wayland::dmabuf::get_dmabuf;
 use smithay::wayland::shm::{with_buffer_contents, with_buffer_contents_mut};
 
 use super::size::CaptureGeometry;
-use crate::renderer::{CaptureRenderer, Shot, ShotTarget};
+use crate::renderer::AnyScene;
 use crate::state::PoiseState;
 
 /// SHM formats Poise can write captures into (all 32-bit, converted on the CPU).
@@ -190,32 +190,28 @@ pub(super) fn compile_capture(
 /// Draws the capture into the client's buffer, which holds it once the answer has signalled, or
 /// already for `None`.
 pub(super) fn render_into_buffer(
-    state: &PoiseState,
-    renderer: &mut impl CaptureRenderer,
+    scene: &mut AnyScene,
     compiled: &CompiledCapture,
     geo: &CaptureGeometry,
     buffer: &WlBuffer,
     kind: &BufferKind,
 ) -> Result<Option<Fence>, String> {
-    let shot = Shot {
-        graph: &compiled.graph,
-        clear: compiled.clear,
+    let look = CaptureLook {
+        clear_color: compiled.clear,
         wallpaper: compiled.draw_wallpaper,
         size: geo.size,
-        scale: geo.scale,
     };
     match kind {
         BufferKind::Shm => {
-            let mut rgba = Vec::new();
-            let done = renderer.capture(state, &shot, ShotTarget::Pixels(&mut rgba))?;
-            write_shm(buffer, geo.size, &rgba)?;
-            Ok(done)
+            let drawn = scene.renderer.capture(&compiled.graph, look);
+            let (_, picture) = drawn.map_err(|e| e.to_string())?;
+            write_shm(buffer, geo.size, &picture.data)?;
+            Ok(None)
         }
         BufferKind::Dmabuf => {
-            let dmabuf = get_dmabuf(buffer)
-                .map_err(|_| "buffer is not a dmabuf".to_string())?
-                .clone();
-            renderer.capture(state, &shot, ShotTarget::Dmabuf(dmabuf))
+            let dmabuf = get_dmabuf(buffer).map_err(|_| "buffer is not a dmabuf".to_string())?;
+            let drawn = (scene.renderer).capture_into(&compiled.graph, look, dmabuf);
+            drawn.map_err(|e| e.to_string())
         }
     }
 }

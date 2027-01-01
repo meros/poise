@@ -154,6 +154,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | What is drawn, and in which order | `poise-render/src/graph/emit.rs`; what is left out: `poise-render/src/graph/culling.rs` |
 | How it is drawn | `poise-render/src/gles/` and `poise-render/src/vulkan/`; the shaders of both: `poise-render/src/shaders.rs` |
 | The GL context, uploads and imports of GLES | `poise-render/src/gles/device.rs` |
+| What both renderers can do | `poise-render/src/renderer.rs` (the interface); who draws, and what a renderer has of the apps' pictures: `poise-backend/src/renderer.rs` |
 | An answer to `swaymsg` | `poise-ipc/src/server.rs`; its JSON: `poise-ipc/src/types.rs` |
 | What agents can do | `poise-ai/src/protocol/dispatch/` and `poise-shell-i3/src/ai/` |
 | Which windows were used last, and Alt+Tab | `poise-wm/src/recent.rs`, `poise-shell-i3/src/window_switcher.rs` and, for its row of pictures, `poise-shell-i3/src/window_row.rs` |
@@ -207,8 +208,9 @@ goes [straight to the screen](RENDERING.md#direct-scanout) where the hardware al
 else is drawn in linear light, only where something changed, and encoded for the screen in a last pass.
 
 Two renderers run the same graph from the same shader source: Vulkan 1.3, preferred on a real graphics
-card, and GLES 3 everywhere else. Text is shaped with `cosmic-text` and the system's fonts, with Inter
-built in as the last resort. More in [RENDERING.md](RENDERING.md).
+card, and GLES 3 everywhere else. The rest of Poise sees one interface, `Renderer`. Text is shaped with
+`cosmic-text` and the system's fonts, with Inter built in as the last resort. More in
+[RENDERING.md](RENDERING.md).
 
 ## Colour and HDR
 

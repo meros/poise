@@ -6,11 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use poise_buffer::Fourcc;
 use poise_math::Point;
-use poise_render::gles::{
-    GlDevice, GlTarget, GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer, PixelRect,
-};
+use poise_render::gles::{GlTarget, GlesRenderer, InWindow};
 use poise_render::{
     CursorPlanePlan, DrawOp, PassKind, RenderGraph, RendererPreference, RgbaFrame,
     VulkanDevicePreference,
@@ -21,20 +18,21 @@ use smithay::backend::input::{
 };
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend};
-use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::winit::dpi::LogicalSize;
 use smithay::reexports::winit::window::Window as WinitWindow;
-use smithay::utils::{Physical, Rectangle};
-use smithay::wayland::shm::with_buffer_contents;
-use tracing::{debug, info, warn};
+use smithay::utils::Rectangle;
+use tracing::{info, warn};
 
-use crate::capture::{CaptureTextures, service_captures};
+use crate::capture::service_captures;
 use crate::host::Pretend;
-use crate::renderer::{GlesScene, Offscreen};
+use crate::renderer::{AnyScene, GlesScene, start_offscreen};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::spring_clock::spring_step;
-use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
+use crate::state::PoiseState;
 use crate::vulkan_window::VulkanWindow;
+
+/// The window of Smithay, with what draws in it.
+pub(crate) type GlesWindow = WinitGraphicsBackend<InWindow<GlesScene>>;
 
 const FRAME_INTERVAL_60HZ: Duration = Duration::from_micros(16_667);
 
@@ -73,205 +71,6 @@ impl Default for NestedConfig {
             exec_on_start: None,
             run_config_exec: false,
             renderer: RendererPreference::Auto,
-        }
-    }
-}
-
-/// Upload newly committed `wp_single_pixel_buffer_v1` and `wl_shm` buffers into textures.
-///
-/// Honors `wl_surface.damage_buffer` when reusing an existing
-/// surface texture, and uploads straight from the SHM pool without a 33 MB commit-time copy.
-pub(crate) fn flush_pending_shm_uploads_gles(device: &mut GlDevice, state: &mut PoiseState) {
-    if state.pending_shm_uploads.is_empty() {
-        return;
-    }
-    let uploads = std::mem::take(&mut state.pending_shm_uploads);
-    for up in uploads {
-        match up {
-            PendingShmUpload::SinglePixel {
-                buffer_id,
-                opaque,
-                rgba,
-                ..
-            } => match device.upload(&rgba, Fourcc::Abgr8888, (1, 1)) {
-                Ok(tex) => {
-                    state
-                        .gles_textures
-                        .insert(buffer_id, ImportedTexture::from_2d(tex, opaque));
-                }
-                Err(err) => warn!("single-pixel texture upload failed: {err}"),
-            },
-            PendingShmUpload::Shm {
-                buffer_id,
-                reuse_existing,
-                width,
-                height,
-                opaque,
-                buffer,
-                damage_rects,
-                ..
-            } => {
-                upload_shm_buffer_to_gles(
-                    device,
-                    state,
-                    buffer_id,
-                    reuse_existing,
-                    width,
-                    height,
-                    opaque,
-                    &buffer,
-                    &damage_rects,
-                );
-            }
-        }
-    }
-    device.trim_uploads();
-    state.prune_unused_textures();
-}
-
-#[allow(clippy::too_many_arguments)]
-fn upload_shm_buffer_to_gles(
-    device: &mut GlDevice,
-    state: &mut PoiseState,
-    buffer_id: u64,
-    reuse_existing: bool,
-    width: u32,
-    height: u32,
-    opaque: bool,
-    buffer: &RendererBuffer,
-    damage_rects: &[Rectangle<i32, smithay::utils::Buffer>],
-) {
-    let mut uploaded = false;
-    let _ = with_buffer_contents(buffer, |ptr, len, spec| {
-        if spec.width <= 0 || spec.height <= 0 || spec.stride <= 0 {
-            return;
-        }
-        let w = spec.width as u32;
-        let h = spec.height as u32;
-        let stride = spec.stride as usize;
-        let offset = spec.offset.max(0) as usize;
-        let tight_row = (w as usize).saturating_mul(4);
-        let needed = offset.saturating_add(stride.saturating_mul(h as usize));
-        if len < needed || stride < tight_row || w != width || h != height {
-            return;
-        }
-        let fourcc = match spec.format {
-            wl_shm::Format::Argb8888 => Fourcc::Argb8888,
-            wl_shm::Format::Xrgb8888 => Fourcc::Xrgb8888,
-            wl_shm::Format::Abgr8888 => Fourcc::Abgr8888,
-            wl_shm::Format::Xbgr8888 => Fourcc::Xbgr8888,
-            _ => return,
-        };
-        // SAFETY: `with_buffer_contents` guarantees `ptr` is valid for `len` bytes.
-        let slice = unsafe { std::slice::from_raw_parts(ptr.add(offset), stride * (h as usize)) };
-
-        // Fast path: tightly packed rows allow direct zero-copy GLES upload / partial update.
-        if stride == tight_row {
-            if reuse_existing
-                && !damage_rects.is_empty()
-                && let Some(existing) = state.gles_textures.get(&buffer_id)
-            {
-                match device.update(&existing.texture, slice, &pixel_rects(damage_rects)) {
-                    Ok(()) => {
-                        uploaded = true;
-                        return;
-                    }
-                    Err(err) => debug!("a new texture, as the old one takes no pixels: {err}"),
-                }
-            }
-            if let Ok(tex) = device.upload_for_app(slice, fourcc, (w, h)) {
-                state
-                    .gles_textures
-                    .insert(buffer_id, ImportedTexture::from_2d(tex, opaque));
-                uploaded = true;
-            }
-        }
-    });
-
-    // Fallback for padded strides or drivers lacking `GL_BGRA_EXT`: pack to RGBA8 once.
-    if !uploaded && let Some(frame) = decode_shm_buffer_rgba(buffer) {
-        let size = (frame.width, frame.height);
-        match device.upload_for_app(&frame.data, Fourcc::Abgr8888, size) {
-            Ok(tex) => {
-                state
-                    .gles_textures
-                    .insert(buffer_id, ImportedTexture::from_2d(tex, opaque));
-            }
-            Err(err) => warn!("shm fallback texture upload failed: {err}"),
-        }
-    }
-}
-
-/// Damage in the terms of a renderer. What lies outside of the picture is cut off there, so a corner
-/// below zero needs only its own size to follow.
-fn pixel_rects(damage: &[Rectangle<i32, smithay::utils::Buffer>]) -> Vec<PixelRect> {
-    let from_zero = |at: i32, len: i32| (at.max(0) as u32, (len + at.min(0)).max(0) as u32);
-    (damage.iter())
-        .map(|r| {
-            let ((x, w), (y, h)) = (from_zero(r.loc.x, r.size.w), from_zero(r.loc.y, r.size.h));
-            (x, y, w, h)
-        })
-        .collect()
-}
-
-/// Lazily import ONLY the client DMA-BUFs referenced by `graph`.
-///
-/// Fullscreen surfaces that qualify for zero-copy KMS Direct Scanout never reach this function,
-/// avoiding redundant EGLImage imports on every frame.
-pub(crate) fn ensure_graph_dmabufs_imported(
-    device: &mut GlDevice,
-    state: &mut PoiseState,
-    graph: &RenderGraph,
-) {
-    let mut needed = Vec::new();
-    collect_graph_buffer_ids(graph, &mut needed);
-    if needed.is_empty() {
-        return;
-    }
-    let mut imported_any = false;
-    let drawn = needed.clone();
-    for buffer_id in needed {
-        if state.gles_textures.contains_key(&buffer_id) {
-            continue;
-        }
-        let Some((dmabuf, coding, opaque)) = state
-            .committed_buffers
-            .get(&buffer_id)
-            .and_then(|rec| rec.dmabuf.clone().map(|d| (d, rec.coding, rec.opaque)))
-        else {
-            continue;
-        };
-        match device.import(&dmabuf, coding, opaque) {
-            Ok(texture) => {
-                state.gles_textures.insert(buffer_id, texture);
-                imported_any = true;
-                if state.imported_dmabufs.insert(dmabuf.weak()) {
-                    state.dmabuf_imports += 1;
-                    state.imported_dmabufs.retain(|d| !d.is_gone());
-                }
-            }
-            Err(err) => {
-                warn!(buffer_id, "lazy zero-copy dmabuf import failed: {err}");
-            }
-        }
-    }
-    if imported_any {
-        state.pending_dmabuf_imports.clear();
-    }
-    for buffer_id in state.only_fading(&drawn) {
-        let of = state.gles_textures.get(&buffer_id);
-        let dmabuf = (state.committed_buffers.get(&buffer_id)).and_then(|r| r.dmabuf.as_ref());
-        let (Some(of), Some(dmabuf)) = (of, dmabuf) else {
-            continue;
-        };
-        match device.copy_of(of, dmabuf.format().code) {
-            Ok(Some(copy)) => {
-                state.gles_textures.insert(buffer_id, copy);
-                state.copied_buffers.push(buffer_id);
-            }
-            // The client gets it back when the fade is over.
-            Ok(None) => {}
-            Err(err) => warn!(buffer_id, "{err}"),
         }
     }
 }
@@ -352,9 +151,9 @@ fn save_screenshot(picture: &RgbaFrame, path: &Path) {
 }
 
 struct NestedHooks {
-    backend: WinitGraphicsBackend<GlDevice>,
-    gles_backend: GlesRenderBackend,
-    /// Draws the frames when Vulkan was asked for and works; `gles_backend` then has nothing to do.
+    /// The window, and the GLES renderer that draws it.
+    window: GlesWindow,
+    /// Draws the frames when Vulkan was asked for and works; the window then only shows them.
     vulkan: Option<VulkanWindow>,
     last_frame: Instant,
     /// Whether a spring ran at the end of the last frame ([`crate::spring_clock`]).
@@ -363,6 +162,29 @@ struct NestedHooks {
 }
 
 impl NestedHooks {
+    /// What draws the frames.
+    fn scene(&mut self) -> &mut AnyScene {
+        match &mut self.vulkan {
+            Some(vulkan) => &mut vulkan.scene,
+            None => &mut self.window.renderer().0,
+        }
+    }
+
+    /// Draws `graph` into the window, which the caller then submits.
+    fn draw(&mut self, state: &mut PoiseState, graph: &RenderGraph) -> Result<(), String> {
+        if let Some(vulkan) = &mut self.vulkan {
+            return vulkan.draw(&mut self.window, state, graph);
+        }
+        self.window.renderer().0.import_dmabufs(state, graph);
+        let sampled = collect_graph_buffers(graph, state);
+        let (InWindow(scene), framebuffer) = self.window.bind().map_err(|e| e.to_string())?;
+        let drawn = (scene.renderer).draw_in_window(&mut GlTarget::from(framebuffer), graph);
+        drop(sampled);
+        let stats = drawn.map_err(|e| e.to_string())?;
+        state.scene.damage.add_rects(stats.copies_wait_at);
+        Ok(())
+    }
+
     fn has_pending_work(&self, state: &PoiseState) -> bool {
         self.force_render
             || state.scene.damage.is_dirty()
@@ -377,10 +199,8 @@ impl NestedHooks {
 
 impl BackendLoopHooks for NestedHooks {
     fn on_quiet(&mut self) {
-        if let Some(vulkan) = &mut self.vulkan {
-            vulkan.scene.release_uploads();
-        }
-        self.backend.renderer().release_uploads();
+        self.scene().release_uploads();
+        self.window.renderer().0.release_uploads();
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {
@@ -390,10 +210,7 @@ impl BackendLoopHooks for NestedHooks {
 
     fn post_dispatch(&mut self, state: &mut PoiseState) {
         state.process_virtual_output_requests();
-        match &mut self.vulkan {
-            Some(vulkan) => vulkan.scene.flush_uploads(state),
-            None => flush_pending_shm_uploads_gles(self.backend.renderer(), state),
-        }
+        self.scene().flush_uploads(state);
 
         if !self.has_pending_work(state) {
             return;
@@ -409,126 +226,33 @@ impl BackendLoopHooks for NestedHooks {
         state.sync_scene(dt);
         self.springs_ran = state.motion_runs();
         state.rebase_pointer();
-        if let Some(vulkan) = &mut self.vulkan {
-            vulkan.scene.ensure_wallpaper(state, true);
-            service_captures(state, &mut vulkan.scene);
-        } else {
-            self.gles_backend.ensure_wallpaper(
-                self.backend.renderer(),
-                state.wallpaper.as_ref(),
-                state.wallpaper_output_sizes(),
-            );
-            let mut scene = GlesScene {
-                device: self.backend.renderer(),
-                backend: &mut self.gles_backend,
-                textures: CaptureTextures::State,
-            };
-            service_captures(state, &mut scene);
-        }
+        let scene = self.scene();
+        scene.ensure_wallpaper(state, true);
+        service_captures(state, scene);
 
         let frame_start = Instant::now();
         let out_rect = state.output_rect();
         let damage = state.scene.damage.take_clipped(out_rect);
         let graph = RenderGraph::compile(&state.scene, out_rect, damage);
-        if let Some(vulkan) = &mut self.vulkan {
-            let drawn = vulkan.draw(&mut self.backend, state, &graph);
-            if let Err(err) = &drawn {
-                warn!("frame render failed: {err}");
-            }
-            if let Some(path) = state.pending_screenshot_path.take() {
-                match vulkan.scene.picture(&graph) {
-                    Ok((_, picture)) => save_screenshot(&picture, &path),
-                    Err(err) => warn!("screenshot failed: {err}"),
-                }
-            }
-            let full = Rectangle::from_size(self.backend.window_size());
-            // A failed frame is not shown: the window keeps the last one.
-            let shown = drawn.is_ok() && self.backend.submit(Some(&[full])).is_ok();
-            let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-            state.note_shown_frame(frame_start);
-            state.record_frame(frame_us, false);
-            state.confirm_session_lock(shown);
-            state.send_frame_callbacks();
-            state.send_presentation_feedback();
-            return;
+        let drawn = self.draw(state, &graph);
+        if let Err(err) = &drawn {
+            warn!("frame render failed: {err}");
         }
-        ensure_graph_dmabufs_imported(self.backend.renderer(), state, &graph);
-        let sampled_buffers = collect_graph_buffers(&graph, state);
-        let screenshot_path = state.pending_screenshot_path.take();
-        let wallpaper = state.wallpaper.clone();
-
-        let mut rendered = true;
-        let bound_ok = if let Ok((device, framebuffer)) = self.backend.bind() {
-            let mut framebuffer = GlTarget::from(framebuffer);
-            self.gles_backend.ensure_wallpaper(
-                device,
-                wallpaper.as_ref(),
-                state.wallpaper_output_sizes(),
-            );
-            if let Some(path) = screenshot_path {
-                match self.gles_backend.render_into_frame_with_readback(
-                    device,
-                    &mut framebuffer,
-                    &graph,
-                    &state.gles_textures,
-                ) {
-                    Ok((_, pixels)) => {
-                        let w = out_rect.w.round().max(1.0) as u32;
-                        let h = out_rect.h.round().max(1.0) as u32;
-                        match poise_render::RgbaFrame::from_rgba(w, h, pixels)
-                            .and_then(|f| f.save_png(&path))
-                        {
-                            Ok(()) => {
-                                info!(path = %path.display(), "saved nested GLES3 screenshot");
-                            }
-                            Err(err) => {
-                                warn!("failed to write screenshot {}: {err}", path.display());
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        rendered = false;
-                        warn!("frame render+readback failed: {err}");
-                    }
-                }
-            } else {
-                match self.gles_backend.render_into_frame(
-                    device,
-                    &mut framebuffer,
-                    &graph,
-                    &state.gles_textures,
-                ) {
-                    Ok(stats) => state.scene.damage.add_rects(stats.copies_wait_at),
-                    Err(err) => {
-                        rendered = false;
-                        warn!("frame render failed: {err}");
-                    }
-                }
+        if let Some(path) = state.pending_screenshot_path.take() {
+            match self.scene().picture(&graph) {
+                Ok((_, picture)) => save_screenshot(&picture, &path),
+                Err(err) => warn!("screenshot failed: {err}"),
             }
-            true
-        } else {
-            false
-        };
-
-        if bound_ok {
-            let full: Rectangle<i32, Physical> = Rectangle::from_size(
-                (
-                    out_rect.w.round().max(1.0) as i32,
-                    out_rect.h.round().max(1.0) as i32,
-                )
-                    .into(),
-            );
-            let submitted = self.backend.submit(Some(&[full])).is_ok();
-            let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-            state.note_shown_frame(frame_start);
-            state.record_frame(frame_us, false);
-            state.confirm_session_lock(rendered && submitted);
-            state.send_frame_callbacks();
-            state.send_presentation_feedback();
-        } else {
-            state.confirm_session_lock(false);
         }
-        drop(sampled_buffers);
+        let full = Rectangle::from_size(self.window.window_size());
+        // A failed frame is not shown: the window keeps the last one.
+        let shown = drawn.is_ok() && self.window.submit(Some(&[full])).is_ok();
+        let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+        state.note_shown_frame(frame_start);
+        state.record_frame(frame_us, false);
+        state.confirm_session_lock(shown);
+        state.send_frame_callbacks();
+        state.send_presentation_feedback();
     }
 
     fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
@@ -541,13 +265,13 @@ impl BackendLoopHooks for NestedHooks {
 }
 
 pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
-    let (mut backend, winit_evt_loop) = winit::init_from_attributes::<GlDevice>(
+    let (mut window, winit_evt_loop): (GlesWindow, _) = winit::init_from_attributes(
         WinitWindow::default_attributes()
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
             .with_title("Poise"),
     )?;
-    let (vulkan, report) = VulkanWindow::start(cfg.renderer, backend.renderer());
-    let initial_size = backend.window_size();
+    let (vulkan, report) = VulkanWindow::start(cfg.renderer, &window.renderer().0.renderer.device);
+    let initial_size = window.window_size();
     let width = initial_size.w.max(1) as u32;
     let height = initial_size.h.max(1) as u32;
 
@@ -575,8 +299,11 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         height,
     );
     match &vulkan {
-        Some(vulkan) => state.init_dmabuf_from_vulkan(&vulkan.scene, Some(backend.renderer())),
-        None => state.init_dmabuf_from_gles(backend.renderer()),
+        Some(vulkan) => {
+            let presenter = &window.renderer().0.renderer.device;
+            state.init_dmabuf_from(&vulkan.scene, Some(presenter));
+        }
+        None => state.init_dmabuf_from(&window.renderer().0, None),
     }
     state.renderer = Some(report);
     if let Some(id) = state.primary_output_id {
@@ -682,8 +409,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut hooks = NestedHooks {
-        backend,
-        gles_backend: GlesRenderBackend::new(),
+        window,
         vulkan,
         last_frame: Instant::now() - FRAME_INTERVAL_60HZ,
         springs_ran: false,
@@ -693,7 +419,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 struct OffscreenHooks {
-    offscreen: Offscreen,
+    offscreen: Box<AnyScene>,
     last_frame: Instant,
     /// Whether a spring ran at the end of the last frame ([`crate::spring_clock`]).
     springs_ran: bool,
@@ -739,7 +465,7 @@ impl BackendLoopHooks for OffscreenHooks {
             // Between two frames too, as DRM does: a question that came just after a frame would
             // wait for a whole one.
             if state.captures.waiting_count() > 0 {
-                self.offscreen.service_captures(state);
+                service_captures(state, &mut *self.offscreen);
             }
             return;
         }
@@ -750,8 +476,8 @@ impl BackendLoopHooks for OffscreenHooks {
         state.sync_scene(dt);
         self.springs_ran = state.motion_runs();
         state.rebase_pointer();
-        self.offscreen.ensure_wallpaper(state);
-        self.offscreen.service_captures(state);
+        self.offscreen.ensure_wallpaper(state, true);
+        service_captures(state, &mut *self.offscreen);
 
         let out_rect = state.output_rect();
         let damage = state.scene.damage.take_clipped(out_rect);
@@ -794,8 +520,8 @@ impl BackendLoopHooks for OffscreenHooks {
 /// Wayland apps (`posture`, `alacritty`, `ghostty`) render through our full `F16` Liquid Glass
 /// shaders and can be captured cleanly via `poise_screenshot <path.png>` or `poise_capture_png <path.png>`.
 pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
-    let (offscreen, report) = Offscreen::start(cfg.renderer, VulkanDevicePreference::Auto, || {
-        OffscreenGlesRenderer::new_auto_sized(cfg.width, cfg.height)
+    let (offscreen, report) = start_offscreen(cfg.renderer, VulkanDevicePreference::Auto, || {
+        GlesRenderer::new_auto_sized(cfg.width, cfg.height)
     })?;
     let shell = cfg.shell.make(&crate::runtime::shell_args(
         &cfg.ipc_socket,
@@ -820,10 +546,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         cfg.width,
         cfg.height,
     );
-    match &offscreen {
-        Offscreen::Gles(gles) => state.init_dmabuf_from_gles(&gles.device),
-        Offscreen::Vulkan(scene) => state.init_dmabuf_from_vulkan(scene, None),
-    }
+    state.init_dmabuf_from(&*offscreen, None);
     state.renderer = Some(report);
     if runtime.restore_outputs(&mut state) {
         state.process_virtual_output_requests();

@@ -511,9 +511,9 @@ fn random_changes_patch_or_walk_and_always_match_the_full_walk() {
 #[cfg(feature = "gles")]
 #[test]
 fn a_patched_drag_draws_the_pixels_of_the_full_walk_with_gles() {
-    use poise_render::gles::OffscreenGlesRenderer;
+    use poise_render::gles::GlesRenderer;
 
-    let draw = |gpu: &mut OffscreenGlesRenderer, graph: &RenderGraph, age: u8| {
+    let draw = |gpu: &mut GlesRenderer, graph: &RenderGraph, age: u8| {
         let textures = std::mem::take(&mut gpu.textures);
         let result = gpu.render_rgba_with_age(graph, &textures, age);
         gpu.textures = textures;
@@ -522,10 +522,9 @@ fn a_patched_drag_draws_the_pixels_of_the_full_walk_with_gles() {
     for seed in [3_u64, 11, 29] {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let mut pair = new_pair(&mut rng, 8);
-        let gpus: Vec<OffscreenGlesRenderer> = (0..3)
+        let gpus: Vec<GlesRenderer> = (0..3)
             .map(|_| {
-                let mut gpu =
-                    OffscreenGlesRenderer::new_software_sized(1280, 720).expect("llvmpipe");
+                let mut gpu = GlesRenderer::new_software_sized(1280, 720).expect("llvmpipe");
                 // Each window in a colour of its own, with stripes that show a wrong place. The
                 // windows opened first have the first buffer ids.
                 for (i, w) in pair.windows.iter().enumerate() {
@@ -547,7 +546,7 @@ fn a_patched_drag_draws_the_pixels_of_the_full_walk_with_gles() {
                 gpu
             })
             .collect();
-        let [mut patched_gpu, mut full_gpu, mut fresh_gpu]: [OffscreenGlesRenderer; 3] =
+        let [mut patched_gpu, mut full_gpu, mut fresh_gpu]: [GlesRenderer; 3] =
             gpus.try_into().ok().expect("three");
         let output = vec![OUTPUT];
         pair.frame(0, seed);

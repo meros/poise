@@ -8,12 +8,13 @@
 use std::time::{Duration, Instant};
 
 use poise_buffer::Fourcc;
-use smithay::backend::renderer::{ImportMem, Texture};
+use smithay::backend::renderer::ImportMem;
 use smithay::utils::Rectangle;
 use tracing::warn;
 
-use super::{GlDevice, GlTexture, PixelRect, failed, ffi};
+use super::{GlDevice, GlTexture, failed, ffi};
 use crate::backend::RenderError;
+use crate::renderer::PixelRect;
 
 /// Less than this the driver has room for in what it keeps itself.
 const SMALL: usize = 64 * 1024;
@@ -103,7 +104,7 @@ impl GlDevice {
             .collect();
         let total: usize = parts.iter().map(|r| r.2 as usize * r.3 as usize * 4).sum();
         self.uploads.count(total);
-        let format = match texture.0.format() {
+        let format = match texture.format() {
             Some(Fourcc::Argb8888 | Fourcc::Xrgb8888) => Some(ffi::BGRA_EXT),
             Some(Fourcc::Abgr8888 | Fourcc::Xbgr8888) => Some(ffi::RGBA),
             _ => None,

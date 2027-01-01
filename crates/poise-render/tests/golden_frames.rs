@@ -1,6 +1,6 @@
 //! Tier 2 offscreen Mesa `llvmpipe` EGL/GLES3 golden-frame visual verification suite.
 //!
-//! Renders real `RenderGraph` frames through `OffscreenGlesRenderer` (custom $C^2$ squircle
+//! Renders real `RenderGraph` frames through `GlesRenderer` (custom $C^2$ squircle
 //! shaders + backdrop-sampling `wlrfx-background-effect-shape-v1` Liquid Glass) and compares
 //! them against checked-in PNG baselines in `crates/poise-render/tests/goldens/`.
 //!

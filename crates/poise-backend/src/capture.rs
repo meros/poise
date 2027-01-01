@@ -30,7 +30,6 @@ use calloop::generic::Generic;
 use calloop::{Interest, Mode as CalloopMode, PostAction};
 use poise_buffer::{FormatSet, Fourcc};
 use poise_math::{Point, Rect};
-use poise_render::gles::ImportedTexture;
 use poise_types::WindowId;
 use poise_wayland::{
     CaptureEvent, CaptureFormats, CaptureId, CaptureSource, PictureDone, PictureFailure, PictureId,
@@ -41,7 +40,7 @@ use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use tracing::{debug, warn};
 
 use crate::desktop_compat::monotonic_now;
-use crate::renderer::CaptureRenderer;
+use crate::renderer::AnyScene;
 use crate::state::PoiseState;
 use draw::{DMABUF_FOURCCS, compile_capture, render_into_buffer, validate_buffer};
 use size::{
@@ -213,14 +212,6 @@ impl Capture {
         let may = (self.window()).is_none_or(|w| state.may_picture(Some(&self.client), w));
         may.then(|| source_geometry(state, self.source, self.region))?
     }
-}
-
-/// Which texture cache the capture render reads client buffers from.
-pub enum CaptureTextures<'a> {
-    /// `PoiseState::gles_textures` (nested, offscreen GLES, DRM/KMS).
-    State,
-    /// A backend-owned cache (headless llvmpipe renderer).
-    External(&'a HashMap<u64, ImportedTexture>),
 }
 
 // ── What the apps do ────────────────────────────────────────────────────────
@@ -448,8 +439,8 @@ fn refresh_sessions(state: &mut PoiseState) {
     }
 }
 
-/// Give the apps every picture that is due, drawn with `renderer`.
-pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRenderer) {
+/// Give the apps every picture that is due, as `scene` draws it.
+pub fn service_captures(state: &mut PoiseState, scene: &mut AnyScene) {
     record_damage(state);
     refresh_sessions(state);
     if state.captures.waiting.is_empty() {
@@ -457,18 +448,14 @@ pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRende
     }
     forget_clients(state);
     for waiting in std::mem::take(&mut state.captures.waiting) {
-        if let Some(waiting) = give_picture(state, renderer, waiting) {
+        if let Some(waiting) = give_picture(state, scene, waiting) {
             state.captures.waiting.push(waiting);
         }
     }
 }
 
 /// Give the picture, or return it when it is not due yet.
-fn give_picture(
-    state: &mut PoiseState,
-    renderer: &mut impl CaptureRenderer,
-    waiting: Waiting,
-) -> Option<Waiting> {
+fn give_picture(state: &mut PoiseState, scene: &mut AnyScene, waiting: Waiting) -> Option<Waiting> {
     let Waiting {
         picture, capture, ..
     } = waiting;
@@ -508,9 +495,9 @@ fn give_picture(
     if let Some(window) = window {
         state.window_in_use(window);
     }
-    renderer.import_dmabufs(state, &compiled.graph);
+    scene.import_dmabufs(state, &compiled.graph);
     let sampled = crate::nested::collect_graph_buffers(&compiled.graph, state);
-    let drawn = match render_into_buffer(state, renderer, &compiled, &geo, &waiting.buffer, &kind) {
+    let drawn = match render_into_buffer(scene, &compiled, &geo, &waiting.buffer, &kind) {
         Ok(drawn) => drawn,
         Err(err) => {
             warn!("screen capture failed: {err}");

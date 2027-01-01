@@ -1,7 +1,6 @@
 //! Buffers on the GPU: which formats Poise takes, and when one is ready to be read.
 
 use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -27,6 +26,7 @@ use tracing::{debug, info, warn};
 use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
 use wayland_server::Resource;
 
+use crate::renderer::AnyScene;
 use crate::state::PoiseState;
 
 impl PoiseState {
@@ -61,28 +61,19 @@ impl PoiseState {
         Ok(())
     }
 
-    /// Advertise `zwp-linux-dmabuf-v1` with the formats that GLES reads.
-    pub fn init_dmabuf_from_gles(&mut self, device: &GlDevice) {
-        let node = (device.render_node())
-            .and_then(|path| std::fs::metadata(path).ok())
-            .map(|meta| meta.rdev() as libc::dev_t)
-            .filter(|&dev_t| dev_t != 0);
-        let captures = device.dmabuf_render_formats();
-        self.init_dmabufs(device.dmabuf_formats(), &captures, node);
-    }
-
-    /// The same for the Vulkan renderer. A window shows its frames through `presenter`, which may
-    /// have to draw the clients' buffers itself one day, so only what both can read is offered.
-    pub(crate) fn init_dmabuf_from_vulkan(
-        &mut self,
-        scene: &crate::renderer::VulkanScene,
-        presenter: Option<&GlDevice>,
-    ) {
-        let (clients, captures) = scene.formats();
-        let both = presenter.map(GlDevice::dmabuf_formats);
-        let clients = both.map_or_else(|| clients.clone(), |b| clients.intersection(&b));
-        let node = scene.vk.capabilities().render_node;
-        self.init_dmabufs(clients, &captures, node);
+    /// Advertise `zwp-linux-dmabuf-v1` with the formats that the renderer reads. A window that shows
+    /// its frames through a `presenter` may have to draw the clients' buffers with that one day, so
+    /// only what both can read is offered.
+    pub(crate) fn init_dmabuf_from(&mut self, scene: &AnyScene, presenter: Option<&GlDevice>) {
+        let (reads, captures) = (
+            scene.renderer.dmabuf_formats(),
+            scene.renderer.dmabuf_render_formats(),
+        );
+        let clients = match presenter {
+            Some(presenter) => reads.intersection(&presenter.dmabuf_formats()),
+            None => reads,
+        };
+        self.init_dmabufs(clients, &captures, scene.renderer.render_node());
     }
 
     /// Advertise `zwp-linux-dmabuf-v1` for buffers with these `formats`: v4 with default feedback

@@ -13,7 +13,6 @@ use poise_buffer::FormatSet;
 use poise_input::Modifiers;
 use poise_math::Point;
 use poise_render::RgbaFrame;
-use poise_render::gles::ImportedTexture;
 use poise_scene::SceneGraph;
 use poise_shell::{Focus, Shell};
 use poise_types::{OutputId, Wallpaper, WindowId};
@@ -380,7 +379,7 @@ pub struct PoiseState {
     next_buffer_id: u64,
     pub pending_shm_uploads: Vec<PendingShmUpload>,
     pub pending_dmabuf_imports: Vec<PendingDmabufImport>,
-    /// Client DMA-BUFs GLES has imported (made an EGLImage of). Each commit gets a new buffer
+    /// Client DMA-BUFs that were imported. Each commit gets a new buffer
     /// id, but the renderer keeps one texture per DMA-BUF, so only a buffer it has not seen
     /// costs an import.
     pub imported_dmabufs: std::collections::HashSet<poise_buffer::WeakDmabuf>,
@@ -392,15 +391,14 @@ pub struct PoiseState {
     /// last let go.
     pruned_at: (u64, Vec<u64>),
     surface_damage_commits: poise_scene::SurfaceMap<CommitCounter>,
-    pub gles_textures: HashMap<u64, ImportedTexture>,
     /// Clients' buffers whose picture the next frame copies: their clients get them back after it.
     pub(crate) copied_buffers: Vec<u64>,
     /// The last pictures of windows that went, while the look fades them out.
     pub(crate) leaving: Vec<leaving::Leaving>,
     pub(crate) privacy: crate::privacy::PrivacyState,
-    /// Client buffers the Vulkan renderer has a texture of, when it draws. It frees those that are
-    /// taken out of here.
-    pub vulkan_textures: HashSet<u64>,
+    /// The client buffers that the renderer has a picture of. It lets go of those that are taken out
+    /// of here.
+    pub pictures: HashSet<u64>,
     /// Which renderer draws, and why not the one that was asked for.
     pub renderer: Option<poise_render::RendererSelectionReport>,
     /// Number of GLES3 composited frame buffer-release batches currently waiting on GPU finish
@@ -673,11 +671,10 @@ impl PoiseState {
             surface_latest_buffer: Default::default(),
             pruned_at: Default::default(),
             surface_damage_commits: Default::default(),
-            gles_textures: HashMap::new(),
             copied_buffers: Vec::new(),
             leaving: Vec::new(),
             privacy: Default::default(),
-            vulkan_textures: HashSet::new(),
+            pictures: HashSet::new(),
             renderer: None,
             in_flight_gl_releases: Arc::new(AtomicUsize::new(0)),
             cpu_buffer_snapshots: HashMap::new(),

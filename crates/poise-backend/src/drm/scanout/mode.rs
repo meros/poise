@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use poise_buffer::{Allocator, Fourcc, GbmAllocator, GbmBufferFlags};
+use poise_buffer::{Allocator, GbmAllocator, GbmBufferFlags};
 use poise_kms::{Card, Gamma, Refusal, Signal};
 use poise_types::OutputTransform;
 use smithay::reexports::drm::control::Mode;
@@ -15,13 +15,6 @@ use crate::drm::hdr::signal;
 use crate::drm::health::FrameError;
 use crate::outputs::HdrSwitch;
 use crate::state::PoiseState;
-
-pub(super) const fn is_10bit(code: Fourcc) -> bool {
-    matches!(
-        code,
-        Fourcc::Xrgb2101010 | Fourcc::Xbgr2101010 | Fourcc::Argb2101010 | Fourcc::Abgr2101010
-    )
-}
 
 impl KmsOutputPresenter {
     /// The night light of this output changed.

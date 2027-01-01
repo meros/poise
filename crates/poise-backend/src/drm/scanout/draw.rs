@@ -1,104 +1,25 @@
-//! Draws a frame into the screen's next buffer, with GLES or Vulkan.
+//! Draws a frame into the screen's next buffer, with whatever renderer draws.
 
 use std::time::Instant;
 
 use poise_buffer::Fence;
 use poise_math::LinearRgba;
-use poise_render::gles::{DEFAULT_CLEAR_LINEAR, FirstRow};
+use poise_render::gles::DEFAULT_CLEAR_LINEAR;
 use poise_render::{CursorPlanePlan, RenderGraph};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
-use smithay::utils::{Physical, Size};
 
-use super::cursor::software_pointer;
-use super::mode::is_10bit;
 use super::{KmsOutputPresenter, copy_of};
-use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
-use crate::renderer::{ScreenFrame, ScreenRenderer, VulkanScene};
+use crate::nested::collect_graph_buffers;
+use crate::renderer::{AnyScene, ScreenFrame};
 use crate::state::PoiseState;
 
 impl KmsOutputPresenter {
-    /// Lazily import graph DMA-BUFs, render `graph` into `dmabuf` with software cursor texture
-    /// when needed, and retain sampled `RendererBuffer`s until the GLES finish fence signals.
-    #[allow(clippy::too_many_arguments)]
+    /// Draws `graph` into `buffer`, one of the swapchain's, which was drawn `age` frames ago. Imports
+    /// what it shows of the clients' buffers, and holds those until the GPU has read them.
     pub(super) fn render_graph_into_swapchain(
         &mut self,
         state: &mut PoiseState,
-        screen: &mut ScreenRenderer<'_>,
-        dmabuf: &mut poise_buffer::Dmabuf,
-        graph: &RenderGraph,
-        physical_size: Size<i32, Physical>,
-        buffer_age: u8,
-    ) -> Result<Option<Fence>, String> {
-        let (device, gles_backend) = match screen {
-            ScreenRenderer::Gles { device, backend } => (&mut **device, &mut **backend),
-            ScreenRenderer::Vulkan(scene) => {
-                return self.render_graph_with_vulkan(state, scene, dmabuf, graph, buffer_age);
-            }
-        };
-        let started = Instant::now();
-        ensure_graph_dmabufs_imported(device, state, graph);
-        let imported = Instant::now();
-        self.frame_steps.import += imported - started;
-        let sampled_buffers = collect_graph_buffers(graph, state);
-
-        let cursor_started = Instant::now();
-        let sw_cursor_tex = if matches!(
-            graph.kms_plan.cursor,
-            CursorPlanePlan::SoftwareComposite { .. }
-        ) {
-            self.ensure_software_cursor_texture(device, state)
-        } else {
-            None
-        };
-        self.frame_steps.cursor += cursor_started.elapsed();
-
-        let mut target = device
-            .target_in(dmabuf)
-            .map_err(|e| format!("gles bind swapchain dmabuf failed: {e}"))?;
-
-        let clear_color = clear_color(state);
-
-        // A new picture is decoded off this thread; this only uploads one that is ready.
-        let wallpaper_started = Instant::now();
-        let wallpaper = state.wallpaper.clone();
-        gles_backend.ensure_wallpaper_in_background(
-            device,
-            wallpaper.as_ref(),
-            state.wallpaper_output_sizes(),
-        );
-        self.frame_steps.wallpaper += wallpaper_started.elapsed();
-
-        let is_10bit_target = is_10bit(self.swapchain.fourcc());
-
-        let (frame_stats, done) = gles_backend
-            .render_output_frame_with_options(
-                device,
-                &mut target,
-                graph,
-                &state.gles_textures,
-                (physical_size.w.max(1) as u32, physical_size.h.max(1) as u32),
-                self.scale,
-                FirstRow::Top,
-                clear_color,
-                sw_cursor_tex.as_ref(),
-                buffer_age,
-                is_10bit_target,
-            )
-            .map_err(|e| e.to_string())?;
-        self.frame_steps.draw += imported.elapsed();
-        self.frame_steps.gl = frame_stats.cpu;
-        self.stats.missing_textures += frame_stats.missing_textures as u64;
-        self.copies_wait_at = frame_stats.copies_wait_at;
-        drop(target);
-
-        Ok(self.drawn_until(state, sampled_buffers, done))
-    }
-
-    /// The same with Vulkan.
-    fn render_graph_with_vulkan(
-        &mut self,
-        state: &mut PoiseState,
-        scene: &mut VulkanScene,
+        scene: &mut AnyScene,
         buffer: &poise_buffer::Dmabuf,
         graph: &RenderGraph,
         age: u8,
@@ -109,20 +30,12 @@ impl KmsOutputPresenter {
         let imported = Instant::now();
         self.frame_steps.import += imported - started;
 
-        if let CursorPlanePlan::SoftwareComposite { .. } = graph.kms_plan.cursor
-            && let Some(pointer) = software_pointer(state)
-        {
-            let size = self
-                .cursor_theme
-                .target_size_for_scale(self.scale, self.cursor_size);
-            scene.set_cursor(pointer.signature(size), || {
-                let pictures = state.theme_pictures();
-                let image = self.cursor_theme.load(pointer, size, pictures);
-                (image.width, image.height, image.to_rgba8())
-            });
+        if let CursorPlanePlan::SoftwareComposite { .. } = graph.kms_plan.cursor {
+            self.give_themed_pointer(state, scene);
         }
         let cursor_done = Instant::now();
         self.frame_steps.cursor += cursor_done - imported;
+        // A new picture is decoded off this thread; this only uploads one that is ready.
         scene.ensure_wallpaper(state, false);
         self.frame_steps.wallpaper += cursor_done.elapsed();
 
@@ -133,6 +46,7 @@ impl KmsOutputPresenter {
         };
         let (stats, done) = scene.draw_screen(graph, &frame)?;
         self.frame_steps.draw += imported.elapsed();
+        self.frame_steps.gl = stats.cpu;
         self.stats.missing_textures += stats.missing_textures as u64;
         self.copies_wait_at = stats.copies_wait_at;
         self.unfinished_buffers = stats.unfinished_buffers;
