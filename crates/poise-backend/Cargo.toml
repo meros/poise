@@ -40,4 +40,5 @@ poise-kms = { workspace = true, features = ["fake"] }
 poise-shell-i3 = { workspace = true, features = ["ai"] }
 poise-wm = { workspace = true, features = ["test-support"] }
 rustix = { workspace = true }
+proptest = { workspace = true }
 tempfile = { workspace = true }

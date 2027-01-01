@@ -66,6 +66,7 @@ code for screens, graphics, devices or a protocol.
 | What goes wrong | Where it was seen | What holds it |
 | --- | --- | --- |
 | A flip has the time 0, or one ahead of the clock | [niri](https://github.com/niri-wm/niri/commit/202406aadfb710a4c6272c08455007e1a08f800b), [Umbriel](https://github.com/noctalia-dev/umbriel/commit/27197d51923c2b884d02324dba3821d8406dbe07) | Issue [#307](https://github.com/meros/poise/issues/307). Test with [#275](https://github.com/meros/poise/issues/275) |
+| A flip never comes, or nobody hears of it | After a hang of the graphics card, or a sleep | After 0.5 s the next frame is drawn. The screen may show either picture until then, so no app gets its buffer back before. Test: `drm/in_flight/tests.rs` |
 | A flip has the sequence 0, and its time is the computer's own | [NVIDIA](https://github.com/hyprwm/aquamarine/commit/30213169fb17ce13cfc25fbff0193a032655cd8a) | Issue [#307](https://github.com/meros/poise/issues/307) |
 | A tearing frame is reported as in step | [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots/-/commit/08495d2596acf1d4b7fbc779e0666473b1da83e5), [Weston](https://gitlab.freedesktop.org/wayland/weston/-/commit/1c8af90ca3572d2bd7918af59da510f7f968398e) | Issue [#307](https://github.com/meros/poise/issues/307) |
 | A commit without a picture layer has no true time | [amdgpu](https://github.com/KDE/kwin/commit/0b3d38e437e07fdd3a59da1e3247081eb292b9e9) | Rule: the pacing learns nothing from it |

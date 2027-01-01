@@ -8,9 +8,9 @@
 //! 3. drawing: GLES or Vulkan draws into the screen's next buffer
 //!
 //! Each way is one commit and no test before it ([`Screen`]). What the kernel refuses falls through to
-//! the next way. A buffer stays pinned until the refresh
-//! after which the screen no longer reads it, and a client's until the GPU has read it too, so no
-//! `linux-drm-syncobj-v1` release goes out early. Damage is kept per screen.
+//! the next way. A frame keeps its buffers until the screen has left them ([`super::in_flight`]), and a
+//! client's until the GPU has read it too, so no `linux-drm-syncobj-v1` release goes out early. Damage
+//! is kept per screen.
 //!
 //! The steps are in `scanout/`: [`draw`], [`commit`] (which picture on which plane), [`cursor`] and
 //! [`mode`] (mode, rotation, colours, buffer format).
@@ -45,6 +45,7 @@ use crate::desktop_compat::monotonic_now;
 use crate::drm::evenness::{Evenness, Shown};
 use crate::drm::hdr::ScreenHdr;
 use crate::drm::health::{FrameError, OutputStats, refresh_period};
+use crate::drm::in_flight::{Frame as InFlightFrame, InFlight, Look};
 use crate::drm::late_draw::LateDraw;
 use crate::drm::link::Link;
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
@@ -89,20 +90,13 @@ pub enum PresentOutcome {
     Composited { hardware_cursor: bool },
 }
 
-/// RAII guard keeping scanned-out buffers pinned until the next VBlank retires them.
-#[allow(dead_code)]
-enum PresentedBacking {
-    /// Keeps client `WlBuffer` alive and signals `linux-drm-syncobj-v1` release point on drop.
-    DirectScanout(RendererBuffer),
-    /// Keeps swapchain slot pinned until the next VBlank retires this frame.
-    Composited(Slot<GbmBuffer>),
-}
-
-struct PresentedFrame {
-    _backing: PresentedBacking,
+/// The buffers that a frame shows. Dropping an app's own gives it back to the app, with its
+/// `linux-drm-syncobj-v1` release point; dropping a slot gives it back to the swapchain.
+#[derive(Debug, Default)]
+struct FrameBuffers {
+    _drawn: Option<Slot<GbmBuffer>>,
+    _client: Option<RendererBuffer>,
     _overlays: Vec<RendererBuffer>,
-    /// When rendering started, so a session lock can tell frames from before and after it.
-    rendered: Instant,
 }
 
 /// What every way to show one frame starts from.
@@ -198,11 +192,8 @@ pub struct KmsOutputPresenter {
     cursor_fb: Option<(Framebuffer, (u32, u32))>,
     /// What `cursor_fb` shows, and in which size.
     cursor_signature: Option<(u64, (u32, u32))>,
-    active_frame: Option<PresentedFrame>,
-    pending_frame: Option<PresentedFrame>,
-    pending_was_direct_scanout: bool,
-    /// The commit that the screen does not show yet.
-    pub(super) flip: Option<CommitId>,
+    /// What is on the screen and on its way there.
+    frames: InFlight<FrameBuffers>,
     /// The next frame waits until then, for the newest place of the pointer that holds something.
     pub draw_at: Option<Instant>,
     /// The refresh that the next such frame comes after, when it is known.
@@ -213,8 +204,6 @@ pub struct KmsOutputPresenter {
     pub late_draw: LateDraw,
     /// What decides whether a frame lets another output's go first.
     pub turns: Turns,
-    /// The finish fence of the frame that the GPU got right before the one in flight.
-    drawn_before: Option<Fence>,
     /// How evenly animations run here.
     pub evenness: Evenness,
     /// Primary plane / scene content needs a render or scanout update.
@@ -238,15 +227,8 @@ pub struct KmsOutputPresenter {
     awake_since: Option<Instant>,
     /// When this output's clients last got their frame callbacks (vblank or idle tick).
     pub frame_done_at: Instant,
-    /// The fence of the frame in flight (render finish, or a direct-scanout client's acquire
-    /// point): when it signaled is when the frame was ready, which judges a missed flip.
-    ready_fence: Option<Fence>,
     /// The render finish fence of the last frame drawn into the swapchain.
     last_render_fence: Option<Fence>,
-    pub last_direct_scanout: bool,
-    pub last_hardware_cursor: bool,
-    pub last_overlay_count: usize,
-    pub last_async_flip: bool,
     /// Frame-time / VBlank health counters (`poisectl debug dump`).
     pub stats: OutputStats,
     /// Where the time of the last `render_and_present` went, for the slow frame log.
@@ -388,10 +370,7 @@ impl KmsOutputPresenter {
             cursor_theme: CursorThemeCache::from_env(),
             cursor_fb: None,
             cursor_signature: None,
-            active_frame: None,
-            pending_frame: None,
-            pending_was_direct_scanout: false,
-            flip: None,
+            frames: InFlight::default(),
             draw_at: None,
             last_refresh: None,
             held_check: HeldCheck::default(),
@@ -407,14 +386,8 @@ impl KmsOutputPresenter {
             ramp: NightRamp::None,
             awake_since: None,
             frame_done_at: Instant::now(),
-            ready_fence: None,
             last_render_fence: None,
             turns: Turns::default(),
-            drawn_before: None,
-            last_direct_scanout: false,
-            last_hardware_cursor: false,
-            last_overlay_count: 0,
-            last_async_flip: false,
             stats: OutputStats::default(),
             frame_steps: FrameSteps::default(),
             slow_frames: (None, 0),
@@ -436,19 +409,20 @@ impl KmsOutputPresenter {
         self.power.turned_off();
         self.hdr.went_dark();
         self.evenness.not_shown();
-        self.active_frame = None;
-        self.pending_frame = None;
-        self.last_direct_scanout = false;
-        self.last_hardware_cursor = false;
-        self.last_overlay_count = 0;
-        self.last_async_flip = false;
+        self.frames.gone();
         self.swapchain.forget_contents();
     }
 
     /// Whether a commit is on its way to the screen.
     #[must_use]
     pub const fn vblank_pending(&self) -> bool {
-        self.flip.is_some()
+        self.frames.coming().is_some()
+    }
+
+    /// Whether the pointer is on a plane of its own here.
+    #[must_use]
+    pub const fn shows_cursor_plane(&self) -> bool {
+        self.frames.look().hardware_cursor
     }
 
     /// Whether the next frame may set a mode.
@@ -506,7 +480,7 @@ impl KmsOutputPresenter {
     /// Whether a lock requested at `since` must wait for this output.
     #[must_use]
     pub fn holds_back_lock(&self, since: Instant) -> bool {
-        let on_screen = self.active_frame.as_ref().map(|f| f.rendered);
+        let on_screen = self.frames.rendered();
         crate::session_lock::holds_back_lock(since, self.can_show_content(), on_screen)
     }
 
@@ -538,21 +512,15 @@ impl KmsOutputPresenter {
             .transformed_size(u32::from(w).max(1), u32::from(h).max(1))
     }
 
-    /// Retire the previous frame when `DrmEvent::VBlank(crtc)` arrives.
-    /// Returns `true` if the frame that just became visible used zero-copy Direct Scanout.
+    /// The screen shows `commit`, and lets go of the frame before. Returns whether an app's own buffer
+    /// fills the screen. `None`: it is not the commit on its way, but one that was given up.
     ///
     /// `kernel_flip` is the flip's timestamp on `CLOCK_MONOTONIC` when the kernel gave one: a
     /// miss is judged by when the screen changed, not by when the event loop got to the event.
-    pub fn on_vblank(&mut self, kernel_flip: Option<Duration>) -> bool {
+    pub fn on_vblank(&mut self, commit: CommitId, kernel_flip: Option<Duration>) -> Option<bool> {
+        let shown = self.frames.shown(commit)?;
         self.frame_done_at = Instant::now();
-        let gpu_done = self.ready_fence.take().and_then(|f| f.signaled_at());
-        if let Some(presented) = self.pending_frame.take() {
-            // Dropping the old `active_frame` releases its `WlBuffer` + signals its
-            // `linux-drm-syncobj-v1` release point (or returns its swapchain slot).
-            self.active_frame = Some(presented);
-        }
-        let was_direct = self.pending_was_direct_scanout;
-        self.flip = None;
+        let gpu_done = shown.ready.and_then(|f| f.signaled_at());
         let sdr_showed = self.hdr.sdr_first_shows();
         if self.hdr.frame_shown() {
             tracing::info!(
@@ -570,12 +538,12 @@ impl KmsOutputPresenter {
         if let Some(flip) = kernel_flip {
             let period = refresh_period(mode_refresh_mhz(&self.screen.mode));
             self.late_draw.flipped(flip, period);
-            let gpu_free = self.drawn_before.take().and_then(|f| f.signaled_at());
+            let gpu_free = shown.gpu_free.and_then(|f| f.signaled_at());
             self.turns.came(Came {
                 flip,
                 period,
                 commit: self.stats.submitted_at(),
-                gpu_done: gpu_done.filter(|_| !was_direct),
+                gpu_done: gpu_done.filter(|_| !shown.direct),
                 gpu_free,
             });
             self.evenness.flipped(Shown {
@@ -599,7 +567,7 @@ impl KmsOutputPresenter {
                 "missed vblank"
             );
         }
-        was_direct
+        Some(shown.direct)
     }
 
     /// Recover from a page flip whose VBlank never arrived (GPU hang/reset, suspend race): drop
@@ -611,8 +579,7 @@ impl KmsOutputPresenter {
         }
         self.stats.clear_pending_flip(true);
         card.give_up(self.screen.crtc);
-        self.flip = None;
-        self.pending_frame = None;
+        self.frames.lose();
         self.pending_damage.mark_full();
         self.needs_redraw = true;
         true
@@ -620,15 +587,15 @@ impl KmsOutputPresenter {
 
     /// A frame of this output went to the GPU, right after the one that `last` is the fence of.
     pub fn drawn_after(&mut self, last: &mut Option<Fence>) {
-        let fence = copy_of(self.ready_fence.as_ref());
-        self.drawn_before = std::mem::replace(last, fence);
+        let fence = copy_of(self.frames.ready());
+        self.frames.drawn_after(std::mem::replace(last, fence));
     }
 
     /// Whether the GPU still draws the frame in flight.
     #[must_use]
     pub fn drawing(&self) -> bool {
-        self.ready_fence
-            .as_ref()
+        self.frames
+            .ready()
             .is_some_and(|fence| !fence.is_signaled())
     }
 
@@ -644,6 +611,7 @@ impl KmsOutputPresenter {
         };
         let shown = std::iter::once(planes.primary).chain(planes.overlays.iter().copied());
         let (w, h) = self.screen.mode.size();
+        let look = self.frames.look();
         serde_json::json!({
             "name": self.name,
             "output_id": self.output_id.0,
@@ -672,12 +640,12 @@ impl KmsOutputPresenter {
             "modesets": self.screen.modesets(),
             "needs_redraw": self.needs_redraw,
             "cursor_dirty": self.cursor_dirty,
-            "last_direct_scanout": self.last_direct_scanout,
+            "last_direct_scanout": look.direct,
             "primary_format": layer(planes.primary)
                 .map(|l| l.picture.format().code.to_string()),
-            "last_hardware_cursor": self.last_hardware_cursor,
-            "last_overlay_count": self.last_overlay_count,
-            "last_async_flip": self.last_async_flip,
+            "last_hardware_cursor": look.hardware_cursor,
+            "last_overlay_count": look.overlays,
+            "last_async_flip": look.async_flip,
             "hdr": self.hdr.debug_json(),
             "adaptive_sync": self.vrr.setting.name(),
             "vrr_active": self.vrr.active(),
@@ -712,9 +680,7 @@ impl KmsOutputPresenter {
     pub fn reset_after_vt_switch(&mut self, card: &Card) {
         self.power.kernel_state_reset(card.is_lit(self.screen.crtc));
         self.hdr.session_back();
-        self.flip = None;
-        self.pending_frame = None;
-        self.active_frame = None;
+        self.frames.gone();
         self.draw_at = None;
         self.turns.go();
         self.evenness.not_shown();
@@ -940,24 +906,24 @@ impl KmsOutputPresenter {
 
         // In the middle of a refresh when the window asks for it with `wp_tearing_control_v1`, and
         // the card can; else with the next refresh.
-        let mut async_flip = false;
-        if graph.kms_plan.async_flip && frame.cursor_at.is_none() {
-            if let Ok(commit) = self.screen.tear(card, &picture) {
-                self.flip = Some(commit);
-                async_flip = true;
-            }
-        }
-        if !async_flip && let Err(err) = self.submit(card, &picture, &[], frame.cursor_at) {
-            if err.says_nothing() {
-                return Err(err);
-            }
-            debug!(
-                output = %self.name,
-                buffer_id = buffer.id,
-                "a window's buffer cannot go to the screen, so it is drawn: {err}"
-            );
-            return Ok(Err(ScanoutDemotionReason::AtomicTestRejected));
-        }
+        let tears = graph.kms_plan.async_flip && frame.cursor_at.is_none();
+        let torn = (tears.then(|| self.screen.tear(card, &picture))).and_then(Result::ok);
+        let async_flip = torn.is_some();
+        let commit = match torn {
+            Some(commit) => commit,
+            None => match self.submit(card, &picture, &[], frame.cursor_at) {
+                Ok(commit) => commit,
+                Err(err) if err.says_nothing() => return Err(err),
+                Err(err) => {
+                    debug!(
+                        output = %self.name,
+                        buffer_id = buffer.id,
+                        "a window's buffer cannot go to the screen, so it is drawn: {err}"
+                    );
+                    return Ok(Err(ScanoutDemotionReason::AtomicTestRejected));
+                }
+            },
+        };
 
         let hardware_cursor = frame.cursor_at.is_some();
         trace!(
@@ -967,16 +933,22 @@ impl KmsOutputPresenter {
             async_flip,
             "atomic KMS direct scanout submitted"
         );
-        self.ready_fence = copy_of(acquire_fence.as_ref());
-        self.last_async_flip = async_flip;
         self.frame_submitted(
-            PresentedFrame {
-                _backing: PresentedBacking::DirectScanout(rec.renderer_buffer.clone()),
-                _overlays: Vec::new(),
+            commit,
+            InFlightFrame {
+                buffers: FrameBuffers {
+                    _client: Some(rec.renderer_buffer.clone()),
+                    ..FrameBuffers::default()
+                },
                 rendered: frame.rendered,
+                look: Look {
+                    direct: true,
+                    hardware_cursor,
+                    overlays: 0,
+                    async_flip,
+                },
+                ready: acquire_fence,
             },
-            true,
-            hardware_cursor,
         );
         Ok(Ok(PresentOutcome::DirectScanout { hardware_cursor }))
     }
@@ -1039,7 +1011,7 @@ impl KmsOutputPresenter {
         // What the kernel refuses is drawn into the frame instead: first the overlays, then the
         // pointer. A buffer that was drawn again has changed everywhere.
         let mut cursor_at = frame.cursor_at;
-        loop {
+        let commit = loop {
             let picture = Picture {
                 picture: drawn.picture.clone(),
                 crop,
@@ -1050,8 +1022,9 @@ impl KmsOutputPresenter {
                 ready: drawn.fence.as_ref(),
                 damage: &damage,
             };
-            let Err(err) = self.submit(card, &picture, &overlays, cursor_at) else {
-                break;
+            let err = match self.submit(card, &picture, &overlays, cursor_at) {
+                Ok(commit) => break commit,
+                Err(err) => err,
             };
             // The same frame can be shown a refresh later, planes and all.
             if err.says_nothing() || (overlays.is_empty() && cursor_at.is_none()) {
@@ -1075,19 +1048,28 @@ impl KmsOutputPresenter {
             };
             drawn = self.draw_into(card, state, scene, &slot, &graph)?;
             damage.clear();
-        }
+        };
 
         self.swapchain.submitted(&slot);
-        self.ready_fence = self.last_render_fence.take();
-        self.last_async_flip = false;
+        let ready = self.last_render_fence.take();
+        let look = Look {
+            direct: false,
+            hardware_cursor: cursor_at.is_some(),
+            overlays: overlays.len(),
+            async_flip: false,
+        };
         self.frame_submitted(
-            PresentedFrame {
-                _backing: PresentedBacking::Composited(slot),
-                _overlays: overlays.into_iter().map(|o| o.buffer).collect(),
+            commit,
+            InFlightFrame {
+                buffers: FrameBuffers {
+                    _drawn: Some(slot),
+                    _client: None,
+                    _overlays: overlays.into_iter().map(|o| o.buffer).collect(),
+                },
                 rendered: frame.rendered,
+                look,
+                ready,
             },
-            false,
-            cursor_at.is_some(),
         );
         self.pending_damage
             .add_rects(std::mem::take(&mut self.copies_wait_at));
@@ -1117,10 +1099,9 @@ impl KmsOutputPresenter {
     }
 
     /// The kernel took the frame: nothing is left to draw until its refresh.
-    fn frame_submitted(&mut self, frame: PresentedFrame, direct: bool, hardware_cursor: bool) {
-        self.last_overlay_count = frame._overlays.len();
-        self.pending_frame = Some(frame);
-        self.pending_was_direct_scanout = direct;
+    fn frame_submitted(&mut self, commit: CommitId, frame: InFlightFrame<FrameBuffers>) {
+        let direct = frame.look.direct;
+        self.frames.sent(commit, frame);
         self.power.committed();
         self.stats
             .record_submit(Instant::now(), monotonic_now(), direct);
@@ -1128,7 +1109,5 @@ impl KmsOutputPresenter {
         self.needs_redraw = false;
         self.cursor_dirty = false;
         self.pending_damage.clear();
-        self.last_direct_scanout = direct;
-        self.last_hardware_cursor = hardware_cursor;
     }
 }

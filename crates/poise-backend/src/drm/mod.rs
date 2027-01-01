@@ -18,6 +18,8 @@ pub mod backlight;
 mod card_retry;
 mod card_state;
 mod connectors;
+#[cfg(test)]
+mod desk;
 pub mod edid;
 mod evenness;
 mod frames;
@@ -27,6 +29,7 @@ pub mod hdr;
 pub mod health;
 mod hidden_release;
 pub mod host_session;
+mod in_flight;
 mod input;
 mod late_draw;
 mod libinput_config;

@@ -93,17 +93,15 @@ impl DrmRuntime {
             .gpus
             .get_mut(&dev_id)
             .and_then(|gpu| gpu.outputs.get_mut(&crtc_handle))
-            // Not of a screen that was given up, or that went away meanwhile.
-            .filter(|presenter| presenter.flip == Some(shown.commit))
-            .map(|presenter| {
-                let was_direct = presenter.on_vblank(kernel_flip);
+            .and_then(|presenter| {
+                let was_direct = presenter.on_vblank(shown.commit, kernel_flip)?;
                 let frame = health::refresh_period(mode_refresh_mhz(&presenter.screen.mode));
-                (
+                Some((
                     presenter.output_id,
                     was_direct,
                     presenter.needs_work(),
                     frame,
-                )
+                ))
             });
         let Some((output_id, was_direct_scanout, mut should_render, frame)) = info else {
             return;
@@ -381,7 +379,7 @@ impl DrmRuntime {
                 };
                 if out_rect.intersects(before_box)
                     || out_rect.intersects(after_box)
-                    || presenter.last_hardware_cursor
+                    || presenter.shows_cursor_plane()
                 {
                     presenter.cursor_dirty = true;
                 }
@@ -398,7 +396,7 @@ impl DrmRuntime {
                 let Some(out_rect) = state.output_rect_for(presenter.output_id) else {
                     continue;
                 };
-                if out_rect.intersects(hit) || presenter.last_hardware_cursor {
+                if out_rect.intersects(hit) || presenter.shows_cursor_plane() {
                     presenter.cursor_dirty = true;
                 }
             }
