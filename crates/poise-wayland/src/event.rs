@@ -8,8 +8,8 @@ use wayland_server::Client;
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
 use crate::{
-    CaptureId, CaptureSource, ClientId, HeadWish, LayoutId, PictureId, PictureWhen, Sandbox,
-    Serial, Token,
+    CaptureId, CaptureSource, ClientId, HeadWish, ImageId, LayoutId, PictureId, PictureWhen,
+    Sandbox, Serial, Token,
 };
 
 /// Something an app did.
@@ -28,6 +28,9 @@ pub enum SurfaceEvent {
     /// An app wants to know how large `surface` should draw, and was told what was known. The answer
     /// is [`Clients::set_scale`](crate::Clients::set_scale), or nothing while nobody can say.
     ScaleAsked { surface: SurfaceId },
+    /// An app wants to know which colours `surface` would best be drawn in. The answer is
+    /// [`Clients::prefer_colors`](crate::Clients::prefer_colors).
+    ColorsAsked { surface: SurfaceId, image: ImageId },
     /// There are others that keep the screen awake than before:
     /// [`Clients::idle_inhibitors`](crate::Clients::idle_inhibitors).
     InhibitorsChanged,

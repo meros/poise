@@ -1,6 +1,7 @@
 //! What apps say of a surface besides its picture, such as its colours. It counts from the surface's
 //! next commit on, and a part of a window waits with it for the window, as its picture does.
 
+use poise_math::{ColorDescription, RenderingIntent};
 use poise_types::SurfaceId;
 use smithay::wayland::compositor::{Cacheable, with_states};
 use wayland_server::DisplayHandle;
@@ -17,6 +18,8 @@ pub struct Said {
     pub tears: bool,
     /// How much of it shows, from 0 to 1, with everything that is drawn for it.
     pub alpha: f32,
+    /// What its numbers mean. `None`: what they mean on an ordinary screen.
+    pub colors: Option<(ColorDescription, RenderingIntent)>,
     /// How its picture is coded in the buffer.
     pub coding: Option<Coding>,
 }
@@ -27,6 +30,7 @@ impl Default for Said {
             content: ContentType::Unknown,
             tears: false,
             alpha: 1.0,
+            colors: None,
             coding: None,
         }
     }

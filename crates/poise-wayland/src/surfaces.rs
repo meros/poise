@@ -34,6 +34,7 @@ pub(crate) struct Kept {
 pub(crate) enum Only {
     Alpha,
     Coding,
+    Colors,
     ContentType,
     Tearing,
 }

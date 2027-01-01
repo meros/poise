@@ -6,6 +6,7 @@ use wayland_server::{Client, DisplayHandle};
 
 use crate::activation::Activation;
 use crate::capture::Captures;
+use crate::color_management::Colors;
 use crate::dispatch::{Host, announce, wire};
 use crate::gamma_control::Gammas;
 use crate::idle_inhibit::Inhibitors;
@@ -54,6 +55,7 @@ pub struct Clients<H> {
     pub(crate) output_management: OutputManagement,
     pub(crate) gammas: Gammas,
     pub(crate) captures: Captures,
+    pub(crate) colors: Colors,
     pub(crate) window_list: WindowList,
     /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
     pub(crate) feedbacks: usize,
@@ -74,6 +76,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::ExtImageCopyCaptureManagerV1, H>(display);
         announce::<wire::ExtOutputImageCaptureSourceManagerV1, H>(display);
         announce::<wire::WpAlphaModifierV1, H>(display);
+        announce::<wire::WpColorManagerV1, H>(display);
         announce::<wire::WpColorRepresentationManagerV1, H>(display);
         announce::<wire::WpContentTypeManagerV1, H>(display);
         announce::<wire::WpFractionalScaleManagerV1, H>(display);
@@ -96,6 +99,7 @@ impl<H: Host> Clients<H> {
             output_management: OutputManagement::default(),
             gammas: Gammas::default(),
             captures: Captures::default(),
+            colors: Colors::default(),
             window_list: WindowList::default(),
             feedbacks: 0,
             display: display.clone(),

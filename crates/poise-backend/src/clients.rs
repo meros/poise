@@ -27,6 +27,10 @@ impl ClientHost for PoiseState {
     fn client_event(&mut self, event: ClientEvent) {
         match event {
             ClientEvent::Surface(SurfaceEvent::ScaleAsked { surface }) => self.scale_asked(surface),
+            ClientEvent::Surface(SurfaceEvent::ColorsAsked { surface, image }) => {
+                let colors = self.best_colors_for(surface);
+                self.clients.prefer_colors(image, colors);
+            }
             ClientEvent::Surface(SurfaceEvent::InhibitorsChanged) => self.refresh_idle_inhibit(),
             ClientEvent::Shell(event) => self.shell_event(event),
             ClientEvent::Sandbox(event) => self.sandbox_event(event),

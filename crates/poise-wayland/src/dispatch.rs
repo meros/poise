@@ -28,6 +28,12 @@ pub mod wire {
     pub use wayland_protocols::wp::alpha_modifier::v1::server::{
         wp_alpha_modifier_surface_v1, wp_alpha_modifier_v1,
     };
+    pub use wayland_protocols::wp::color_management::v1::server::{
+        wp_color_management_output_v1, wp_color_management_surface_feedback_v1,
+        wp_color_management_surface_v1, wp_color_manager_v1, wp_image_description_creator_icc_v1,
+        wp_image_description_creator_params_v1, wp_image_description_info_v1,
+        wp_image_description_v1,
+    };
     pub use wayland_protocols::wp::color_representation::v1::server::{
         wp_color_representation_manager_v1, wp_color_representation_surface_v1,
     };
@@ -81,12 +87,20 @@ pub mod wire {
     pub use wl_output::WlOutput;
     pub use wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1;
     pub use wp_alpha_modifier_v1::WpAlphaModifierV1;
+    pub use wp_color_management_output_v1::WpColorManagementOutputV1;
+    pub use wp_color_management_surface_feedback_v1::WpColorManagementSurfaceFeedbackV1;
+    pub use wp_color_management_surface_v1::WpColorManagementSurfaceV1;
+    pub use wp_color_manager_v1::WpColorManagerV1;
     pub use wp_color_representation_manager_v1::WpColorRepresentationManagerV1;
     pub use wp_color_representation_surface_v1::WpColorRepresentationSurfaceV1;
     pub use wp_content_type_manager_v1::WpContentTypeManagerV1;
     pub use wp_content_type_v1::WpContentTypeV1;
     pub use wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
     pub use wp_fractional_scale_v1::WpFractionalScaleV1;
+    pub use wp_image_description_creator_icc_v1::WpImageDescriptionCreatorIccV1;
+    pub use wp_image_description_creator_params_v1::WpImageDescriptionCreatorParamsV1;
+    pub use wp_image_description_info_v1::WpImageDescriptionInfoV1;
+    pub use wp_image_description_v1::WpImageDescriptionV1;
     pub use wp_presentation::WpPresentation;
     pub use wp_presentation_feedback::WpPresentationFeedback;
     pub use wp_security_context_manager_v1::WpSecurityContextManagerV1;
@@ -119,6 +133,7 @@ pub type OfScreen = poise_types::OutputId;
 /// The data of an object that belongs to a window. The window may be gone before it.
 pub type OfWindow = poise_types::WindowId;
 pub use crate::capture::{CaptureId, CaptureSource, OfSession};
+pub use crate::color_management::ImageId;
 pub use crate::output_management::{HeadMode, HeadName, LayoutHead};
 
 /// Writes [`Host`] and [`delegate!`](crate::delegate) from one list. The first `$` is for the macro
@@ -175,6 +190,7 @@ interfaces! {
         ExtImageCopyCaptureManagerV1,
         ExtOutputImageCaptureSourceManagerV1,
         WpAlphaModifierV1,
+        WpColorManagerV1,
         WpColorRepresentationManagerV1,
         WpContentTypeManagerV1,
         WpFractionalScaleManagerV1,
@@ -203,12 +219,20 @@ interfaces! {
         WlOutput: OfScreen,
         WpAlphaModifierSurfaceV1: OfSurface,
         WpAlphaModifierV1: Plain,
+        WpColorManagementOutputV1: OfScreen,
+        WpColorManagementSurfaceFeedbackV1: OfSurface,
+        WpColorManagementSurfaceV1: OfSurface,
+        WpColorManagerV1: Plain,
         WpColorRepresentationManagerV1: Plain,
         WpColorRepresentationSurfaceV1: OfSurface,
         WpContentTypeManagerV1: Plain,
         WpContentTypeV1: OfSurface,
         WpFractionalScaleManagerV1: Plain,
         WpFractionalScaleV1: OfSurface,
+        WpImageDescriptionCreatorIccV1: Plain,
+        WpImageDescriptionCreatorParamsV1: Plain,
+        WpImageDescriptionInfoV1: Plain,
+        WpImageDescriptionV1: ImageId,
         WpPresentation: Plain,
         WpPresentationFeedback: Plain,
         WpSecurityContextManagerV1: Plain,

@@ -3,6 +3,7 @@
 
 mod activation;
 mod capture;
+mod color_management;
 mod color_representation;
 mod content_type;
 mod fractional_scale;

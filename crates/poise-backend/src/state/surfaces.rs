@@ -26,7 +26,6 @@ use super::{PoiseClientState, PoiseState};
 use crate::delegate_effect_shape;
 use crate::desktop_compat::monotonic_now;
 use crate::protocols::background_effect::committed_blur_region;
-use crate::protocols::color_management::commit_surface_color_description;
 use crate::protocols::effect_shape::commit_surface_effect_shape;
 use crate::protocols::layer_shell::commit_layer_surface_state;
 use crate::protocols::window_view::committed_views;
@@ -395,17 +394,17 @@ impl PoiseState {
     }
 
     fn sync_surface_attributes(&mut self, surface: &WlSurface, sid: SurfaceId) {
-        // Apply double-buffered posture glass surface extensions atomically on commit.
-        if let Some(alpha) = self.clients.said(sid, |said| said.alpha) {
+        let said = self.clients.said(sid, |s| (s.alpha, s.colors.clone()));
+        if let Some((alpha, colors)) = said {
             self.scene.surfaces.set_alpha_multiplier(sid, alpha);
+            let (colors, intent) = colors.unzip();
+            let intent = intent.unwrap_or_default();
+            self.scene
+                .surfaces
+                .set_color_description(sid, colors, intent);
         }
         if let Some(effect_shape) = commit_surface_effect_shape(surface) {
             self.scene.surfaces.set_effect_shape(sid, effect_shape);
-        }
-        if let Some((color_desc, intent)) = commit_surface_color_description(surface) {
-            self.scene
-                .surfaces
-                .set_color_description(sid, color_desc, intent);
         }
 
         let blur = with_states(surface, committed_blur_region);

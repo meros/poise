@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fussy::client::RawClient;
+use poise_math::ColorDescription;
 use poise_types::{OutputId, OutputModeInfo, OutputTransform, SurfaceId};
 use poise_wayland::{ClientEvent, ClientHost, Clients, Head, HeadState, ScreenInfo};
 use smithay::wayland::compositor::{CompositorClientState, CompositorHandler, CompositorState};
@@ -167,6 +168,7 @@ pub fn screen(id: u64) -> ScreenInfo {
         place: (0, 0),
         scale: 1.0,
         transform: OutputTransform::Normal,
+        colors: ColorDescription::srgb(),
     }
 }
 
@@ -254,6 +256,7 @@ impl Desk {
         self.display
             .dispatch_clients(&mut self.host)
             .expect("dispatch");
+        self.host.clients.finish_requests();
         self.display.flush_clients().expect("flush");
     }
 
