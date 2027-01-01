@@ -277,3 +277,28 @@ fn rejected_locker_cannot_cover_or_unlock_a_live_lock() {
     owner.pump(Duration::from_millis(80));
     assert_eq!(inspect(&comp, "v2")["session_locked"], false);
 }
+
+/// An app that is busy for a moment while much is sent to it, as when a fast mouse moves over it. It
+/// reads all of it later. Here without `poise-host`, which reads for the apps otherwise.
+#[test]
+fn an_app_that_reads_late_is_kept() {
+    use std::io::{Read, Write};
+
+    /// More than the kernel holds of a socket: each answer has 12 bytes for `done` and 12 for
+    /// `delete_id`.
+    const ASKED: usize = 50_000;
+    let desk = HeadlessCompositor::start(800, 600);
+    let mut app = std::os::unix::net::UnixStream::connect(&desk.wayland_socket).expect("connect");
+    app.set_write_timeout(Some(Duration::from_secs(20)))
+        .expect("limit");
+    app.set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("limit");
+    // `wl_display.sync`, with an id of its own each time.
+    let asks: Vec<u8> = (2..2 + ASKED as u32)
+        .flat_map(|id| [1, 12 << 16, id])
+        .flat_map(u32::to_ne_bytes)
+        .collect();
+    app.write_all(&asks).expect("Poise closed the app");
+    let mut answers = vec![0; ASKED * 24];
+    app.read_exact(&mut answers).expect("Poise closed the app");
+}

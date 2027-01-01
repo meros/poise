@@ -19,6 +19,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **A busy app is no longer closed when much happens at once:** Without `poise-host`, as when you try Poise in a
+  window, an app that stood still for a moment under a fast mouse could lose its connection, and with it all its
+  windows. Now Poise keeps what the app has not read yet.
 - **A floating window fits what its app draws:** When an app makes its window larger or smaller by itself, as a dialog
   does for "Details", the frame, the shadow and the clicks follow, and a dialog in the middle stays there. Before, they
   kept the old size. A tile keeps its place, and a size that you or your config chose stays until the app changes it.

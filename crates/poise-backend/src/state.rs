@@ -95,6 +95,11 @@ pub use screen_input::{ScreenDevice, ScreenInputKind};
 pub use selection::RestoredSource;
 pub use surfaces::TrackedSubsurface;
 
+/// What Poise holds for an app that does not read, before it closes the connection. As much as
+/// `poise-host` holds (`poise_host::app::MAX_BACKLOG`), which reads for the apps when it is there.
+/// The library's 4 KiB had Poise close apps that were busy for a moment.
+const UNREAD_BYTES: usize = 16 * 1024 * 1024;
+
 /// Per-client Wayland state attached to each connected Wayland client.
 #[derive(Default)]
 pub struct PoiseClientState {
@@ -486,6 +491,10 @@ impl PoiseState {
         mut shell: Box<dyn Shell>,
         wayland_display_name: String,
     ) -> Self {
+        // For every app that connects from here on.
+        display_handle
+            .backend_handle()
+            .set_default_max_buffer_size(UNREAD_BYTES);
         let config = shell.engine_config().clone();
         let settle_hold_ms = config.settle_hold_ms.unwrap_or(crate::transaction::HOLD_MS);
         let compositor_state = CompositorState::new::<Self>(&display_handle);
