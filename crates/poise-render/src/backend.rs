@@ -506,7 +506,7 @@ mod tests {
             hardware_cursor_enabled: true,
             cursor_max_size: (64, 64),
             scale: 1.5,
-            session_locked: false,
+            apps_are_drawn: false,
             output_color: ColorDescription::srgb(),
             ..KmsCapabilities::default()
         };
@@ -571,7 +571,7 @@ mod tests {
 
         // Session lock unconditionally blocks direct scanout of regular client surfaces.
         let locked_caps = KmsCapabilities {
-            session_locked: true,
+            apps_are_drawn: true,
             ..caps.clone()
         };
         let g_locked = RenderGraph::compile_for_output(
@@ -585,7 +585,7 @@ mod tests {
         assert_eq!(
             g_locked.kms_plan.primary,
             PrimaryPlanePlan::GpuComposite {
-                reason: ScanoutDemotionReason::SessionLocked
+                reason: ScanoutDemotionReason::AppsAreDrawn
             }
         );
     }

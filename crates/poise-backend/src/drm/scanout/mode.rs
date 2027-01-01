@@ -243,6 +243,7 @@ impl KmsOutputPresenter {
     /// Has the next frame set `mode`, whatever the kernel says.
     pub fn take_mode(&mut self, mode: Mode, scale: f32) {
         self.screen.mode = mode;
+        self.planner.start_anew();
         self.swapchain.start_with_the_best();
         self.scale = scale.clamp(0.25, 8.0);
         self.power.try_now();

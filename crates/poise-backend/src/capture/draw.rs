@@ -112,7 +112,7 @@ pub(super) fn compile_capture(
         hardware_cursor_enabled: false,
         cursor_max_size: (64, 64),
         scale: geo.scale,
-        session_locked: locked,
+        apps_are_drawn: locked,
         ..KmsCapabilities::default()
     };
     let toplevel = matches!(source, CaptureSource::Window(_));

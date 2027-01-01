@@ -29,7 +29,10 @@ pub struct Planes {
     pub primary: plane::Handle,
     /// `None`: the pointer is drawn. In a virtual machine the kernel hides this layer from Poise.
     pub cursor: Option<plane::Handle>,
+    /// For windows, in front of the primary and behind the pointer.
     pub overlays: Vec<plane::Handle>,
+    /// Those and the ones that lie elsewhere now.
+    claimed: Vec<plane::Handle>,
 }
 
 impl Planes {
@@ -43,15 +46,29 @@ impl Planes {
                 .filter(|p| p.crtcs.contains(&crtc) && !taken.iter().any(|t| t.has(p.id)))
                 .map(|p| p.id)
         };
-        Some(Self {
+        let mut all = Self {
             primary: free(PlaneType::Primary).next()?,
             cursor: free(PlaneType::Cursor).next(),
-            overlays: free(PlaneType::Overlay).collect(),
-        })
+            overlays: Vec::new(),
+            claimed: free(PlaneType::Overlay).collect(),
+        };
+        all.look_again(card);
+        Some(all)
+    }
+
+    /// Another program may have put the layers in another order, where the driver lets it. One whose
+    /// driver does not tell has the usual order.
+    pub fn look_again(&mut self, card: &Card) {
+        let (primary, cursor) = (self.primary, self.cursor);
+        let between = |plane: &&plane::Handle| {
+            card.is_above(**plane, primary) != Some(false)
+                && cursor.and_then(|cursor| card.is_above(cursor, **plane)) != Some(false)
+        };
+        self.overlays = self.claimed.iter().filter(between).copied().collect();
     }
 
     fn has(&self, plane: plane::Handle) -> bool {
-        self.primary == plane || self.cursor == Some(plane) || self.overlays.contains(&plane)
+        self.primary == plane || self.cursor == Some(plane) || self.claimed.contains(&plane)
     }
 }
 

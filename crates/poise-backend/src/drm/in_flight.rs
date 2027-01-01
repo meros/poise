@@ -16,6 +16,8 @@ pub struct Look {
     pub direct: bool,
     /// The pointer is on a plane of its own.
     pub hardware_cursor: bool,
+    /// The pointer is a part of the picture.
+    pub drawn_cursor: bool,
     /// Windows on a plane of their own.
     pub overlays: usize,
     /// It was shown in the middle of a refresh.

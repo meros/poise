@@ -82,6 +82,8 @@ impl KmsOutputPresenter {
             || !self.hardware_cursor_enabled
             || self.screen.planes.cursor.is_none()
             || self.frames.look().overlays > 0
+            || self.frames.look().drawn_cursor
+            || !self.planner.uses_cursor_plane()
             || self.transform != OutputTransform::Normal
             || self.screen.sets_mode(card)
         {

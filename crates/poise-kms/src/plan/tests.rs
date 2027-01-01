@@ -496,6 +496,7 @@ fn from_an_unknown_state_everything_is_sent() {
         "IN_FENCE_FD",
         "FB_DAMAGE_CLIPS",
         "max bpc",
+        "zpos",
     ];
     for name in Model::used().iter().flatten() {
         assert_ne!(

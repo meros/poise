@@ -189,6 +189,14 @@ impl Card {
         has.is_some_and(|p| p.matrix(coding.matrix).is_some() && p.range(coding.range).is_some())
     }
 
+    /// Whether `plane` is in front of `other`, as the card was last looked at. `None`: it does not say.
+    #[must_use]
+    pub fn is_above(&self, plane: plane::Handle, other: plane::Handle) -> Option<bool> {
+        // The kernel takes the number of the plane where two have the same height.
+        let height = |id| Some((self.has.plane(id)?.height?, u32::from(id)));
+        Some(height(plane)? > height(other)?)
+    }
+
     /// How many steps a [`crate::Gamma::Ramp`] for `screen` has. 0: the card has no ramps.
     #[must_use]
     pub fn gamma_steps(&self, screen: crtc::Handle) -> u32 {

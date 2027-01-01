@@ -534,7 +534,7 @@ impl RenderGraph {
         let (culled, culled_nodes, cull, xray_seen) =
             compute_occlusion_culling(paint_list, output_rect, kms_plan.scale);
         let (overlays, overlay_node_indices) =
-            plan_overlay_planes(paint_list, &culled, output_rect, caps);
+            plan_overlay_planes(paint_list, &culled, output_rect, caps, kms_plan.cursor);
         kms_plan.overlays = overlays;
 
         let xray_blur = shared_xray_blur(paint_list, &culled, output_rect);

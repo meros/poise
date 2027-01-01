@@ -273,7 +273,8 @@ impl KeptGraph {
             &mut culled_count,
         );
 
-        let (overlays, overlay) = plan_overlay_planes(paint, &rec.culled, output_rect, caps);
+        let (overlays, overlay) =
+            plan_overlay_planes(paint, &rec.culled, output_rect, caps, cursor_plan);
         if overlay != rec.overlay {
             return false;
         }

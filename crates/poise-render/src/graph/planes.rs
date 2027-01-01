@@ -26,19 +26,22 @@ pub struct KmsCapabilities {
     pub cursor_max_size: (u32, u32),
     /// Output scale factor (integer or fractional, e.g. `1.0`, `1.25`, `1.5`, `2.0`).
     pub scale: f32,
-    /// Whether `ext-session-lock-v1` is active (must prevent regular client scanout).
-    pub session_locked: bool,
+    /// No app's buffer goes on a plane by itself: all of it is drawn.
+    pub apps_are_drawn: bool,
     /// Output target color space / HDR10 description.
     pub output_color: ColorDescription,
     /// The gamma-control ramp (red, green, blue, the same number of entries each) that the last
     /// pass must apply, on an output whose CRTC cannot (HDR). `None` for captures.
     pub sdr_ramp: Option<Arc<[u16]>>,
-    /// Number of dedicated KMS hardware overlay planes available on this CRTC (`0` disables overlay offload).
+    /// How many planes this screen has above that of the drawing, for a window each. None of them has to
+    /// blend: only what is opaque goes there.
     pub overlay_planes_available: usize,
     /// Whether the underlying DRM driver advertises asynchronous tearing page flips (`DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP`).
     pub async_flip_supported: bool,
     /// Whether the active fullscreen scanout surface requested `wp_tearing_control_v1` `PresentationHint::Async`.
     pub tearing_requested: bool,
+    /// The screen is turned. The one plane that turns is that of the drawing.
+    pub rotated: bool,
 }
 
 impl Default for KmsCapabilities {
@@ -49,12 +52,13 @@ impl Default for KmsCapabilities {
             hardware_cursor_enabled: true,
             cursor_max_size: (64, 64),
             scale: 1.0,
-            session_locked: false,
+            apps_are_drawn: false,
             output_color: ColorDescription::srgb(),
             sdr_ramp: None,
             overlay_planes_available: 0,
             async_flip_supported: false,
             tearing_requested: false,
+            rotated: false,
         }
     }
 }
@@ -97,7 +101,7 @@ impl CursorDescriptor {
 pub enum ScanoutDemotionReason {
     DisabledByConfig,
     NonAtomicDevice,
-    SessionLocked,
+    AppsAreDrawn,
     SoftwareCursorRequired,
     NoFullscreenCandidate,
     MultipleVisibleSurfaces,
@@ -137,7 +141,7 @@ impl ScanoutDemotionReason {
         match self {
             Self::DisabledByConfig => "disabled",
             Self::NonAtomicDevice => "not_atomic",
-            Self::SessionLocked => "locked",
+            Self::AppsAreDrawn => "locked",
             Self::SoftwareCursorRequired => "software_cursor",
             Self::NoFullscreenCandidate => "no_window",
             Self::MultipleVisibleSurfaces => "other_surfaces",
@@ -265,6 +269,7 @@ pub(crate) fn plan_cursor_plane(
     }
 
     let fits_hw_plane = caps.atomic
+        && !caps.rotated
         && caps.hardware_cursor_enabled
         && cur.size.0 <= caps.cursor_max_size.0
         && cur.size.1 <= caps.cursor_max_size.1;
@@ -316,14 +321,21 @@ pub(crate) fn analyze_direct_scanout(
     caps: &KmsCapabilities,
     cursor_plan: CursorPlanePlan,
 ) -> Result<(SurfaceId, BufferHandle, Rect, Rect), ScanoutDemotionReason> {
+    if caps.rotated {
+        return Err(ScanoutDemotionReason::OutputRotated);
+    }
+    // The last pass of a drawing applies it.
+    if caps.sdr_ramp.is_some() {
+        return Err(ScanoutDemotionReason::RampInHdr);
+    }
     if !caps.direct_scanout_enabled {
         return Err(ScanoutDemotionReason::DisabledByConfig);
     }
     if !caps.atomic {
         return Err(ScanoutDemotionReason::NonAtomicDevice);
     }
-    if caps.session_locked {
-        return Err(ScanoutDemotionReason::SessionLocked);
+    if caps.apps_are_drawn {
+        return Err(ScanoutDemotionReason::AppsAreDrawn);
     }
     if matches!(cursor_plan, CursorPlanePlan::SoftwareComposite { .. }) {
         return Err(ScanoutDemotionReason::SoftwareCursorRequired);
@@ -426,20 +438,37 @@ pub(crate) fn analyze_direct_scanout(
 ///
 /// Only promotes nodes that have NO visible unculled node intersecting them above in paint order
 /// (so glass/HUD/floating overlays above a window are never drawn underneath it) and ensures
-/// promoted overlay planes do not overlap one another.
+/// promoted overlay planes do not overlap one another. A pointer that is drawn is above all.
 pub(crate) fn plan_overlay_planes(
     paint_list: &[ResolvedNode],
     culled: &[bool],
     output_rect: Rect,
     caps: &KmsCapabilities,
+    cursor_plan: CursorPlanePlan,
 ) -> (Vec<OverlayPlanePlan>, HashSet<usize>) {
-    if !caps.atomic || caps.session_locked || caps.overlay_planes_available == 0 {
+    if !caps.atomic
+        || caps.apps_are_drawn
+        || caps.rotated
+        || caps.sdr_ramp.is_some()
+        || caps.overlay_planes_available == 0
+    {
         return (Vec::new(), HashSet::new());
     }
     let scale = caps.scale.clamp(0.25, 8.0);
     let mut promoted = Vec::new();
     let mut promoted_indices = HashSet::new();
     let mut above_bounds: Vec<Rect> = Vec::new();
+    if let CursorPlanePlan::SoftwareComposite {
+        logical_x,
+        logical_y,
+        width,
+        height,
+        ..
+    } = cursor_plan
+    {
+        let (width, height) = (width as f32 / scale, height as f32 / scale);
+        above_bounds.push(Rect::new(logical_x, logical_y, width, height));
+    }
 
     for (idx, node) in paint_list.iter().enumerate().rev() {
         if culled[idx] || !node_visible_on_output(node, output_rect) {

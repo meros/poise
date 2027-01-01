@@ -30,6 +30,8 @@ either renderer can run:
 
 1. **Planes.** A window that covers the screen may go [straight to it](#direct-scanout). The pointer has a
    hardware plane of its own. Single windows can go on overlay planes where the driver accepts them.
+   `frame_plan.rs` decides it, and what is drawn instead when the card says no. It asks neither the card
+   nor an app, so its tests are a table of cases and random desktops.
 2. **Culling.** Windows behind opaque ones are left out, and so is everything outside the damage.
 3. **Small copies, blur, glass and shadows** are drawn into targets of their own. The blur of a still
    wallpaper is kept.
@@ -169,8 +171,8 @@ which one window is everything on the output:
 
 *Opaque* means a buffer format without alpha, or a client that declares the whole window opaque with
 `wl_surface.set_opaque_region`, as Chrome and mpv do. The framebuffer then gets the same format without alpha,
-so nothing shows through if the client was wrong. A test commit asks the kernel. If the kernel refuses, the
-same frame is drawn.
+so nothing shows through if the client was wrong. The kernel is asked with the frame itself and not before. If
+it refuses, the same frame is drawn.
 
 `poisectl debug dump` counts `direct_scanout_frames` for each output, and in `scanout_refused` the frames that
 were drawn while something fullscreen filled the output, by reason. The health line in the log shows them as

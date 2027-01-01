@@ -448,6 +448,21 @@ fn a_bad_link_is_trained_with_a_mode() {
 }
 
 #[test]
+fn the_order_of_the_planes_is_told_if_the_card_has_one() {
+    let desk = desk();
+    let plane = |kind| desk.plane(0, kind);
+    let [primary, overlay, cursor] =
+        [PlaneType::Primary, PlaneType::Overlay, PlaneType::Cursor].map(plane);
+    assert_eq!(desk.card.is_above(overlay, primary), Some(true));
+    assert_eq!(desk.card.is_above(overlay, cursor), Some(false));
+
+    let fake = FakeCard::new(Model::Vkms);
+    let silent = card(&fake);
+    let planes: Vec<_> = silent.planes().map(|p| p.id).collect();
+    assert_eq!(silent.is_above(planes[1], planes[0]), None);
+}
+
+#[test]
 fn a_dock_brings_a_connector_and_takes_it_away() {
     let mut desk = desk();
     let new = desk.fake.add_connector();
