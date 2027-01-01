@@ -3,4 +3,3 @@
 pub mod layer_shell;
 pub mod tables;
 pub mod toplevel_drag;
-pub mod window_view;

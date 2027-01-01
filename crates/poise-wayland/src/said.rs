@@ -10,7 +10,7 @@ use wayland_server::DisplayHandle;
 
 use crate::color_representation::Coding;
 use crate::surfaces::Only;
-use crate::{Clients, ContentType, Surfaces};
+use crate::{Clients, ContentType, Surfaces, WindowView};
 
 /// What the app of a surface said of it. Each protocol has its part.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +28,8 @@ pub struct Said {
     pub blur: Option<Arc<[InputRegionOp]>>,
     /// Which parts of it are glass. `None`: the app did not say.
     pub shapes: Option<Arc<[EffectShape]>>,
+    /// The windows that show on it, from the bottom up.
+    pub views: Vec<WindowView>,
 }
 
 impl Default for Said {
@@ -40,6 +42,7 @@ impl Default for Said {
             coding: None,
             blur: None,
             shapes: None,
+            views: Vec::new(),
         }
     }
 }

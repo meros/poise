@@ -47,7 +47,6 @@ use crate::desktop_compat::DesktopCompatState;
 use crate::input_protocols::InputProtocolState;
 use crate::protocols::layer_shell::LayerShellGlobalState;
 use crate::protocols::toplevel_drag::ToplevelDragState;
-use crate::protocols::window_view::WindowViewGlobalState;
 
 mod buffers;
 mod commands;
@@ -194,7 +193,6 @@ pub struct PoiseState {
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
-    _window_view_state: WindowViewGlobalState,
     /// Windows that the scene draws inside the surfaces of clients.
     pub(crate) window_views: window_views::WindowViews,
     pub input_protocols: InputProtocolState,
@@ -488,7 +486,6 @@ impl PoiseState {
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&display_handle);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
-        let window_view_state = WindowViewGlobalState::new(&display_handle);
         let toplevel_drag = ToplevelDragState::new::<Self>(&display_handle);
         let input_protocols = InputProtocolState::new(&display_handle, &config.input);
         let desktop_compat = DesktopCompatState::new(&display_handle, &primary_selection_state);
@@ -553,7 +550,6 @@ impl PoiseState {
             seat_state,
             data_device_state,
             primary_selection_state,
-            _window_view_state: window_view_state,
             window_views: window_views::WindowViews::default(),
             input_protocols,
             input_devices,

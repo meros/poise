@@ -18,6 +18,7 @@ use crate::security_context::Sandboxes;
 use crate::virtual_pointer::VirtualPointers;
 use crate::window_control::WindowControl;
 use crate::window_list::WindowList;
+use crate::window_view::Views;
 use crate::{ClientEvent, Surfaces};
 
 /// What Poise holds for an app that does not read, before it closes the connection. As much as
@@ -61,6 +62,7 @@ pub struct Clients<H> {
     pub(crate) colors: Colors,
     pub(crate) shortcuts: Shortcuts,
     pub(crate) virtual_pointers: VirtualPointers,
+    pub(crate) views: Views,
     pub(crate) window_control: WindowControl,
     pub(crate) window_list: WindowList,
     /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
@@ -83,6 +85,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::ExtImageCopyCaptureManagerV1, H>(display);
         announce::<wire::ExtOutputImageCaptureSourceManagerV1, H>(display);
         announce::<wire::PoiseGlobalShortcutsManagerV1, H>(display);
+        announce::<wire::PoiseWindowViewManagerV1, H>(display);
         announce::<wire::WlrfxBackgroundEffectShapeManagerV1, H>(display);
         announce::<wire::WpAlphaModifierV1, H>(display);
         announce::<wire::WpColorManagerV1, H>(display);
@@ -113,6 +116,7 @@ impl<H: Host> Clients<H> {
             colors: Colors::default(),
             shortcuts: Shortcuts::default(),
             virtual_pointers: VirtualPointers::default(),
+            views: Views::default(),
             window_control: WindowControl::default(),
             window_list: WindowList::default(),
             feedbacks: 0,

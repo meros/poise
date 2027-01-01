@@ -18,6 +18,7 @@ pub mod wire {
         poise_global_shortcut_v1, poise_global_shortcuts_manager_v1,
         poise_global_shortcuts_session_v1,
     };
+    pub use crate::own::window_view::{poise_window_view_manager_v1, poise_window_view_v1};
     pub use wayland_protocols::ext::background_effect::v1::server::{
         ext_background_effect_manager_v1, ext_background_effect_surface_v1,
     };
@@ -105,6 +106,8 @@ pub mod wire {
     pub use poise_global_shortcut_v1::PoiseGlobalShortcutV1;
     pub use poise_global_shortcuts_manager_v1::PoiseGlobalShortcutsManagerV1;
     pub use poise_global_shortcuts_session_v1::PoiseGlobalShortcutsSessionV1;
+    pub use poise_window_view_manager_v1::PoiseWindowViewManagerV1;
+    pub use poise_window_view_v1::PoiseWindowViewV1;
     pub use wl_output::WlOutput;
     pub use wlrfx_background_effect_shape_manager_v1::WlrfxBackgroundEffectShapeManagerV1;
     pub use wlrfx_background_effect_shape_v1::WlrfxBackgroundEffectShapeV1;
@@ -164,6 +167,7 @@ pub type OfWindow = poise_types::WindowId;
 pub use crate::capture::{CaptureId, CaptureSource, OfSession};
 pub use crate::color_management::ImageId;
 pub use crate::output_management::{HeadMode, HeadName, LayoutHead};
+pub use crate::window_view::OfView;
 pub use poise_types::{ShortcutId, ShortcutSession};
 
 /// Writes [`Host`] and [`delegate!`](crate::delegate) from one list. The first `$` is for the macro
@@ -221,6 +225,7 @@ interfaces! {
         ExtImageCopyCaptureManagerV1,
         ExtOutputImageCaptureSourceManagerV1,
         PoiseGlobalShortcutsManagerV1,
+        PoiseWindowViewManagerV1,
         WlrfxBackgroundEffectShapeManagerV1,
         WpAlphaModifierV1,
         WpColorManagerV1,
@@ -256,6 +261,8 @@ interfaces! {
         PoiseGlobalShortcutV1: ShortcutId,
         PoiseGlobalShortcutsManagerV1: Plain,
         PoiseGlobalShortcutsSessionV1: ShortcutSession,
+        PoiseWindowViewManagerV1: Plain,
+        PoiseWindowViewV1: OfView,
         WlOutput: OfScreen,
         WlrfxBackgroundEffectShapeManagerV1: Plain,
         WlrfxBackgroundEffectShapeV1: OfSurface,

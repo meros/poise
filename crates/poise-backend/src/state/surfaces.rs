@@ -26,7 +26,6 @@ use super::toplevels::take_acked;
 use super::{PoiseClientState, PoiseState};
 use crate::desktop_compat::monotonic_now;
 use crate::protocols::layer_shell::commit_layer_surface_state;
-use crate::protocols::window_view::committed_views;
 
 pub(crate) use subsurfaces::SubsurfaceUpdate;
 pub use subsurfaces::TrackedSubsurface;
@@ -402,14 +401,12 @@ impl PoiseState {
             sid,
             shapes.map_or_else(Default::default, SurfaceEffectShapeState::Explicit),
         );
+        self.set_views(sid, said.views);
     }
 
     fn sync_surface_attributes(&mut self, surface: &WlSurface, sid: SurfaceId) {
         if let Some(said) = self.clients.said(sid, Said::clone) {
             self.show_as_said(sid, said);
-        }
-        if let Some(views) = with_states(surface, committed_views) {
-            self.set_views(sid, views);
         }
 
         // Sync buffer scale, input/opaque regions, and wp_viewporter src/dst.

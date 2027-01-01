@@ -66,6 +66,7 @@ mod tearing_control;
 mod virtual_pointer;
 mod window_control;
 mod window_list;
+mod window_view;
 
 pub use activation::Token;
 pub use capture::{
@@ -91,6 +92,7 @@ pub use surfaces::Surfaces;
 pub use virtual_pointer::{Scroll, ScrollAxis, ScrollSource};
 pub use wayland_server::backend::ClientId;
 pub use window_control::{ShownWindow, WindowWish};
+pub use window_view::WindowView;
 
 #[doc(hidden)]
 pub use wayland_server;

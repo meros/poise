@@ -22,6 +22,7 @@ macro_rules! protocol {
     };
 }
 
+protocol!(window_view, "protocols/poise-window-view-v1.xml");
 protocol!(global_shortcuts, "protocols/poise-global-shortcuts-v1.xml");
 protocol!(
     effect_shape,
