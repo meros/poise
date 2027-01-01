@@ -20,5 +20,6 @@ mod security_context;
 mod support;
 mod surfaces;
 mod tearing_control;
+mod virtual_pointer;
 mod window_control;
 mod window_list;

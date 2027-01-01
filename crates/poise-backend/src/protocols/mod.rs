@@ -3,5 +3,4 @@
 pub mod layer_shell;
 pub mod tables;
 pub mod toplevel_drag;
-pub mod virtual_pointer;
 pub mod window_view;

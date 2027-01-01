@@ -151,6 +151,7 @@ fn an_app_in_a_sandbox_misses_just_these() {
         "zwlr_gamma_control_manager_v1",
         "zwlr_output_manager_v1",
         "zwlr_screencopy_manager_v1",
+        "zwlr_virtual_pointer_manager_v1",
     ];
     let mut desk = Desk::new();
     let (outside, inside) = (desk.app(), desk.sandboxed_app());

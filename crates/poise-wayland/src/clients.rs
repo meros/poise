@@ -15,6 +15,7 @@ use crate::idle_notify::IdleNotify;
 use crate::output_management::OutputManagement;
 use crate::screens::Screens;
 use crate::security_context::Sandboxes;
+use crate::virtual_pointer::VirtualPointers;
 use crate::window_control::WindowControl;
 use crate::window_list::WindowList;
 use crate::{ClientEvent, Surfaces};
@@ -59,6 +60,7 @@ pub struct Clients<H> {
     pub(crate) captures: Captures,
     pub(crate) colors: Colors,
     pub(crate) shortcuts: Shortcuts,
+    pub(crate) virtual_pointers: VirtualPointers,
     pub(crate) window_control: WindowControl,
     pub(crate) window_list: WindowList,
     /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
@@ -95,6 +97,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::ZwlrGammaControlManagerV1, H>(display);
         announce::<wire::ZwlrOutputManagerV1, H>(display);
         announce::<wire::ZwlrScreencopyManagerV1, H>(display);
+        announce::<wire::ZwlrVirtualPointerManagerV1, H>(display);
         announce::<wire::ZwpIdleInhibitManagerV1, H>(display);
         announce::<wire::ZxdgOutputManagerV1, H>(display);
         Self {
@@ -109,6 +112,7 @@ impl<H: Host> Clients<H> {
             captures: Captures::default(),
             colors: Colors::default(),
             shortcuts: Shortcuts::default(),
+            virtual_pointers: VirtualPointers::default(),
             window_control: WindowControl::default(),
             window_list: WindowList::default(),
             feedbacks: 0,

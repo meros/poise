@@ -84,6 +84,9 @@ pub mod wire {
     pub use wayland_protocols_wlr::screencopy::v1::server::{
         zwlr_screencopy_frame_v1, zwlr_screencopy_manager_v1,
     };
+    pub use wayland_protocols_wlr::virtual_pointer::v1::server::{
+        zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1,
+    };
     pub use wayland_server::protocol::wl_output;
 
     pub use ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
@@ -140,6 +143,8 @@ pub mod wire {
     pub use zwlr_output_mode_v1::ZwlrOutputModeV1;
     pub use zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1;
     pub use zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
+    pub use zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
+    pub use zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
     pub use zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
     pub use zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1;
     pub use zxdg_output_manager_v1::ZxdgOutputManagerV1;
@@ -152,6 +157,8 @@ pub type Plain = ();
 pub type OfSurface = poise_types::SurfaceId;
 /// The data of an object that belongs to a screen, and of its global. The screen may be gone before it.
 pub type OfScreen = poise_types::OutputId;
+/// The data of an object that its app gave a screen, or none.
+pub type MaybeScreen = Option<OfScreen>;
 /// The data of an object that belongs to a window. The window may be gone before it.
 pub type OfWindow = poise_types::WindowId;
 pub use crate::capture::{CaptureId, CaptureSource, OfSession};
@@ -228,6 +235,7 @@ interfaces! {
         ZwlrGammaControlManagerV1,
         ZwlrOutputManagerV1,
         ZwlrScreencopyManagerV1,
+        ZwlrVirtualPointerManagerV1,
         ZwpIdleInhibitManagerV1,
         ZxdgOutputManagerV1,
     }
@@ -286,6 +294,8 @@ interfaces! {
         ZwlrOutputModeV1: HeadMode,
         ZwlrScreencopyFrameV1: CaptureId,
         ZwlrScreencopyManagerV1: Plain,
+        ZwlrVirtualPointerManagerV1: Plain,
+        ZwlrVirtualPointerV1: MaybeScreen,
         ZwpIdleInhibitManagerV1: Plain,
         ZwpIdleInhibitorV1: Plain,
         ZxdgOutputManagerV1: Plain,

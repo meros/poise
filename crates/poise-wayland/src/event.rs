@@ -9,7 +9,7 @@ use wayland_server::protocol::wl_buffer::WlBuffer;
 
 use crate::{
     CaptureId, CaptureSource, ClientId, HeadWish, ImageId, LayoutId, PictureId, PictureWhen,
-    Sandbox, Serial, Token, WindowWish,
+    Sandbox, Scroll, Serial, Token, WindowWish,
 };
 
 /// Something an app did.
@@ -17,6 +17,7 @@ use crate::{
 pub enum ClientEvent {
     Surface(SurfaceEvent),
     Shell(ShellEvent),
+    Input(InputEvent),
     Sandbox(SandboxEvent),
     Screen(ScreenEvent),
     Capture(CaptureEvent),
@@ -74,6 +75,37 @@ pub enum ShellEvent {
 impl From<ShellEvent> for ClientEvent {
     fn from(event: ShellEvent) -> Self {
         Self::Shell(event)
+    }
+}
+
+/// Of apps that move the pointer, such as one that shares the screen. Each time is as the app says.
+#[derive(Debug, PartialEq)]
+pub enum InputEvent {
+    PointerMoved {
+        dx: f64,
+        dy: f64,
+        time_ms: u32,
+    },
+    /// The pointer is to be at this place of `screen`, or of all screens together: from 0 to 1 over
+    /// its width and its height. The screen can be gone.
+    PointerPlaced {
+        x: f64,
+        y: f64,
+        screen: Option<OutputId>,
+        time_ms: u32,
+    },
+    PointerButton {
+        /// As in the kernel's `input-event-codes.h`.
+        button: u32,
+        pressed: bool,
+        time_ms: u32,
+    },
+    PointerScrolled(Scroll),
+}
+
+impl From<InputEvent> for ClientEvent {
+    fn from(event: InputEvent) -> Self {
+        Self::Input(event)
     }
 }
 

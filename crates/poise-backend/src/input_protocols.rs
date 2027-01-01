@@ -24,10 +24,11 @@ use std::collections::{HashMap, HashSet};
 use poise_input::GestureKind;
 use poise_math::Point;
 use poise_shell::config::InputConfig;
+use poise_wayland::{InputEvent, Scroll, ScrollSource};
 use serde_json::json;
+use smithay::backend::input::{Axis, AxisSource};
 use smithay::input::pointer::{AxisFrame, CursorImageStatus};
 use smithay::reexports::wayland_server::backend::ObjectId;
-use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::input_method::InputMethodManagerState;
 use smithay::wayland::keyboard_shortcuts_inhibit::{
@@ -50,8 +51,6 @@ use wayland_server::Resource;
 
 use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
 
-use crate::delegate_virtual_pointer;
-use crate::protocols::virtual_pointer::{VirtualPointerHandler, VirtualPointerManagerState};
 use crate::state::PoiseState;
 
 pub use constraints::{ActiveConstraint, ConstraintKind};
@@ -63,7 +62,6 @@ pub struct InputProtocolState {
     pub text_input: TextInputManagerState,
     pub input_method: InputMethodManagerState,
     pub virtual_keyboard: VirtualKeyboardManagerState,
-    pub virtual_pointer: VirtualPointerManagerState,
     pub pointer_constraints: PointerConstraintsState,
     pub relative_pointer: RelativePointerManagerState,
     pub shortcuts_inhibit: KeyboardShortcutsInhibitState,
@@ -111,10 +109,6 @@ impl InputProtocolState {
                 display,
                 crate::desktop_compat::is_unsandboxed,
             ),
-            virtual_pointer: VirtualPointerManagerState::new::<PoiseState, _>(
-                display,
-                crate::desktop_compat::is_unsandboxed,
-            ),
             pointer_constraints: PointerConstraintsState::new::<PoiseState>(display),
             relative_pointer: RelativePointerManagerState::new::<PoiseState>(display),
             shortcuts_inhibit: KeyboardShortcutsInhibitState::new::<PoiseState>(display),
@@ -133,7 +127,61 @@ impl InputProtocolState {
     }
 }
 
+/// A scroll of an app as the seat takes it.
+fn axis_frame(scroll: Scroll) -> AxisFrame {
+    let mut frame = AxisFrame::new(scroll.time_ms);
+    frame.source = scroll.source.map(|source| match source {
+        ScrollSource::Wheel => AxisSource::Wheel,
+        ScrollSource::Finger => AxisSource::Finger,
+        ScrollSource::Continuous => AxisSource::Continuous,
+        ScrollSource::WheelTilt => AxisSource::WheelTilt,
+    });
+    let axes = [
+        (Axis::Horizontal, scroll.horizontal),
+        (Axis::Vertical, scroll.vertical),
+    ];
+    for (axis, by) in axes {
+        frame = frame.value(axis, by.value);
+        if let Some(v120) = by.v120 {
+            frame = frame.v120(axis, v120);
+        }
+        if by.stopped {
+            frame = frame.stop(axis);
+        }
+    }
+    frame
+}
+
 impl PoiseState {
+    /// An app moves the pointer (wayvnc, wlrctl). It goes the way of the mouse.
+    pub(crate) fn input_event(&mut self, event: InputEvent) {
+        match event {
+            InputEvent::PointerMoved { dx, dy, time_ms } => {
+                let time_us = u64::from(time_ms) * 1000;
+                self.forward_relative_pointer_motion(dx, dy, dx, dy, time_us);
+            }
+            InputEvent::PointerPlaced {
+                x,
+                y,
+                screen,
+                time_ms,
+            } => {
+                let rect = screen
+                    .and_then(|id| self.output_rect_for(id))
+                    .or_else(|| self.total_output_bounds())
+                    .unwrap_or_else(|| self.output_rect());
+                let pos = Point::new(rect.x + (x as f32) * rect.w, rect.y + (y as f32) * rect.h);
+                self.forward_pointer_motion(pos, time_ms);
+            }
+            InputEvent::PointerButton {
+                button,
+                pressed,
+                time_ms,
+            } => self.forward_pointer_button(button, pressed, time_ms),
+            InputEvent::PointerScrolled(scroll) => self.forward_pointer_axis(axis_frame(scroll)),
+        }
+    }
+
     // ---------------------------------------------------------------------------------------
     // Pointer motion entry points (absolute + relative), constraint-aware.
     // ---------------------------------------------------------------------------------------
@@ -423,36 +471,6 @@ impl PoiseState {
 // Smithay handler impls + delegates.
 // -------------------------------------------------------------------------------------------
 
-impl VirtualPointerHandler for PoiseState {
-    fn virtual_pointer_motion(&mut self, time_msec: u32, dx: f64, dy: f64) {
-        self.forward_relative_pointer_motion(dx, dy, dx, dy, u64::from(time_msec) * 1000);
-    }
-
-    fn virtual_pointer_motion_absolute(
-        &mut self,
-        time_msec: u32,
-        x: f64,
-        y: f64,
-        output: Option<&WlOutput>,
-    ) {
-        let rect = output
-            .and_then(|o| self.clients.screen(o))
-            .and_then(|id| self.output_rect_for(id))
-            .or_else(|| self.total_output_bounds())
-            .unwrap_or_else(|| self.output_rect());
-        let pos = Point::new(rect.x + (x as f32) * rect.w, rect.y + (y as f32) * rect.h);
-        self.forward_pointer_motion(pos, time_msec);
-    }
-
-    fn virtual_pointer_button(&mut self, time_msec: u32, button: u32, pressed: bool) {
-        self.forward_pointer_button(button, pressed, time_msec);
-    }
-
-    fn virtual_pointer_axis(&mut self, frame: AxisFrame) {
-        self.forward_pointer_axis(frame);
-    }
-}
-
 delegate_text_input_manager!(PoiseState);
 delegate_input_method_manager!(PoiseState);
 // Not `delegate_virtual_keyboard_manager!`: `crate::keys` handles the keyboards themselves.
@@ -462,8 +480,50 @@ smithay::reexports::wayland_server::delegate_global_dispatch!(PoiseState: [
 smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
     ZwpVirtualKeyboardManagerV1: ()
 ] => VirtualKeyboardManagerState);
-delegate_virtual_pointer!(PoiseState);
 delegate_pointer_constraints!(PoiseState);
 delegate_relative_pointer!(PoiseState);
 delegate_keyboard_shortcuts_inhibit!(PoiseState);
 delegate_pointer_gestures!(PoiseState);
+
+#[cfg(test)]
+mod tests {
+    use poise_wayland::ScrollAxis;
+
+    use super::*;
+
+    #[test]
+    fn a_scroll_keeps_what_the_app_said_of_each_axis() {
+        let all = [
+            (ScrollSource::Wheel, AxisSource::Wheel),
+            (ScrollSource::Finger, AxisSource::Finger),
+            (ScrollSource::Continuous, AxisSource::Continuous),
+            (ScrollSource::WheelTilt, AxisSource::WheelTilt),
+        ];
+        for (source, seat) in all {
+            let frame = axis_frame(Scroll {
+                time_ms: 7,
+                source: Some(source),
+                horizontal: ScrollAxis {
+                    value: 1.5,
+                    v120: None,
+                    stopped: true,
+                },
+                vertical: ScrollAxis {
+                    value: -15.0,
+                    v120: Some(-120),
+                    stopped: false,
+                },
+            });
+            assert_eq!((frame.time, frame.source), (7, Some(seat)));
+            assert_eq!(frame.axis, (1.5, -15.0));
+            assert_eq!(frame.v120, Some((0, -120)));
+            assert_eq!(frame.stop, (true, false));
+        }
+        let frame = axis_frame(Scroll::default());
+        assert_eq!(
+            (frame.source, frame.v120),
+            (None, None),
+            "nothing is made up"
+        );
+    }
+}

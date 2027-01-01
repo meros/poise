@@ -63,6 +63,7 @@ mod serial;
 mod shell;
 mod surfaces;
 mod tearing_control;
+mod virtual_pointer;
 mod window_control;
 mod window_list;
 
@@ -75,7 +76,8 @@ pub use color_management::ImageId;
 pub use color_representation::{BufferChange, Coding};
 pub use content_type::ContentType;
 pub use event::{
-    CaptureEvent, ClientEvent, Handed, SandboxEvent, ScreenEvent, ShellEvent, SurfaceEvent,
+    CaptureEvent, ClientEvent, Handed, InputEvent, SandboxEvent, ScreenEvent, ShellEvent,
+    SurfaceEvent,
 };
 pub use output_management::{Head, HeadState, HeadWish, LayoutId, LayoutResult, ModeWish};
 pub use presentation::{Flip, Refresh, Shown};
@@ -86,6 +88,7 @@ pub use security_context::Sandbox;
 pub use serial::Serial;
 pub use shell::{Adjust, Place, Positioner, Side};
 pub use surfaces::Surfaces;
+pub use virtual_pointer::{Scroll, ScrollAxis, ScrollSource};
 pub use wayland_server::backend::ClientId;
 pub use window_control::{ShownWindow, WindowWish};
 
