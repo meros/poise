@@ -213,9 +213,9 @@ impl PoiseState {
                     json!({
                         "id": o.info.id.0,
                         "name": o.info.name,
-                        "is_hdr": o.color_description.is_hdr(),
-                        "is_wide_gamut": o.color_description.is_wide_gamut(),
-                        "color_description": o.color_description,
+                        "is_hdr": o.info.colors.is_hdr(),
+                        "is_wide_gamut": o.info.colors.is_wide_gamut(),
+                        "color_description": o.info.colors,
                     })
                 })
                 .collect();

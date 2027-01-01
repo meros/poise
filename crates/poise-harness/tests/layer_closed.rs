@@ -335,3 +335,32 @@ fn a_surface_whose_screen_is_gone_after_a_switch_is_closed() {
     client.roundtrip();
     assert_eq!(client.count(role, "closed"), 1);
 }
+
+/// An app hides its panel and shows it again on the same surface. What it has of that surface
+/// still counts, as the object that tells it the scale.
+#[test]
+fn a_panel_that_is_shown_again_hears_the_scale() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut app = RawClient::connect(&comp.wayland_socket);
+    let shell = app.global("zwlr_layer_shell_v1");
+    let manager = app.global("wp_fractional_scale_manager_v1");
+    let surface = app.surface();
+    let scale = app.call(manager, "get_fractional_scale", vec![A::O(surface)]);
+    for (set, told) in [("1", 120), ("1.5", 180)] {
+        let reply = comp.run_command(&format!("output * scale {set}"));
+        assert!(reply.contains("true"), "{reply}");
+        let args = vec![A::O(surface), A::O(0), A::U(2), A::S("bar")];
+        let role = app.call(shell, "get_layer_surface", args);
+        app.call(role, "set_size", vec![A::U(200), A::U(30)]);
+        app.call(surface, "commit", vec![]);
+        app.expect(role, "configure");
+        app.draw(surface, 200, 30, 0xff11_2233);
+        app.roundtrip();
+        let heard = app.of(scale, "preferred_scale").map(|e| e.word(0)).last();
+        assert_eq!(heard, Some(told), "at {set}");
+        app.call(role, "destroy", vec![]);
+        app.call(surface, "attach", vec![A::O(0), A::I(0), A::I(0)]);
+        app.call(surface, "commit", vec![]);
+        app.roundtrip();
+    }
+}

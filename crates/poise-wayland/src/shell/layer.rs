@@ -7,8 +7,7 @@ use poise_types::{
     LayerAnchor, LayerExclusiveZone, LayerKeyboardInteractivity, LayerMargins, LayerPlane,
     SurfaceId,
 };
-use smithay::wayland::compositor::{Cacheable, with_states};
-use wayland_server::{DataInit, DisplayHandle, Resource, WEnum};
+use wayland_server::{DataInit, Resource, WEnum};
 
 use super::configures::Configures;
 use crate::dispatch::{Audience, Call, Global, Host, Interface, OfSurface, Plain, wire};
@@ -37,22 +36,12 @@ pub(crate) struct Layer {
     ready: bool,
 }
 
-/// Changes with the commit of the surface. The copy has those until #292.
-#[derive(Debug, Clone, Copy, Default)]
-struct Said {
+/// The part of [`Said`](crate::Said) that is a panel's.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct LayerSaid {
     wish: LayerWish,
     /// The last size that was answered.
     acked: Option<Serial>,
-}
-
-impl Cacheable for Said {
-    fn commit(&mut self, _: &DisplayHandle) -> Self {
-        *self
-    }
-
-    fn merge_into(self, into: &mut Self, _: &DisplayHandle) {
-        *into = self;
-    }
 }
 
 impl<H> Clients<H> {
@@ -66,15 +55,11 @@ impl<H> Clients<H> {
     /// A commit of `surface` counts now. Returns whether it is a panel that wants a place, or
     /// another one than before. Until #292, where the commits come here too.
     pub fn layer_committed(&mut self, surface: SurfaceId) -> bool {
-        let Some((object, kept)) = self.surfaces.object_and_kept(surface) else {
+        let said = self.said(surface, |said| said.layer);
+        let kept = self.surfaces.kept(surface);
+        let (Some(said), Some(layer)) = (said, kept.and_then(|k| k.layer.as_mut())) else {
             return false;
         };
-        let Some(layer) = &mut kept.layer else {
-            return false;
-        };
-        let said = with_states(object, |states| {
-            *states.cached_state.get::<Said>().current()
-        });
         if let Some(serial) = said.acked {
             layer.sizes.draw(serial);
         }
@@ -110,14 +95,6 @@ impl<H> Clients<H> {
 impl Surfaces {
     fn layer(&self, surface: SurfaceId) -> Option<&Layer> {
         self.look(surface)?.layer.as_ref()
-    }
-
-    fn say(&self, surface: SurfaceId, change: impl FnOnce(&mut Said)) {
-        if let Some(object) = self.object(surface) {
-            with_states(object, |states| {
-                change(states.cached_state.get::<Said>().pending());
-            });
-        }
     }
 }
 
@@ -173,19 +150,15 @@ impl Interface for wire::ZwlrLayerShellV1 {
             layer,
             ..LayerWish::default()
         };
-        // Nothing stays of a panel that it was before.
-        with_states(&object, |states| {
-            let said = Said { wish, acked: None };
-            let mut cached = states.cached_state.get::<Said>();
-            *cached.pending() = said;
-            *cached.current() = said;
-        });
         kept.layer = Some(Layer {
             object: new.init(id, surface),
             wish,
             sizes: Configures::default(),
             ready: false,
         });
+        // Nothing stays of a panel that it was before.
+        let said = LayerSaid { wish, acked: None };
+        call.clients.surfaces.say(surface, |s| s.layer = said);
         let event = LayerEvent::Opened {
             surface,
             screen,
@@ -213,7 +186,7 @@ impl Interface for wire::ZwlrLayerSurfaceV1 {
         match request {
             Request::SetSize { width, height } => {
                 let size = (width as i32, height as i32);
-                surfaces.say(surface, |said| said.wish.size = size);
+                surfaces.say(surface, |said| said.layer.wish.size = size);
             }
             Request::SetAnchor { anchor } => {
                 let WEnum::Value(anchor) = anchor else {
@@ -222,7 +195,7 @@ impl Interface for wire::ZwlrLayerSurfaceV1 {
                     return None;
                 };
                 let anchor = LayerAnchor(anchor.bits());
-                surfaces.say(surface, |said| said.wish.anchor = anchor);
+                surfaces.say(surface, |said| said.layer.wish.anchor = anchor);
             }
             Request::SetExclusiveZone { zone } => {
                 let zone = match zone {
@@ -230,7 +203,7 @@ impl Interface for wire::ZwlrLayerSurfaceV1 {
                     0 => LayerExclusiveZone::Neutral,
                     _ => LayerExclusiveZone::DontCare,
                 };
-                surfaces.say(surface, |said| said.wish.exclusive_zone = zone);
+                surfaces.say(surface, |said| said.layer.wish.exclusive_zone = zone);
             }
             Request::SetMargin {
                 top,
@@ -244,7 +217,7 @@ impl Interface for wire::ZwlrLayerSurfaceV1 {
                     bottom: bottom as f32,
                     left: left as f32,
                 };
-                surfaces.say(surface, |said| said.wish.margins = margins);
+                surfaces.say(surface, |said| said.layer.wish.margins = margins);
             }
             Request::SetKeyboardInteractivity {
                 keyboard_interactivity,
@@ -261,7 +234,9 @@ impl Interface for wire::ZwlrLayerSurfaceV1 {
                         return None;
                     }
                 };
-                surfaces.say(surface, |said| said.wish.keyboard_interactivity = keys);
+                surfaces.say(surface, |said| {
+                    said.layer.wish.keyboard_interactivity = keys
+                });
             }
             Request::SetLayer { layer } => {
                 let Some(layer) = plane(layer) else {
@@ -269,14 +244,14 @@ impl Interface for wire::ZwlrLayerSurfaceV1 {
                         .post_error(ShellError::InvalidLayer, "there is no such layer");
                     return None;
                 };
-                surfaces.say(surface, |said| said.wish.layer = layer);
+                surfaces.say(surface, |said| said.layer.wish.layer = layer);
             }
             Request::AckConfigure { serial } => {
                 // An answer to what was never asked is let through.
                 if let Some(serial) = Serial::new(serial)
                     && layer.sizes.ack(serial)
                 {
-                    surfaces.say(surface, |said| said.acked = Some(serial));
+                    surfaces.say(surface, |said| said.layer.acked = Some(serial));
                 }
             }
             Request::GetPopup { popup } => {

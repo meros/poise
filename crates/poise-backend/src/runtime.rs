@@ -390,7 +390,7 @@ impl SharedRuntime {
             state.notice_ended_constraint();
             turn.done("requests of the apps");
             state.flush_scene_sync();
-            state.color_management_state.flush_pending_infos();
+            state.clients.finish_requests();
             state.tick_key_repeat();
             state.tick_pointer_hide();
             state.tick_suspend();

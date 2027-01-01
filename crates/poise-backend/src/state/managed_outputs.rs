@@ -1,21 +1,15 @@
 //! Outputs as the engine knows them: size, scale, transform, power and colours.
 
 use poise_math::{ColorDescription, Point, Rect};
-use poise_types::{OutputId, OutputTransform};
+use poise_types::{OutputId, OutputTransform, SurfaceId};
 use poise_wayland::ScreenInfo;
-use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::PoiseState;
-use crate::delegate_color_management;
-use crate::protocols::color_management::{ColorManagementHandler, ColorManagementState};
 
-/// A screen and its colours.
+/// A screen.
 pub struct ManagedOutput {
     /// What the apps know of it. After a change: [`PoiseState::tell_screens`].
     pub info: ScreenInfo,
-    /// What `wp-color-management-v1` says.
-    pub color_description: ColorDescription,
 }
 
 impl PoiseState {
@@ -169,8 +163,8 @@ impl PoiseState {
                     place: logical_pos,
                     scale,
                     transform,
+                    colors: ColorDescription::srgb(),
                 },
-                color_description: ColorDescription::srgb(),
             },
         );
         self.tell_screens();
@@ -227,9 +221,7 @@ impl PoiseState {
 
     /// Remove a hot-unplugged output, migrating its workspaces cleanly and destroying its Wayland global.
     pub fn remove_managed_output(&mut self, output_id: OutputId) {
-        if let Some(managed) = self.outputs.remove(&output_id) {
-            self.color_management_state
-                .remove_output(&managed.info.name);
+        if self.outputs.remove(&output_id).is_some() {
             self.tell_screens();
         }
         if let Some(surfaces) = self.session_lock.surfaces_mut()
@@ -291,28 +283,39 @@ impl PoiseState {
     pub fn output_color_description_for(&self, output_id: OutputId) -> ColorDescription {
         self.outputs
             .get(&output_id)
-            .map_or_else(ColorDescription::srgb, |o| o.color_description.clone())
+            .map_or_else(ColorDescription::srgb, |o| o.info.colors.clone())
     }
 
-    /// Update an output's active `ColorDescription` (e.g. SDR <-> HDR10) and notify
-    /// `wp-color-management-v1` output & surface-feedback clients.
+    /// The colours of an output are these now (SDR or HDR10), and the apps hear of it.
     pub fn set_output_color_description(
         &mut self,
         output_id: OutputId,
         description: ColorDescription,
     ) {
-        let output_name = if let Some(out) = self.outputs.get_mut(&output_id) {
-            if out.color_description == description {
-                return;
-            }
-            out.color_description = description;
-            out.info.name.clone()
-        } else {
-            return;
+        if let Some(out) = self.outputs.get_mut(&output_id)
+            && out.info.colors != description
+        {
+            out.info.colors = description;
+            self.tell_screens();
+        }
+    }
+
+    /// The colours that `surface` would best be drawn in: those of the screen that its window or
+    /// panel is on, else of the focused one.
+    pub(crate) fn best_colors_for(&self, surface: SurfaceId) -> ColorDescription {
+        let window = || {
+            let window = self.surface_to_window.get(&surface)?;
+            self.output_at(self.window_plan(*window)?.frame.center())
         };
-        let _ = self
-            .color_management_state
-            .notify_output_color_changed(&output_name);
+        let panel = || self.layer_surfaces.get(&surface)?.output_id;
+        let there = |id: &OutputId| self.outputs.contains_key(id);
+        let screen = (window().filter(there))
+            .or_else(|| panel().filter(there))
+            .or_else(|| self.focused_output())
+            .or(self.primary_output_id);
+        screen.map_or_else(ColorDescription::srgb, |id| {
+            self.output_color_description_for(id)
+        })
     }
 
     #[must_use]
@@ -372,46 +375,3 @@ impl PoiseState {
         self.clients.set_screens(now, self.now_ms());
     }
 }
-
-impl ColorManagementHandler for PoiseState {
-    fn color_management_state(&mut self) -> &mut ColorManagementState {
-        &mut self.color_management_state
-    }
-
-    fn output_name(&self, output: &WlOutput) -> Option<String> {
-        let screen = self.outputs.get(&self.clients.screen(output)?)?;
-        Some(screen.info.name.clone())
-    }
-
-    fn output_color_description(&self, output_name: &str) -> Option<ColorDescription> {
-        self.outputs
-            .values()
-            .find(|o| o.info.name == output_name)
-            .map(|o| o.color_description.clone())
-    }
-
-    fn preferred_surface_color_description(&self, surface: &WlSurface) -> ColorDescription {
-        // Prefer the color description of the output currently hosting this window or layer surface,
-        // falling back to the focused/primary output and finally standard SDR sRGB.
-        if let Some(win_id) = self.window_of(surface)
-            && let Some(out_id) = self
-                .window_plan(win_id)
-                .map(|p| p.frame)
-                .and_then(|r| self.output_at(r.center()))
-            && let Some(out) = self.outputs.get(&out_id)
-        {
-            return out.color_description.clone();
-        }
-        if let Some(out_id) = self.layer_of(surface).and_then(|l| l.output_id)
-            && let Some(out) = self.outputs.get(&out_id)
-        {
-            return out.color_description.clone();
-        }
-        self.focused_output()
-            .or(self.primary_output_id)
-            .and_then(|id| self.outputs.get(&id))
-            .map_or_else(ColorDescription::srgb, |o| o.color_description.clone())
-    }
-}
-
-delegate_color_management!(PoiseState);

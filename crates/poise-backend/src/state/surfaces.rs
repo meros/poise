@@ -22,14 +22,11 @@ use smithay::{delegate_compositor, delegate_viewporter};
 use wayland_server::Resource;
 
 use super::{PoiseClientState, PoiseState, TrackedLayerSurface};
+use crate::delegate_effect_shape;
 use crate::desktop_compat::monotonic_now;
-use crate::protocols::alpha_modifier::commit_surface_alpha;
 use crate::protocols::background_effect::committed_blur_region;
-use crate::protocols::color_management::commit_surface_color_description;
-use crate::protocols::color_representation::check_pixel_format;
 use crate::protocols::effect_shape::commit_surface_effect_shape;
 use crate::protocols::window_view::committed_views;
-use crate::{delegate_alpha_modifier, delegate_effect_shape};
 
 pub(crate) use subsurfaces::SubsurfaceUpdate;
 pub use subsurfaces::TrackedSubsurface;
@@ -418,17 +415,17 @@ impl PoiseState {
     }
 
     fn sync_surface_attributes(&mut self, surface: &WlSurface, sid: SurfaceId) {
-        // Apply double-buffered posture glass surface extensions atomically on commit.
-        if let Some(alpha) = commit_surface_alpha(surface) {
+        let said = self.clients.said(sid, |s| (s.alpha, s.colors.clone()));
+        if let Some((alpha, colors)) = said {
             self.scene.surfaces.set_alpha_multiplier(sid, alpha);
+            let (colors, intent) = colors.unzip();
+            let intent = intent.unwrap_or_default();
+            self.scene
+                .surfaces
+                .set_color_description(sid, colors, intent);
         }
         if let Some(effect_shape) = commit_surface_effect_shape(surface) {
             self.scene.surfaces.set_effect_shape(sid, effect_shape);
-        }
-        if let Some((color_desc, intent)) = commit_surface_color_description(surface) {
-            self.scene
-                .surfaces
-                .set_color_description(sid, color_desc, intent);
         }
 
         let blur = with_states(surface, committed_blur_region);
@@ -514,8 +511,7 @@ impl CompositorHandler for PoiseState {
         add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
             // First: what is not taken is not waited for.
             state.skip_outgrown_replay(surface);
-            let replayed = surface.client().is_some_and(|c| state.is_returning(&c));
-            check_pixel_format(surface, replayed);
+            state.check_coding(surface);
             state.note_new_picture(surface);
             state.wait_for_client_drawing(surface);
         });
@@ -554,7 +550,6 @@ impl CompositorHandler for PoiseState {
         let new_buffer = new_size.is_some();
 
         on_commit_buffer_handler::<Self>(surface);
-        Self::commit_desktop_compat(surface);
         self.callbacks_may_have_changed();
         // The DRM idle timer answers frame callbacks only while this is set. A synchronized
         // subsurface's callback becomes current with its parent's commit, so look at the tree.
@@ -754,4 +749,3 @@ impl CompositorHandler for PoiseState {
 delegate_compositor!(PoiseState);
 delegate_viewporter!(PoiseState);
 delegate_effect_shape!(PoiseState);
-delegate_alpha_modifier!(PoiseState);

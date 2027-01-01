@@ -5,11 +5,15 @@ mod pixels;
 
 use poise_buffer::format::is_yuv;
 use poise_buffer::{Dmabuf, TimelinePoint};
-use poise_math::{Rect, YuvCoding};
+use poise_math::{
+    ColorDescription, ColorPrimaries, NamedPrimaries, PrimariesSpec, Rect, YuvCoding, YuvMatrix,
+    YuvRange,
+};
 use poise_render::RgbaFrame;
 use poise_scene::{BufferHandle, ResolvedNode, SceneNodeId};
 use poise_shell::Shell;
 use poise_types::{LayerPlane, OutputTransform, SurfaceId, WindowId};
+use poise_wayland::{BufferChange, Coding};
 use smithay::backend::renderer::buffer_dimensions;
 use smithay::backend::renderer::utils::{Buffer as RendererBuffer, RendererSurfaceStateUserData};
 use smithay::input::pointer::CursorImageStatus;
@@ -28,7 +32,6 @@ use tracing::debug;
 use wayland_server::Resource;
 
 use super::PoiseState;
-use crate::protocols::color_representation::video_coding;
 use pixels::{decode_surface_shm_rgba, surface_buffer};
 
 pub use dmabuf::default_dmabuf_formats;
@@ -399,13 +402,31 @@ impl PoiseState {
         is_yuv(format.code).then_some(record.coding)
     }
 
-    /// How `dmabuf`, which `surface` shows, is coded.
-    fn coding_of(&self, surface: &WlSurface, surface_id: SurfaceId, dmabuf: &Dmabuf) -> YuvCoding {
+    /// How `dmabuf`, which the surface shows, is coded.
+    fn coding_of(&self, surface_id: SurfaceId, dmabuf: &Dmabuf) -> YuvCoding {
         if !is_yuv(dmabuf.format().code) {
             return YuvCoding::default();
         }
         let source = self.scene.surfaces.get(surface_id);
-        video_coding(surface, source.and_then(|s| s.color_description.as_ref()))
+        let said = self.clients.said(surface_id, |said| said.coding).flatten();
+        video_coding(said, source.and_then(|s| s.color_description.as_ref()))
+    }
+
+    /// `surface` is about to commit. What its app said of the coding has to fit the buffer.
+    pub(super) fn check_coding(&mut self, surface: &WlSurface) {
+        let replayed = surface.client().is_some_and(|c| self.is_returning(&c));
+        let buffer = with_states(surface, |states| {
+            let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+            match &attributes.pending().buffer {
+                Some(BufferAssignment::NewBuffer(buffer)) => BufferChange::New {
+                    yuv: get_dmabuf(buffer).is_ok_and(|d| is_yuv(d.format().code)),
+                },
+                Some(BufferAssignment::Removed) => BufferChange::Removed,
+                None => BufferChange::Same,
+            }
+        });
+        let surface = self.clients.surfaces.name(surface);
+        self.clients.check_coding(surface, buffer, replayed);
     }
 
     /// After a commit without a new buffer: when the app has said something else about how its video
@@ -415,7 +436,7 @@ impl PoiseState {
             .and_then(|id| self.committed_buffers.get(id));
         let Some(record) = shown else { return };
         let Some(dmabuf) = &record.dmabuf else { return };
-        if self.coding_of(surface, surface_id, dmabuf) == record.coding {
+        if self.coding_of(surface_id, dmabuf) == record.coding {
             return;
         }
         let buffer = record.renderer_buffer.clone();
@@ -461,7 +482,7 @@ impl PoiseState {
             let stored = dmabuf.size();
             let (width, height) = turn.transformed_size(stored.0, stored.1);
             let opaque = is_fourcc_opaque(dmabuf.format().code);
-            let coding = self.coding_of(surface, surface_id, dmabuf);
+            let coding = self.coding_of(surface_id, dmabuf);
             let before = (self.surface_latest_buffer.get(&surface_id))
                 .and_then(|id| self.committed_buffers.get(id));
             if before.is_some_and(|b| b.coding != coding) {
@@ -879,3 +900,46 @@ delegate_shm!(PoiseState);
 delegate_dmabuf!(PoiseState);
 delegate_drm_syncobj!(PoiseState);
 delegate_single_pixel_buffer!(PoiseState);
+
+/// How a video buffer is coded: as its app `said`, or else in BT.709 narrow range, or BT.2020 if
+/// the app has said that its picture has those primaries.
+fn video_coding(said: Option<Coding>, description: Option<&ColorDescription>) -> YuvCoding {
+    if let Some(Coding::Yuv(coding)) = said {
+        return coding;
+    }
+    let bt2020 = description.is_some_and(|d| match &d.primaries {
+        PrimariesSpec::Named(named) => *named == NamedPrimaries::Bt2020,
+        PrimariesSpec::Custom(custom) => custom.approx_eq(&ColorPrimaries::BT2020, 1e-3),
+    });
+    if bt2020 {
+        YuvCoding::new(YuvMatrix::Bt2020, YuvRange::Narrow)
+    } else {
+        YuvCoding::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_is_coded_as_its_app_says_or_as_its_colors_suggest() {
+        let bt2020 = YuvCoding::new(YuvMatrix::Bt2020, YuvRange::Narrow);
+        let said = YuvCoding::new(YuvMatrix::Bt601, YuvRange::Full);
+        let hdr = ColorDescription::hdr10_bt2020_pq(1000.0, 203.0);
+        let custom = ColorDescription {
+            primaries: PrimariesSpec::Custom(ColorPrimaries::BT2020),
+            ..hdr.clone()
+        };
+        assert_eq!(video_coding(None, None), YuvCoding::default());
+        let srgb = ColorDescription::srgb();
+        assert_eq!(video_coding(None, Some(&srgb)), YuvCoding::default());
+        for description in [&hdr, &custom] {
+            assert_eq!(video_coding(None, Some(description)), bt2020);
+            // RGB is no answer for a video.
+            assert_eq!(video_coding(Some(Coding::Rgb), Some(description)), bt2020);
+            let coding = video_coding(Some(Coding::Yuv(said)), Some(description));
+            assert_eq!(coding, said);
+        }
+    }
+}

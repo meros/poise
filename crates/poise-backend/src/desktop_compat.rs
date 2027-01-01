@@ -1,7 +1,6 @@
 //! Desktop-ecosystem protocols that Sway users expect from a daily-driver compositor:
 //!
 //! - `zwlr_foreign_toplevel_management_v1` (waybar `wlr/taskbar`, rofi/fuzzel window switchers)
-//! - `wp_tearing_control_v1` (games, mpv)
 //! - `zwlr_data_control_v1` + `ext_data_control_v1` (wl-clipboard `--watch`, cliphist, clipman)
 //! - `xdg_wm_dialog_v1`
 //!
@@ -13,10 +12,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use poise_shell::{Event, Request};
-use poise_types::{OutputId, WindowId};
+use poise_types::{OutputId, SurfaceId, WindowId};
 use poise_wayland::{Clients, Flip, Refresh, Shown};
 use smithay::reexports::wayland_server::Client;
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use smithay::wayland::selection::ext_data_control::{
     DataControlHandler as ExtDataControlHandler, DataControlState as ExtDataControlState,
@@ -28,15 +26,11 @@ use smithay::wayland::selection::wlr_data_control::{
 use smithay::{delegate_data_control, delegate_ext_data_control};
 use tracing::warn;
 
+use crate::delegate_wlr_foreign_toplevel;
 use crate::protocols::foreign_toplevel_management::{
     ToplevelInfo, WlrForeignToplevelHandler, WlrForeignToplevelState,
 };
-use crate::protocols::tearing_control::{
-    TearingControlState, commit_surface_tearing,
-    surface_allows_tearing as wl_surface_allows_tearing,
-};
 use crate::state::{PoiseClientState, PoiseState};
-use crate::{delegate_tearing_control, delegate_wlr_foreign_toplevel};
 
 /// Shell run at bare-metal shutdown: stop `targets` and drop the session variables.
 fn systemd_session_stop() -> String {
@@ -69,7 +63,6 @@ const fn systemd_session_start() -> &'static str {
 
 /// Globals for desktop-ecosystem compatibility (see module docs).
 pub struct DesktopCompatState {
-    pub tearing_control: TearingControlState,
     pub wlr_data_control: WlrDataControlState,
     pub ext_data_control: ExtDataControlState,
     pub wlr_foreign_toplevel: WlrForeignToplevelState,
@@ -92,7 +85,6 @@ impl DesktopCompatState {
     pub fn new(dh: &DisplayHandle, primary_selection: &PrimarySelectionState) -> Self {
         // No `xdg_toplevel_icon_v1`: Poise shows no icons.
         Self {
-            tearing_control: TearingControlState::new::<PoiseState>(dh),
             wlr_data_control: WlrDataControlState::new::<PoiseState, _>(
                 dh,
                 Some(primary_selection),
@@ -122,19 +114,10 @@ pub(crate) fn monotonic_now() -> Duration {
 }
 
 impl PoiseState {
-    /// Apply per-commit double-buffered state of the compat protocols.
-    pub fn commit_desktop_compat(surface: &WlSurface) {
-        let _ = commit_surface_tearing(surface);
-    }
-
-    /// Returns `true` when the surface identified by `sid` has a committed `wp_tearing_control_v1`
-    /// `PresentationHint::Async` request.
+    /// The app of `surface` would rather have its picture on the screen at once than whole.
     #[must_use]
-    pub fn surface_allows_tearing(&self, sid: poise_types::SurfaceId) -> bool {
-        self.clients
-            .surfaces
-            .object(sid)
-            .is_some_and(|wl| wl.is_alive() && wl_surface_allows_tearing(wl))
+    pub fn surface_allows_tearing(&self, surface: SurfaceId) -> bool {
+        self.clients.said(surface, |said| said.tears) == Some(true)
     }
 
     /// Tell the apps whose surfaces are visible on `output_id` that they were shown. `flip` is for
@@ -382,7 +365,6 @@ impl ExtDataControlHandler for PoiseState {
     }
 }
 
-delegate_tearing_control!(PoiseState);
 delegate_data_control!(PoiseState);
 delegate_ext_data_control!(PoiseState);
 delegate_wlr_foreign_toplevel!(PoiseState);

@@ -19,6 +19,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **A part of a window changes its fade and its colours together with its picture:** When an app drew a part of its
+  window anew, such as a video in a browser, and said how it fades or what its colours mean, that could show one
+  picture too early. Now it comes with the picture that it is for.
 - **Unplugging a screen closes no app:** An app that asked for a screen in the moment it was unplugged lost its
   connection, and with it its windows. Now it gets a screen that says nothing.
 - **A screen changes in one step for apps:** When you changed the mode, the place and the turning of a screen at once,

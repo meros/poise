@@ -5,8 +5,8 @@ mod layer;
 mod positioner;
 mod toplevel;
 
-pub(crate) use layer::Layer;
 pub use layer::LayerWish;
+pub(crate) use layer::{Layer, LayerSaid};
 pub use positioner::{Adjust, Place, Positioner, Side};
 pub use toplevel::{
     Answers, Sides, TitleBar, TitleBarWish, ToplevelAct, ToplevelState, ToplevelWish,

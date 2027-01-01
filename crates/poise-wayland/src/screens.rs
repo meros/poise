@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use poise_math::ColorDescription;
 use poise_types::{OutputId, OutputTransform, SurfaceId};
 use wayland_server::backend::GlobalId;
 use wayland_server::protocol::wl_output::{self, Mode, WlOutput};
@@ -30,6 +31,8 @@ pub struct ScreenInfo {
     pub place: (i32, i32),
     pub scale: f32,
     pub transform: OutputTransform,
+    /// What the numbers of its picture mean.
+    pub colors: ColorDescription,
 }
 
 impl ScreenInfo {
@@ -74,6 +77,10 @@ struct Screen {
 }
 
 impl Screens {
+    pub(crate) fn info(&self, screen: OutputId) -> Option<&ScreenInfo> {
+        Some(&self.all.get(&screen)?.info)
+    }
+
     fn of(&self, object: &WlOutput) -> Option<&Screen> {
         self.all.get(object.data::<OfScreen>()?)
     }
@@ -213,8 +220,14 @@ impl<H: Host> Clients<H> {
         for info in now {
             if let Some(screen) = self.screens.all.get_mut(&info.id) {
                 if screen.info != info {
-                    let old = std::mem::replace(&mut screen.info, info);
-                    screen.send_changes(&old);
+                    let mut old = std::mem::replace(&mut screen.info, info);
+                    if old.colors != screen.info.colors {
+                        old.colors = screen.info.colors.clone();
+                        self.colors.screen_changed(screen.info.id);
+                    }
+                    if old != screen.info {
+                        screen.send_changes(&old);
+                    }
                 }
                 continue;
             }
@@ -226,6 +239,7 @@ impl<H: Host> Clients<H> {
                 objects: Vec::new(),
                 xdg: Vec::new(),
             };
+            self.colors.add_screen(screen.info.id);
             self.screens.all.insert(screen.info.id, screen);
         }
     }
@@ -246,6 +260,7 @@ impl<H: Host> Clients<H> {
         }
         self.screens.all.remove(&id);
         self.gammas.fail(id);
+        self.colors.remove_screen(id);
     }
 }
 

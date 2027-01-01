@@ -1,12 +1,13 @@
 //! Which [`SurfaceId`] stands for which `wl_surface`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use poise_types::{OutputId, SurfaceId};
 use wayland_server::Resource;
 use wayland_server::backend::ObjectId;
 use wayland_server::protocol::wl_surface::WlSurface;
 
+use crate::color_representation::Representation;
 use crate::fractional_scale::Scale;
 use crate::shell::Layer;
 
@@ -19,13 +20,38 @@ struct Surface {
 /// What the protocols keep of a surface. It goes with the surface.
 #[derive(Debug, Default)]
 pub(crate) struct Kept {
-    /// It has a `wp_content_type_v1`.
-    pub(crate) content_type: bool,
+    /// The objects that it has, of those that it can have once.
+    only: BTreeSet<Only>,
+    /// Its app said something of it at some time: [`Said`](crate::Said).
+    pub(crate) spoke: bool,
+    pub(crate) representation: Representation,
     pub(crate) scale: Scale,
     /// The screens that it is on.
     pub(crate) screens: Vec<OutputId>,
     /// It is a panel.
     pub(crate) layer: Option<Layer>,
+}
+
+/// An object that a surface can have one of at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Only {
+    Alpha,
+    Coding,
+    Colors,
+    ContentType,
+    Tearing,
+}
+
+impl Kept {
+    /// The surface gets this object now. `false`: it has one already.
+    pub(crate) fn claim(&mut self, object: Only) -> bool {
+        self.only.insert(object)
+    }
+
+    /// The object is gone, and there can be another.
+    pub(crate) fn release(&mut self, object: Only) {
+        self.only.remove(&object);
+    }
 }
 
 /// The surfaces that have a number.
@@ -95,6 +121,12 @@ impl Surfaces {
     #[must_use]
     pub fn object(&self, id: SurfaceId) -> Option<&WlSurface> {
         Some(&self.all.get(&id)?.object)
+    }
+
+    /// The same, if its app said something of it: [`Said`](crate::Said).
+    pub(crate) fn object_that_spoke(&self, id: SurfaceId) -> Option<&WlSurface> {
+        let surface = self.all.get(&id)?;
+        surface.kept.spoke.then_some(&surface.object)
     }
 
     /// All of them, the oldest number first.

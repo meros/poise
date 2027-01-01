@@ -42,10 +42,7 @@ use tracing::{debug, info, warn};
 
 use crate::desktop_compat::DesktopCompatState;
 use crate::input_protocols::InputProtocolState;
-use crate::protocols::alpha_modifier::AlphaModifierGlobalState;
 use crate::protocols::background_effect::BackgroundEffectGlobalState;
-use crate::protocols::color_management::ColorManagementState;
-use crate::protocols::color_representation::ColorRepresentationState;
 use crate::protocols::effect_shape::EffectShapeGlobalState;
 use crate::protocols::global_shortcuts::GlobalShortcuts;
 use crate::protocols::toplevel_drag::ToplevelDragState;
@@ -197,13 +194,10 @@ pub struct PoiseState {
     pub primary_selection_state: PrimarySelectionState,
     pub effect_shape_state: EffectShapeGlobalState,
     pub background_effect_state: BackgroundEffectGlobalState,
-    pub alpha_modifier_state: AlphaModifierGlobalState,
     _window_view_state: WindowViewGlobalState,
     /// Windows that the scene draws inside the surfaces of clients.
     pub(crate) window_views: window_views::WindowViews,
     pub(crate) global_shortcuts: GlobalShortcuts,
-    pub color_management_state: ColorManagementState,
-    _color_representation_state: ColorRepresentationState,
     pub input_protocols: InputProtocolState,
     pub(crate) input_devices: crate::input_devices::InputDevices,
     pub desktop_compat: DesktopCompatState,
@@ -491,11 +485,8 @@ impl PoiseState {
         let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
         let effect_shape_state = EffectShapeGlobalState::new::<Self>(&display_handle);
         let background_effect_state = BackgroundEffectGlobalState::new(&display_handle);
-        let alpha_modifier_state = AlphaModifierGlobalState::new::<Self>(&display_handle);
         let window_view_state = WindowViewGlobalState::new(&display_handle);
         let global_shortcuts = GlobalShortcuts::new(&display_handle);
-        let color_management_state = ColorManagementState::new::<Self>(&display_handle);
-        let color_representation_state = ColorRepresentationState::new(&display_handle);
         let toplevel_drag = ToplevelDragState::new::<Self>(&display_handle);
         let input_protocols = InputProtocolState::new(&display_handle, &config.input);
         let desktop_compat = DesktopCompatState::new(&display_handle, &primary_selection_state);
@@ -560,12 +551,9 @@ impl PoiseState {
             primary_selection_state,
             effect_shape_state,
             background_effect_state,
-            alpha_modifier_state,
             _window_view_state: window_view_state,
             window_views: window_views::WindowViews::default(),
             global_shortcuts,
-            color_management_state,
-            _color_representation_state: color_representation_state,
             input_protocols,
             input_devices,
             desktop_compat,

@@ -22,7 +22,8 @@
 //!    is due next, and then asks for that.
 //! 5. **State that changes is in [`Clients`],** as plain fields: Wayland is read on one thread. The
 //!    data of an object holds only what stays the same as long as it lives. What belongs to a surface
-//!    is in its record in `surfaces.rs`, and goes with the surface.
+//!    is in its record in `surfaces.rs`, and goes with the surface. What an app says of one counts from
+//!    its next commit on: that is a field of [`Said`].
 //! 6. **An end is told once,** whether the app destroyed the object or is gone itself.
 //! 7. **The half of a protocol that is not Wayland** (a table, a state machine) is a file of its
 //!    own that names no protocol object, with its tests in it.
@@ -35,8 +36,11 @@
 //! when it binds (`bound`). The host calls [`delegate!`] once and needs no other change for it.
 
 mod activation;
+mod alpha_modifier;
 mod capture;
 mod clients;
+mod color_management;
+mod color_representation;
 mod content_type;
 #[doc(hidden)]
 pub mod dispatch;
@@ -47,11 +51,13 @@ mod idle_inhibit;
 mod idle_notify;
 mod output_management;
 mod presentation;
+mod said;
 mod screens;
 mod security_context;
 mod serial;
 mod shell;
 mod surfaces;
+mod tearing_control;
 mod window_list;
 
 pub use activation::Token;
@@ -59,6 +65,8 @@ pub use capture::{
     CaptureFormats, CaptureId, CaptureSource, PictureDone, PictureFailure, PictureId, PictureWhen,
 };
 pub use clients::{ClientHost, Clients};
+pub use color_management::ImageId;
+pub use color_representation::{BufferChange, Coding};
 pub use content_type::ContentType;
 pub use event::{
     CaptureEvent, ClientEvent, Handed, LayerEvent, PopupEvent, SandboxEvent, ScreenEvent,
@@ -66,6 +74,7 @@ pub use event::{
 };
 pub use output_management::{Head, HeadState, HeadWish, LayoutId, LayoutResult, ModeWish};
 pub use presentation::{Flip, Refresh, Shown};
+pub use said::Said;
 pub use screens::ScreenInfo;
 pub use security_context::Sandbox;
 pub use serial::Serial;

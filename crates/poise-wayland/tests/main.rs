@@ -3,6 +3,8 @@
 
 mod activation;
 mod capture;
+mod color_management;
+mod color_representation;
 mod content_type;
 mod fractional_scale;
 mod gamma_control;
@@ -11,8 +13,10 @@ mod idle_notify;
 mod layer_shell;
 mod output_management;
 mod presentation;
+mod said;
 mod screens;
 mod security_context;
 mod support;
 mod surfaces;
+mod tearing_control;
 mod window_list;
