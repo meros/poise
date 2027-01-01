@@ -631,6 +631,7 @@ fn configure_hdr(
 fn configure_overlays(presenter: &mut KmsOutputPresenter, p: &HeadPlan, card: CardQuirks) {
     let on = p.overlays.unwrap_or(card.overlays);
     if std::mem::replace(&mut presenter.overlays_enabled, on) != on {
+        presenter.ask_for_planes_again();
         info!(output = %p.name, on, "hardware overlays");
     }
 }

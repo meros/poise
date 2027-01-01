@@ -361,7 +361,7 @@ fn graph(scene: &SceneGraph, scale: f32, damage: Vec<Rect>) -> RenderGraph {
         damage,
         KmsCapabilities {
             scale,
-            session_locked: true,
+            apps_are_drawn: true,
             ..KmsCapabilities::default()
         },
         None,

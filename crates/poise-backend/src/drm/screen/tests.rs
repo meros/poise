@@ -287,6 +287,35 @@ fn two_screens_never_have_the_same_layer() {
 }
 
 /// In a virtual machine the kernel hides the pointer's layer from Poise.
+/// A window on a layer behind the drawing would be gone, and one in front of the pointer hides it.
+#[test]
+fn a_layer_for_a_window_lies_between_the_drawing_and_the_pointer() {
+    let mut desk = dark_desk();
+    let mut planes = desk.screen.planes.clone();
+    let [low, high] = planes.overlays[..] else {
+        panic!("two overlays for any screen");
+    };
+    let cursor = planes.cursor.expect("a layer for the pointer");
+    let primary = planes.primary;
+    let mut now = |changes: &[(plane::Handle, u64)]| {
+        for (plane, height) in changes {
+            desk.fake.meddle(*plane, "zpos", *height);
+        }
+        desk.card.forget().expect("the card tells");
+        planes.look_again(&desk.card);
+        planes.overlays.clone()
+    };
+    assert_eq!(now(&[(primary, 2)]), []);
+    assert_eq!(now(&[(high, 3)]), [high]);
+    assert_eq!(now(&[(high, 255), (cursor, 254)]), []);
+    assert_eq!(now(&[(high, 2), (low, 2)]), [low, high], "by their numbers");
+    // Also one that is not used now belongs to this screen.
+    assert_eq!(now(&[(primary, 9)]), []);
+    let crtc = desk.card.screens().nth(1).expect("two screens");
+    let other = Planes::claim(&desk.card, crtc, &[&planes]).expect("its primary");
+    assert_eq!(other.overlays, []);
+}
+
 #[test]
 fn without_a_layer_for_it_the_pointer_has_to_be_drawn() {
     let mut desk = dark_desk();

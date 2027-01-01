@@ -40,6 +40,7 @@ poise-shell = { workspace = true }
 poise-shell-i3 = { workspace = true }
 poise-look-edge = { workspace = true }
 poise-testkit = { workspace = true }
+proptest = { workspace = true }
 poise-wm = { workspace = true, features = ["test-support"] }
 
 # One program for all test files: see tests/main.rs.

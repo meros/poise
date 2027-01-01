@@ -10,6 +10,7 @@ mod damage;
 mod driver_time;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 pub mod font;
+mod frame_plan;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 mod geometry;
 #[cfg(feature = "gles")]
@@ -39,6 +40,7 @@ pub use backend::{
 };
 #[cfg(feature = "vulkan")]
 pub use driver_time::{DriverTime, driver_call, take_driver_time};
+pub use frame_plan::{FramePlan, FrameSetup, MainPicture, Planner, Unusable};
 pub use graph::{
     CursorDescriptor, CursorPlanePlan, DrawOp, KmsCapabilities, KmsScanoutPlan, OverlayPlanePlan,
     PassId, PassKind, PrimaryPlanePlan, RenderGraph, RenderPass, ScanoutDemotionReason, SceneSpace,

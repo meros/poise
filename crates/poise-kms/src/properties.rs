@@ -98,6 +98,8 @@ pub struct PlaneProperties {
     pub blend: Option<Choice>,
     pub fence: Option<Id>,
     pub damage: Option<Id>,
+    /// How far in front it is now. Poise leaves that as it is.
+    pub height: Option<u64>,
     matrix: [Option<Choice>; 3],
     range: [Option<Choice>; 2],
 }
@@ -152,6 +154,7 @@ impl Properties {
                 blend: choice(all, "pixel blend mode", "Pre-multiplied"),
                 fence: find(all, "IN_FENCE_FD"),
                 damage: find(all, "FB_DAMAGE_CLIPS"),
+                height: named(all, "zpos").map(|p| p.value),
                 matrix: [
                     "ITU-R BT.601 YCbCr",
                     "ITU-R BT.709 YCbCr",

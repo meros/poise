@@ -1986,6 +1986,7 @@ dependencies = [
  "poise-testkit",
  "poise-types",
  "poise-wm",
+ "proptest",
  "raw-window-handle",
  "serde",
  "thiserror 2.0.21",

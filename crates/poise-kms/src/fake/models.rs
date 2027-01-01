@@ -102,6 +102,7 @@ impl Model {
                 ("alpha", Kind::Range(0, 0xffff), 0xffff),
                 ("pixel blend mode", blend, 1),
                 blob("FB_DAMAGE_CLIPS"),
+                ("zpos", Kind::Range(0, 255), 0),
             ]);
         }
         all
@@ -144,7 +145,11 @@ impl Model {
                 },
                 formats: formats(kind),
             };
-            (layer, plane.clone())
+            let mut all = plane.clone();
+            if let Some(height) = all.iter_mut().find(|p| p.name == "zpos") {
+                height.value = [0, 1, 255][i as usize % 3];
+            }
+            (layer, all)
         });
         Objects {
             crtcs: crtcs.map(|id| (id, crtc.clone())).to_vec(),

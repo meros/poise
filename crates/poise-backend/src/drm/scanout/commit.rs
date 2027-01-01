@@ -3,7 +3,7 @@
 use poise_buffer::Fence;
 use poise_kms::{Card, CommitId, Crop, Framebuffer, Place};
 use poise_math::{Rect, YuvCoding};
-use poise_render::OverlayPlanePlan;
+use poise_render::{FramePlan, OverlayPlanePlan};
 use poise_types::OutputTransform;
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use tracing::info;
@@ -107,17 +107,14 @@ pub(super) fn damage_in_picture(
 
 impl KmsOutputPresenter {
     /// What of the main picture changed, for `FB_DAMAGE_CLIPS`.
-    pub(super) fn damage_clips(
-        &self,
-        damage: &[Rect],
-        output: Rect,
-        crop: Crop,
-        place: Place,
-    ) -> Vec<[i32; 4]> {
-        if self.transform != OutputTransform::Normal {
+    pub(super) fn damage_clips(&self, plan: &FramePlan, crop: Crop, place: Place) -> Vec<[i32; 4]> {
+        // The plan's damage does not say where a drawn pointer is, and was.
+        let pointer = plan.draws_cursor() || self.frames.look().drawn_cursor;
+        if self.transform != OutputTransform::Normal || pointer {
             return Vec::new();
         }
-        damage_in_picture(damage, output, self.scale, crop, place)
+        let damage = &plan.graph().expanded_damage;
+        damage_in_picture(damage, plan.output_rect(), self.scale, crop, place)
     }
 
     /// The windows that the planner gave a plane of their own, as the card shows them. `None` if one
