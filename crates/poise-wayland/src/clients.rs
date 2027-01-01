@@ -74,6 +74,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::ExtImageCopyCaptureManagerV1, H>(display);
         announce::<wire::ExtOutputImageCaptureSourceManagerV1, H>(display);
         announce::<wire::WpAlphaModifierV1, H>(display);
+        announce::<wire::WpColorRepresentationManagerV1, H>(display);
         announce::<wire::WpContentTypeManagerV1, H>(display);
         announce::<wire::WpFractionalScaleManagerV1, H>(display);
         announce::<wire::WpPresentation, H>(display);

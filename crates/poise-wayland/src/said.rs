@@ -5,6 +5,7 @@ use poise_types::SurfaceId;
 use smithay::wayland::compositor::{Cacheable, with_states};
 use wayland_server::DisplayHandle;
 
+use crate::color_representation::Coding;
 use crate::surfaces::Only;
 use crate::{Clients, ContentType, Surfaces};
 
@@ -16,6 +17,8 @@ pub struct Said {
     pub tears: bool,
     /// How much of it shows, from 0 to 1, with everything that is drawn for it.
     pub alpha: f32,
+    /// How its picture is coded in the buffer.
+    pub coding: Option<Coding>,
 }
 
 impl Default for Said {
@@ -24,6 +27,7 @@ impl Default for Said {
             content: ContentType::Unknown,
             tears: false,
             alpha: 1.0,
+            coding: None,
         }
     }
 }
@@ -63,6 +67,18 @@ impl Surfaces {
                 self.say(surface, change);
             }
         }
+    }
+
+    /// What counts from the next commit of `surface` on. `None`: its app never said anything.
+    pub(crate) fn about_to_say<T>(
+        &self,
+        surface: SurfaceId,
+        read: impl FnOnce(&Said) -> T,
+    ) -> Option<T> {
+        let object = self.object_that_spoke(surface)?;
+        Some(with_states(object, |states| {
+            read(states.cached_state.get::<Said>().pending())
+        }))
     }
 }
 

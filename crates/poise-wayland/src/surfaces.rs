@@ -7,6 +7,7 @@ use wayland_server::Resource;
 use wayland_server::backend::ObjectId;
 use wayland_server::protocol::wl_surface::WlSurface;
 
+use crate::color_representation::Representation;
 use crate::fractional_scale::Scale;
 
 #[derive(Debug)]
@@ -22,6 +23,7 @@ pub(crate) struct Kept {
     only: BTreeSet<Only>,
     /// Its app said something of it at some time: [`Said`](crate::Said).
     pub(crate) spoke: bool,
+    pub(crate) representation: Representation,
     pub(crate) scale: Scale,
     /// The screens that it is on.
     pub(crate) screens: Vec<OutputId>,
@@ -31,6 +33,7 @@ pub(crate) struct Kept {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Only {
     Alpha,
+    Coding,
     ContentType,
     Tearing,
 }

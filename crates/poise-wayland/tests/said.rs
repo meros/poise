@@ -3,7 +3,7 @@
 
 use fussy::client::{A, RawClient};
 use poise_types::SurfaceId;
-use poise_wayland::{ContentType, Said};
+use poise_wayland::{Coding, ContentType, Said};
 
 use crate::support::{Desk, orders};
 
@@ -20,7 +20,7 @@ struct Extra {
     gone: Option<(&'static str, bool)>,
 }
 
-const EXTRAS: [Extra; 3] = [
+const EXTRAS: [Extra; 4] = [
     Extra {
         manager: "wp_content_type_manager_v1",
         get: "get_surface_content_type",
@@ -47,6 +47,15 @@ const EXTRAS: [Extra; 3] = [
         args: || vec![A::U(1)],
         change: |said| said.tears = true,
         gone: None,
+    },
+    Extra {
+        manager: "wp_color_representation_manager_v1",
+        get: "get_surface",
+        taken: 1,
+        say: "set_coefficients_and_range",
+        args: || vec![A::U(1), A::U(1)],
+        change: |said| said.coding = Some(Coding::Rgb),
+        gone: Some(("wp_color_representation_surface_v1 error 4", false)),
     },
 ];
 

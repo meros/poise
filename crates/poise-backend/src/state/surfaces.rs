@@ -27,7 +27,6 @@ use crate::delegate_effect_shape;
 use crate::desktop_compat::monotonic_now;
 use crate::protocols::background_effect::committed_blur_region;
 use crate::protocols::color_management::commit_surface_color_description;
-use crate::protocols::color_representation::check_pixel_format;
 use crate::protocols::effect_shape::commit_surface_effect_shape;
 use crate::protocols::layer_shell::commit_layer_surface_state;
 use crate::protocols::window_view::committed_views;
@@ -492,8 +491,7 @@ impl CompositorHandler for PoiseState {
         add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
             // First: what is not taken is not waited for.
             state.skip_outgrown_replay(surface);
-            let replayed = surface.client().is_some_and(|c| state.is_returning(&c));
-            check_pixel_format(surface, replayed);
+            state.check_coding(surface);
             state.note_new_picture(surface);
             state.wait_for_client_drawing(surface);
         });

@@ -39,6 +39,7 @@ mod activation;
 mod alpha_modifier;
 mod capture;
 mod clients;
+mod color_representation;
 mod content_type;
 #[doc(hidden)]
 pub mod dispatch;
@@ -62,6 +63,7 @@ pub use capture::{
     CaptureFormats, CaptureId, CaptureSource, PictureDone, PictureFailure, PictureId, PictureWhen,
 };
 pub use clients::{ClientHost, Clients};
+pub use color_representation::{BufferChange, Coding};
 pub use content_type::ContentType;
 pub use event::{
     CaptureEvent, ClientEvent, Handed, SandboxEvent, ScreenEvent, ShellEvent, SurfaceEvent,
