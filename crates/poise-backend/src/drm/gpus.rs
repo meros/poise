@@ -19,11 +19,8 @@ use poise_buffer::{
 };
 use poise_kms::pretend::PretendHdr;
 use poise_kms::{Card, DrmCard};
-use poise_render::gles::{GlesRenderBackend, WallpaperWaker};
+use poise_render::gles::{GlDevice, GlesRenderBackend, WallpaperWaker};
 use poise_render::{RendererPreference, RendererSelectionReport, VulkanDevicePreference};
-use smithay::backend::egl::{EGLContext, EGLDisplay};
-use smithay::backend::renderer::ImportDma;
-use smithay::backend::renderer::gles::{GlesRenderer, ffi};
 use smithay::backend::session::Session;
 use smithay::reexports::drm::control::{PlaneType, connector, crtc};
 use smithay::reexports::drm::{Device as _, DriverCapability};
@@ -57,7 +54,7 @@ pub(super) struct GpuDevice {
     /// Allocates and renders, on Poise's own file. The card's may be shared with `poise-host`, where
     /// a driver screen would outlive a killed Poise.
     pub(super) gbm: GbmDevice,
-    pub(super) renderer: GlesRenderer,
+    pub(super) gl: GlDevice,
     pub(super) gles_backend: GlesRenderBackend,
     /// Draws the screens and captures when `auto` or `--renderer vulkan` leads to it. GLES
     /// stays ready to take over.
@@ -77,16 +74,11 @@ pub(super) struct GpuDevice {
 }
 
 impl GpuDevice {
-    /// What GL calls the GPU.
-    fn gl_name(&mut self) -> String {
-        gl_name(&mut self.renderer)
-    }
-
     /// Starts Vulkan on this GPU when it is asked for, and has it draw into buffers made as the
     /// screens' are. Without it GLES draws, and the answer says why.
     fn start_vulkan(&mut self, requested: RendererPreference) -> RendererSelectionReport {
         self.vulkan = None;
-        let gl_name = self.gl_name();
+        let gl_name = self.gl.name().to_string();
         let gl_is_software = is_software_gl(&gl_name);
         // Any other GPU could not read these buffers, or only by way of the CPU.
         let device = match self.render_node {
@@ -271,17 +263,17 @@ impl DrmRuntime {
         // dies; the card's file only gets framebuffers.
         let opened =
             open_render_file(&node, &drm_fd, true).and_then(|(own_file, on_render_node)| {
-                let (gbm, mut renderer) = open_gles(&own_file)?;
-                if !on_render_node || !is_software_gl(&gl_name(&mut renderer)) {
-                    return Ok((own_file, gbm, renderer));
+                let (gbm, gl) = open_gles(&own_file)?;
+                if !on_render_node || !is_software_gl(gl.name()) {
+                    return Ok((own_file, gbm, gl));
                 }
                 // Mesa then draws into the card's dumb buffers, which a render node does not give
                 // out: a virtual machine without 3D.
-                drop((renderer, gbm));
+                drop((gl, gbm));
                 let (own_file, _) = open_render_file(&node, &drm_fd, false)?;
-                open_gles(&own_file).map(|(gbm, renderer)| (own_file, gbm, renderer))
+                open_gles(&own_file).map(|(gbm, gl)| (own_file, gbm, gl))
             });
-        let (own_file, gbm, renderer) = match opened {
+        let (own_file, gbm, gl) = match opened {
             Ok(opened) => opened,
             Err(err) => {
                 warn!(path = %path.display(), "cannot draw on this card: {err}");
@@ -289,8 +281,8 @@ impl DrmRuntime {
             }
         };
 
-        let reads = renderer.dmabuf_formats();
-        let draws = renderer.egl_context().dmabuf_render_formats().clone();
+        let reads = gl.dmabuf_formats();
+        let draws = gl.dmabuf_render_formats();
         let render_node = node.node_with_type(NodeType::Render).and_then(Result::ok);
 
         let rt_weak = Rc::downgrade(self_rc);
@@ -348,7 +340,7 @@ impl DrmRuntime {
             cursor_size,
             quirks: CardQuirks::of(&driver),
             gbm,
-            renderer,
+            gl,
             gles_backend,
             vulkan: None,
             last_drawn: None,
@@ -409,7 +401,7 @@ impl DrmRuntime {
             Some(why) => {
                 warn!("drawing with GLES: {why}");
                 gpu.vulkan = None;
-                report_gles(self.renderer, &gpu.gl_name(), Some(why))
+                report_gles(self.renderer, gpu.gl.name(), Some(why))
             }
             None => gpu.start_vulkan(self.renderer),
         });
@@ -447,8 +439,8 @@ impl DrmRuntime {
         let last = self.vulkan_failed_at.replace(started);
         if last.is_some_and(|t| started.saturating_duration_since(t) < VULKAN_RETRY_AFTER) {
             error!("Vulkan failed again, GLES draws from now on: {why}");
-            let name = gpu.gl_name();
-            state.renderer = Some(report_gles(self.renderer, &name, Some(why)));
+            let name = gpu.gl.name();
+            state.renderer = Some(report_gles(self.renderer, name, Some(why)));
             self.vulkan_ended();
         } else {
             error!("Vulkan failed, starting it again: {why}");
@@ -595,35 +587,11 @@ fn open_render_file(
     Ok((fd, false))
 }
 
-/// GBM and a GLES renderer on `file`.
-fn open_gles(file: &CardFile) -> Result<(GbmDevice, GlesRenderer), String> {
+/// GBM and GLES on `file`.
+fn open_gles(file: &CardFile) -> Result<(GbmDevice, GlDevice), String> {
     let gbm = GbmDevice::new(file.clone()).map_err(|e| format!("GBM: {e}"))?;
-    // SAFETY: `gbm` is a valid open GBM device; the display keeps its own clone of it.
-    let display = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|e| format!("EGL: {e}"))?;
-    let context = EGLContext::new(&display).map_err(|e| format!("EGL context: {e}"))?;
-    // SAFETY: `context` is new and only this renderer has it.
-    let renderer = unsafe { GlesRenderer::new(context) }.map_err(|e| format!("GLES: {e}"))?;
-    Ok((gbm, renderer))
-}
-
-/// What GL calls the thing it draws with.
-fn gl_name(renderer: &mut GlesRenderer) -> String {
-    let read = |gl: &ffi::Gles2| {
-        // SAFETY: the context is current; GL returns null or a string that lives as long.
-        unsafe {
-            let name = gl.GetString(ffi::RENDERER);
-            (!name.is_null()).then(|| {
-                std::ffi::CStr::from_ptr(name.cast())
-                    .to_string_lossy()
-                    .into_owned()
-            })
-        }
-    };
-    renderer
-        .with_context(read)
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+    let gl = GlDevice::on_gbm(gbm.clone()).map_err(|e| e.to_string())?;
+    Ok((gbm, gl))
 }
 
 /// Resolve `--drm-device` paths (by-path symlinks included) to their device nodes.

@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use poise_buffer::{Dmabuf, Fence, FormatSet, Fourcc};
 use poise_math::{LinearRgba, Rect};
 use poise_render::gles::{
-    CaptureParams, DEFAULT_CLEAR_LINEAR, GlesRenderBackend, OffscreenGlesRenderer,
+    CaptureParams, DEFAULT_CLEAR_LINEAR, FirstRow, GlDevice, GlesRenderBackend,
+    OffscreenGlesRenderer,
 };
 use poise_render::wallpaper::{WallpaperSource, WallpaperWaker};
 use poise_render::{
@@ -22,11 +23,9 @@ use poise_render::{
     RendererSelectionReport, RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_scene::SceneGraph;
-use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
-use smithay::backend::renderer::{Bind, Offscreen as _};
 use smithay::reexports::wayland_server::protocol::wl_shm;
-use smithay::utils::{Rectangle, Size, Transform};
+use smithay::utils::Rectangle;
 use smithay::wayland::shm::with_buffer_contents;
 use tracing::{info, warn};
 
@@ -82,7 +81,7 @@ pub trait CaptureRenderer {
 
 /// The GLES renderer and the textures it draws with.
 pub struct GlesScene<'a> {
-    pub renderer: &'a mut GlesRenderer,
+    pub device: &'a mut GlDevice,
     pub backend: &'a mut GlesRenderBackend,
     pub textures: CaptureTextures<'a>,
 }
@@ -90,7 +89,7 @@ pub struct GlesScene<'a> {
 impl CaptureRenderer for GlesScene<'_> {
     fn import_dmabufs(&mut self, state: &mut PoiseState, graph: &RenderGraph) {
         if matches!(self.textures, CaptureTextures::State) {
-            ensure_graph_dmabufs_imported(self.renderer, state, graph);
+            ensure_graph_dmabufs_imported(self.device, state, graph);
         }
     }
 
@@ -104,50 +103,43 @@ impl CaptureRenderer for GlesScene<'_> {
             CaptureTextures::State => &state.gles_textures,
             CaptureTextures::External(map) => *map,
         };
-        let size = (shot.size.0 as i32, shot.size.1 as i32);
-        let params = |transform| CaptureParams {
-            physical_size: size.into(),
+        let params = |first_row| CaptureParams {
+            size: shot.size,
             scale: shot.scale,
-            transform,
+            first_row,
             clear_color: shot.clear,
             draw_wallpaper: shot.wallpaper,
         };
         match target {
             ShotTarget::Pixels(rgba) => {
-                let mut tex: GlesTexture = self
-                    .renderer
-                    .create_buffer(Fourcc::Abgr8888, Size::from(size))
+                let mut tex = (self.device.new_target(shot.size))
                     .map_err(|e| format!("capture target alloc failed: {e}"))?;
-                let mut target = self
-                    .renderer
-                    .bind(&mut tex)
+                let mut target = (self.device.target(&mut tex))
                     .map_err(|e| format!("capture target bind failed: {e}"))?;
                 // Readback already happened inside the GL context, so the fence is complete.
                 let _done = self
                     .backend
                     .render_capture(
-                        self.renderer,
+                        self.device,
                         &mut target,
                         shot.graph,
                         textures,
-                        params(Transform::Flipped180),
+                        params(FirstRow::Bottom),
                         Some(rgba),
                     )
                     .map_err(|e| format!("capture render failed: {e}"))?;
                 Ok(None)
             }
             ShotTarget::Dmabuf(mut dmabuf) => {
-                let mut target = self
-                    .renderer
-                    .bind(&mut dmabuf)
+                let mut target = (self.device.target_in(&mut dmabuf))
                     .map_err(|e| format!("dmabuf capture bind failed: {e}"))?;
                 self.backend
                     .render_capture(
-                        self.renderer,
+                        self.device,
                         &mut target,
                         shot.graph,
                         textures,
-                        params(Transform::Normal),
+                        params(FirstRow::Top),
                         None,
                     )
                     .map(|(_, done)| done)
@@ -633,7 +625,7 @@ pub(crate) fn report_gles(
 /// What draws the screens.
 pub(crate) enum ScreenRenderer<'a> {
     Gles {
-        renderer: &'a mut GlesRenderer,
+        device: &'a mut GlDevice,
         backend: &'a mut GlesRenderBackend,
     },
     Vulkan(&'a mut VulkanScene),
@@ -643,12 +635,12 @@ impl<'a> ScreenRenderer<'a> {
     /// Vulkan where there is one, else GLES.
     pub fn new(
         vulkan: &'a mut Option<Box<VulkanScene>>,
-        renderer: &'a mut GlesRenderer,
+        device: &'a mut GlDevice,
         backend: &'a mut GlesRenderBackend,
     ) -> Self {
         match vulkan {
             Some(scene) => Self::Vulkan(scene),
-            None => Self::Gles { renderer, backend },
+            None => Self::Gles { device, backend },
         }
     }
 
@@ -690,14 +682,14 @@ impl Offscreen {
     /// Gives back the memory of uploads while nothing is drawn.
     pub(crate) fn release_uploads(&mut self) {
         match self {
-            Self::Gles(gles) => poise_render::gles::release_uploads(&mut gles.renderer),
+            Self::Gles(gles) => gles.device.release_uploads(),
             Self::Vulkan(scene) => scene.release_uploads(),
         }
     }
 
     pub(crate) fn flush_uploads(&mut self, state: &mut PoiseState) {
         match self {
-            Self::Gles(gles) => flush_pending_shm_uploads_gles(&mut gles.renderer, state),
+            Self::Gles(gles) => flush_pending_shm_uploads_gles(&mut gles.device, state),
             Self::Vulkan(scene) => scene.flush_uploads(state),
         }
     }
@@ -705,7 +697,7 @@ impl Offscreen {
     pub(crate) fn ensure_wallpaper(&mut self, state: &PoiseState) {
         match self {
             Self::Gles(gles) => gles.backend.ensure_wallpaper(
-                &mut gles.renderer,
+                &mut gles.device,
                 state.wallpaper.as_ref(),
                 state.wallpaper_output_sizes(),
             ),
@@ -717,7 +709,7 @@ impl Offscreen {
         match self {
             Self::Gles(gles) => {
                 let mut scene = GlesScene {
-                    renderer: &mut gles.renderer,
+                    device: &mut gles.device,
                     backend: &mut gles.backend,
                     textures: CaptureTextures::State,
                 };
@@ -735,7 +727,7 @@ impl Offscreen {
     ) -> Result<(FrameStats, RgbaFrame), RenderError> {
         match self {
             Self::Gles(gles) => {
-                ensure_graph_dmabufs_imported(&mut gles.renderer, state, graph);
+                ensure_graph_dmabufs_imported(&mut gles.device, state, graph);
                 let shown = collect_graph_buffers(graph, state);
                 let drawn = gles.render_rgba(graph, &state.gles_textures);
                 drop(shown);

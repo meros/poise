@@ -455,7 +455,7 @@ impl DrmRuntime {
         };
         match &mut gpu.vulkan {
             Some(scene) => scene.flush_uploads(state),
-            None => flush_pending_shm_uploads_gles(&mut gpu.renderer, state),
+            None => flush_pending_shm_uploads_gles(&mut gpu.gl, state),
         }
     }
 
@@ -628,8 +628,7 @@ impl DrmRuntime {
         let _ = poise_render::take_driver_time();
         let started = Instant::now();
         let used = stall::ThreadUse::now();
-        let mut screen =
-            ScreenRenderer::new(&mut gpu.vulkan, &mut gpu.renderer, &mut gpu.gles_backend);
+        let mut screen = ScreenRenderer::new(&mut gpu.vulkan, &mut gpu.gl, &mut gpu.gles_backend);
         let fails = !was_lit && self.dark_release.released() && self.test_light_failures > 0;
         let mut result = if fails {
             self.test_light_failures -= 1;

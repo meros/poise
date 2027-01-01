@@ -18,9 +18,7 @@ use std::time::{Duration, Instant};
 
 use calloop::channel as loop_channel;
 use poise_render::GpuWaker;
-use poise_render::gles::trim_freed_buffers;
-use smithay::backend::egl::{EGLContext, get_proc_address};
-use smithay::backend::renderer::gles::ffi;
+use poise_render::gles::{HelperContext, SpareContext};
 use tracing::{debug, warn};
 
 /// Draw on the main thread after this long, finished or not.
@@ -212,11 +210,10 @@ impl VulkanWaker {
 
 /// The real job.
 struct GlJob {
-    gl: ffi::Gles2,
+    /// Current on the helper thread until the thread ends.
+    gl: HelperContext,
     vulkan: VulkanWaker,
     delay: Option<Duration>,
-    /// Current on the helper thread until the thread ends.
-    _context: EGLContext,
 }
 
 impl Job for GlJob {
@@ -226,74 +223,25 @@ impl Job for GlJob {
             warn!(?delay, "{DELAY_ENV} is set: slowing the GPU restore down");
             std::thread::sleep(delay);
         }
-        // SAFETY: plain GL calls on the context that is current on this thread.
-        let err = unsafe {
-            self.gl.ClearColor(0.0, 0.0, 0.0, 1.0);
-            self.gl.Clear(ffi::COLOR_BUFFER_BIT);
-            self.gl.Finish();
-            self.gl.GetError()
-        };
+        let gl = self.gl.draw_and_wait();
         let vulkan = self.vulkan.wake();
-        if err == ffi::NO_ERROR {
-            vulkan
-        } else {
-            Err(format!("GL error {err:#x}"))
-        }
+        gl.map_err(|e| e.to_string()).and(vulkan)
     }
 
     fn trim(&mut self) {
-        // SAFETY: the context is current on this thread.
-        unsafe { trim_freed_buffers(&self.gl) };
+        self.gl.trim_freed_buffers();
     }
 }
 
-/// Make `context` current on this thread, with a tiny target to draw to. A restore also wakes the
+/// Make `context` current on this thread. A restore also wakes the
 /// device in `vulkan`.
-pub fn gl_job(context: EGLContext, vulkan: VulkanWaker) -> Result<Box<dyn Job>, String> {
-    // SAFETY: the context is owned by this thread alone.
-    unsafe { context.make_current() }.map_err(|e| format!("helper context: {e}"))?;
-    // SAFETY: the context is current, so EGL can resolve the GL functions.
-    let gl = ffi::Gles2::load_with(|name| unsafe { get_proc_address(name) });
-    let (mut tex, mut fbo) = (0, 0);
-    // SAFETY: plain GL calls on the context that is current on this thread.
-    let status = unsafe {
-        gl.GenTextures(1, &mut tex);
-        gl.BindTexture(ffi::TEXTURE_2D, tex);
-        gl.TexImage2D(
-            ffi::TEXTURE_2D,
-            0,
-            ffi::RGBA8 as i32,
-            16,
-            16,
-            0,
-            ffi::RGBA,
-            ffi::UNSIGNED_BYTE,
-            std::ptr::null(),
-        );
-        gl.GenFramebuffers(1, &mut fbo);
-        gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
-        gl.FramebufferTexture2D(
-            ffi::FRAMEBUFFER,
-            ffi::COLOR_ATTACHMENT0,
-            ffi::TEXTURE_2D,
-            tex,
-            0,
-        );
-        gl.CheckFramebufferStatus(ffi::FRAMEBUFFER)
-    };
-    if status != ffi::FRAMEBUFFER_COMPLETE {
-        return Err(format!("helper framebuffer incomplete: {status:#x}"));
-    }
+pub fn gl_job(context: SpareContext, vulkan: VulkanWaker) -> Result<Box<dyn Job>, String> {
+    let gl = context.start().map_err(|e| e.to_string())?;
     let delay = std::env::var(DELAY_ENV)
         .ok()
         .and_then(|v| v.parse().ok())
         .map(Duration::from_millis);
-    Ok(Box::new(GlJob {
-        gl,
-        vulkan,
-        delay,
-        _context: context,
-    }))
+    Ok(Box::new(GlJob { gl, vulkan, delay }))
 }
 
 /// The value of `key` in an fdinfo text.

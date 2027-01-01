@@ -35,7 +35,6 @@ use super::PoiseState;
 use pixels::{decode_surface_shm_rgba, surface_buffer};
 
 pub use dmabuf::default_dmabuf_formats;
-pub(crate) use dmabuf::render_node_of;
 pub use pixels::is_fourcc_opaque;
 pub(crate) use pixels::{as_shown, decode_shm_buffer_rgba};
 

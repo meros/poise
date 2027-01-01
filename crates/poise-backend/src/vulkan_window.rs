@@ -8,17 +8,16 @@ use poise_buffer::{
     CardFile, Fence, Fourcc, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Layouts, Slot,
     Swapchain,
 };
+use poise_math::YuvCoding;
 use poise_render::VulkanDevicePreference;
+use poise_render::gles::{GlDevice, GlTarget, GlTexture};
 use poise_render::{RenderGraph, RendererPreference, RendererSelectionReport};
-use smithay::backend::renderer::gles::{GlesError, GlesRenderer, GlesTexture};
-use smithay::backend::renderer::{Frame, ImportDma, ImportMem, Renderer, Texture};
 use smithay::backend::winit::WinitGraphicsBackend;
-use smithay::utils::{Rectangle, Transform};
 use tracing::{info, warn};
 
 use crate::nested::collect_graph_buffers;
 use crate::renderer::{CaptureRenderer, VulkanScene, start_vulkan};
-use crate::state::{PoiseState, render_node_of};
+use crate::state::PoiseState;
 
 const FORMAT: Fourcc = Fourcc::Xrgb8888;
 
@@ -33,24 +32,24 @@ pub(crate) struct VulkanWindow {
 }
 
 impl VulkanWindow {
-    /// The Vulkan renderer on the GPU that `renderer` draws the window with, when it is asked for
+    /// The Vulkan renderer on the GPU that `device` draws the window with, when it is asked for
     /// and works.
     pub fn start(
         requested: RendererPreference,
-        renderer: &GlesRenderer,
+        device: &GlDevice,
     ) -> (Option<Self>, RendererSelectionReport) {
-        let node = render_node_of(renderer);
+        let node = device.render_node();
         let number = node
             .as_ref()
             .and_then(|path| std::fs::metadata(path).ok())
             .map(|meta| std::os::unix::fs::MetadataExt::rdev(&meta));
-        let device = number.map_or(
+        let gpu = number.map_or(
             VulkanDevicePreference::Software,
             VulkanDevicePreference::RenderNode,
         );
-        let (scene, report) = start_vulkan(requested, device);
+        let (scene, report) = start_vulkan(requested, gpu);
         let window = scene.map(|scene| {
-            let buffers = match node.map(|path| buffers(&path, &scene, renderer)) {
+            let buffers = match node.map(|path| buffers(&path, &scene, device)) {
                 Some(Ok(buffers)) => Some(buffers),
                 Some(Err(err)) => {
                     warn!("no buffers that Vulkan and the window share, using memory: {err}");
@@ -71,7 +70,7 @@ impl VulkanWindow {
     /// Draws `graph` and copies it to the window, which the caller then submits.
     pub fn draw(
         &mut self,
-        window: &mut WinitGraphicsBackend<GlesRenderer>,
+        window: &mut WinitGraphicsBackend<GlDevice>,
         state: &mut PoiseState,
         graph: &RenderGraph,
     ) -> Result<(), String> {
@@ -99,8 +98,9 @@ impl VulkanWindow {
             self.shown = Some(slot);
             let picture = window
                 .renderer()
-                .import_dmabuf(&dmabuf, None)
-                .map_err(|e| format!("the window cannot read the frame: {e}"))?;
+                .import(&dmabuf, YuvCoding::default(), true)
+                .map_err(|e| format!("the window cannot read the frame: {e}"))?
+                .texture;
             (picture, fence)
         } else {
             let (stats, frame) = self
@@ -109,10 +109,10 @@ impl VulkanWindow {
                 .render_rgba_with_age(graph, 1)
                 .map_err(|e| e.to_string())?;
             state.scene.damage.add_rects(stats.copies_wait_at);
-            let size = (frame.width as i32, frame.height as i32).into();
+            let size = (frame.width, frame.height);
             let picture = window
                 .renderer()
-                .import_memory(&frame.data, Fourcc::Abgr8888, size, false)
+                .upload(&frame.data, Fourcc::Abgr8888, size)
                 .map_err(|e| format!("the window cannot take the frame: {e}"))?;
             (picture, None)
         };
@@ -124,44 +124,29 @@ impl VulkanWindow {
 }
 
 fn copy_to_window(
-    window: &mut WinitGraphicsBackend<GlesRenderer>,
-    picture: &GlesTexture,
+    window: &mut WinitGraphicsBackend<GlDevice>,
+    picture: &GlTexture,
     done: Option<&Fence>,
 ) -> Result<(), String> {
-    let failed = |e: GlesError| format!("window: {e}");
     // Before the window is bound: the wait makes the context current without the window's surface.
     if let Some(done) = done {
-        window.renderer().wait(done).map_err(failed)?;
+        let waited = window.renderer().wait(done);
+        waited.map_err(|e| e.to_string())?;
     }
     let size = window.window_size();
-    let (renderer, mut target) = window.bind().map_err(|e| format!("window: {e}"))?;
-    let mut copy = || {
-        let mut frame = renderer.render(&mut target, size, Transform::Flipped180)?;
-        let whole = picture.size();
-        let at = Rectangle::from_size((whole.w, whole.h).into());
-        frame.render_texture_from_to(
-            picture,
-            Rectangle::from_size(whole.to_f64()),
-            at,
-            &[at],
-            &[at],
-            Transform::Normal,
-            1.0,
-            None,
-            &[],
-        )?;
-        frame.finish().map(|_| ())
-    };
-    copy().map_err(failed)
+    let size = (size.w.max(0) as u32, size.h.max(0) as u32);
+    let (device, target) = window.bind().map_err(|e| format!("window: {e}"))?;
+    let shown = device.show(&mut GlTarget::from(target), size, picture);
+    shown.map_err(|e| e.to_string())
 }
 
-/// Buffers on the GPU at `node` that Vulkan can draw into and `renderer` can read.
+/// Buffers on the GPU at `node` that Vulkan can draw into and `device` can read.
 fn buffers(
     node: &std::path::Path,
     scene: &VulkanScene,
-    renderer: &GlesRenderer,
+    device: &GlDevice,
 ) -> Result<Buffers, String> {
-    let layouts = Layouts::for_format(FORMAT, &renderer.dmabuf_formats(), &scene.formats().1)
+    let layouts = Layouts::for_format(FORMAT, &device.dmabuf_formats(), &scene.formats().1)
         .ok_or_else(|| format!("no common modifier for {FORMAT:?}"))?;
     let file = std::fs::OpenOptions::new()
         .read(true)

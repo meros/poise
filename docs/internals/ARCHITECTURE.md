@@ -153,6 +153,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | Graphics cards, VT switches, input devices | `poise-backend/src/drm/mod.rs` names the file for each |
 | What is drawn, and in which order | `poise-render/src/graph/emit.rs`; what is left out: `poise-render/src/graph/culling.rs` |
 | How it is drawn | `poise-render/src/gles/` and `poise-render/src/vulkan/`; the shaders of both: `poise-render/src/shaders.rs` |
+| The GL context, uploads and imports of GLES | `poise-render/src/gles/device.rs` |
 | An answer to `swaymsg` | `poise-ipc/src/server.rs`; its JSON: `poise-ipc/src/types.rs` |
 | What agents can do | `poise-ai/src/protocol/dispatch/` and `poise-shell-i3/src/ai/` |
 | Which windows were used last, and Alt+Tab | `poise-wm/src/recent.rs`, `poise-shell-i3/src/window_switcher.rs` and, for its row of pictures, `poise-shell-i3/src/window_row.rs` |

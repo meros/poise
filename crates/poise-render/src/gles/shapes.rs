@@ -1,9 +1,9 @@
 //! Drawing what has no picture: areas, outlines, shadows and text.
 
+use super::device::ffi;
+use super::device::ffi::types::{GLint, GLsizei};
 use poise_math::{LinearRgba, Mat4, Rect, Squircle, Srgba};
 use poise_types::TextFont;
-use smithay::backend::renderer::gles::ffi;
-use smithay::backend::renderer::gles::ffi::types::{GLint, GLsizei};
 
 use super::frame::covers_output;
 use super::pipeline::GlesPipeline;

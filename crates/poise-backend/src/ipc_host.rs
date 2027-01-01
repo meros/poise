@@ -169,7 +169,7 @@ impl EngineCommands<'_> {
         let drawn = match offscreen {
             Offscreen::Gles(gles) => {
                 // This renderer draws with textures of its own.
-                ensure_graph_dmabufs_imported(&mut gles.renderer, state, &graph);
+                ensure_graph_dmabufs_imported(&mut gles.device, state, &graph);
                 let dmabufs: Vec<u64> = (state.committed_buffers.values())
                     .filter(|b| b.dmabuf.is_some())
                     .map(|b| b.buffer_id)

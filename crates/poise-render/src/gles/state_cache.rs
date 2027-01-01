@@ -5,13 +5,13 @@
 //!
 //! What is cached, and why it stays true:
 //! - **Uniform values**, per (program, location). A uniform belongs to its program object, and
-//!   only Poise's own code sets uniforms on Poise's programs. Smithay, captures and imports use
+//!   only Poise's own code sets uniforms on Poise's programs. Uploads and imports use
 //!   their own programs, so they cannot change these values. A program id can come back only after
 //!   the program is deleted. A pipeline keeps its programs as long as it lives, and a new one
 //!   (context loss) comes with a new cache. Code that deletes a program must clear the cache.
 //! - **The current program**, within one [`CachedGl`] only. A `CachedGl` is made for each entry
 //!   into Poise's GL code (a frame, a capture, a trim) and starts with the program unknown. Code
-//!   outside Poise (Smithay's renderer, EGL image imports, the cursor) runs only between those
+//!   outside Poise (`GlDevice`: uploads, imports, the binding of a target) runs only between those
 //!   entries, never inside one.
 //!
 //! A debug build checks the cache against `glGet` at the end of each frame
@@ -23,8 +23,8 @@
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 
-use smithay::backend::renderer::gles::ffi;
-use smithay::backend::renderer::gles::ffi::types::{GLboolean, GLfloat, GLint, GLsizei, GLuint};
+use super::device::ffi;
+use super::device::ffi::types::{GLboolean, GLfloat, GLint, GLsizei, GLuint};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum Kind {

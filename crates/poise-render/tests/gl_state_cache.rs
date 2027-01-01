@@ -11,7 +11,7 @@ use crate::support::buffer;
 
 use buffer::buffer;
 use poise_math::{LinearRgba, Rect, Squircle, Srgba};
-use poise_render::gles::OffscreenGlesRenderer;
+use poise_render::gles::{GlDevice, OffscreenGlesRenderer};
 use poise_render::{KmsCapabilities, RenderGraph, RgbaFrame};
 use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind};
 use poise_wm::WindowBlur;
@@ -242,7 +242,6 @@ fn first_render_node() -> Option<std::path::PathBuf> {
 /// A GLES renderer on `node` through GBM, as the DRM backend makes it.
 fn render_node(node: &std::path::Path) -> OffscreenGlesRenderer {
     use poise_buffer::{CardFile, GbmDevice};
-    use smithay::backend::egl::EGLDisplay;
     use std::os::fd::OwnedFd;
 
     let file = std::fs::OpenOptions::new()
@@ -252,7 +251,6 @@ fn render_node(node: &std::path::Path) -> OffscreenGlesRenderer {
         .expect("open the render node");
     let fd = CardFile::new(OwnedFd::from(file));
     let gbm = GbmDevice::new(fd).expect("GBM");
-    // SAFETY: `gbm` is a valid GBM device; the display keeps its own clone of it.
-    let display = unsafe { EGLDisplay::new(gbm) }.expect("EGL on GBM");
-    OffscreenGlesRenderer::from_egl_display_sized(display, 640, 400).expect("GLES")
+    let device = GlDevice::on_gbm(gbm).expect("EGL on GBM");
+    OffscreenGlesRenderer::sized(device, 640, 400).expect("GLES")
 }

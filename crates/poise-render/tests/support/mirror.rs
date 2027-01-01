@@ -29,16 +29,14 @@ use std::time::Instant;
 
 use poise_buffer::{CardFile, Dmabuf, Fourcc, GbmDevice};
 use poise_math::{Rect, TransferFunction, YuvCoding, pq_to_nits};
-use poise_render::gles::{CaptureParams, ImportedTexture, OffscreenGlesRenderer, TargetFormat};
+use poise_render::gles::{
+    CaptureParams, FirstRow, GlDevice, ImportedTexture, OffscreenGlesRenderer, TargetFormat,
+};
 use poise_render::{
     CaptureLook, DrawOp, FrameStats, HdrFrame, PassKind, RenderError, RenderGraph, RgbaFrame,
     VulkanDevicePreference, VulkanRenderBackend,
 };
 use poise_types::Wallpaper;
-use smithay::backend::egl::EGLDisplay;
-use smithay::backend::renderer::gles::GlesTexture;
-use smithay::backend::renderer::{Bind, Offscreen};
-use smithay::utils::Transform;
 
 const TOLERANCE: u8 = 2;
 const EFFECT_TOLERANCE: u8 = 4;
@@ -92,9 +90,7 @@ impl Mirror {
         let number = file.metadata().map_err(|e| err(&e))?.rdev();
         let fd = CardFile::new(OwnedFd::from(file));
         let gbm = GbmDevice::new(fd.clone()).map_err(|e| err(&e))?;
-        // SAFETY: a valid GBM device, of which the display keeps a clone.
-        let display = unsafe { EGLDisplay::new(gbm) }.map_err(|e| err(&e))?;
-        let gles = OffscreenGlesRenderer::from_egl_display_sized(display, 64, 64)?;
+        let gles = OffscreenGlesRenderer::sized(GlDevice::on_gbm(gbm)?, 64, 64)?;
         let device = VulkanDevicePreference::RenderNode(number);
         Ok((Self::with_vulkan(gles, device)?, fd))
     }
@@ -153,8 +149,7 @@ impl Mirror {
         coding: YuvCoding,
         opaque: bool,
     ) -> Result<(), RenderError> {
-        let renderer = &mut self.gles.renderer;
-        let texture = poise_render::gles::import_dmabuf(renderer, dmabuf, coding, opaque)?;
+        let texture = self.gles.device.import(dmabuf, coding, opaque)?;
         self.gles.textures.insert(id, texture);
         self.vulkan().import_dmabuf(id, dmabuf, coding, opaque)
     }
@@ -162,7 +157,7 @@ impl Mirror {
     /// Both draw a copy of the client's dmabuf `id` from the next frame on.
     pub fn take_over(&mut self, id: u64, format: Fourcc) {
         let of = &self.gles.textures[&id];
-        let copy = poise_render::gles::own_copy(&mut self.gles.renderer, of, format);
+        let copy = self.gles.device.copy_of(of, format);
         let copy = copy.expect("a copy").expect("a format GLES copies");
         self.gles.textures.insert(id, copy);
         self.vulkan().take_over(id);
@@ -171,7 +166,7 @@ impl Mirror {
     /// The same wallpaper for both, from an image file or a colour.
     pub fn set_wallpaper(&mut self, wallpaper: &Wallpaper) {
         self.gles.backend.ensure_wallpaper(
-            &mut self.gles.renderer,
+            &mut self.gles.device,
             Some(wallpaper),
             std::iter::empty(),
         );
@@ -194,7 +189,7 @@ impl Mirror {
     pub fn remove_wallpaper(&mut self) {
         self.gles
             .backend
-            .ensure_wallpaper(&mut self.gles.renderer, None, std::iter::empty());
+            .ensure_wallpaper(&mut self.gles.device, None, std::iter::empty());
         if let Some(vulkan) = &mut self.vulkan {
             vulkan.set_wallpaper_rgba(None).expect("remove");
         }
@@ -204,9 +199,7 @@ impl Mirror {
         if let Some(vulkan) = &mut self.vulkan {
             vulkan.release_rebuildable();
         }
-        self.gles
-            .backend
-            .release_rebuildable(&mut self.gles.renderer)
+        self.gles.backend.release_rebuildable(&mut self.gles.device)
     }
 
     pub fn set_scene_format(&mut self, format: TargetFormat) {
@@ -264,25 +257,21 @@ impl Mirror {
     /// `graph` as a screen capture of `look.size` pixels, drawn by both and compared.
     pub fn capture(&mut self, graph: &RenderGraph, look: CaptureLook) -> RgbaFrame {
         let (w, h) = look.size;
-        let size = (w as i32, h as i32);
         let params = CaptureParams {
-            physical_size: size.into(),
+            size: look.size,
             scale: graph.kms_plan.scale,
-            transform: Transform::Flipped180,
+            first_row: FirstRow::Bottom,
             clear_color: look.clear_color,
             draw_wallpaper: look.wallpaper,
         };
         let gles = &mut self.gles;
-        let mut texture: GlesTexture = gles
-            .renderer
-            .create_buffer(Fourcc::Abgr8888, size.into())
-            .expect("a target");
-        let mut target = gles.renderer.bind(&mut texture).expect("bind");
+        let mut texture = gles.device.new_target(look.size).expect("a target");
+        let mut target = gles.device.target(&mut texture).expect("bind");
         let mut rgba = Vec::new();
         let _done = gles
             .backend
             .render_capture(
-                &mut gles.renderer,
+                &mut gles.device,
                 &mut target,
                 graph,
                 &gles.textures,
