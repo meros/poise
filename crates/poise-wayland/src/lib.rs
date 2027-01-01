@@ -22,7 +22,8 @@
 //!    is due next, and then asks for that.
 //! 5. **State that changes is in [`Clients`],** as plain fields: Wayland is read on one thread. The
 //!    data of an object holds only what stays the same as long as it lives. What belongs to a surface
-//!    is in its record in `surfaces.rs`, and goes with the surface.
+//!    is in its record in `surfaces.rs`, and goes with the surface. What an app says of one counts from
+//!    its next commit on: that is a field of [`Said`].
 //! 6. **An end is told once,** whether the app destroyed the object or is gone itself.
 //! 7. **The half of a protocol that is not Wayland** (a table, a state machine) is a file of its
 //!    own that names no protocol object, with its tests in it.
@@ -47,6 +48,7 @@ mod idle_inhibit;
 mod idle_notify;
 mod output_management;
 mod presentation;
+mod said;
 mod screens;
 mod security_context;
 mod serial;
@@ -64,6 +66,7 @@ pub use event::{
 };
 pub use output_management::{Head, HeadState, HeadWish, LayoutId, LayoutResult, ModeWish};
 pub use presentation::{Flip, Refresh, Shown};
+pub use said::Said;
 pub use screens::ScreenInfo;
 pub use security_context::Sandbox;
 pub use serial::Serial;

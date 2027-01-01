@@ -1,0 +1,64 @@
+//! What apps say of a surface besides its picture, such as its colours. It counts from the surface's
+//! next commit on, and a part of a window waits with it for the window, as its picture does.
+
+use poise_types::SurfaceId;
+use smithay::wayland::compositor::{Cacheable, with_states};
+use wayland_server::DisplayHandle;
+
+use crate::surfaces::Only;
+use crate::{Clients, ContentType, Surfaces};
+
+/// What the app of a surface said of it. Each protocol has its part.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Said {
+    pub content: ContentType,
+}
+
+/// The copy has what changes with a commit until #292.
+impl Cacheable for Said {
+    fn commit(&mut self, _: &DisplayHandle) -> Self {
+        self.clone()
+    }
+
+    fn merge_into(self, into: &mut Self, _: &DisplayHandle) {
+        *into = self;
+    }
+}
+
+impl Surfaces {
+    /// Change what counts from the next commit of `surface` on.
+    pub(crate) fn say(&mut self, surface: SurfaceId, change: impl FnOnce(&mut Said)) {
+        if let Some((object, kept)) = self.object_and_kept(surface) {
+            kept.spoke = true;
+            with_states(object, |states| {
+                change(states.cached_state.get::<Said>().pending());
+            });
+        }
+    }
+
+    /// The object with which an app said something of `surface` is gone, and with it what it said.
+    pub(crate) fn unsay(
+        &mut self,
+        surface: SurfaceId,
+        object: Only,
+        change: impl FnOnce(&mut Said),
+    ) {
+        if let Some(kept) = self.kept(surface) {
+            kept.release(object);
+            if kept.spoke {
+                self.say(surface, change);
+            }
+        }
+    }
+}
+
+impl<H> Clients<H> {
+    /// What `read` finds in what the app of `surface` said of it, as of its last commit. `None`: it
+    /// never said anything. That is so for most, and costs a commit nothing.
+    pub fn said<T>(&self, surface: SurfaceId, read: impl FnOnce(&Said) -> T) -> Option<T> {
+        let object = self.surfaces.object_that_spoke(surface)?;
+        Some(with_states(object, |states| {
+            read(states.cached_state.get::<Said>().current())
+        }))
+    }
+}
