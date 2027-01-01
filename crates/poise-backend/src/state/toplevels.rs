@@ -99,7 +99,12 @@ impl PoiseState {
     fn toplevel_did(&mut self, surface: SurfaceId, act: ToplevelAct) {
         let window = self.surface_to_window.get(&surface).copied();
         match act {
-            ToplevelAct::Title => self.crash_if_asked(surface),
+            ToplevelAct::Title => {
+                self.crash_if_asked(surface);
+                if let Some(window) = window {
+                    self.toplevel_renamed(window, surface);
+                }
+            }
             ToplevelAct::Parent => {
                 if let Some(window) = window {
                     self.toplevel_parent_changed(window, surface);

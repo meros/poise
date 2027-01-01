@@ -271,6 +271,23 @@ impl PoiseState {
         world_changed
     }
 
+    /// `xdg_toplevel.set_title` after the window opened. It does not wait for a commit: an app whose
+    /// picture stays the same makes none.
+    pub(crate) fn toplevel_renamed(&mut self, window: WindowId, surface: SurfaceId) {
+        let says = self.clients.toplevel_wish(surface).unwrap_or_default();
+        self.clients
+            .name_window(window, says.title.as_deref(), says.app_id.as_deref());
+        let changes = self.world.update_window(window, |w| {
+            if let Some(title) = says.title {
+                w.title = title;
+            }
+        });
+        if changes.any() {
+            self.deliver(&Event::WindowChanged { window, changes });
+            self.scene_sync_pending = true;
+        }
+    }
+
     /// `xdg_toplevel.set_parent` after the window opened.
     pub(crate) fn toplevel_parent_changed(&mut self, window: WindowId, surface: SurfaceId) {
         let parent = self

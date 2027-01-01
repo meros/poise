@@ -650,7 +650,8 @@ fn sway_ipc_parity_for_waybar_modules_and_i3ipc_clients() {
         .as_ref()
         .expect("toplevel")
         .set_title("Second title".to_string());
-    app.commit_surface();
+    // Without a commit: the picture is the same.
+    app.conn.flush().expect("flush");
     // The first `title` event (Untitled -> "First title") came with the initial commit.
     let title_ev = next_event_where(&mut sub, EventType::Window, "title", |ev| {
         ev["container"]["name"] == "Second title"
