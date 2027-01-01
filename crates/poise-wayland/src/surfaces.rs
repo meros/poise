@@ -9,6 +9,7 @@ use wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::color_representation::Representation;
 use crate::fractional_scale::Scale;
+use crate::shell::Layer;
 
 #[derive(Debug)]
 struct Surface {
@@ -27,6 +28,8 @@ pub(crate) struct Kept {
     pub(crate) scale: Scale,
     /// The screens that it is on.
     pub(crate) screens: Vec<OutputId>,
+    /// It is a panel.
+    pub(crate) layer: Option<Layer>,
 }
 
 /// An object that a surface can have one of at a time.
@@ -87,6 +90,11 @@ impl Surfaces {
     /// What is kept of `id`. `None`: the surface is gone.
     pub(crate) fn kept(&mut self, id: SurfaceId) -> Option<&mut Kept> {
         Some(&mut self.all.get_mut(&id)?.kept)
+    }
+
+    /// The same, to look at it.
+    pub(crate) fn look(&self, id: SurfaceId) -> Option<&Kept> {
+        Some(&self.all.get(&id)?.kept)
     }
 
     pub(crate) fn object_and_kept(&mut self, id: SurfaceId) -> Option<(&WlSurface, &mut Kept)> {

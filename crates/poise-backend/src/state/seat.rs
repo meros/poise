@@ -38,7 +38,7 @@ impl PoiseState {
                     && l.keyboard_interactivity == LayerKeyboardInteractivity::Exclusive
             })
             .max_by_key(|l| (l.layer.base_z_index(), l.id))
-            .map(|l| l.layer_surface.wl_surface().clone());
+            .map(|l| l.surface.clone());
 
         let on_demand_layer = self
             .focused_layer_surface
@@ -53,7 +53,7 @@ impl PoiseState {
                             | LayerKeyboardInteractivity::Exclusive
                     )
             })
-            .map(|l| l.layer_surface.wl_surface().clone());
+            .map(|l| l.surface.clone());
 
         if on_demand_layer.is_none() {
             self.focused_layer_surface = None;

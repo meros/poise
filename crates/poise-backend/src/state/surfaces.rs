@@ -27,7 +27,6 @@ use crate::delegate_effect_shape;
 use crate::desktop_compat::monotonic_now;
 use crate::protocols::background_effect::committed_blur_region;
 use crate::protocols::effect_shape::commit_surface_effect_shape;
-use crate::protocols::layer_shell::commit_layer_surface_state;
 use crate::protocols::window_view::committed_views;
 
 pub(crate) use subsurfaces::SubsurfaceUpdate;
@@ -149,10 +148,16 @@ impl PoiseState {
         }
     }
 
-    /// Clean up all compositor state, scene nodes, pending uploads, and GPU/RAM resources of a
-    /// `wl_surface` that is destroyed, or has lost its role and may get another. Its number, and what
-    /// its app said of it, stay as long as it lives.
+    /// A `wl_surface` is gone, and all that there was of it.
     pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
+        self.forget_content(key);
+        self.clients.surfaces.forget(key);
+    }
+
+    /// A surface shows nothing any more: its content, what is drawn of it and what waits for that.
+    /// It keeps its number, and with it what other protocols know of it, as it can come back: GTK
+    /// opens a menu again on the surface that it had.
+    pub(crate) fn forget_content(&mut self, key: &ObjectId) {
         self.pending_toplevels.remove(key);
         self.forget_ready_window(key);
         self.toplevel_policy.forget_surface(key);
@@ -500,7 +505,6 @@ impl CompositorHandler for PoiseState {
         self.forget_lock_surface(surface);
         self.forget_ime_popup_surface(surface);
         self.forget_surface(&surface.id());
-        self.clients.surfaces.forget(&surface.id());
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -701,12 +705,9 @@ impl CompositorHandler for PoiseState {
             self.drop_picture_of_same_size(window, sid);
         }
 
-        // If this surface is a custom zwlr-layer-shell surface, commit double-buffered layer state
-        // and re-run the exclusive-zone solver.
         // A panel that only draws a new frame (a clock ticking) keeps its place: no arrange.
-        if let Some(state_changed) = commit_layer_surface_state(surface)
-            && let Some(layer_entry) = self.layer_surfaces.get_mut(&surface.id())
-        {
+        let state_changed = self.clients.layer_committed(sid);
+        if let Some(layer_entry) = self.layer_surfaces.get_mut(&surface.id()) {
             let has_buf = self
                 .scene
                 .surfaces
