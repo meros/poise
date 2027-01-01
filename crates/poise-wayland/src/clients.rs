@@ -9,8 +9,8 @@ use crate::dispatch::{Audience, Host, announce, wire};
 use crate::{ClientEvent, Surfaces};
 
 /// What Poise holds for an app that does not read, before it closes the connection. As much as
-/// `poise-host` holds. The library's own limit is a few KiB, which a fast mouse fills while an app
-/// is busy for a moment.
+/// `poise-host` holds (`poise_host::app::MAX_BACKLOG`), which reads for the apps when it is there.
+/// The library's 4 KiB had Poise close apps that were busy for a moment.
 const UNREAD_BYTES: usize = 16 * 1024 * 1024;
 
 /// Who has the [`Clients`] and hears of what the apps do: Poise, or the host of a test.
