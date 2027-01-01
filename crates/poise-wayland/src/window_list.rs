@@ -37,7 +37,7 @@ impl Window {
         };
         let version = list.version();
         let Ok(handle) =
-            client.create_resource::<wire::ExtForeignToplevelHandleV1, _, H>(display, version, id)
+            H::create::<wire::ExtForeignToplevelHandleV1>(&client, display, version, id)
         else {
             return;
         };

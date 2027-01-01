@@ -5,7 +5,7 @@ use wayland_server::protocol::wl_shm::Format;
 use wayland_server::{DataInit, Resource};
 
 use super::{CaptureFormats, CaptureId, CaptureSource, PictureFailure, PictureId, PictureWhen};
-use crate::dispatch::{Audience, Call, Global, Host, Interface, OfScreen, Plain, wire};
+use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain, wire};
 use crate::{CaptureEvent, ClientEvent, Clients};
 
 /// `DRM_FORMAT_XRGB8888`, which every app can read.
@@ -99,13 +99,13 @@ impl Interface for wire::ZwlrScreencopyManagerV1 {
         let captures = &mut call.clients.captures;
         let capture = CaptureId(captures.next());
         let frame = Frame {
-            object: new.init(frame, capture),
+            object: H::init(new, frame, capture),
             told: false,
             ended: false,
             asked: None,
         };
         captures.frames.insert(capture, frame);
-        let screen = *output.data::<OfScreen>().expect("made here");
+        let screen = *output.own_data().expect("made here");
         let started = CaptureEvent::Started {
             capture,
             client: call.client.clone(),

@@ -1,6 +1,6 @@
 //! `zwp_primary_selection_v1`: what is marked, for the middle button.
 
-use wayland_server::{DataInit, Resource};
+use wayland_server::DataInit;
 
 use super::board::Board;
 use super::choice::Actions;
@@ -26,11 +26,11 @@ impl Interface for wire::ZwpPrimarySelectionDeviceManagerV1 {
             Request::CreateSource { id } => {
                 let selections = &mut call.clients.selections;
                 let source = selections.next_source();
-                let object = SourceObject::Primary(new.init(id, source));
+                let object = SourceObject::Primary(H::init(new, id, source));
                 selections.add_source(source, object, Actions::NONE);
             }
             Request::GetDevice { id, .. } => {
-                let device = new.init(id, ());
+                let device = H::init(new, id, ());
                 call.clients.add_device(Device::Primary(device));
             }
             _ => {}
@@ -70,7 +70,7 @@ impl Interface for wire::ZwpPrimarySelectionDeviceV1 {
     ) -> Option<ClientEvent> {
         use wire::zwp_primary_selection_device_v1::Request;
         if let Request::SetSelection { source, serial } = request {
-            let source = source.and_then(|s| s.data::<SourceId>().copied());
+            let source = source.and_then(|s| s.own_data().copied());
             let app = call.client.id();
             (call.clients).copy(Board::Primary, &app, source, serial, call.now_ms);
         }

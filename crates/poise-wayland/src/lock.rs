@@ -191,10 +191,10 @@ impl Interface for wire::ExtSessionLockManagerV1 {
         let locks = &mut call.clients.locks;
         locks.last += 1;
         let lock = LockId(locks.last);
-        let object = new.init(id, lock);
+        let object = H::init(new, id, lock);
         // Whose connection has ended may not be cleaned up yet.
         if let Some(owner) = locks.owner.take_if(|owner| !owner.is_alive())
-            && let Some(owner) = owner.data::<LockId>()
+            && let Some(owner) = owner.own_data()
         {
             locks.hold.left(owner);
         }
@@ -259,7 +259,7 @@ impl Interface for wire::ExtSessionLockV1 {
                 let screen = call.clients.screen(&output);
                 let (surface, kept) = call.clients.surfaces.entry(&object);
                 kept.lock = Some(LockFace {
-                    object: new.init(id, surface),
+                    object: H::init(new, id, surface),
                     lock,
                     output,
                     sizes: Configures::default(),

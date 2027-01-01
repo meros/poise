@@ -62,7 +62,7 @@ impl Interface for wire::XdgActivationV1 {
         use wire::xdg_activation_v1::Request;
         match request {
             Request::GetActivationToken { id } => {
-                let token = new.init(id, ());
+                let token = H::init(new, id, ());
                 let drafts = &mut call.clients.activation.drafts;
                 drafts.insert(token.id(), Draft::default());
                 None

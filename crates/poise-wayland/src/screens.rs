@@ -6,7 +6,7 @@ use poise_math::ColorDescription;
 use poise_types::{OutputId, OutputTransform, SurfaceId};
 use wayland_server::backend::GlobalId;
 use wayland_server::protocol::wl_output::{self, Mode, WlOutput};
-use wayland_server::{Client, DataInit, DisplayHandle, GlobalDispatch, New, Resource, WEnum};
+use wayland_server::{Client, DataInit, Resource, WEnum};
 
 use crate::dispatch::{Call, Global, Host, Interface, OfScreen, Plain, wire};
 use crate::{ClientEvent, Clients};
@@ -92,7 +92,7 @@ impl Screens {
     }
 
     fn of(&self, object: &WlOutput) -> Option<&Screen> {
-        self.all.get(object.data::<OfScreen>()?)
+        self.all.get(object.own_data()?)
     }
 }
 
@@ -241,7 +241,7 @@ impl<H: Host> Clients<H> {
                 }
                 continue;
             }
-            let global = display.create_global::<H, WlOutput, OfScreen>(4, info.id);
+            let global = H::announce_screen(display, 4, info.id);
             let screen = Screen {
                 first: info.clone(),
                 info,
@@ -298,37 +298,24 @@ impl<H> Clients<H> {
         }
     }
 
-    /// Which screen an app means. `None`: one that is gone, which the app may not know yet.
-    #[must_use]
-    pub fn screen(&self, object: &WlOutput) -> Option<OutputId> {
-        Some(self.screens.of(object)?.info.id)
-    }
-}
-
-impl<H> GlobalDispatch<WlOutput, OfScreen, H> for Clients<H>
-where
-    H: Host,
-{
-    fn bind(
-        host: &mut H,
-        _: &DisplayHandle,
-        client: &Client,
-        object: New<WlOutput>,
-        id: &OfScreen,
-        new: &mut DataInit<'_, H>,
-    ) {
-        let object = new.init(object, *id);
-        let clients = host.clients();
-        let Some(screen) = clients.screens.all.get_mut(id) else {
+    /// An app has the global of screen `id` now, as `object`.
+    pub(crate) fn bound_screen(&mut self, client: &Client, object: WlOutput, id: OutputId) {
+        let Some(screen) = self.screens.all.get_mut(&id) else {
             return;
         };
         screen.introduce(&object);
-        for (surface, kept) in clients.surfaces.all_kept() {
-            if kept.screens.contains(id) && surface.client().as_ref() == Some(client) {
+        for (surface, kept) in self.surfaces.all_kept() {
+            if kept.screens.contains(&id) && surface.client().as_ref() == Some(client) {
                 surface.enter(&object);
             }
         }
         screen.objects.push(object);
+    }
+
+    /// Which screen an app means. `None`: one that is gone, which the app may not know yet.
+    #[must_use]
+    pub fn screen(&self, object: &WlOutput) -> Option<OutputId> {
+        Some(self.screens.of(object)?.info.id)
     }
 }
 
@@ -371,8 +358,8 @@ impl Interface for wire::ZxdgOutputManagerV1 {
         use wire::zxdg_output_manager_v1::Request;
         if let Request::GetXdgOutput { id, output } = request {
             let screens = &mut call.clients.screens;
-            let screen = *output.data::<OfScreen>().expect("made here");
-            let object = new.init(id, screen);
+            let screen = *output.own_data().expect("made here");
+            let object = H::init(new, id, screen);
             if let Some(screen) = screens.all.get_mut(&screen) {
                 screen.introduce_xdg(&object, &output);
                 screen.xdg.push(object);

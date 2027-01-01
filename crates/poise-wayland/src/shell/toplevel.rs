@@ -335,7 +335,7 @@ impl<H> Clients<H> {
     /// The surface of a window, for a protocol that is not here yet (#287).
     #[must_use]
     pub fn toplevel_of(&self, object: &wire::XdgToplevel) -> Option<SurfaceId> {
-        let surface = *object.data::<OfSurface>()?;
+        let surface = *object.own_data()?;
         let toplevel = self.surfaces.toplevel(surface)?;
         (toplevel.object == *object).then_some(surface)
     }
@@ -392,7 +392,7 @@ impl Interface for wire::XdgToplevel {
                 return None;
             }
             Request::SetParent { parent } => {
-                let parent = parent.and_then(|p| p.data::<OfSurface>().copied());
+                let parent = parent.and_then(|p| p.own_data().copied());
                 if parent == toplevel.parent {
                     return None;
                 }

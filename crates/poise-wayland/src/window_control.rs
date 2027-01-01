@@ -93,8 +93,8 @@ impl Window {
             return;
         };
         let version = bar.version();
-        let made = client
-            .create_resource::<wire::ZwlrForeignToplevelHandleV1, _, H>(display, version, self.id);
+        let made =
+            H::create::<wire::ZwlrForeignToplevelHandleV1>(&client, display, version, self.id);
         let Ok(object) = made else {
             return;
         };

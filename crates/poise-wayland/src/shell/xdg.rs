@@ -13,12 +13,21 @@ use wayland_server::{DataInit, Resource, WEnum};
 use super::popup::Popup;
 use super::toplevel::Toplevel;
 use super::{Place, Positioner, Side};
-use crate::dispatch::{Call, Global, Host, Interface, OfSurface, OfXdgSurface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain, wire};
 use crate::{ClientEvent, Clients, PopupEvent, Serial, ToplevelEvent};
 
 /// The name of the role in the copy, which has the roles until #292.
 const TOPLEVEL: &str = "xdg_toplevel";
 const POPUP: &str = "xdg_popup";
+
+/// The data of an `xdg_surface`.
+#[derive(Debug)]
+pub struct OfXdgSurface {
+    /// It may be gone before it.
+    surface: SurfaceId,
+    /// What made it, which hears of most mistakes.
+    shell: wire::XdgWmBase,
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct Shells {
@@ -92,7 +101,7 @@ impl<H> Clients<H> {
     pub fn ping(&mut self, surface: SurfaceId) -> bool {
         let toplevel = self.surfaces.look(surface);
         let shell = toplevel
-            .and_then(|kept| kept.toplevel.as_ref()?.xdg.data::<OfXdgSurface>())
+            .and_then(|kept| kept.toplevel.as_ref()?.xdg.own_data())
             .and_then(|of| self.shells.all.get_mut(&of.shell.id()));
         let Some(shell) = shell.filter(|shell| shell.asked.is_none()) else {
             return false;
@@ -138,7 +147,7 @@ impl Interface for wire::XdgWmBase {
         let shell = shells.all.get_mut(&call.object.id())?;
         match request {
             Request::CreatePositioner { id } => {
-                let positioner = new.init(id, ());
+                let positioner = H::init(new, id, ());
                 let rules = Positioner::default();
                 shells.positioners.insert(positioner.id(), rules);
             }
@@ -148,7 +157,7 @@ impl Interface for wire::XdgWmBase {
                     surface: call.clients.surfaces.name(&surface),
                     shell: call.object.clone(),
                 };
-                new.init(id, of);
+                H::init(new, id, of);
             }
             Request::Pong { serial } => {
                 if shell.asked.is_some() && shell.asked == Serial::new(serial) {
@@ -293,7 +302,7 @@ impl Interface for wire::XdgSurface {
                     shell.post_error(ShellError::Role, "the surface is something else already");
                     return None;
                 }
-                let toplevel = new.init(id, surface);
+                let toplevel = H::init(new, id, surface);
                 let kept = call.clients.surfaces.kept(surface)?;
                 // A surface is one window. Another object for it does nothing.
                 if kept.toplevel.is_none() {
@@ -310,8 +319,8 @@ impl Interface for wire::XdgSurface {
                     shell.post_error(ShellError::Role, "the surface is something else already");
                     return None;
                 }
-                let popup = new.init(id, surface);
-                let parent = parent.and_then(|p| Some(p.data::<OfXdgSurface>()?.surface));
+                let popup = H::init(new, id, surface);
+                let parent = parent.and_then(|p| Some(p.own_data()?.surface));
                 let rules = call.clients.rules(&positioner);
                 let kept = call.clients.surfaces.kept(surface)?;
                 if kept.popup.is_none() {

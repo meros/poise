@@ -61,7 +61,7 @@ impl Interface for wire::WpSecurityContextManagerV1 {
             call.object.post_error(Error::InvalidListenFd, wrong);
             return None;
         }
-        let context = new.init(id, ());
+        let context = H::init(new, id, ());
         let draft = Draft {
             listener,
             end,

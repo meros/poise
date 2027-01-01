@@ -139,8 +139,8 @@ impl Interface for wire::XdgToplevelDragManagerV1 {
         let Request::GetXdgToplevelDrag { id, data_source } = request else {
             return None;
         };
-        let id_of_source = *data_source.data::<SourceId>()?;
-        let object = new.init(id, id_of_source);
+        let id_of_source = *data_source.own_data()?;
+        let object = H::init(new, id, id_of_source);
         let source = call.clients.selections.sources.get_mut(&id_of_source)?;
         if source.used || source.carry.is_some() {
             let why = "the data source is used already";

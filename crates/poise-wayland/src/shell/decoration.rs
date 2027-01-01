@@ -23,14 +23,14 @@ impl Interface for wire::ZxdgDecorationManagerV1 {
         let Request::GetToplevelDecoration { id, toplevel } = request else {
             return None;
         };
-        let surface = *toplevel.data::<OfSurface>()?;
+        let surface = *toplevel.own_data()?;
         let toplevel = call.clients.surfaces.toplevel_mut(surface);
         if toplevel.as_ref().is_some_and(|t| t.decoration.is_some()) {
             call.object
                 .post_error(Error::AlreadyConstructed, "the window has a decoration");
             return None;
         }
-        let decoration = new.init(id, surface);
+        let decoration = H::init(new, id, surface);
         toplevel?.decoration = Some(decoration);
         let act = ToplevelAct::TitleBar(TitleBarWish::Open);
         Some(ToplevelEvent::Did { surface, act }.into())

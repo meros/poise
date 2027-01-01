@@ -8,7 +8,7 @@ use super::{
     CaptureFormats, CaptureId, CaptureSource, Captures, PictureFailure, PictureId, PictureWhen,
     Waiting,
 };
-use crate::dispatch::{Audience, Call, Global, Host, Interface, OfScreen, OfWindow, Plain, wire};
+use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain, wire};
 use crate::{CaptureEvent, ClientEvent, Clients};
 
 /// Only what `wl_shm` itself says: an app cannot make a buffer of another format.
@@ -100,8 +100,8 @@ impl Interface for wire::ExtOutputImageCaptureSourceManagerV1 {
     ) -> Option<ClientEvent> {
         use wire::ext_output_image_capture_source_manager_v1::Request;
         if let Request::CreateSource { source, output } = request {
-            let screen = *output.data::<OfScreen>().expect("made here");
-            new.init(source, CaptureSource::Screen(screen));
+            let screen = *output.own_data().expect("made here");
+            H::init(new, source, CaptureSource::Screen(screen));
         }
         None
     }
@@ -121,8 +121,8 @@ impl Interface for wire::ExtForeignToplevelImageCaptureSourceManagerV1 {
             toplevel_handle,
         } = request
         {
-            let window = *toplevel_handle.data::<OfWindow>().expect("made here");
-            new.init(source, CaptureSource::Window(window));
+            let window = *toplevel_handle.own_data().expect("made here");
+            H::init(new, source, CaptureSource::Window(window));
         }
         None
     }
@@ -162,11 +162,11 @@ impl Interface for wire::ExtImageCopyCaptureManagerV1 {
                 };
                 let captures = &mut call.clients.captures;
                 let capture = CaptureId(captures.next());
-                captures.add_session(capture, new.init(session, capture));
+                captures.add_session(capture, H::init(new, session, capture));
                 let started = CaptureEvent::Started {
                     capture,
                     client: call.client.clone(),
-                    source: *source.data::<CaptureSource>().expect("made here"),
+                    source: *source.own_data().expect("made here"),
                     part: None,
                     pointer: options.contains(Options::PaintCursors),
                     follows: true,
@@ -174,7 +174,7 @@ impl Interface for wire::ExtImageCopyCaptureManagerV1 {
                 Some(started.into())
             }
             Request::CreatePointerCursorSession { session, .. } => {
-                new.init(session, ());
+                H::init(new, session, ());
                 None
             }
             _ => None,
@@ -202,7 +202,7 @@ impl Interface for wire::ExtImageCopyCaptureCursorSessionV1 {
         }
         // Poise gives no pictures of the pointer alone: the session has ended before it began.
         let capture = CaptureId(captures.next());
-        captures.add_session(capture, new.init(session, capture));
+        captures.add_session(capture, H::init(new, session, capture));
         call.clients.end_capture(capture);
         None
     }
@@ -233,7 +233,7 @@ impl Interface for wire::ExtImageCopyCaptureSessionV1 {
             call.object.post_error(error, "it has a frame already");
             return None;
         }
-        new.init(frame, (*call.data, picture));
+        H::init(new, frame, (*call.data, picture));
         captures.open.insert(picture, None);
         None
     }

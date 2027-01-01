@@ -44,14 +44,14 @@ impl Interface for wire::WlDataDeviceManager {
             Request::CreateDataSource { id } => {
                 let selections = &mut call.clients.selections;
                 let source = selections.next_source();
-                let object = new.init(id, source);
+                let object = H::init(new, id, source);
                 // An old app cannot say what can be done with it: it is copied.
                 let says = object.version() >= wire::wl_data_source::REQ_SET_ACTIONS_SINCE;
                 let can = if says { Actions::NONE } else { Actions::COPY };
                 selections.add_source(source, SourceObject::Core(object), can);
             }
             Request::GetDataDevice { id, .. } => {
-                let device = new.init(id, ());
+                let device = H::init(new, id, ());
                 call.clients.add_device(Device::Core(device));
             }
             _ => {}
@@ -102,7 +102,7 @@ impl Interface for wire::WlDataDevice {
         let clients = call.clients;
         match request {
             Request::SetSelection { source, serial } => {
-                let source = source.and_then(|s| s.data::<SourceId>().copied());
+                let source = source.and_then(|s| s.own_data().copied());
                 if source.is_some_and(|source| !clients.selections.use_plainly(source)) {
                     return None;
                 }
@@ -116,7 +116,7 @@ impl Interface for wire::WlDataDevice {
                 serial,
                 ..
             } => {
-                let source = source.and_then(|s| s.data::<SourceId>().copied());
+                let source = source.and_then(|s| s.own_data().copied());
                 let selections = &mut clients.selections;
                 if let Some(source) = source
                     && !selections.waits_for_window(source)

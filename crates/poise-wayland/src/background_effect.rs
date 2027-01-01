@@ -36,7 +36,7 @@ impl Interface for wire::ExtBackgroundEffectManagerV1 {
                 );
                 return None;
             }
-            new.init(id, surface);
+            H::init(new, id, surface);
             // Nowhere, until the app says where.
             surfaces.say(surface, |said| said.blur = Some(Arc::default()));
         }

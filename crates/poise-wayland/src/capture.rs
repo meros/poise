@@ -24,8 +24,6 @@ use wayland_server::protocol::wl_output::Transform;
 use crate::Clients;
 use crate::dispatch::wire;
 
-pub use ext::OfSession;
-
 /// Something that an app takes pictures of: a session, or the one picture of a frame of wlroots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CaptureId(pub u64);

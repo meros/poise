@@ -157,7 +157,7 @@ impl Interface for wire::WpPresentation {
     ) -> Option<ClientEvent> {
         use wire::wp_presentation::Request;
         if let Request::Feedback { surface, callback } = request {
-            let object = new.init(callback, ());
+            let object = H::init(new, callback, ());
             call.clients.feedbacks += 1;
             with_states(&surface, |states| {
                 states.cached_state.get::<Asked>().pending().0.push(object);

@@ -32,9 +32,10 @@
 //! # To add a protocol
 //!
 //! A file with an [`Interface`](dispatch::Interface) for each kind of object, its state as a field
-//! of [`Clients`], its events in [`event`], and a line for each interface in the list of
-//! [`dispatch`]. A [`Global`](dispatch::Global) says who may see it (`AUDIENCE`) and what an app hears
-//! when it binds (`bound`). The host calls [`delegate!`] once and needs no other change for it.
+//! of [`Clients`], and its events in [`event`]. The data of an object is any type of the file:
+//! [`Of`](dispatch::Of) wraps it. Each [`Global`](dispatch::Global) is announced in [`Clients::new`], and says
+//! who may see it (`AUDIENCE`) and what an app hears when it binds (`bound`). The host calls [`delegate!`]
+//! once and needs no other change for it.
 
 mod activation;
 mod alpha_modifier;
