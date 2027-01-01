@@ -43,6 +43,9 @@ pub mod wire {
     pub use wayland_protocols::wp::security_context::v1::server::{
         wp_security_context_manager_v1, wp_security_context_v1,
     };
+    pub use wayland_protocols::wp::tearing_control::v1::server::{
+        wp_tearing_control_manager_v1, wp_tearing_control_v1,
+    };
     pub use wayland_protocols::xdg::activation::v1::server::{
         xdg_activation_token_v1, xdg_activation_v1,
     };
@@ -83,6 +86,8 @@ pub mod wire {
     pub use wp_presentation_feedback::WpPresentationFeedback;
     pub use wp_security_context_manager_v1::WpSecurityContextManagerV1;
     pub use wp_security_context_v1::WpSecurityContextV1;
+    pub use wp_tearing_control_manager_v1::WpTearingControlManagerV1;
+    pub use wp_tearing_control_v1::WpTearingControlV1;
     pub use xdg_activation_token_v1::XdgActivationTokenV1;
     pub use xdg_activation_v1::XdgActivationV1;
     pub use zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1;
@@ -169,6 +174,7 @@ interfaces! {
         WpFractionalScaleManagerV1,
         WpPresentation,
         WpSecurityContextManagerV1,
+        WpTearingControlManagerV1,
         XdgActivationV1,
         ZwlrGammaControlManagerV1,
         ZwlrOutputManagerV1,
@@ -199,6 +205,8 @@ interfaces! {
         WpPresentationFeedback: Plain,
         WpSecurityContextManagerV1: Plain,
         WpSecurityContextV1: Plain,
+        WpTearingControlManagerV1: Plain,
+        WpTearingControlV1: OfSurface,
         XdgActivationV1: Plain,
         XdgActivationTokenV1: Plain,
         ZwlrGammaControlManagerV1: Plain,

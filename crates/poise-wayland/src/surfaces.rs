@@ -32,6 +32,7 @@ pub(crate) struct Kept {
 pub(crate) enum Only {
     Alpha,
     ContentType,
+    Tearing,
 }
 
 impl Kept {

@@ -532,7 +532,6 @@ impl CompositorHandler for PoiseState {
         let new_buffer = new_size.is_some();
 
         on_commit_buffer_handler::<Self>(surface);
-        Self::commit_desktop_compat(surface);
         self.callbacks_may_have_changed();
         // The DRM idle timer answers frame callbacks only while this is set. A synchronized
         // subsurface's callback becomes current with its parent's commit, so look at the tree.

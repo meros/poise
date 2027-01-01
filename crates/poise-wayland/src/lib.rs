@@ -54,6 +54,7 @@ mod screens;
 mod security_context;
 mod serial;
 mod surfaces;
+mod tearing_control;
 mod window_list;
 
 pub use activation::Token;

@@ -12,6 +12,8 @@ use crate::{Clients, ContentType, Surfaces};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Said {
     pub content: ContentType,
+    /// It may be shown in the middle of a refresh, which tears, to be there sooner.
+    pub tears: bool,
     /// How much of it shows, from 0 to 1, with everything that is drawn for it.
     pub alpha: f32,
 }
@@ -20,6 +22,7 @@ impl Default for Said {
     fn default() -> Self {
         Self {
             content: ContentType::Unknown,
+            tears: false,
             alpha: 1.0,
         }
     }

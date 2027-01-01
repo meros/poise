@@ -15,4 +15,5 @@ mod screens;
 mod security_context;
 mod support;
 mod surfaces;
+mod tearing_control;
 mod window_list;

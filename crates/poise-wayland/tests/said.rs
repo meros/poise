@@ -20,7 +20,7 @@ struct Extra {
     gone: Option<(&'static str, bool)>,
 }
 
-const EXTRAS: [Extra; 2] = [
+const EXTRAS: [Extra; 3] = [
     Extra {
         manager: "wp_content_type_manager_v1",
         get: "get_surface_content_type",
@@ -38,6 +38,15 @@ const EXTRAS: [Extra; 2] = [
         args: || vec![A::U(0x7fff_ffff)],
         change: |said| said.alpha = 0.5,
         gone: Some(("wp_alpha_modifier_surface_v1 error 0", true)),
+    },
+    Extra {
+        manager: "wp_tearing_control_manager_v1",
+        get: "get_tearing_control",
+        taken: 0,
+        say: "set_presentation_hint",
+        args: || vec![A::U(1)],
+        change: |said| said.tears = true,
+        gone: None,
     },
 ];
 

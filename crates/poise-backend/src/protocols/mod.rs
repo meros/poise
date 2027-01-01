@@ -8,7 +8,6 @@ pub mod foreign_toplevel_management;
 pub mod global_shortcuts;
 pub mod layer_shell;
 pub mod tables;
-pub mod tearing_control;
 pub mod toplevel_drag;
 pub mod virtual_pointer;
 pub mod window_view;

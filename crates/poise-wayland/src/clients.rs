@@ -78,6 +78,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::WpFractionalScaleManagerV1, H>(display);
         announce::<wire::WpPresentation, H>(display);
         announce::<wire::WpSecurityContextManagerV1, H>(display);
+        announce::<wire::WpTearingControlManagerV1, H>(display);
         announce::<wire::XdgActivationV1, H>(display);
         announce::<wire::ZwlrGammaControlManagerV1, H>(display);
         announce::<wire::ZwlrOutputManagerV1, H>(display);
