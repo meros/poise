@@ -409,6 +409,7 @@ where
             ["Poise", "Headless", ""],
             (x, 0),
             1.0,
+            poise_types::OutputTransform::Normal,
         );
         state.register_virtual_head(id, PoiseState::virtual_head_caps());
         x += *w as i32;

@@ -183,7 +183,7 @@ it needs of them it uses from there:
   card (`DrmDeviceFd`, now `CardFile`). What waits for a dmabuf's fences is in `wayland::dmabuf::blocker`.
 - `crates/poise-kms`: all of `backend::drm`. Upstream's fixes to that file tree need no answer here any more.
 - `crates/poise-wayland`: `xdg_activation`, `content_type`, `fractional_scale`, `idle_inhibit`, `idle_notify`,
-  `presentation` and `security_context` of `wayland`.
+  `presentation` and `security_context` of `wayland`; `output`, both what a screen is and its protocols.
 
 Changed here, and not upstream: a format that can only be read is not among those to draw into, also not
 with the layout that the driver chooses (`backend/egl/display.rs`).

@@ -181,13 +181,13 @@ impl PoiseState {
         let Some(screen) = self.outputs.get(&output) else {
             return;
         };
-        let scale = f64::from(screen.scale);
+        let scale = f64::from(screen.info.scale);
         for layer in self.layer_surfaces.values_mut() {
             if layer.output_id.is_none() {
                 layer.output_id = Some(output);
                 let surface = layer.layer_surface.wl_surface();
-                screen.smithay_output.enter(surface);
                 let surface = self.clients.surfaces.name(surface);
+                self.clients.show_on(surface, &[output]);
                 self.clients.set_scale(surface, scale);
             }
         }
@@ -312,12 +312,10 @@ impl PoiseLayerShellHandler for PoiseState {
         let wl_surface = surface.wl_surface().clone();
         let output_id = output
             .as_ref()
-            .and_then(|o| self.output_id_for_wl_output(o))
+            .and_then(|o| self.clients.screen(o))
             .or(self.focused_output())
             .or(self.primary_output_id);
-        if let Some(out) = output_id.and_then(|id| self.outputs.get(&id)) {
-            out.smithay_output.enter(&wl_surface);
-        }
+        self.show_on(&wl_surface, output_id);
 
         let sid = self.ensure_surface_id(&wl_surface);
         self.scene

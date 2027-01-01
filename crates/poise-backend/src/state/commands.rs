@@ -167,14 +167,14 @@ impl PoiseState {
                 .outputs
                 .values()
                 .map(|o| {
-                    let rect = self.world.output(o.id).map(|w| w.rect);
+                    let rect = self.world.output(o.info.id).map(|w| w.rect);
                     json!({
-                        "id": o.id.0,
-                        "name": o.name,
-                        "physical_width": o.physical_size.0,
-                        "physical_height": o.physical_size.1,
-                        "refresh_mhz": o.refresh_mhz,
-                        "scale": o.scale,
+                        "id": o.info.id.0,
+                        "name": o.info.name,
+                        "physical_width": o.info.size.0,
+                        "physical_height": o.info.size.1,
+                        "refresh_mhz": o.info.refresh_mhz,
+                        "scale": o.info.scale,
                         "logical_rect": rect,
                     })
                 })
@@ -196,11 +196,11 @@ impl PoiseState {
                     "transform": h.transform.sway_name(),
                     "mode": h.current_mode.map(|m| [m.width, m.height, m.refresh_mhz]),
                     "gamma_size": h.caps.gamma_size,
-                    "gamma_control": h.output_id.is_some_and(|id| self.output_mgmt.gamma_controls.contains_key(&id)),
+                    "gamma_control": h.output_id.is_some_and(|id| self.clients.has_gamma_control(id)),
                     "gamma_ramp_len": h.output_id.and_then(|id| self.output_mgmt.virtual_gamma.get(&id)).map(Vec::len),
                     "gamma_ramp_red_last": h.output_id.and_then(|id| self.output_mgmt.virtual_gamma.get(&id)).and_then(|t| t.get(t.len() / 3 - 1)).copied(),
                 })).collect::<Vec<_>>(),
-                "output_manager_serial": self.output_mgmt.serial,
+                "output_manager_serial": self.clients.heads_serial(),
                 "lid_closed": self.output_mgmt.lid_closed,
                 "overrides": self.output_mgmt.overrides,
             })
@@ -212,8 +212,8 @@ impl PoiseState {
                 .values()
                 .map(|o| {
                     json!({
-                        "id": o.id.0,
-                        "name": o.name,
+                        "id": o.info.id.0,
+                        "name": o.info.name,
                         "is_hdr": o.color_description.is_hdr(),
                         "is_wide_gamut": o.color_description.is_wide_gamut(),
                         "color_description": o.color_description,
@@ -285,8 +285,8 @@ impl PoiseState {
                 let ids: Vec<OutputId> = self
                     .outputs
                     .values()
-                    .filter(|o| *target == "*" || o.name == *target)
-                    .map(|o| o.id)
+                    .filter(|o| *target == "*" || o.info.name == *target)
+                    .map(|o| o.info.id)
                     .collect();
                 let desc = if enable {
                     ColorDescription::hdr10_bt2020_pq(peak, 203.0)
@@ -433,9 +433,10 @@ impl PoiseState {
                 && let Some(id) = self.primary_output_id
                 && let Some(out) = self.outputs.get(&id)
             {
-                let (pw, ph) = out.physical_size;
-                let refresh = out.refresh_mhz;
-                self.update_managed_output(id, pw, ph, refresh, (0, 0), scale);
+                let (pw, ph) = out.info.size;
+                let refresh = out.info.refresh_mhz;
+                let turned = out.info.transform;
+                self.update_managed_output(id, pw, ph, refresh, (0, 0), scale, turned);
                 self.sync_head_from_output(id, false);
                 let reply = json!([{ "success": true, "scale": scale }]).to_string();
                 return Some(reply);

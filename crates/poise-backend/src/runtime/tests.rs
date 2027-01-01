@@ -730,6 +730,7 @@ fn per_output_visibility_isolates_outputs_and_excludes_hidden_workspaces() {
         ["Test", "B", ""],
         (1280, 0),
         1.0,
+        poise_types::OutputTransform::Normal,
     );
     let ws_a = i3(&mut state).wm.outputs[&out_a].active_workspace;
     let ws_b = i3(&mut state).wm.outputs[&out_b].active_workspace;

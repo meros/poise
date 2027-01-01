@@ -199,7 +199,7 @@ impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for PoiseState {
         data_init: &mut DataInit<'_, Self>,
     ) {
         if let output_source_mgr::Request::CreateSource { source, output } = request {
-            let id = state.output_id_for_wl_output(&output);
+            let id = state.clients.screen(&output);
             data_init.init(source, CaptureSourceData(id.map(CaptureSource::Output)));
         }
     }

@@ -336,10 +336,7 @@ impl SessionLockHandler for PoiseState {
             debug!("ignoring an ext-session-lock-v1 surface from a client without the lock");
             return;
         }
-        let Some(output_id) = self
-            .output_id_for_wl_output(&output)
-            .or(self.primary_output_id)
-        else {
+        let Some(output_id) = self.clients.screen(&output).or(self.primary_output_id) else {
             warn!("ext-session-lock-v1 surface requested for unknown output");
             return;
         };

@@ -790,10 +790,7 @@ impl DrmRuntime {
         }
         if presenter.ramp_refused() {
             warn!(output = %presenter.name, "the card refused the night light's ramp");
-            let controls = &mut state.output_mgmt.gamma_controls;
-            if let Some(control) = controls.remove(&presenter.output_id) {
-                control.failed();
-            }
+            state.clients.gamma_failed(presenter.output_id);
         }
         // For a new signal, and then the card refused it after all.
         let went_dark = !presenter.power.lit();

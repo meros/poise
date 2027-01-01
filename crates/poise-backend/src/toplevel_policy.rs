@@ -77,7 +77,7 @@ impl PoiseState {
         on: bool,
         output: Option<&WlOutput>,
     ) {
-        let output = output.and_then(|o| self.output_id_for_wl_output(o));
+        let output = output.and_then(|o| self.clients.screen(o));
         let key = toplevel.wl_surface().id();
         let Some(&window) = self.surface_to_window.get(&key) else {
             self.asks_early(toplevel, |asked| asked.fullscreen = on.then_some(output));

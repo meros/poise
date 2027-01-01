@@ -309,9 +309,7 @@ impl PoiseState {
     pub(crate) fn update_surface_output(&mut self, surface: &WlSurface) {
         let unmapped = self.in_unmapped_toplevel(surface);
         if unmapped {
-            for out in self.outputs.values() {
-                out.smithay_output.leave(surface);
-            }
+            self.show_on(surface, None);
         }
         let Some((output, scale)) = self.surface_output(surface) else {
             return;
@@ -320,13 +318,13 @@ impl PoiseState {
         if unmapped {
             return;
         }
-        // Enter first, so that the surface is never on no output.
-        if let Some(out) = self.outputs.get(&output) {
-            out.smithay_output.enter(surface);
-        }
-        for out in self.outputs.values().filter(|o| o.id != output) {
-            out.smithay_output.leave(surface);
-        }
+        self.show_on(surface, Some(output));
+    }
+
+    /// Tell `surface` that it is on `output` and no other.
+    pub(crate) fn show_on(&mut self, surface: &WlSurface, output: Option<OutputId>) {
+        let surface = self.clients.surfaces.name(surface);
+        self.clients.show_on(surface, output.as_slice());
     }
 
     pub(crate) fn update_all_surface_scales(&mut self) {

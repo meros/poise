@@ -31,7 +31,6 @@ use smithay::wayland::compositor::{CompositorClientState, CompositorState};
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::{DmabufGlobal, DmabufState};
 use smithay::wayland::drm_syncobj::DrmSyncobjState;
-use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::selection::SelectionTarget;
 use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::selection::primary_selection::PrimarySelectionState;
@@ -204,7 +203,6 @@ pub struct PoiseState {
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
-    pub output_manager_state: OutputManagerState,
     pub effect_shape_state: EffectShapeGlobalState,
     pub background_effect_state: BackgroundEffectGlobalState,
     pub alpha_modifier_state: AlphaModifierGlobalState,
@@ -462,6 +460,7 @@ impl PoiseState {
             ["Poise", "Virtual", ""],
             (0, 0),
             1.0,
+            poise_types::OutputTransform::Normal,
         );
         state.register_virtual_head(output_id, Self::virtual_head_caps());
         // Apply `output` directives from the config (scale, position, ...) on first dispatch.
@@ -505,7 +504,6 @@ impl PoiseState {
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&display_handle);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
-        let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
         let effect_shape_state = EffectShapeGlobalState::new::<Self>(&display_handle);
         let background_effect_state = BackgroundEffectGlobalState::new(&display_handle);
         let alpha_modifier_state = AlphaModifierGlobalState::new::<Self>(&display_handle);
@@ -579,7 +577,6 @@ impl PoiseState {
             seat_state,
             data_device_state,
             primary_selection_state,
-            output_manager_state,
             effect_shape_state,
             background_effect_state,
             alpha_modifier_state,
@@ -701,11 +698,10 @@ impl PoiseState {
             toplevel_policy: Default::default(),
             output_mgmt: crate::outputs::OutputManagement::default(),
         }
-        .with_output_management_globals()
+        .with_first_keymap_file()
     }
 
-    fn with_output_management_globals(mut self) -> Self {
-        crate::protocols::output_management::init_globals(&mut self);
+    fn with_first_keymap_file(mut self) -> Self {
         self.load_first_keymap_file();
         self
     }

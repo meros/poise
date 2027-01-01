@@ -17,6 +17,7 @@
 //! manager clients hear of a change when it is complete, in one `done` with one serial
 //! ([`PoiseState::flush_output_heads`]): a client that answers a half-way state is cancelled.
 
+mod asked;
 mod head;
 mod plan;
 
@@ -27,16 +28,11 @@ use calloop::timer::{TimeoutAction, Timer};
 use poise_shell::EngineConfig;
 use poise_shell::config::OutputConfig;
 use poise_types::{DisabledOutput, OutputDirective, OutputId, OutputModeInfo, OutputTransform};
+use poise_wayland::LayoutId;
 use serde::{Deserialize, Serialize};
 use smithay::utils::Transform;
 use tracing::{info, warn};
-use wayland_server::Resource;
-use wayland_server::backend::GlobalId;
 
-use wayland_protocols_wlr::gamma_control::v1::server::zwlr_gamma_control_v1::ZwlrGammaControlV1;
-use wayland_protocols_wlr::output_management::v1::server::zwlr_output_configuration_v1::ZwlrOutputConfigurationV1;
-
-use crate::protocols::output_management::ManagerInstance;
 use crate::state::PoiseState;
 use head::same_mode;
 
@@ -90,7 +86,7 @@ pub enum RequestOrigin {
     },
     /// `zwlr_output_configuration_v1.apply`/`test`.
     Protocol {
-        config: ZwlrOutputConfigurationV1,
+        layout: LayoutId,
         serial: u32,
         /// The outputs it names.
         names: Vec<String>,
@@ -182,15 +178,9 @@ pub struct OutputManagement {
     /// By output name.
     hdr_tries: BTreeMap<String, HdrTry>,
     last_hdr_try: u64,
-    /// `zwlr_output_manager_v1` configuration serial.
-    pub serial: u32,
     /// Heads changed since the manager clients last heard ([`PoiseState::flush_output_heads`]).
     heads_dirty: bool,
     pub next_order: u64,
-    pub(crate) managers: Vec<ManagerInstance>,
-    pub manager_global: Option<GlobalId>,
-    pub gamma_global: Option<GlobalId>,
-    pub gamma_controls: HashMap<OutputId, ZwlrGammaControlV1>,
     pub pending_gamma: Vec<GammaChange>,
     /// Last gamma ramp applied to virtual heads (inspection / Tier 3 tests).
     pub virtual_gamma: HashMap<OutputId, Vec<u16>>,
@@ -554,7 +544,7 @@ impl PoiseState {
             self.flush_output_heads();
         }
         if let RequestOrigin::Protocol { serial, .. } = &request.origin
-            && *serial != self.output_mgmt.serial
+            && *serial != self.clients.heads_serial()
         {
             return Some(OutputJob {
                 request,
@@ -622,15 +612,7 @@ impl PoiseState {
                 "config or hotplug".to_string()
             }
             RequestOrigin::Ipc { .. } => "sway output command".to_string(),
-            RequestOrigin::Protocol { config, .. } => {
-                let pid = config.client().and_then(|c| self.pid_of(&c));
-                let name = pid.and_then(crate::state::process_name);
-                format!(
-                    "wlr-output-management client {} (pid {})",
-                    name.as_deref().unwrap_or("unknown"),
-                    pid.map_or_else(|| "unknown".to_string(), |p| p.to_string()),
-                )
-            }
+            RequestOrigin::Protocol { layout, .. } => self.layout_program(*layout),
         }
     }
 
@@ -680,8 +662,8 @@ impl PoiseState {
             self.output_heads_changed();
         }
         self.flush_output_heads();
-        if let RequestOrigin::Protocol { config, .. } = &request.origin {
-            crate::protocols::output_management::send_configuration_result(config, &outcome);
+        if let RequestOrigin::Protocol { layout, .. } = &request.origin {
+            self.clients.finish_layout(*layout, asked::answer(&outcome));
         }
         // Windows, panels and lock surfaces have their new scale and size: a frame follows, which
         // they need not wait for.
@@ -829,10 +811,8 @@ impl PoiseState {
             [&head.make, &head.model, &head.serial],
             plan.position,
             plan.scale as f32,
+            plan.transform,
         );
-        if plan.transform != OutputTransform::Normal {
-            self.set_output_transform(id, plan.transform);
-        }
         if let Some(h) = self.output_mgmt.heads.get_mut(&plan.name) {
             h.enabled = true;
             h.output_id = Some(id);
@@ -858,7 +838,6 @@ impl PoiseState {
         else {
             return;
         };
-        self.set_output_transform(id, plan.transform);
         self.update_managed_output(
             id,
             plan.mode.width,
@@ -866,6 +845,7 @@ impl PoiseState {
             plan.mode.refresh_mhz as i32,
             plan.position,
             plan.scale as f32,
+            plan.transform,
         );
         if let Some(h) = self.output_mgmt.heads.get_mut(&plan.name) {
             h.current_mode = Some(plan.mode);
@@ -883,9 +863,6 @@ impl PoiseState {
         let Some(id) = self.output_mgmt.heads.get(name).and_then(|h| h.output_id) else {
             return;
         };
-        if let Some(control) = self.output_mgmt.gamma_controls.remove(&id) {
-            control.failed();
-        }
         self.output_mgmt.virtual_gamma.remove(&id);
         self.disabling_output = true;
         self.remove_managed_output(id);
@@ -965,7 +942,7 @@ impl PoiseState {
     /// Tell the `zwlr_output_manager_v1` clients what changed, in one `done` with a new serial.
     pub fn flush_output_heads(&mut self) {
         if std::mem::take(&mut self.output_mgmt.heads_dirty) {
-            crate::protocols::output_management::broadcast_heads(self);
+            self.show_heads();
         }
     }
 

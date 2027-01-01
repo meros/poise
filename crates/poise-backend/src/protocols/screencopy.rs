@@ -633,7 +633,7 @@ pub(crate) fn record_damage(state: &mut PoiseState) {
     let mut rects = Vec::new();
     if state.scene.damage.is_dirty() {
         for managed in state.outputs.values() {
-            if let Some(out) = state.output_rect_for(managed.id) {
+            if let Some(out) = state.output_rect_for(managed.info.id) {
                 rects.extend(state.scene.damage.clipped(out));
             }
         }

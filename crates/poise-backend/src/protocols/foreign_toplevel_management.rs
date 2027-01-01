@@ -7,7 +7,8 @@
 
 use std::collections::HashMap;
 
-use smithay::output::Output;
+use poise_types::OutputId;
+use poise_wayland::Clients;
 use wayland_protocols_wlr::foreign_toplevel::v1::server::zwlr_foreign_toplevel_handle_v1::{
     self as handle_proto, ZwlrForeignToplevelHandleV1,
 };
@@ -15,6 +16,7 @@ use wayland_protocols_wlr::foreign_toplevel::v1::server::zwlr_foreign_toplevel_m
     self as manager_proto, ZwlrForeignToplevelManagerV1,
 };
 use wayland_server::backend::{ClientId, GlobalId};
+use wayland_server::protocol::wl_output::WlOutput;
 use wayland_server::protocol::wl_seat::WlSeat;
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 
@@ -52,12 +54,36 @@ impl ToplevelInfo {
 
 struct Entry {
     info: ToplevelInfo,
-    output: Option<Output>,
-    handles: Vec<ZwlrForeignToplevelHandleV1>,
+    output: Option<OutputId>,
+    handles: Vec<Told>,
+}
+
+struct Told {
+    handle: ZwlrForeignToplevelHandleV1,
+    /// What it was told that the window is on. The screen can be gone when it is told the end.
+    on: Vec<WlOutput>,
+}
+
+impl Told {
+    fn show_on<H>(&mut self, clients: &Clients<H>, output: Option<OutputId>) {
+        for left in self.on.drain(..).filter(Resource::is_alive) {
+            self.handle.output_leave(&left);
+        }
+        if let (Some(output), Some(client)) = (output, self.handle.client()) {
+            self.on
+                .extend(clients.screen_objects(output, &client).cloned());
+        }
+        for entered in &self.on {
+            self.handle.output_enter(entered);
+        }
+    }
 }
 
 /// Compositor callbacks for toplevel requests made by taskbars.
-pub trait WlrForeignToplevelHandler {
+pub trait WlrForeignToplevelHandler: Sized {
+    fn wlr_foreign_toplevels_and_clients(
+        &mut self,
+    ) -> (&mut WlrForeignToplevelState, &Clients<Self>);
     fn wlr_foreign_toplevel_state(&mut self) -> &mut WlrForeignToplevelState;
     fn foreign_activate(&mut self, key: u64);
     fn foreign_close(&mut self, key: u64);
@@ -116,14 +142,15 @@ impl WlrForeignToplevelState {
     pub fn add<D>(
         &mut self,
         dh: &DisplayHandle,
+        clients: &Clients<D>,
         key: u64,
         info: ToplevelInfo,
-        output: Option<Output>,
+        output: Option<OutputId>,
     ) where
         D: Dispatch<ZwlrForeignToplevelHandleV1, WlrForeignToplevelHandleData> + 'static,
     {
         if self.entries.contains_key(&key) {
-            self.update(key, info, output);
+            self.update(clients, key, info, output);
             return;
         }
         let mut entry = Entry {
@@ -133,8 +160,8 @@ impl WlrForeignToplevelState {
         };
         self.managers.retain(Resource::is_alive);
         for manager in &self.managers {
-            if let Some(handle) = create_handle::<D>(dh, manager, key, &entry) {
-                entry.handles.push(handle);
+            if let Some(told) = create_handle(dh, clients, manager, key, &entry) {
+                entry.handles.push(told);
             }
         }
         self.entries.insert(key, entry);
@@ -142,7 +169,13 @@ impl WlrForeignToplevelState {
     }
 
     /// Send the changed parts of `info` (and an output change) to every handle, then `done`.
-    pub fn update(&mut self, key: u64, info: ToplevelInfo, output: Option<Output>) {
+    pub fn update<H>(
+        &mut self,
+        clients: &Clients<H>,
+        key: u64,
+        info: ToplevelInfo,
+        output: Option<OutputId>,
+    ) {
         let Some(entry) = self.entries.get_mut(&key) else {
             return;
         };
@@ -151,9 +184,10 @@ impl WlrForeignToplevelState {
         if old == entry.info && !output_changed {
             return;
         }
-        let old_output = std::mem::replace(&mut entry.output, output);
-        entry.handles.retain(Resource::is_alive);
-        for handle in &entry.handles {
+        entry.output = output;
+        entry.handles.retain(|t| t.handle.is_alive());
+        for told in &mut entry.handles {
+            let handle = &told.handle;
             if old.title != entry.info.title {
                 handle.title(entry.info.title.clone());
             }
@@ -164,36 +198,35 @@ impl WlrForeignToplevelState {
                 handle.state(entry.info.state_bytes());
             }
             if output_changed {
-                if let Some(prev) = &old_output {
-                    send_outputs(handle, prev, false);
-                }
-                if let Some(next) = &entry.output {
-                    send_outputs(handle, next, true);
-                }
+                told.show_on(clients, output);
             }
-            handle.done();
+            told.handle.done();
         }
     }
 
     /// Tell every handle the toplevel is gone.
     pub fn remove(&mut self, key: u64) {
         if let Some(entry) = self.entries.remove(&key) {
-            for handle in entry.handles.iter().filter(|h| h.is_alive()) {
-                handle.closed();
+            for told in entry.handles.iter().filter(|t| t.handle.is_alive()) {
+                told.handle.closed();
             }
         }
         self.order.retain(|k| *k != key);
     }
 
-    fn bind_manager<D>(&mut self, dh: &DisplayHandle, manager: ZwlrForeignToplevelManagerV1)
-    where
+    fn bind_manager<D>(
+        &mut self,
+        dh: &DisplayHandle,
+        clients: &Clients<D>,
+        manager: ZwlrForeignToplevelManagerV1,
+    ) where
         D: Dispatch<ZwlrForeignToplevelHandleV1, WlrForeignToplevelHandleData> + 'static,
     {
         for key in &self.order {
             if let Some(entry) = self.entries.get_mut(key)
-                && let Some(handle) = create_handle::<D>(dh, &manager, *key, entry)
+                && let Some(told) = create_handle(dh, clients, &manager, *key, entry)
             {
-                entry.handles.push(handle);
+                entry.handles.push(told);
             }
         }
         self.managers.push(manager);
@@ -201,30 +234,18 @@ impl WlrForeignToplevelState {
 
     fn handle_destroyed(&mut self, key: u64, handle: &ZwlrForeignToplevelHandleV1) {
         if let Some(entry) = self.entries.get_mut(&key) {
-            entry.handles.retain(|h| h != handle);
-        }
-    }
-}
-
-fn send_outputs(handle: &ZwlrForeignToplevelHandleV1, output: &Output, enter: bool) {
-    let Some(client) = handle.client() else {
-        return;
-    };
-    for wl_output in output.client_outputs(&client) {
-        if enter {
-            handle.output_enter(&wl_output);
-        } else {
-            handle.output_leave(&wl_output);
+            entry.handles.retain(|t| t.handle != *handle);
         }
     }
 }
 
 fn create_handle<D>(
     dh: &DisplayHandle,
+    clients: &Clients<D>,
     manager: &ZwlrForeignToplevelManagerV1,
     key: u64,
     entry: &Entry,
-) -> Option<ZwlrForeignToplevelHandleV1>
+) -> Option<Told>
 where
     D: Dispatch<ZwlrForeignToplevelHandleV1, WlrForeignToplevelHandleData> + 'static,
 {
@@ -240,11 +261,13 @@ where
     handle.title(entry.info.title.clone());
     handle.app_id(entry.info.app_id.clone());
     handle.state(entry.info.state_bytes());
-    if let Some(output) = &entry.output {
-        send_outputs(&handle, output, true);
-    }
-    handle.done();
-    Some(handle)
+    let mut told = Told {
+        handle,
+        on: Vec::new(),
+    };
+    told.show_on(clients, entry.output);
+    told.handle.done();
+    Some(told)
 }
 
 impl<D> GlobalDispatch<ZwlrForeignToplevelManagerV1, WlrForeignToplevelGlobalData, D>
@@ -265,9 +288,8 @@ where
         data_init: &mut DataInit<'_, D>,
     ) {
         let manager = data_init.init(resource, ());
-        state
-            .wlr_foreign_toplevel_state()
-            .bind_manager::<D>(dh, manager);
+        let (toplevels, clients) = state.wlr_foreign_toplevels_and_clients();
+        toplevels.bind_manager(dh, clients, manager);
     }
 
     fn can_view(client: Client, global_data: &WlrForeignToplevelGlobalData) -> bool {

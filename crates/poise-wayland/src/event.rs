@@ -2,16 +2,17 @@
 
 use std::os::fd::{AsRawFd as _, OwnedFd};
 
-use poise_types::SurfaceId;
+use poise_types::{OutputId, SurfaceId};
 
-use crate::{ClientId, Sandbox, Serial, Token};
+use crate::{ClientId, HeadWish, LayoutId, Sandbox, Serial, Token};
 
 /// Something an app did.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum ClientEvent {
     Surface(SurfaceEvent),
     Shell(ShellEvent),
     Sandbox(SandboxEvent),
+    Screen(ScreenEvent),
 }
 
 /// Of surfaces, whatever they are.
@@ -50,6 +51,33 @@ pub enum ShellEvent {
 impl From<ShellEvent> for ClientEvent {
     fn from(event: ShellEvent) -> Self {
         Self::Shell(event)
+    }
+}
+
+/// Of the screens.
+#[derive(Debug, PartialEq)]
+pub enum ScreenEvent {
+    /// An app asks for another layout, or whether it would work (`test_only`). The answer is
+    /// [`Clients::finish_layout`](crate::Clients::finish_layout).
+    LayoutAsked {
+        layout: LayoutId,
+        /// What it saw: [`Clients::heads_serial`](crate::Clients::heads_serial) at that time.
+        serial: u32,
+        test_only: bool,
+        /// By name, in the order in which they were said. `None`: the head is to go off.
+        heads: Vec<(String, Option<HeadWish>)>,
+    },
+    /// An app wants these ramps on `screen`: red, green and blue, one after the other. `None`: it has
+    /// gone, and the screen is as without it.
+    Gamma {
+        screen: OutputId,
+        table: Option<Vec<u16>>,
+    },
+}
+
+impl From<ScreenEvent> for ClientEvent {
+    fn from(event: ScreenEvent) -> Self {
+        Self::Screen(event)
     }
 }
 

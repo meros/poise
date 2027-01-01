@@ -19,6 +19,10 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **Unplugging a screen closes no app:** An app that asked for a screen in the moment it was unplugged lost its
+  connection, and with it its windows. Now it gets a screen that says nothing.
+- **A screen changes in one step for apps:** When you changed the mode, the place and the turning of a screen at once,
+  apps heard of sizes in between that it never had, and could draw for them.
 - **The screen stays on as long as anything asks for it:** When two parts of an app kept the screen on for the same
   window and one of them stopped, the screen could turn off although the other still asked. Now it waits for both.
 - **A busy app is no longer closed when much happens at once:** Without `poise-host`, as when you try Poise in a

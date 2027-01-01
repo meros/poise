@@ -318,7 +318,7 @@ impl PoiseState {
         let transform = self
             .outputs
             .get(&output)
-            .map_or(OutputTransform::Normal, |o| o.transform);
+            .map_or(OutputTransform::Normal, |o| o.info.transform);
         Place::At(on_output(x, y, transform, rect))
     }
 

@@ -3,8 +3,7 @@
 
 use std::time::Duration;
 
-use poise_types::SurfaceId;
-use smithay::output::Output;
+use poise_types::{OutputId, SurfaceId};
 use smithay::wayland::compositor::{Cacheable, with_states};
 use wayland_server::{DataInit, DisplayHandle, Resource};
 
@@ -107,8 +106,8 @@ impl<H> Clients<H> {
         })
     }
 
-    /// The picture of `surface` came on `output`.
-    pub fn shown(&self, surface: SurfaceId, output: &Output, shown: &Shown) {
+    /// The picture of `surface` came on `screen`.
+    pub fn shown(&self, surface: SurfaceId, screen: OutputId, shown: &Shown) {
         if self.feedbacks == 0 {
             return;
         }
@@ -123,8 +122,8 @@ impl<H> Clients<H> {
         let (count_hi, count_lo) = halves(shown.count);
         for object in objects {
             if let Some(client) = surface.client() {
-                for output in output.client_outputs(&client) {
-                    object.sync_output(&output);
+                for output in self.screen_objects(screen, &client) {
+                    object.sync_output(output);
                 }
             }
             object.presented(
@@ -143,8 +142,8 @@ impl<H> Clients<H> {
 impl Global for wire::WpPresentation {
     const VERSION: u32 = 2;
 
-    fn bound(&self) {
-        self.clock_id(CLOCK);
+    fn bound<H: Host>(_: &mut Clients<H>, object: &Self) {
+        object.clock_id(CLOCK);
     }
 }
 
