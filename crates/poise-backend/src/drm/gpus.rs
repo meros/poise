@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use calloop::generic::Generic;
 use calloop::{Interest, Mode as PollMode, PostAction, RegistrationToken};
 use poise_buffer::{
-    Allocator, CardFile, DrmNode, Fence, FormatSet, GbmAllocator, GbmBufferFlags, GbmDevice,
-    Layouts, Modifier, NodeType,
+    Allocator, CardAllocator, CardFile, DrmNode, Fence, FormatSet, GbmAllocator, GbmBufferFlags,
+    GbmDevice, Layouts, Modifier, NodeType,
 };
 use poise_kms::pretend::{PretendHdr, PretendRefusals, Refusals};
 use poise_kms::{Card, DrmCard, Kernel};
@@ -51,9 +51,9 @@ pub(super) struct GpuDevice {
     pub(super) file: CardFile,
     pub(super) cursor_size: (u32, u32),
     pub(super) quirks: CardQuirks,
-    /// Allocates and renders, on Poise's own file. The card's may be shared with `poise-host`, where
-    /// a driver screen would outlive a killed Poise.
-    pub(super) gbm: GbmDevice,
+    /// Makes the screens' buffers, on Poise's own file, where the renderer is too. The card's may be
+    /// shared with `poise-host`, where a driver screen would outlive a killed Poise.
+    pub(super) allocator: CardAllocator,
     /// Draws with the device that [`Self::gl`] gives, unless Vulkan does.
     pub(super) gles: GlesScene,
     /// Draws the screens and captures when `auto` or `--renderer vulkan` leads to it. GLES
@@ -148,8 +148,7 @@ impl GpuDevice {
                 }
             }
         }
-        let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
-        let mut allocator = GbmAllocator::new(self.gbm.clone(), flags);
+        let mut allocator = self.allocator.clone();
         for layouts in kinds {
             let (fourcc, modifiers) = (layouts.fourcc(), &layouts.steps()[0]);
             if modifiers.contains(&Modifier::Invalid) {
@@ -367,6 +366,7 @@ impl DrmRuntime {
             Err(err) => warn!("no wake-up for a loaded wallpaper: {err}"),
         }
 
+        let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
         let gpu = GpuDevice {
             node,
             render_node,
@@ -375,7 +375,7 @@ impl DrmRuntime {
             file: drm_fd,
             cursor_size,
             quirks: CardQuirks::of(&driver),
-            gbm,
+            allocator: CardAllocator::Gbm(GbmAllocator::new(gbm, flags)),
             gles,
             vulkan: None,
             last_drawn: None,

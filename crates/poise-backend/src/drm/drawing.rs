@@ -4,16 +4,11 @@
 //! and gives the picture with the fence that says when the GPU is done. What the graph shows has to be
 //! with the renderer before. It knows nothing of planes, commits or the rest of Poise.
 
-use poise_buffer::{
-    Allocator, Dmabuf, Fence, GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice, Layouts, Slot,
-    Swapchain,
-};
+use poise_buffer::{Allocator, CardAllocator, CardBuffer, Dmabuf, Fence, Layouts, Slot, Swapchain};
 use poise_math::{LinearRgba, Rect};
 use poise_render::{FrameCpuTimes, RenderGraph};
 
 use crate::renderer::{AnyScene, ScreenFrame};
-
-const USE: GbmBufferFlags = GbmBufferFlags::RENDERING.union(GbmBufferFlags::SCANOUT);
 
 /// A frame in one of the buffers.
 pub struct Drawn {
@@ -27,9 +22,9 @@ pub struct Drawn {
 
 /// See the [module](self).
 pub struct Drawing {
-    pub swapchain: Swapchain<GbmAllocator>,
-    /// Allocates the buffers, on Poise's own render file.
-    gbm: GbmDevice,
+    pub swapchain: Swapchain<CardAllocator>,
+    /// Makes the buffers.
+    allocator: CardAllocator,
     /// What the buffers may be in SDR, and in HDR if there is a format with 10 bits.
     sdr: Layouts,
     hdr: Option<Layouts>,
@@ -41,11 +36,15 @@ pub struct Drawing {
 
 impl Drawing {
     #[must_use]
-    pub fn new(gbm: GbmDevice, size: (u32, u32), sdr: Layouts, hdr: Option<Layouts>) -> Self {
-        let allocator = GbmAllocator::new(gbm.clone(), USE);
+    pub fn new(
+        allocator: CardAllocator,
+        size: (u32, u32),
+        sdr: Layouts,
+        hdr: Option<Layouts>,
+    ) -> Self {
         Self {
-            swapchain: Swapchain::new(allocator, size, sdr.clone()),
-            gbm,
+            swapchain: Swapchain::new(allocator.clone(), size, sdr.clone()),
+            allocator,
             sdr,
             hdr,
             copies_wait_at: Vec::new(),
@@ -78,7 +77,7 @@ impl Drawing {
         mut card: impl FnMut(&Dmabuf) -> Result<(), String>,
     ) -> Result<(), String> {
         let layouts = self.layouts(hdr);
-        let mut allocator = GbmAllocator::new(self.gbm.clone(), USE);
+        let mut allocator = self.allocator.clone();
         let mut ask = |modifiers: &[_]| {
             let buffer = allocator
                 .create_buffer(size, layouts.fourcc(), modifiers)
@@ -94,7 +93,7 @@ impl Drawing {
     }
 
     /// The buffer for the next frame. `None` while all are in use.
-    pub fn next(&mut self) -> Result<Option<Slot<GbmBuffer>>, String> {
+    pub fn next(&mut self) -> Result<Option<Slot<CardBuffer>>, String> {
         let slot = self.swapchain.acquire();
         slot.map_err(|e| format!("swapchain acquire failed: {e}"))
     }
@@ -104,7 +103,7 @@ impl Drawing {
     pub fn draw(
         &mut self,
         scene: &mut AnyScene,
-        slot: &Slot<GbmBuffer>,
+        slot: &Slot<CardBuffer>,
         graph: &RenderGraph,
         clear: LinearRgba,
     ) -> Result<Drawn, String> {
@@ -129,7 +128,7 @@ impl Drawing {
     }
 
     /// The frame in `slot` is on its way to the screen. Gives what the next one draws again.
-    pub fn sent(&mut self, slot: &Slot<GbmBuffer>) -> Vec<Rect> {
+    pub fn sent(&mut self, slot: &Slot<CardBuffer>) -> Vec<Rect> {
         self.swapchain.submitted(slot);
         std::mem::take(&mut self.copies_wait_at)
     }

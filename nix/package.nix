@@ -118,12 +118,14 @@ let
     nativeBuildInputs = nativeBuildDeps;
     buildInputs = runtimeDeps;
   };
+  # By name, or cargo joins in the features that the test crates ask for, such as the fake card.
+  ownPackages = "-p poise-compositor -p poisectl -p poise-host -p poise-portal";
   # Build only the runtime binaries' release dependencies (no dev-deps or test targets).
   releaseCargoArtifacts = craneLib.buildDepsOnly (
     commonArgs
     // {
       doCheck = false;
-      cargoExtraArgs = "--locked --bin poise --bin poisectl --bin poise-host --bin poise-portal";
+      cargoExtraArgs = "--locked ${ownPackages} --bin poise --bin poisectl --bin poise-host --bin poise-portal";
       cargoCheckExtraArgs = "";
       cargoBuildExtraArgs = "";
     }
@@ -133,7 +135,7 @@ let
     // {
       cargoArtifacts = releaseCargoArtifacts;
       doCheck = false;
-      cargoExtraArgs = "--bin poise --bin poisectl --bin poise-host --bin poise-portal";
+      cargoExtraArgs = "${ownPackages} --bin poise --bin poisectl --bin poise-host --bin poise-portal";
     }
   );
   # Reads the vendored crates and builds nothing.

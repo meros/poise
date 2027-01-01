@@ -510,7 +510,7 @@ impl DrmRuntime {
             p.name.clone(),
             p.scale as f32,
             (direct_scanout, hw_cursor),
-            gpu.gbm.clone(),
+            gpu.allocator.clone(),
             &renderer_formats,
             gpu.cursor_size,
         );
