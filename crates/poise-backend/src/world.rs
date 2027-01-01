@@ -79,7 +79,7 @@ impl PoiseState {
     }
 
     pub(crate) fn sync_world_lock(&mut self) {
-        let locked = self.session_lock.is_locked();
+        let locked = self.is_session_locked();
         self.world.set_locked(locked);
         // An input method would read the password.
         self.seat.input_method().bypass(locked);

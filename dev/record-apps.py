@@ -268,6 +268,8 @@ def drive(name, ipc, server, app, log, out, run):
         run("posture", "lock")
         time.sleep(2)
         step("the lock")
+        step("another scale behind it", "output * scale 1.5")
+        step("and back", "output * scale 1")
     else:
         if not wait_for(ipc.windows):
             return "no window came"

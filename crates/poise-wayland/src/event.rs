@@ -21,6 +21,7 @@ pub enum ClientEvent {
     Toplevel(ToplevelEvent),
     Popup(PopupEvent),
     Layer(LayerEvent),
+    Lock(LockEvent),
     Sandbox(SandboxEvent),
     Screen(ScreenEvent),
     Capture(CaptureEvent),
@@ -183,6 +184,35 @@ pub enum LayerEvent {
 impl From<LayerEvent> for ClientEvent {
     fn from(event: LayerEvent) -> Self {
         Self::Layer(event)
+    }
+}
+
+/// Of the lock screen.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LockEvent {
+    /// The session is locked now ([`Clients::is_locked`](crate::Clients::is_locked)). Whoever asked
+    /// waits for [`Clients::screens_covered`](crate::Clients::screens_covered), if
+    /// [`Clients::lock_waits`](crate::Clients::lock_waits).
+    Asked {
+        /// It was not locked before. Otherwise this is the next lock screen after one that has gone.
+        was_open: bool,
+    },
+    /// `surface` shows the lock on `screen`. The answer is its size,
+    /// [`Clients::resize_lock_surface`](crate::Clients::resize_lock_surface).
+    Surface {
+        surface: SurfaceId,
+        /// `None`: the screen has gone, and the app may not know yet.
+        screen: Option<OutputId>,
+    },
+    /// `surface` shows no lock any more, or is gone. The session is as locked as before.
+    SurfaceGone { surface: SurfaceId },
+    /// The session is open.
+    Unlocked,
+}
+
+impl From<LockEvent> for ClientEvent {
+    fn from(event: LockEvent) -> Self {
+        Self::Lock(event)
     }
 }
 

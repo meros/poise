@@ -9,6 +9,7 @@ mod positioner;
 mod toplevel;
 mod xdg;
 
+pub(crate) use configures::Configures;
 pub use layer::LayerWish;
 pub(crate) use layer::{Layer, LayerSaid};
 pub(crate) use popup::Popup;

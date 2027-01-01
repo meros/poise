@@ -69,11 +69,10 @@ impl PoiseState {
             root = parent;
         }
         if self.is_session_locked() {
-            return self
-                .session_lock
-                .surfaces()
-                .and_then(|all| all.values().find(|l| *l.lock_surface.wl_surface() == root))
-                .and_then(|l| self.scene.surfaces.get(l.surface_id))
+            let root = self.clients.surfaces.id(&root);
+            return root
+                .filter(|root| self.lock_screens.shows(*root))
+                .and_then(|root| self.scene.surfaces.get(root))
                 .is_some_and(|s| s.live_buffer.is_some());
         }
         if let Some(window) = self.window_of(&root) {

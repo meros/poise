@@ -99,11 +99,6 @@ impl PoiseState {
         // Unassigned bare `wl_surface`s (not bound to a window, layer, subsurface, popup, lock,
         // or cursor role — e.g. explicit-sync protocol clients) receive callbacks on primary output.
         if self.primary_output_id == Some(output_id) || self.outputs.len() <= 1 {
-            let lock_sids: poise_scene::SurfaceSet = self
-                .session_lock
-                .surfaces()
-                .map(|m| m.values().map(|e| e.surface_id).collect())
-                .unwrap_or_default();
             let cursor_key = match &self.cursor_status {
                 CursorImageStatus::Surface(s) => Some(s.id()),
                 _ => None,
@@ -115,7 +110,7 @@ impl PoiseState {
                     || self.subsurfaces.contains_key(&sid)
                     || self.popups.scene_node_for(sid).is_some()
                     || self.ime_popup_scene_node_for(obj_id).is_some()
-                    || lock_sids.contains(&sid)
+                    || self.lock_screens.shows(sid)
                     || cursor_key.as_ref() == Some(obj_id)
                     || self.is_drawn_dnd_icon(obj_id);
                 if !assigned {
@@ -302,10 +297,8 @@ impl PoiseState {
         {
             self.output_at(self.pointer_pos)
         } else {
-            self.session_lock
-                .surfaces()
-                .and_then(|all| all.values().find(|l| *l.lock_surface.wl_surface() == root))
-                .map(|l| l.output_id)
+            let root = self.clients.surfaces.id(&root);
+            root.and_then(|root| self.lock_screens.screen_of(root))
         };
         output
             .filter(|id| self.outputs.contains_key(id))
@@ -490,6 +483,7 @@ impl CompositorHandler for PoiseState {
             // First: what is not taken is not waited for.
             state.skip_outgrown_replay(surface);
             state.check_coding(surface);
+            state.check_lock_surface(surface);
             state.note_new_picture(surface);
             state.wait_for_client_drawing(surface);
         });
@@ -497,7 +491,9 @@ impl CompositorHandler for PoiseState {
 
     fn destroyed(&mut self, surface: &WlSurface) {
         self.callbacks_may_have_changed();
-        self.forget_lock_surface(surface);
+        if let Some(id) = self.clients.surfaces.id(surface) {
+            self.lock_surface_gone(id);
+        }
         self.forget_ime_popup_surface(surface);
         self.forget_surface(&surface.id());
     }

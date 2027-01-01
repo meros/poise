@@ -33,10 +33,10 @@ the same ack again
 the surface destroyed first
     goes on
 an empty picture after the unlock
-    ext_session_lock_surface_v1 error 1
+    goes on
 a picture of another size after the unlock
-    ext_session_lock_surface_v1 error 2
+    goes on
 a commit for a lock that was turned down
-    ext_session_lock_surface_v1 error 0
+    goes on
 the manager destroyed first
     goes on

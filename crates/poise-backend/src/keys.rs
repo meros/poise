@@ -684,11 +684,7 @@ impl PoiseState {
                     "mapped": layer.mapped,
                     "alive": surface.is_alive(),
                 })
-            } else if self
-                .session_lock
-                .surfaces()
-                .is_some_and(|m| m.values().any(|e| e.lock_surface.wl_surface() == &surface))
-            {
+            } else if id.is_some_and(|id| self.lock_screens.shows(id)) {
                 json!({ "kind": "lock", "alive": surface.is_alive() })
             } else if let Some(popup) = id.and_then(|id| self.popups.popups.get(&id)) {
                 let window = popup.window.map(poise_types::WindowId::raw);

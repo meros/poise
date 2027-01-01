@@ -377,3 +377,23 @@ fn an_input_method_reads_no_key_behind_the_lock() {
     method.expect(again, "key");
     session.heard_no_key();
 }
+
+/// The app takes a surface off the lock and keeps it, as GTK does with what it may need again.
+#[test]
+fn a_lock_surface_that_is_taken_away_goes_from_the_screen() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let (mut locker, faces) = Locker::holds(&comp, 1);
+    assert_eq!(lock_state(&comp), (true, 1));
+    let before = drawn(&comp);
+    locker.app.call(faces[0].role, "destroy", vec![]);
+    locker.app.roundtrip();
+    assert_eq!(lock_state(&comp), (true, 0));
+    assert!(drawn(&comp) < before, "its picture stays");
+    // The user still gets in.
+    let screen = locker.screen(0);
+    let face = locker.face(screen);
+    locker.draw(face);
+    locker.can_be_typed_in(&comp);
+    locker.unlock();
+    assert_eq!(lock_state(&comp), (false, 0));
+}

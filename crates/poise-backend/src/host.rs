@@ -30,7 +30,7 @@ use wayland_server::Resource;
 
 use crate::outputs::GammaChange;
 use crate::runtime_settings::EngineSettings;
-use crate::state::{PoiseClientState, PoiseState, SessionLockStatus};
+use crate::state::{PoiseClientState, PoiseState};
 use channel::wait;
 
 pub use channel::{Channel, HostConnection, SharedChannel};
@@ -190,13 +190,9 @@ pub struct HostLink {
     x_display: Option<String>,
     since: Instant,
     apps: HashMap<u64, HostApp>,
-    /// Apps whose objects are still being replayed, and whether they hold the screen lock.
-    returning: HashMap<u64, bool>,
     /// Windows that wait for their surface.
     windows: HashMap<(u64, u32), WindowId>,
     settled: bool,
-    /// The lock was asked for but not confirmed when the last Poise ended.
-    lock_pending: bool,
     lock_told: bool,
     serial_told: u32,
     last: Option<Snapshot>,
@@ -290,10 +286,7 @@ impl PoiseState {
             "joined poise-host"
         );
         if welcome.lock != Lock::Unlocked {
-            self.session_lock = SessionLockStatus::Locked {
-                owner: None,
-                surfaces: HashMap::new(),
-            };
+            self.clients.inherit_lock(welcome.lock == Lock::Locked);
             self.sync_world_lock();
         }
         let now = Instant::now();
@@ -302,10 +295,8 @@ impl PoiseState {
             x_display: welcome.x_display,
             since: now,
             apps: HashMap::new(),
-            returning: HashMap::new(),
             windows: HashMap::new(),
             settled: false,
-            lock_pending: welcome.lock == Lock::Pending,
             lock_told: welcome.lock == Lock::Locked,
             serial_told: welcome.serial,
             last: None,
@@ -398,7 +389,7 @@ impl PoiseState {
         }
         // Locked, only the lock colour or lock surfaces show: draw at once, so the frame left by
         // the last Poise (or the dark screen the host left) is covered as soon as possible.
-        if matches!(self.session_lock, SessionLockStatus::Locked { .. }) {
+        if self.is_session_locked() && !self.clients.lock_waits() {
             return None;
         }
         HOLD_LIMIT
@@ -445,7 +436,9 @@ impl PoiseState {
                     }
                 }
                 FromHost::Replayed { client } => {
-                    host.returning.remove(&client);
+                    if let Some(app) = host.apps.get(&client) {
+                        self.clients.is_back(&app.client);
+                    }
                 }
                 FromHost::Settled => self.host_settled(),
                 FromHost::Ping { id } => {
@@ -483,15 +476,15 @@ impl PoiseState {
             .insert_client(UnixStream::from(sock), Arc::new(data));
         match client {
             Ok(client) => {
+                if info.replay {
+                    self.clients.expect_back(client.id(), info.lock);
+                }
                 let app = HostApp {
                     client: client.id(),
                     surfaces: HashMap::new(),
                     known: !info.replay,
                 };
                 host.apps.insert(info.id, app);
-                if info.replay {
-                    host.returning.insert(info.id, info.lock);
-                }
             }
             Err(err) => error!("cannot add a Wayland client: {err}"),
         }
@@ -499,8 +492,7 @@ impl PoiseState {
 
     /// Whether the host is replaying the objects of `client`.
     pub(crate) fn is_returning(&self, client: &Client) -> bool {
-        let Some(host) = &self.host else { return false };
-        host_info(client).is_some_and(|i| host.returning.contains_key(&i.id))
+        self.clients.is_coming_back(&client.id())
     }
 
     /// Whether apps of the last Poise are still on their way back.
@@ -537,10 +529,9 @@ impl PoiseState {
     fn host_settled(&mut self) {
         let Some(host) = &mut self.host else { return };
         host.settled = true;
-        host.returning.clear();
+        self.clients.all_are_back();
         self.primary_offers.clear();
         let lost = host.windows.drain().count();
-        let pending = std::mem::take(&mut host.lock_pending);
         let took = host.since.elapsed();
         info!(
             lost_windows = lost,
@@ -570,14 +561,8 @@ impl PoiseState {
             let surface = self.unmap_toplevel(window);
             self.pending_toplevels.extend(surface);
         }
-        if pending
-            && matches!(
-                &self.session_lock,
-                SessionLockStatus::Locked { owner: None, .. }
-            )
-        {
+        if self.clients.end_unclaimed_lock() {
             // The app that wanted the lock has gone before it held.
-            self.session_lock = SessionLockStatus::Unlocked;
             self.sync_world_lock();
         }
         if !self.is_session_locked() {
@@ -594,26 +579,6 @@ impl PoiseState {
         self.forward_pointer_motion_unconstrained(self.pointer_pos, now);
         self.refresh_pointer_constraint();
         self.scene.damage.mark_full();
-    }
-
-    /// Whether `client` may lock the screen: while an app that holds the lock is on its way back,
-    /// only that one.
-    pub(crate) fn may_lock(&self, client: Option<&Client>) -> bool {
-        let Some(host) = &self.host else { return true };
-        if !host.returning.values().any(|lock| *lock) {
-            return true;
-        }
-        client
-            .and_then(host_info)
-            .is_some_and(|i| host.returning.get(&i.id) == Some(&true))
-    }
-
-    /// Whether the screen was locked before this Poise and that lock has no owner yet.
-    pub(crate) fn inherits_confirmed_lock(&self) -> bool {
-        matches!(
-            &self.session_lock,
-            SessionLockStatus::Locked { owner: None, .. }
-        ) && self.host.as_ref().is_some_and(|h| !h.lock_pending)
     }
 
     /// Poise takes input and shows its outputs.
@@ -648,10 +613,7 @@ impl PoiseState {
                 .borrow_mut()
                 .send(&FromPoise::Serial { serial });
         }
-        let locked = match &self.session_lock {
-            SessionLockStatus::Locked { owner: None, .. } => !host.lock_pending,
-            lock => lock.holds(),
-        };
+        let locked = self.clients.lock_must_last();
         if locked != host.lock_told {
             host.lock_told = locked;
             host.channel

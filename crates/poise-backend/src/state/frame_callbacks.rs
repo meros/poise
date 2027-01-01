@@ -44,8 +44,8 @@ impl PoiseState {
         if !self.output_off(output_id) {
             surfaces = self.visible_surfaces_on_output(output_id);
             self.leave_views_to_their_pace(output_id, &mut surfaces);
-        } else if let Some(lock) = self.session_lock.surfaces().and_then(|s| s.get(&output_id)) {
-            self.collect_surface_with_subsurfaces(lock.surface_id, &mut surfaces);
+        } else if let Some(lock) = self.lock_screens.surfaces.get(&output_id) {
+            self.collect_surface_with_subsurfaces(*lock, &mut surfaces);
         }
         if !self.is_session_locked() {
             let filmed = self.filmed.borrow();

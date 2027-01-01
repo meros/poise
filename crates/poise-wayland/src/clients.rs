@@ -7,11 +7,13 @@ use wayland_server::{Client, DisplayHandle};
 use crate::activation::Activation;
 use crate::capture::Captures;
 use crate::color_management::Colors;
+use crate::comeback::Comeback;
 use crate::dispatch::{Host, announce, wire};
 use crate::gamma_control::Gammas;
 use crate::global_shortcuts::Shortcuts;
 use crate::idle_inhibit::Inhibitors;
 use crate::idle_notify::IdleNotify;
+use crate::lock::Locks;
 use crate::output_management::OutputManagement;
 use crate::screens::Screens;
 use crate::security_context::Sandboxes;
@@ -67,6 +69,8 @@ pub struct Clients<H> {
     pub(crate) window_control: WindowControl,
     pub(crate) window_list: WindowList,
     pub(crate) shells: Shells,
+    pub(crate) locks: Locks,
+    pub(crate) comeback: Comeback,
     /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
     pub(crate) feedbacks: usize,
     pub(crate) display: DisplayHandle,
@@ -86,6 +90,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::ExtIdleNotifierV1, H>(display);
         announce::<wire::ExtImageCopyCaptureManagerV1, H>(display);
         announce::<wire::ExtOutputImageCaptureSourceManagerV1, H>(display);
+        announce::<wire::ExtSessionLockManagerV1, H>(display);
         announce::<wire::PoiseGlobalShortcutsManagerV1, H>(display);
         announce::<wire::PoiseWindowViewManagerV1, H>(display);
         announce::<wire::WlrfxBackgroundEffectShapeManagerV1, H>(display);
@@ -126,6 +131,8 @@ impl<H: Host> Clients<H> {
             window_control: WindowControl::default(),
             window_list: WindowList::default(),
             shells: Shells::default(),
+            locks: Locks::default(),
+            comeback: Comeback::default(),
             feedbacks: 0,
             display: display.clone(),
             host: PhantomData,

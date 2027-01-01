@@ -43,6 +43,7 @@ mod capture;
 mod clients;
 mod color_management;
 mod color_representation;
+mod comeback;
 mod content_type;
 #[doc(hidden)]
 pub mod dispatch;
@@ -54,6 +55,7 @@ mod global_shortcuts;
 mod globals;
 mod idle_inhibit;
 mod idle_notify;
+mod lock;
 mod output_management;
 mod own;
 mod presentation;
@@ -79,10 +81,11 @@ pub use color_management::ImageId;
 pub use color_representation::{BufferChange, Coding};
 pub use content_type::ContentType;
 pub use event::{
-    CaptureEvent, ClientEvent, Handed, InputEvent, LayerEvent, PopupEvent, SandboxEvent,
+    CaptureEvent, ClientEvent, Handed, InputEvent, LayerEvent, LockEvent, PopupEvent, SandboxEvent,
     ScreenEvent, ShellEvent, SurfaceEvent, ToplevelEvent,
 };
 pub use globals::globals;
+pub use lock::NewPicture;
 pub use output_management::{Head, HeadState, HeadWish, LayoutId, LayoutResult, ModeWish};
 pub use presentation::{Flip, Refresh, Shown};
 pub use region::region_steps;

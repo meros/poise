@@ -8,9 +8,12 @@ use std::time::Duration;
 use fussy::client::RawClient;
 use poise_math::ColorDescription;
 use poise_types::{OutputId, OutputModeInfo, OutputTransform, SurfaceId};
-use poise_wayland::{ClientEvent, ClientHost, Clients, Head, HeadState, ScreenInfo};
-use smithay::wayland::compositor::{CompositorClientState, CompositorHandler, CompositorState};
-use wayland_server::backend::ClientData;
+use poise_wayland::{ClientEvent, ClientHost, Clients, Head, HeadState, NewPicture, ScreenInfo};
+use smithay::wayland::compositor::{
+    BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
+    add_pre_commit_hook, with_states,
+};
+use wayland_server::backend::{ClientData, ClientId};
 use wayland_server::protocol::wl_buffer::WlBuffer;
 use wayland_server::protocol::wl_pointer::WlPointer;
 use wayland_server::protocol::wl_seat::{self, WlSeat};
@@ -28,6 +31,8 @@ pub struct TestHost {
     pub now: u64,
     /// Panels that want a place, in the order of their commits.
     pub new_wishes: Vec<SurfaceId>,
+    /// How large the pictures of all buffers are.
+    pub picture: (u32, u32),
     compositor: CompositorState,
 }
 
@@ -75,6 +80,26 @@ impl CompositorHandler for TestHost {
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         &client.get_data::<AppData>().expect("AppData").surfaces
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        add_pre_commit_hook::<Self, _>(surface, |host, _, surface| {
+            let Some(id) = host.clients.surfaces.id(surface) else {
+                return;
+            };
+            host.clients.check_lock_surface(id, |surface| {
+                with_states(surface, |states| {
+                    let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+                    match attributes.pending().buffer {
+                        None => NewPicture::Same,
+                        Some(BufferAssignment::Removed) => NewPicture::Empty,
+                        Some(BufferAssignment::NewBuffer(_)) => {
+                            NewPicture::Sized(Some(host.picture))
+                        }
+                    }
+                })
+            });
+        });
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -214,6 +239,7 @@ pub fn head(id: u64) -> Head {
 pub struct Desk {
     display: Display<TestHost>,
     pub host: TestHost,
+    last_app: Option<ClientId>,
 }
 
 impl Desk {
@@ -227,9 +253,14 @@ impl Desk {
             heard: Vec::new(),
             now: 0,
             new_wishes: Vec::new(),
+            picture: (1000, 500),
             compositor: CompositorState::new::<TestHost>(&handle),
         };
-        Self { display, host }
+        Self {
+            display,
+            host,
+            last_app: None,
+        }
     }
 
     /// An app that is connected and knows the globals.
@@ -247,10 +278,12 @@ impl Desk {
 
     fn connect(&mut self, data: AppData) -> RawClient {
         let (ours, theirs) = UnixStream::pair().expect("sockets");
-        self.display
+        let client = self
+            .display
             .handle()
             .insert_client(ours, Arc::new(data))
             .expect("client");
+        self.last_app = Some(client.id());
         let mut app = RawClient::on(theirs);
         self.roundtrip(&mut app);
         app
@@ -299,6 +332,11 @@ impl Desk {
         assert!(!self.try_roundtrip(app), "{error}: it goes on");
         let told = app.error.as_deref().unwrap_or("nothing");
         assert!(told.starts_with(error), "told {told}, not {error}");
+    }
+
+    /// How the server calls the connection of the app that connected last.
+    pub fn last_app(&self) -> ClientId {
+        self.last_app.clone().expect("an app")
     }
 
     /// `app` ends without a word, as in a crash.
