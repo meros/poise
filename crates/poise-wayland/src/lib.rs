@@ -50,6 +50,7 @@ pub mod event;
 mod fractional_scale;
 mod gamma_control;
 mod global_shortcuts;
+mod globals;
 mod idle_inhibit;
 mod idle_notify;
 mod output_management;
@@ -80,6 +81,7 @@ pub use event::{
     CaptureEvent, ClientEvent, Handed, InputEvent, SandboxEvent, ScreenEvent, ShellEvent,
     SurfaceEvent,
 };
+pub use globals::globals;
 pub use output_management::{Head, HeadState, HeadWish, LayoutId, LayoutResult, ModeWish};
 pub use presentation::{Flip, Refresh, Shown};
 pub use region::region_steps;

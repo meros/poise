@@ -135,7 +135,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | A layout | `poise-wm/src/layout/` ([how to add one](LAYOUT_ENGINE.md#to-add-a-layout)); sway's tree: `poise-wm/src/tree_layout.rs` |
 | What a command asks of a layout, tree or flat | `poise-wm/src/arrangement.rs`; what moves tiles: `poise-wm/src/arrangement/change.rs` |
 | Which key does what | `poise-shell-i3/src/bindings.rs` (decides), `poise-backend/src/keys.rs` (reads and forwards) |
-| Shortcuts that apps register | `poise-shell-i3/src/app_shortcuts/` (decides), `poise-backend/src/protocols/global_shortcuts.rs` (translates), `poise-portal/src/dbus.rs` (speaks with the portal) |
+| Shortcuts that apps register | `poise-shell-i3/src/app_shortcuts/` (decides), `poise-wayland/src/global_shortcuts.rs` (the protocol), `poise-portal/src/dbus.rs` (speaks with the portal) |
 | What the pointer holds, and what ends that | `poise-shell-i3/src/hold.rs`; who gets a press: `poise-shell-i3/src/pointer_events.rs` |
 | Moving a window with the pointer | `poise-shell-i3/src/carry.rs`; where a tile lands: `poise-wm/src/tiled_drop.rs` |
 | Swipes on the touchpad | `poise-shell-i3/src/gesture.rs` and `poise-shell-i3/src/swipe.rs` |
@@ -258,8 +258,12 @@ switching on a virtual screen.
   ([#265](https://github.com/meros/poise/issues/265)). There are `xdg-activation`, content type,
   fractional scale, idle inhibit, idle notify, presentation time, security context, the screens (`wl_output`,
   `xdg-output`, output management, gamma control), capture (`wlr-screencopy`, `ext-image-copy-capture`), the
-  list of windows (`ext-foreign-toplevel-list`), colours (colour management, colour representation), the alpha
-  modifier and tearing control.
+  list of windows (`ext-foreign-toplevel-list`), window control for bars (`wlr-foreign-toplevel-management`),
+  colours (colour management, colour representation), the alpha modifier, tearing control, blur and glass
+  (`ext-background-effect` and the shapes for it), and the virtual pointer. Two are Poise's own:
+  `poise_window_view_v1` lets a panel [show a window live](ENGINE_AND_SHELL.md#windows-in-a-panel), and
+  `poise_global_shortcuts_v1` lets a portal register
+  [shortcuts for apps](ENGINE_AND_SHELL.md#shortcuts-of-apps).
 
   ```text
   app ── request ──► Clients ── ClientEvent ──► the host (PoiseState, or the one of the tests)
@@ -276,13 +280,9 @@ switching on a virtual screen.
 - **Wayland, the rest.** The adapters are in `poise-backend/src/protocols/` and `poise-backend/src/state/`. A
   client from a sandbox (`wp-security-context-v1`) does not see the protocols for capture, injected
   input and window lists. `ext-workspace`, `xdg-foreign`, `fifo` and `commit-timing` are not
-  implemented. `ext-background-effect` and `xdg-toplevel-drag` are written here, as Smithay has only
-  the bindings. The first gives a client the [blur it asks for](../PANELS.md#wayland-protocols); for
-  the second see [a drag of an app that has a window](ENGINE_AND_SHELL.md#a-drag-of-an-app-that-has-a-window).
-  Poise adds two protocols: `poise_window_view_v1`
-  lets a panel [show a window live](ENGINE_AND_SHELL.md#windows-in-a-panel), and
-  `poise_global_shortcuts_v1` lets a portal register
-  [shortcuts for apps](ENGINE_AND_SHELL.md#shortcuts-of-apps).
+  implemented. `wlr-layer-shell` and `xdg-toplevel-drag` are written here, as Smithay has only the
+  bindings or too little. For the second see
+  [a drag of an app that has a window](ENGINE_AND_SHELL.md#a-drag-of-an-app-that-has-a-window).
 - **`SWAYSOCK`** speaks sway's IPC, so `swaymsg`, bars and scripts work.
 - **`POISE_AI_SOCK`** is JSON-RPC for agents ([AI_AGENTS.md](../AI_AGENTS.md)). A program that connects
   without a token has all rights, so any program of the same user can use it.

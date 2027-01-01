@@ -25,6 +25,7 @@ poise-scene = { workspace = true }
 poise-shell = { workspace = true }
 poise-shell-float = { workspace = true }
 poise-shell-i3 = { workspace = true, features = ["ai"] }
+poise-wayland = { workspace = true }
 poise-wm = { workspace = true }
 libc = { workspace = true }
 smithay = { workspace = true }

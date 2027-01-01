@@ -403,7 +403,7 @@ type Kinds = BTreeMap<(String, String), Vec<String>>;
 fn kinds() -> Kinds {
     let mut kinds = Kinds::new();
     let mut seen = BTreeSet::new();
-    let mut todo = poise_backend::protocols::tables::globals();
+    let mut todo = poise_wayland::globals();
     while let Some(i) = todo.pop() {
         if !seen.insert(i.name) {
             continue;

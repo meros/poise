@@ -341,7 +341,7 @@ fn window_view() {
 /// The host and the relay know a protocol from Poise's tables; `fussy` has a list of its own.
 #[test]
 fn fussy_speaks_every_protocol_that_poise_does() {
-    for global in poise_backend::protocols::tables::globals() {
+    for global in poise_wayland::globals() {
         let known = fussy::protocols::version(global.name);
         assert!(
             known.is_some_and(|v| v >= global.version),
