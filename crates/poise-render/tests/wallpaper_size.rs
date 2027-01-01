@@ -44,13 +44,14 @@ fn write_picture(path: &Path) {
 }
 
 fn draw(
+    source: &mut WallpaperSource,
     gpu: &mut GlesRenderer,
     wallpaper: &Wallpaper,
     out: (u32, u32),
     outputs: &[(u32, u32)],
 ) -> RgbaFrame {
     let outputs = outputs.iter().copied();
-    WallpaperSource::default().show_on(gpu, Some(wallpaper), outputs, true);
+    source.show_on(gpu, Some(wallpaper), outputs, true);
     let rect = Rect::new(0.0, 0.0, out.0 as f32, out.1 as f32);
     let graph = RenderGraph::compile(&SceneGraph::new(), rect, vec![rect]);
     gpu.render_rgba_with_age(&graph, &HashMap::new(), 0)
@@ -85,13 +86,25 @@ fn a_wallpaper_sized_for_its_outputs_draws_as_the_full_picture_does() {
         // Today: the picture at its own size.
         let mut full = render_node(out.0, out.1);
         let started = Instant::now();
-        let want = draw(&mut full, &wallpaper, out, &[]);
+        let want = draw(
+            &mut WallpaperSource::default(),
+            &mut full,
+            &wallpaper,
+            out,
+            &[],
+        );
         let full_ms = started.elapsed().as_millis();
         let full_bytes = full.backend.gpu_memory().wallpaper;
 
         let mut sized = render_node(out.0, out.1);
         let started = Instant::now();
-        let got = draw(&mut sized, &wallpaper, out, &session);
+        let got = draw(
+            &mut WallpaperSource::default(),
+            &mut sized,
+            &wallpaper,
+            out,
+            &session,
+        );
         let sized_ms = started.elapsed().as_millis();
         let sized_bytes = sized.backend.gpu_memory().wallpaper;
 
@@ -123,15 +136,17 @@ fn a_larger_output_loads_the_wallpaper_again_and_a_smaller_one_does_not() {
     write_picture(&path);
     let wallpaper = Wallpaper::Image(path.clone());
     let mut gpu = render_node(EDP.0, EDP.1);
+    // One for all frames: it knows what the renderer has.
+    let mut source = WallpaperSource::default();
     let bytes = |gpu: &GlesRenderer| gpu.backend.gpu_memory().wallpaper;
 
-    draw(&mut gpu, &wallpaper, EDP, &[EDP]);
+    draw(&mut source, &mut gpu, &wallpaper, EDP, &[EDP]);
     assert_eq!(bytes(&gpu), 2880 * 1920 * 4, "the laptop alone");
-    draw(&mut gpu, &wallpaper, EDP, &[EDP, DP]);
+    draw(&mut source, &mut gpu, &wallpaper, EDP, &[EDP, DP]);
     assert_eq!(bytes(&gpu), 3840 * 2560 * 4, "a 4K output joined");
     // Unplugging it keeps the larger upload: it is not loaded again for a smaller need.
     let started = Instant::now();
-    draw(&mut gpu, &wallpaper, EDP, &[EDP]);
+    draw(&mut source, &mut gpu, &wallpaper, EDP, &[EDP]);
     assert_eq!(bytes(&gpu), 3840 * 2560 * 4);
     println!(
         "a frame with the wallpaper already sized: {} ms",
