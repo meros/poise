@@ -391,7 +391,7 @@ pub struct PoiseState {
     /// Heads, runtime output overrides, `wlr-output-management` and `wlr-gamma-control` state.
     pub output_mgmt: crate::outputs::OutputManagement,
     // XWayland (xwayland-satellite), xdg_popup rendering, first-commit window placement
-    pub xwayland: crate::xwayland::XwaylandState,
+    pub(crate) xwayland: crate::xwayland::XwaylandState,
     /// Set when `poise-host` owns the connections of the apps.
     pub host: Option<crate::host::HostLink>,
     /// Selections that Poise offers for apps (see [`RestoredSource`]).
