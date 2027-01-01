@@ -6,7 +6,6 @@ use poise_math::{Point, Rect};
 use poise_render::CursorDescriptor;
 use poise_shell::{Handled, HitTarget, PointerWarp};
 use poise_types::{OutputId, SurfaceId, WindowId};
-use smithay::backend::input::AxisSource;
 use smithay::input::pointer::{AxisFrame, ClickGrab, CursorImageStatus, CursorImageSurfaceData};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -736,22 +735,5 @@ impl PoiseState {
             pointer.axis(self, frame);
             pointer.frame(self);
         }
-    }
-
-    pub fn forward_pointer_axis_simple(
-        &mut self,
-        horizontal: f64,
-        vertical: f64,
-        source: AxisSource,
-        time_msec: u32,
-    ) {
-        let mut frame = AxisFrame::new(time_msec).source(source);
-        if horizontal != 0.0 {
-            frame = frame.value(smithay::backend::input::Axis::Horizontal, horizontal);
-        }
-        if vertical != 0.0 {
-            frame = frame.value(smithay::backend::input::Axis::Vertical, vertical);
-        }
-        self.forward_pointer_axis(frame);
     }
 }

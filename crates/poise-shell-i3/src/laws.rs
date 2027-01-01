@@ -1041,7 +1041,7 @@ mod cases {
             rig.send(&Event::PointerAxis {
                 axis: poise_shell::Axis {
                     vertical,
-                    source: poise_shell::AxisSource::Finger,
+                    source: poise_shell::ScrollSource::Finger,
                     ..poise_shell::Axis::default()
                 },
                 at,

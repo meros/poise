@@ -8,6 +8,7 @@
 //! event was already followed by a frame, which is nearly always, so they would stay down for the app.
 
 use poise_input::Modifiers;
+use poise_types::input::Touch;
 use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::protocol::wl_touch::{self, WlTouch};
@@ -17,7 +18,7 @@ use smithay::reexports::wayland_server::{
 use smithay::utils::SERIAL_COUNTER;
 
 use super::PoiseState;
-use super::screen_input::{BTN_LEFT, Hold, Place, ScreenInputKind, is_client};
+use super::screen_input::{BTN_LEFT, Hold, Place, is_client};
 
 pub(super) struct Finger {
     device: u32,
@@ -80,14 +81,13 @@ impl PoiseState {
         Some(fingers.remove(i))
     }
 
-    /// A finger went down at `(x, y)` on the device, each from 0 to 1.
-    pub fn touch_down(&mut self, device: u32, slot: i32, x: f64, y: f64, time: u32) {
+    fn touch_down(&mut self, device: u32, slot: i32, at: (f64, f64), time: u32) {
         if self.input_held {
             return;
         }
         // One whose end never came.
         self.touch_cancel(device, slot, time);
-        let at = match self.place_of(device, x, y) {
+        let at = match self.place_of(device, at) {
             Place::At(at) => at,
             Place::Dark => {
                 // It wakes the screen. Nobody sees what is there, so nothing gets the finger,
@@ -172,14 +172,14 @@ impl PoiseState {
         });
     }
 
-    pub fn touch_motion(&mut self, device: u32, slot: i32, x: f64, y: f64, time: u32) {
+    fn touch_motion(&mut self, device: u32, slot: i32, at: (f64, f64), time: u32) {
         let finger = self
             .screen_input
             .fingers
             .iter()
             .position(|f| (f.device, f.slot) == (device, slot));
         let Some(finger) = finger else { return };
-        let Place::At(at) = self.place_of(device, x, y) else {
+        let Place::At(at) = self.place_of(device, at) else {
             return;
         };
         self.clients.user_acted(self.now_ms());
@@ -196,7 +196,7 @@ impl PoiseState {
         }
     }
 
-    pub fn touch_up(&mut self, device: u32, slot: i32, time: u32) {
+    fn touch_up(&mut self, device: u32, slot: i32, time: u32) {
         let Some(finger) = self.take_finger(device, slot) else {
             return;
         };
@@ -215,7 +215,7 @@ impl PoiseState {
     }
 
     /// The device says that a finger was none: a palm.
-    pub fn touch_cancel(&mut self, device: u32, slot: i32, time: u32) {
+    fn touch_cancel(&mut self, device: u32, slot: i32, time: u32) {
         let Some(finger) = self.take_finger(device, slot) else {
             return;
         };
@@ -249,7 +249,7 @@ impl PoiseState {
     }
 
     /// The events since the last frame belong together.
-    pub fn touch_frame(&mut self) {
+    fn touch_frame(&mut self) {
         for (touch, due) in &mut self.screen_input.touches {
             if std::mem::take(due) {
                 touch.frame();
@@ -257,25 +257,15 @@ impl PoiseState {
         }
     }
 
-    pub(super) fn test_touch(&mut self, words: &[&str], time: u32) -> Option<()> {
-        let [device, what, rest @ ..] = words else {
-            return None;
-        };
-        let device = self.screen_device_named(ScreenInputKind::Touch, device)?;
-        if *what == "frame" {
-            self.touch_frame();
-            return Some(());
+    /// Fingers on the touchscreen `device`.
+    pub(crate) fn touch(&mut self, device: u32, touch: Touch, time: u32) {
+        match touch {
+            Touch::Down { slot, at } => self.touch_down(device, slot, at, time),
+            Touch::Motion { slot, at } => self.touch_motion(device, slot, at, time),
+            Touch::Up { slot } => self.touch_up(device, slot, time),
+            Touch::Cancel { slot } => self.touch_cancel(device, slot, time),
+            Touch::Frame => self.touch_frame(),
         }
-        let slot: i32 = rest.first()?.parse().ok()?;
-        let place = |i: usize| rest.get(i)?.parse::<f64>().ok();
-        match *what {
-            "down" => self.touch_down(device, slot, place(1)?, place(2)?, time),
-            "motion" => self.touch_motion(device, slot, place(1)?, place(2)?, time),
-            "up" => self.touch_up(device, slot, time),
-            "cancel" => self.touch_cancel(device, slot, time),
-            _ => return None,
-        }
-        Some(())
     }
 }
 

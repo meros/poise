@@ -12,6 +12,7 @@ use poise_shell::input_settings::{
     InputDeviceInfo, KeymapSettings, LayoutStep, SendEvents, device_identifier, names,
 };
 use poise_shell::{DeviceSettings, Event, InputEvent};
+use poise_types::input::{Device, DeviceId, DeviceType, Scroll, ScrollSource};
 use smithay::backend::input::{Axis, AxisSource};
 use smithay::input::keyboard::{KeyboardHandle, KeyboardTarget, Layout, XkbConfig, xkb};
 use smithay::input::pointer::AxisFrame;
@@ -20,21 +21,9 @@ use tracing::{debug, info, warn};
 
 use crate::state::PoiseState;
 
-/// A device that came.
-#[derive(Debug, Clone)]
-pub struct NewDevice {
-    pub name: String,
-    pub vendor: u32,
-    pub product: u32,
-    /// Sway's types. A keyboard with a touchpad has both, and is two devices for sway.
-    pub types: Vec<&'static str>,
-    /// libinput has its settings: [`PoiseState::input_device_set`] tells what it made of them.
-    pub hardware: bool,
-}
-
 struct Known {
-    id: u32,
-    device: NewDevice,
+    id: DeviceId,
+    device: Device,
     identifier: String,
     /// What the settings say, for each type.
     set: Vec<DeviceSettings>,
@@ -52,9 +41,8 @@ struct Keymap {
 
 pub struct InputDevices {
     known: Vec<Known>,
-    next_id: u32,
     /// The keyboard that was typed on last.
-    typed_on: Option<u32>,
+    typed_on: Option<DeviceId>,
     /// What the seat's keyboard has.
     keymap: KeymapSettings,
     repeat: (i32, i32),
@@ -68,7 +56,6 @@ impl InputDevices {
     pub(crate) fn new(keyboard: &DeviceSettings) -> Self {
         Self {
             known: Vec::new(),
-            next_id: 0,
             typed_on: None,
             keymap: keyboard.keymap(),
             repeat: repeat_of(keyboard),
@@ -82,37 +69,44 @@ impl InputDevices {
         &self.keymap
     }
 
-    pub(crate) fn named(&self, identifier: &str) -> Option<u32> {
+    pub(crate) fn named(&self, identifier: &str) -> Option<DeviceId> {
         let mut known = self.known.iter();
         known.find(|k| k.identifier == identifier).map(|k| k.id)
     }
 
-    fn get(&self, id: u32) -> Option<&Known> {
+    /// The first device of `ty`: where no device is real, the one that stands for the host's.
+    pub(crate) fn stand_in(&self, ty: DeviceType) -> Option<DeviceId> {
+        let mut known = self.known.iter();
+        known.find(|k| k.device.types.contains(&ty)).map(|k| k.id)
+    }
+
+    fn get(&self, id: DeviceId) -> Option<&Known> {
         self.known.iter().find(|k| k.id == id)
     }
 }
 
-/// A scroll of a device, before its scroll factor.
-pub struct Scroll {
-    source: AxisSource,
-    time: u32,
-    axes: Vec<(Axis, Option<f64>, Option<f64>)>,
-}
-
-impl Scroll {
-    #[must_use]
-    pub const fn new(time: u32, source: AxisSource) -> Self {
-        Self {
-            source,
-            time,
-            axes: Vec::new(),
+/// `scroll` as Smithay's pointer takes it.
+pub(crate) fn axis_frame(scroll: Scroll, time: u32) -> AxisFrame {
+    let mut frame = AxisFrame::new(time).source(match scroll.source {
+        ScrollSource::Wheel => AxisSource::Wheel,
+        ScrollSource::Finger => AxisSource::Finger,
+        ScrollSource::Continuous => AxisSource::Continuous,
+        ScrollSource::WheelTilt => AxisSource::WheelTilt,
+    });
+    for (axis, by) in [
+        (Axis::Horizontal, scroll.horizontal),
+        (Axis::Vertical, scroll.vertical),
+    ] {
+        let Some(by) = by else { continue };
+        frame = frame.value(axis, by.distance);
+        if let Some(v120) = by.v120 {
+            frame = frame.v120(axis, v120.round() as i32);
+        }
+        if scroll.source == ScrollSource::Finger && by.distance == 0.0 {
+            frame = frame.stop(axis);
         }
     }
-
-    /// How far along `axis`, in pixels and in 120ths of a click of the wheel.
-    pub fn add(&mut self, axis: Axis, amount: Option<f64>, v120: Option<f64>) {
-        self.axes.push((axis, amount, v120));
-    }
+    frame
 }
 
 pub(crate) fn repeat_of(keyboard: &DeviceSettings) -> (i32, i32) {
@@ -160,43 +154,45 @@ fn layouts_of(keymap: &KeymapSettings) -> Vec<String> {
 }
 
 impl PoiseState {
-    /// An input device is there. Returns the number that names it. Its settings are in
-    /// [`Self::input_settings`]; with `hardware`, [`Self::input_device_set`] has to follow.
-    pub fn input_device_added(&mut self, device: NewDevice) -> u32 {
-        let id = self.input_devices.next_id;
-        self.input_devices.next_id += 1;
+    /// An input device is there. Its settings are in [`Self::input_settings`]. If it is
+    /// configurable, [`Self::input_device_set`] has to follow.
+    pub(crate) fn input_device_added(&mut self, id: DeviceId, device: &Device) {
         let identifier = device_identifier(device.vendor, device.product, &device.name);
         debug!(device = %identifier, types = ?device.types, "input device added");
         let config = &self.input_protocols.applied_input;
         let set = device.types.iter();
-        let set = set.map(|ty| config.for_device(&identifier, ty)).collect();
-        let hardware = device.hardware;
+        let set = set
+            .map(|ty| config.for_device(&identifier, ty.name()))
+            .collect();
         self.input_devices.known.push(Known {
             id,
-            device,
+            device: device.clone(),
             identifier,
             set,
             in_force: None,
             announced: false,
         });
-        if !hardware {
+        if !device.configurable {
             self.announce_input_device(id);
         }
-        id
     }
 
-    pub fn input_device_removed(&mut self, id: u32) {
+    /// Returns what it was.
+    pub(crate) fn input_device_removed(&mut self, id: DeviceId) -> Option<Device> {
         self.input_news(id, InputEvent::Removed);
-        self.input_devices.known.retain(|k| k.id != id);
+        let known = &mut self.input_devices.known;
+        let at = known.iter().position(|k| k.id == id);
+        let old = at.map(|at| known.remove(at).device);
         if self.input_devices.typed_on == Some(id) {
             self.input_devices.typed_on = None;
         }
         self.tell_input_news();
+        old
     }
 
     /// What libinput has to be told for a device: the settings of all its types together.
     #[must_use]
-    pub fn input_settings(&self, id: u32) -> DeviceSettings {
+    pub fn input_settings(&self, id: DeviceId) -> DeviceSettings {
         let mut all = DeviceSettings::default();
         for set in self.input_devices.get(id).iter().flat_map(|k| &k.set) {
             all.merge(set);
@@ -205,7 +201,7 @@ impl PoiseState {
     }
 
     /// libinput has the settings of a device; `in_force` is what it made of them.
-    pub fn input_device_set(&mut self, id: u32, in_force: DeviceSettings) {
+    pub fn input_device_set(&mut self, id: DeviceId, in_force: DeviceSettings) {
         let known = self.input_devices.known.iter_mut().find(|k| k.id == id);
         let Some(known) = known else { return };
         if known.in_force.replace(in_force).is_some() {
@@ -214,7 +210,7 @@ impl PoiseState {
         self.announce_input_device(id);
     }
 
-    fn announce_input_device(&mut self, id: u32) {
+    fn announce_input_device(&mut self, id: DeviceId) {
         let known = self.input_devices.known.iter_mut().find(|k| k.id == id);
         let Some(known) = known else { return };
         let before = std::mem::replace(&mut known.announced, true);
@@ -227,53 +223,30 @@ impl PoiseState {
         self.tell_input_news();
     }
 
-    /// A device scrolled.
-    pub fn scroll_by(&mut self, id: u32, scroll: Scroll) {
-        let factor = self.scroll_factor(id);
-        let mut frame = AxisFrame::new(scroll.time).source(scroll.source);
-        for (axis, amount, v120) in scroll.axes {
-            if let Some(amount) = amount {
-                frame = frame.value(axis, amount * factor);
-            }
-            if let Some(v120) = v120 {
-                frame = frame.v120(axis, (v120 * factor).round() as i32);
-            }
-            if scroll.source == AxisSource::Finger && amount == Some(0.0) {
-                frame = frame.stop(axis);
-            }
-        }
-        self.forward_pointer_axis(frame);
-    }
-
-    /// The scroll factor of a device: 1 for a mouse without one.
-    #[must_use]
-    pub fn scroll_factor(&self, id: u32) -> f64 {
-        self.input_settings(id).scroll_factor.unwrap_or(1.0)
-    }
-
-    /// The scroll factor of the backend's own touchpad or mouse.
-    #[must_use]
-    pub fn virtual_scroll_factor(&self, input_type: &str) -> f64 {
-        let mut known = self.input_devices.known.iter();
-        known
-            .find(|k| !k.device.hardware && k.device.types.contains(&input_type))
-            .map_or(1.0, |k| self.scroll_factor(k.id))
+    /// A device scrolled: the client gets it times the device's factor, which is 1 for a mouse
+    /// without one.
+    pub(crate) fn scroll_by(&mut self, id: DeviceId, scroll: Scroll, time: u32) {
+        let factor = self.input_settings(id).scroll_factor.unwrap_or(1.0);
+        self.forward_pointer_axis(axis_frame(scroll.scaled(factor), time));
     }
 
     /// The devices of a backend without libinput.
     pub(crate) fn add_virtual_input_devices(&mut self) {
         for (vendor, product, name, ty) in [
-            (1, 1, "poise-keyboard", "keyboard"),
-            (2, 1, "poise-pointer", "pointer"),
-            (2, 2, "poise-touchpad", "touchpad"),
+            (1, 1, "poise-keyboard", DeviceType::Keyboard),
+            (2, 1, "poise-pointer", DeviceType::Pointer),
+            (2, 2, "poise-touchpad", DeviceType::Touchpad),
         ] {
-            self.input_device_added(NewDevice {
+            let device = Device {
                 name: name.to_owned(),
                 vendor,
                 product,
                 types: vec![ty],
-                hardware: false,
-            });
+                builtin: false,
+                size_mm: None,
+                configurable: false,
+            };
+            self.input_device_added(DeviceId::unique(), &device);
         }
     }
 
@@ -284,7 +257,7 @@ impl PoiseState {
         for known in &mut self.input_devices.known {
             let types = known.device.types.iter();
             let set: Vec<_> = types
-                .map(|ty| config.for_device(&known.identifier, ty))
+                .map(|ty| config.for_device(&known.identifier, ty.name()))
                 .collect();
             if set == known.set {
                 continue;
@@ -302,12 +275,12 @@ impl PoiseState {
                 .zip(&set)
                 .zip(&known.set)
                 .any(|((ty, new), old)| {
-                    new.events != old.events || (*ty != "keyboard" && new != old)
+                    new.events != old.events || (*ty != DeviceType::Keyboard && new != old)
                 });
             known.set = set;
             if changed {
                 known.in_force = None;
-                if !known.device.hardware {
+                if !known.device.configurable {
                     news.push((known.id, InputEvent::Settings));
                 }
             }
@@ -320,7 +293,7 @@ impl PoiseState {
 
     /// A key of `id` goes down: the seat's keyboard takes over its keymap and repeat. While other
     /// keys are held it waits, or they would change their meaning.
-    pub fn typed_on(&mut self, id: u32) {
+    pub fn typed_on(&mut self, id: DeviceId) {
         if self.input_devices.typed_on == Some(id) {
             return;
         }
@@ -443,7 +416,7 @@ impl PoiseState {
     }
 
     fn layout_news(&mut self, keymap: &KeymapSettings) {
-        let with_it: Vec<u32> = self
+        let with_it: Vec<DeviceId> = self
             .input_devices
             .known
             .iter()
@@ -493,11 +466,11 @@ impl PoiseState {
     /// What `get_inputs` tells.
     pub(crate) fn input_device_infos(&mut self) -> Vec<InputDeviceInfo> {
         self.note_layout();
-        let ids: Vec<u32> = self.input_devices.known.iter().map(|k| k.id).collect();
+        let ids: Vec<DeviceId> = self.input_devices.known.iter().map(|k| k.id).collect();
         ids.into_iter().flat_map(|id| self.infos_of(id)).collect()
     }
 
-    fn infos_of(&mut self, id: u32) -> Vec<InputDeviceInfo> {
+    fn infos_of(&mut self, id: DeviceId) -> Vec<InputDeviceInfo> {
         let Some(known) = self.input_devices.get(id) else {
             return Vec::new();
         };
@@ -513,16 +486,16 @@ impl PoiseState {
                 };
             }
             set.events = set.events.or(Some(SendEvents::Enabled));
-            if matches!(*ty, "pointer" | "touchpad") {
+            if matches!(ty, DeviceType::Pointer | DeviceType::Touchpad) {
                 set.scroll_factor = set.scroll_factor.or(Some(1.0));
             }
             all.push(InputDeviceInfo {
                 identifier: known.identifier.clone(),
                 name: known.device.name.clone(),
-                input_type: (*ty).to_owned(),
+                input_type: ty.name().to_owned(),
                 vendor: known.device.vendor,
                 product: known.device.product,
-                set: set.of_type(ty),
+                set: set.of_type(ty.name()),
                 layouts: Vec::new(),
                 active_layout: 0,
             });
@@ -539,7 +512,7 @@ impl PoiseState {
         all
     }
 
-    fn input_news(&mut self, id: u32, change: InputEvent) {
+    fn input_news(&mut self, id: DeviceId, change: InputEvent) {
         for info in self.infos_of(id) {
             let keyboard = info.input_type == "keyboard";
             if keyboard || !matches!(change, InputEvent::Keymap | InputEvent::Layout) {
@@ -575,6 +548,10 @@ impl PoiseState {
 }
 
 fn keyboard_set(known: &Known) -> Option<&DeviceSettings> {
-    let at = known.device.types.iter().position(|ty| *ty == "keyboard")?;
+    let at = known
+        .device
+        .types
+        .iter()
+        .position(|ty| *ty == DeviceType::Keyboard)?;
     known.set.get(at)
 }

@@ -15,6 +15,7 @@ use poise_math::Point;
 use poise_render::RgbaFrame;
 use poise_scene::SceneGraph;
 use poise_shell::{Focus, Shell};
+use poise_types::input::Switch;
 use poise_types::{OutputId, SurfaceId, Wallpaper, WindowId};
 use poise_wayland::Clients;
 use smithay::backend::renderer::utils::CommitCounter;
@@ -74,10 +75,8 @@ pub use buffers::{
 pub use layers::TrackedLayerSurface;
 pub use lock::{SessionLockStatus, TrackedLockSurface};
 pub use managed_outputs::ManagedOutput;
-pub use pen::{PenAxes, PenEvent};
 use pointer::PointerRebase;
 pub(crate) use screen_input::ScreenInput;
-pub use screen_input::{ScreenDevice, ScreenInputKind};
 pub use selection::RestoredSource;
 pub use surfaces::TrackedSubsurface;
 
@@ -789,21 +788,23 @@ impl PoiseState {
         });
     }
 
-    /// Execute hardware switch bindings (e.g. `"lid:on"`, `"lid:off"`).
-    pub fn handle_switch_trigger(&mut self, trigger: &str) {
-        match trigger {
-            "lid:on" => self.output_mgmt.lid_closed = Some(true),
-            "lid:off" => self.output_mgmt.lid_closed = Some(false),
-            _ => {}
+    /// A switch of the computer moved: the lid, or the hinge of a laptop that folds to a tablet.
+    pub(crate) fn handle_switch(&mut self, switch: Switch, on: bool) {
+        if switch == Switch::Lid {
+            self.output_mgmt.lid_closed = Some(on);
         }
-        let (switch, on) = match trigger {
-            "lid:on" => (poise_shell::Switch::Lid, true),
-            "lid:off" => (poise_shell::Switch::Lid, false),
-            "tablet:on" => (poise_shell::Switch::Tablet, true),
-            "tablet:off" => (poise_shell::Switch::Tablet, false),
-            _ => return,
-        };
         self.deliver(&poise_shell::Event::Switch { switch, on });
+    }
+
+    /// The same by the name in a `bindswitch`, such as `lid:on`.
+    pub fn handle_switch_trigger(&mut self, trigger: &str) {
+        for switch in [Switch::Lid, Switch::Tablet] {
+            for on in [true, false] {
+                if switch.trigger(on) == trigger {
+                    self.handle_switch(switch, on);
+                }
+            }
+        }
     }
 
     /// The process behind a surface, also when `poise-host` is in between.

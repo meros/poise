@@ -27,7 +27,7 @@ pub use event::{Event, InputEvent, Request};
 pub use gesture::{Gesture, GestureKind, GesturePhase};
 pub use inject::{Delivered, InjectRefused, Injection, KeyInjection, KeyMotion, PointerInjection};
 pub use input::{
-    Axis, AxisSource, HitTarget, Inhibitor, KeyId, KeyReading, KeyReadings, KeySource, Modifiers,
+    Axis, HitTarget, Inhibitor, KeyId, KeyReading, KeyReadings, KeySource, Modifiers, ScrollSource,
     Switch,
 };
 pub use input_settings::{DeviceSettings, InputChange, InputDeviceInfo, LayoutStep};

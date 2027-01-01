@@ -218,6 +218,74 @@ fn each_touchpad_scrolls_by_its_own_factor() {
     assert_eq!(desk.device(PAD)["scroll_factor"], 2.0);
 }
 
+/// What an app hears of scrolling, by what scrolls. A wheel keeps both its forms: the distance, and
+/// 120ths of a step for the apps that count steps.
+#[test]
+fn an_app_hears_how_far_and_by_what_a_device_scrolled() {
+    let desk = Desk::new(&format!("input {OTHER_MOUSE} scroll_factor 0.5\n"));
+    for mouse in [MOUSE, OTHER_MOUSE] {
+        desk.plug_in("pointer", mouse);
+    }
+    desk.plug_in("touchpad", PAD);
+    let mut client = RawClient::connect(&desk.comp.wayland_socket);
+    let seat = client.global("wl_seat");
+    let pointer = client.call(seat, "get_pointer", vec![]);
+    let window = client.window("app");
+    client.draw(window.surface, 800, 600, 0xff33_66aa);
+    client.roundtrip();
+    desk.ok("poise_motion_abs 400 300");
+    for (scroll, heard) in [
+        // A touchpad without a setting scrolls 0.35 times as far.
+        ("7:3:Pad 10", vec!["source 1", "axis 0 3.5"]),
+        ("7:3:Pad -2.5", vec!["source 1", "axis 0 -0.875"]),
+        ("7:3:Pad 0", vec!["source 1", "stop 0"]),
+        (
+            "7:1:Mouse 15 120",
+            vec!["source 0", "v120 0 120", "axis 0 15"],
+        ),
+        // Less than a step, and back again: nothing is added up or kept.
+        (
+            "7:1:Mouse 3.75 30",
+            vec!["source 0", "v120 0 30", "axis 0 3.75"],
+        ),
+        (
+            "7:1:Mouse -3.75 -30",
+            vec!["source 0", "v120 0 -30", "axis 0 -3.75"],
+        ),
+        (
+            "7:2:Other 15 120",
+            vec!["source 0", "v120 0 60", "axis 0 7.5"],
+        ),
+        (
+            "7:2:Other 0.125 1",
+            vec!["source 0", "v120 0 1", "axis 0 0.0625"],
+        ),
+        ("7:1:Mouse 4 continuous", vec!["source 2", "axis 0 4"]),
+        // Only fingers are lifted.
+        ("7:1:Mouse 0 continuous", vec!["source 2"]),
+    ] {
+        client.events.clear();
+        desk.ok(&format!("poise_test_device_scroll {scroll}"));
+        client.roundtrip();
+        let said: Vec<String> = client
+            .events
+            .iter()
+            .filter(|e| e.object == pointer)
+            .filter_map(|e| match &*e.name {
+                "axis" => {
+                    let distance = f64::from(e.word(2) as i32) / 256.0;
+                    Some(format!("axis {} {distance}", e.word(1)))
+                }
+                "axis_source" => Some(format!("source {}", e.word(0))),
+                "axis_value120" => Some(format!("v120 {} {}", e.word(0), e.word(1) as i32)),
+                "axis_stop" => Some(format!("stop {}", e.word(1))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, heard, "{scroll}");
+    }
+}
+
 const TWO_KEYBOARDS: &str = "input type:keyboard xkb_layout us\n\
      input 8:1:Swedish {\nxkb_layout se\nrepeat_rate 11\n}\n\
      bindsym odiaeresis mode se\nbindsym semicolon mode us\n\
