@@ -754,6 +754,14 @@ impl PoiseState {
             .then(|| SNAPSHOT_EVERY.saturating_sub(host.looked.elapsed()))
     }
 
+    /// Whether the host has everything up to the last turn of the event loop: a Poise that is killed
+    /// now is followed by one that knows it. For the debug dump; true without a host.
+    pub(crate) fn host_is_told(&self) -> bool {
+        self.host.as_ref().is_none_or(|host| {
+            host.settled && !host.look_again && host.channel.borrow().conn.queued() == 0
+        })
+    }
+
     /// Poise stops. `quit` ends the session; otherwise the host starts Poise again.
     pub(crate) fn leave_host(&mut self, quit: bool) {
         if self.host.as_ref().is_none_or(|h| h.gone) {

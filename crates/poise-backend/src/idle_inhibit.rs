@@ -40,14 +40,21 @@ impl PoiseState {
         }
     }
 
-    /// How long until somebody waited long enough for the user to do nothing.
+    /// How long until somebody waited long enough for the user to do nothing. While the apps of the
+    /// last Poise come back nobody has: what keeps the screen awake may not be there yet.
     pub(crate) fn next_idle(&self) -> Option<Duration> {
+        if self.apps_come_back() {
+            return None;
+        }
         let due = self.clients.next_idle()?;
         Some(Duration::from_millis(due.saturating_sub(self.now_ms())))
     }
 
     /// Tell who waits for it that the user is idle.
     pub(crate) fn tick_idle(&mut self) {
+        if self.apps_come_back() {
+            return;
+        }
         self.clients.tell_idle(self.now_ms());
     }
 

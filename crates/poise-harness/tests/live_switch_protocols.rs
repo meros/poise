@@ -207,8 +207,7 @@ fn keys_and_pointer_are_let_go_and_come_back() {
     app.expect(pointer, "enter");
     let _ = desk.command("poise_key 30 1");
     app.expect(keys, "key");
-    // The pointer alone is reported at most every 250 ms.
-    std::thread::sleep(Duration::from_millis(300));
+    desk.wait_until_saved();
     for round in 1..4 {
         desk.kill_and_wait();
         app.roundtrip();
@@ -241,9 +240,12 @@ fn frame_callbacks_and_buffers_come_back() {
         app.flush();
         desk.kill_and_wait();
         app.expect(frame, "done");
+        let frame = app.call(w.surface, "frame", vec![]);
         app.draw(w.surface, 300, 200, 0xff00_ff00);
         app.expect(old, "release");
-        app.idle(Duration::from_millis(30));
+        // Once the new picture is shown there is nothing left that could release the old one.
+        app.expect(frame, "done");
+        app.roundtrip();
         assert_eq!(app.count(old, "release"), 1);
         app.call(old, "destroy", vec![]);
         app.events.clear();
@@ -369,8 +371,7 @@ fn pictures_of_the_size_before_a_change_come_back() {
         assert!(asked, "{change}: no new size for the panel");
         let asked = app.wait(|c| c.count(w.xdg, "configure") > configures.1);
         assert!(asked, "{change}: no new size for the window");
-        // The state is saved at most every 16 ms: the next Poise shall know of the change.
-        std::thread::sleep(Duration::from_millis(100));
+        desk.wait_until_saved();
         desk.kill_and_wait();
         settle(&desk, &mut [&mut bar, &mut app]);
         assert_eq!((&bar.error, &app.error), (&None, &None), "{change}");
@@ -682,9 +683,10 @@ fn activation_tokens_go_on_after_a_switch() {
 }
 
 /// Idle and not idle take turns also over a switch, and a video goes on keeping the screen awake.
+/// The test moves the clock, so a slow computer makes nobody idle.
 #[test]
 fn who_waits_for_idleness_goes_on_waiting_after_a_switch() {
-    let desk = HostedDesk::start();
+    let desk = HostedDesk::start_with(&["--probation", "0"], &["--manual-clock"]);
     let mut app = RawClient::connect(&desk.wayland_socket);
     let window = app.window("video");
     let seat = app.global("wl_seat");
@@ -692,6 +694,12 @@ fn who_waits_for_idleness_goes_on_waiting_after_a_switch() {
     let wait = || vec![A::U(50), A::O(seat)];
     let all = app.call(notifier, "get_idle_notification", wait());
     let hands = app.call(notifier, "get_input_idle_notification", wait());
+    let told = |app: &RawClient, who| (app.count(who, "idled"), app.count(who, "resumed"));
+    app.roundtrip();
+    desk.tick(49);
+    settle(&desk, &mut [&mut app]);
+    assert_eq!((told(&app, all), told(&app, hands)), ((0, 0), (0, 0)));
+    desk.tick(1);
     app.expect(all, "idled");
     app.expect(hands, "idled");
 
@@ -699,11 +707,44 @@ fn who_waits_for_idleness_goes_on_waiting_after_a_switch() {
     let inhibitor = app.call(manager, "create_inhibitor", vec![A::O(window.surface)]);
     app.expect(all, "resumed");
     desk.kill_and_wait();
+    settle(&desk, &mut [&mut app]);
+    desk.tick(50);
     assert!(app.wait(|c| c.count(hands, "idled") == 2));
-    assert_eq!(app.count(hands, "resumed"), 1);
-    assert_eq!(app.count(all, "idled"), 1, "the video still plays");
+    settle(&desk, &mut [&mut app]);
+    assert_eq!(told(&app, hands), (2, 1));
+    assert_eq!(told(&app, all), (1, 1), "the video still plays");
 
     app.call(inhibitor, "destroy", vec![]);
+    settle(&desk, &mut [&mut app]);
+    desk.tick(50);
     assert!(app.wait(|c| c.count(all, "idled") == 2));
-    assert_eq!(app.count(all, "resumed"), 1);
+    settle(&desk, &mut [&mut app]);
+    assert_eq!(told(&app, all), (2, 1));
+    assert_eq!(told(&app, hands), (2, 1));
+}
+
+/// While the apps come back the next Poise does not know yet what keeps the screen awake, and that
+/// must not look like idleness, also not to somebody who waits no time at all.
+#[test]
+fn nobody_is_idle_before_the_session_is_back() {
+    let desk = HostedDesk::start();
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let window = app.window("video");
+    let seat = app.global("wl_seat");
+    let manager = app.global("zwp_idle_inhibit_manager_v1");
+    app.call(manager, "create_inhibitor", vec![A::O(window.surface)]);
+    settle(&desk, &mut [&mut app]);
+    let notifier = app.global("ext_idle_notifier_v1");
+    let wait = || vec![A::U(0), A::O(seat)];
+    let all = app.call(notifier, "get_idle_notification", wait());
+    let hands = app.call(notifier, "get_input_idle_notification", wait());
+    for round in 1..4 {
+        assert!(app.wait(|a| a.count(hands, "idled") == round));
+        desk.kill_and_wait();
+        settle(&desk, &mut [&mut app]);
+        assert_eq!(app.count(all, "idled"), 0, "the video still plays");
+    }
+    assert!(app.wait(|a| a.count(hands, "idled") == 4));
+    settle(&desk, &mut [&mut app]);
+    assert_eq!(app.count(hands, "idled"), 4, "told once by each Poise");
 }
