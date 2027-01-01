@@ -7,9 +7,9 @@ use poise_math::whole_pixel;
 use poise_math::{LinearRgba, Rect, Squircle};
 use poise_scene::{
     BufferHandle, CrossfadeParams, HeavySides, ResolvedGlass, ResolvedNode, SceneGraph,
-    SceneNodeKind, SurfaceId,
+    SceneNodeKind,
 };
-use poise_types::WindowBlur;
+use poise_types::{SurfaceId, WindowBlur};
 
 use super::culling::{
     CullNode, backdrop_opacities, expand_damage_for_region, node_visible_on_output,

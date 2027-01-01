@@ -23,8 +23,8 @@ use poise_render::{
     CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, RenderPass, RgbaFrame,
     VulkanDevicePreference, VulkanRenderBackend,
 };
-use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SurfaceId};
-use poise_types::OutputTransform;
+use poise_scene::{BufferHandle, SceneGraph, SceneNodeId};
+use poise_types::{OutputTransform, SurfaceId};
 
 const OUTPUT: Rect = Rect::new(0.0, 0.0, 320.0, 240.0);
 

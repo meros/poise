@@ -2,12 +2,12 @@
 
 use poise_input::{SceneHit, hit_test_scene};
 use poise_math::{Point, Rect};
-use poise_scene::{SceneGraph, SurfaceId};
+use poise_scene::SceneGraph;
 use poise_shell::{
     Effect, Effects, Engine, Event, Focus, Frame, Handled, HitTarget, KeyId, KeyReading,
     KeyReadings, Modifiers, OutputInfo, Shell, SizeRule, WindowInfo, World,
 };
-use poise_types::WindowId;
+use poise_types::{SurfaceId, WindowId};
 
 use super::{FloatShell, Part, TITLE_HEIGHT};
 

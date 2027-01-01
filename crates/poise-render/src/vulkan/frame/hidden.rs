@@ -342,7 +342,7 @@ mod tests {
         };
         DrawOp::CrossfadeSurface {
             node_id: SceneNodeId(2),
-            surface: poise_scene::SurfaceId(1),
+            surface: poise_types::SurfaceId(1),
             old_buffer: picture(1, old),
             old_src_rect: None,
             old_logical_size: (100.0, 100.0),

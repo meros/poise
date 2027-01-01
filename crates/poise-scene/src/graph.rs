@@ -9,10 +9,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use poise_math::{Mat4, Rect};
-use poise_types::{LayerEffects, WindowId};
+use poise_types::{LayerEffects, SurfaceId, WindowId};
 
 use crate::damage::{DamageTracker, NodeDamageState};
-use crate::surface::{SurfaceId, SurfaceStore};
+use crate::surface::SurfaceStore;
 
 pub use node::{
     About, CrossfadeParams, HeavySides, HitTag, RoundedRect, SceneNode, SceneNodeId, SceneNodeKind,

@@ -8,8 +8,8 @@ use poise_desktop::{
 };
 use poise_look_retro::{Input, OutputInfo, RetroLook, Target};
 use poise_math::{Point, Rect};
-use poise_scene::{BufferHandle, ResolvedNode, SceneGraph, SceneNodeKind, SurfaceId};
-use poise_types::{OutputId, WindowId};
+use poise_scene::{BufferHandle, ResolvedNode, SceneGraph, SceneNodeKind};
+use poise_types::{OutputId, SurfaceId, WindowId};
 
 use crate::support::test_wm::TestWm;
 

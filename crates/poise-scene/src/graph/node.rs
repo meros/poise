@@ -3,10 +3,10 @@
 use std::hash::Hash;
 
 use poise_math::{LinearRgba, Mat4, Rect, Squircle, Srgba};
-use poise_types::{LayerEffects, TextFont, WindowBlur, WindowId};
+use poise_types::{LayerEffects, SurfaceId, TextFont, WindowBlur, WindowId};
 use serde::{Deserialize, Serialize};
 
-use crate::surface::{BufferHandle, SurfaceId};
+use crate::surface::BufferHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

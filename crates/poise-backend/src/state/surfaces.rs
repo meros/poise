@@ -3,8 +3,8 @@
 mod subsurfaces;
 
 use poise_math::Rect;
-use poise_scene::{BufferHandle, InputRegion, InputRegionOp, SceneNodeKind, SurfaceId};
-use poise_types::{OutputId, WindowId};
+use poise_scene::{BufferHandle, InputRegion, InputRegionOp, SceneNodeKind};
+use poise_types::{OutputId, SurfaceId, WindowId};
 use smithay::backend::renderer::buffer_dimensions;
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::input::pointer::CursorImageStatus;

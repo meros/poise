@@ -117,7 +117,7 @@ struct Scene {
     scene: SceneGraph,
     output: Rect,
     panel: Rect,
-    panel_surface: poise_scene::SurfaceId,
+    panel_surface: poise_types::SurfaceId,
     buffers: Vec<(u64, u32, u32, Vec<u8>)>,
 }
 

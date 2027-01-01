@@ -6,8 +6,7 @@ use std::ptr;
 use std::time::{Duration, Instant};
 
 use poise_math::{ColorPrimaries, LinearRgba, Rect};
-use poise_scene::SurfaceId;
-use poise_types::WindowBlur;
+use poise_types::{SurfaceId, WindowBlur};
 use smithay::backend::renderer::gles::ffi;
 use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLuint};
 use tracing::{debug, warn};

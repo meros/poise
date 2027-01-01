@@ -10,11 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_math::{Mat4, Rect, SpringConfig, SpringUnit};
-use poise_scene::{
-    Covers, HitTag, RoundedRect, SceneNodeId, SceneNodeKind, SurfaceId, SurfaceSet, ViewCut,
-};
+use poise_scene::{Covers, HitTag, RoundedRect, SceneNodeId, SceneNodeKind, SurfaceSet, ViewCut};
 use poise_shell::{Shell, ShellView, World};
-use poise_types::{OutputId, WindowId};
+use poise_types::{OutputId, SurfaceId, WindowId};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 

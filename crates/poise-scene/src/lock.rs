@@ -20,7 +20,7 @@
 use poise_math::{LinearRgba, Mat4, Rect};
 
 use crate::graph::{SceneNodeId, SceneNodeKind, SceneOverride};
-use crate::surface::SurfaceId;
+use poise_types::SurfaceId;
 
 /// The `layer_effects` namespace whose material the lock surfaces take.
 pub const SESSION_LOCK_NAMESPACE: &str = "session-lock";

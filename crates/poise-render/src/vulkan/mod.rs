@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use ash::vk;
 use poise_buffer::{Dmabuf, Fence, FormatSet, WeakDmabuf};
 use poise_math::{LinearRgba, YuvCoding};
-use poise_scene::SurfaceId;
+use poise_types::SurfaceId;
 use tracing::info;
 
 use crate::backend::{ActiveRendererKind, FrameStats, RenderError};

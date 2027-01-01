@@ -1969,7 +1969,7 @@ fn add_checker_surface(
     id: u64,
     (bw, bh): (u32, u32),
     dst: (f32, f32),
-) -> (poise_scene::SurfaceId, Vec<u8>) {
+) -> (poise_types::SurfaceId, Vec<u8>) {
     let rgba = make_checkerboard_rgba(bw, bh, 1);
     textures.insert(
         id,

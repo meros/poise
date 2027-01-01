@@ -7,9 +7,9 @@ use poise_desktop::{
     Desktop, Look, LookMetrics, Motion, Panels, PartAt, PickMark, Shown, Space, Surroundings, View,
 };
 use poise_math::{Point, Srgba};
-use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
+use poise_scene::{SceneGraph, SceneNodeId};
 use poise_shell::World;
-use poise_types::{Material, OutputId, PartStyle, StyledPart, WindowId};
+use poise_types::{Material, OutputId, PartStyle, StyledPart, SurfaceId, WindowId};
 
 use crate::draw::PANELS_Z;
 use crate::theme::Rgb;

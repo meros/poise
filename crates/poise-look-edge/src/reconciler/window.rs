@@ -7,10 +7,10 @@ use poise_desktop::{Desktop, FrameKind, Motion, Placement, Shown, Surroundings};
 use poise_math::{Point, Rect};
 use poise_scene::{
     Corner, CrossfadeParams, Geometry, Hold, Part, SceneGraph, SceneNodeId, SceneNodeKind,
-    SurfaceId, Transition,
+    Transition,
 };
 use poise_shell::Edges;
-use poise_types::WindowId;
+use poise_types::{SurfaceId, WindowId};
 
 use super::nodes::{WindowNodes, shadow_part, update_node_if_changed, write_part};
 use super::resize::{ResizeCrossfadeAnim, ResizeKind};

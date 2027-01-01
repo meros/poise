@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 use poise_math::{Point, Rect};
-use poise_scene::{SceneGraph, SceneNodeId, SceneOverride, SurfaceId};
-use poise_types::{OutputDirective, OutputId, Wallpaper, WindowId};
+use poise_scene::{SceneGraph, SceneNodeId, SceneOverride};
+use poise_types::{OutputDirective, OutputId, SurfaceId, Wallpaper, WindowId};
 
 use crate::config::EngineConfig;
 use crate::inject::{Delivered, InjectRefused, Injection};

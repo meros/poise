@@ -15,7 +15,8 @@ use super::changes::{damage_key, hash_f32, hash_layer_effects, hash_overrides};
 use super::node::{HitTag, SceneNode, SceneNodeId, SceneNodeKind, SceneOverride, kind_surface};
 use super::resolve::{ResolvedClip, ResolvedNode, scale_kind_geometry, scale_squircle};
 use crate::fingerprint::Fingerprint;
-use crate::surface::{InputRegion, SurfaceId};
+use crate::surface::InputRegion;
+use poise_types::SurfaceId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PaintCacheKey {

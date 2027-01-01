@@ -1,4 +1,4 @@
-//! Ids of outputs and windows, and the macro that makes an id type.
+//! Ids of outputs, windows and surfaces, and the macro that makes an id type.
 
 /// Declares a `u64` newtype id that serializes as the bare number and displays as `prefix:n`.
 ///
@@ -38,3 +38,5 @@ macro_rules! define_id {
 
 define_id!(OutputId, "out");
 define_id!(WindowId, "win");
+
+define_id!(SurfaceId, "surface");

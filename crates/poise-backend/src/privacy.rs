@@ -11,8 +11,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use poise_scene::{Covers, SurfaceId, SurfaceSet};
-use poise_types::{Privacy, WindowId};
+use poise_scene::{Covers, SurfaceSet};
+use poise_types::{Privacy, SurfaceId, WindowId};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::wayland::compositor::get_parent;

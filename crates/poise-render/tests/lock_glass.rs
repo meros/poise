@@ -19,9 +19,9 @@ use poise_math::Rect;
 use poise_render::{KmsCapabilities, RenderGraph, RgbaFrame};
 use poise_scene::{
     BufferHandle, EffectShape, SESSION_LOCK_NAMESPACE, SceneGraph, SceneNodeKind,
-    SurfaceEffectShapeState, SurfaceId, session_lock_fade_overrides, session_lock_overrides,
+    SurfaceEffectShapeState, session_lock_fade_overrides, session_lock_overrides,
 };
-use poise_types::OutputTransform;
+use poise_types::{OutputTransform, SurfaceId};
 use poise_wm::{LayerEffects, Wallpaper};
 
 /// Small, since each pixel is drawn in software.

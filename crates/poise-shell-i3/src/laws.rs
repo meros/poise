@@ -8,12 +8,12 @@ use poise_config::{LookKind, PoiseConfig};
 use poise_desktop::{Camera, Shown};
 use poise_input::Modifiers;
 use poise_math::{Point, Rect};
-use poise_scene::{SceneGraph, SurfaceId};
+use poise_scene::SceneGraph;
 use poise_shell::{
     DecorationWish, Effect, Effects, Engine, Event, Frame, Gesture, GestureKind, GesturePhase,
     Inhibitor, KeyId, KeyReading, KeyReadings, OutputInfo, Request, Shell, WindowInfo, World,
 };
-use poise_types::{OutputId, WindowId};
+use poise_types::{OutputId, SurfaceId, WindowId};
 use poise_wm::{TiledDrag, WmSnapshot, WmState, WorkspaceId};
 use proptest::prelude::*;
 

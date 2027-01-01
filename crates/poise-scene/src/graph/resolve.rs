@@ -4,13 +4,13 @@
 use std::sync::{Arc, LazyLock};
 
 use poise_math::{ColorDescription, Mat4, Rect, RenderingIntent, Squircle};
-use poise_types::{FillKey, LayerEffects, WindowId};
+use poise_types::{FillKey, LayerEffects, SurfaceId, WindowId};
 
 use super::SceneGraph;
 use super::node::{CrossfadeParams, HeavySides, HitTag, SceneNode, SceneNodeId, SceneNodeKind};
 use crate::blur_region::shapes_within;
 use crate::surface::{
-    BufferHandle, EffectShape, InputRegion, SurfaceEffectShapeState, SurfaceId, SurfaceSource,
+    BufferHandle, EffectShape, InputRegion, SurfaceEffectShapeState, SurfaceSource,
 };
 
 /// What a client gets that asks for a blur and has no `layer_effects` of its own.

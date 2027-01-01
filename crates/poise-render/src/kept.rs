@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use poise_math::Rect;
-use poise_scene::{ResolvedNode, SceneGraph, SurfaceId};
-use poise_types::WindowBlur;
+use poise_scene::{ResolvedNode, SceneGraph};
+use poise_types::{SurfaceId, WindowBlur};
 
 use crate::graph::{
     CullNode, Emitter, NodeRecord, Recorded, analyze_direct_scanout, clone_from_copy, cull_node,

@@ -5,9 +5,9 @@ use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_math::{LinearRgba, Point, Rect};
-use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
+use poise_scene::{SceneGraph, SceneNodeId};
 use poise_shell::World;
-use poise_types::{LayerEffects, OutputId, PartStyle, StyledPart, WindowId};
+use poise_types::{LayerEffects, OutputId, PartStyle, StyledPart, SurfaceId, WindowId};
 
 use crate::{Desktop, GroupId, ItemKey, LookMetrics, Part};
 

@@ -8,12 +8,12 @@ use std::rc::Rc;
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 
-use poise_scene::{SceneGraph, SurfaceId};
+use poise_scene::SceneGraph;
 use poise_shell::{
     Delivered, Effects, Engine, FdWatch, FdWatcher, InjectRefused, Injection, LayerSurfaceInfo,
     RgbaImage, Shell, WatchToken, World,
 };
-use poise_types::{LayerAnchor, LayerExclusiveZone, WindowId};
+use poise_types::{LayerAnchor, LayerExclusiveZone, SurfaceId, WindowId};
 use smithay::reexports::wayland_server::Resource;
 
 use crate::state::PoiseState;

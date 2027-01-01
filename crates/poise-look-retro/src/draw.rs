@@ -8,7 +8,8 @@ use poise_desktop::{
     Selection, Shown, Space, View,
 };
 use poise_math::{Mat4, Point, Rect};
-use poise_scene::{SceneNodeKind, SurfaceId};
+use poise_scene::SceneNodeKind;
+use poise_types::SurfaceId;
 
 use crate::paint::{Canvas, Grid, Px, Tools, px, solid};
 use crate::sync::{Key, Owner, Want};

@@ -15,7 +15,7 @@ use poise_math::{
     ColorDescription, ColorPrimaries, Rect, RenderingIntent, SurfaceColorTransform,
     TransferFunction,
 };
-use poise_scene::SurfaceId;
+use poise_types::SurfaceId;
 
 use crate::graph::{PassKind, RenderGraph};
 

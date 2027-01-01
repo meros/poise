@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use poise_math::ColorPrimaries;
-use poise_scene::SurfaceId;
+use poise_types::SurfaceId;
 use smithay::backend::renderer::gles::ffi;
 use smithay::backend::renderer::gles::ffi::types::{GLint, GLsizei, GLuint};
 use tracing::{debug, warn};
