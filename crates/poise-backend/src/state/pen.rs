@@ -155,7 +155,7 @@ impl PoiseState {
             match self.place_of(event.device, event.at.0, event.at.1) {
                 Place::At(at) => at,
                 Place::Dark => {
-                    self.idle_notifier_state.notify_activity(&self.seat);
+                    self.clients.user_acted(self.now_ms());
                     self.pen_leaves(i, event.time);
                     return None;
                 }
@@ -165,7 +165,7 @@ impl PoiseState {
                 }
             }
         };
-        self.idle_notifier_state.notify_activity(&self.seat);
+        self.clients.user_acted(self.now_ms());
         if self.screen_input.pens[i].is_pointer() || !self.pen_to_client(i, at, event) {
             self.pen_off_client(i, event.time);
             self.forward_pointer_motion(at, event.time);

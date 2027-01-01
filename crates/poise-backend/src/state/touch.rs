@@ -92,12 +92,12 @@ impl PoiseState {
             Place::Dark => {
                 // It wakes the screen. Nobody sees what is there, so nothing gets the finger,
                 // also not once the screen is lit.
-                self.idle_notifier_state.notify_activity(&self.seat);
+                self.clients.user_acted(self.now_ms());
                 return;
             }
             Place::Nowhere => return,
         };
-        self.idle_notifier_state.notify_activity(&self.seat);
+        self.clients.user_acted(self.now_ms());
         self.hide_pointer();
         if self.shell_pointer_capture {
             return;
@@ -182,7 +182,7 @@ impl PoiseState {
         let Place::At(at) = self.place_of(device, x, y) else {
             return;
         };
-        self.idle_notifier_state.notify_activity(&self.seat);
+        self.clients.user_acted(self.now_ms());
         match &self.screen_input.fingers[finger].to {
             Target::Pointer => {
                 self.drive_pointer(|me| me.forward_pointer_motion(at, time));
@@ -200,7 +200,7 @@ impl PoiseState {
         let Some(finger) = self.take_finger(device, slot) else {
             return;
         };
-        self.idle_notifier_state.notify_activity(&self.seat);
+        self.clients.user_acted(self.now_ms());
         match finger.to {
             Target::Pointer => self.release_finger_button(time),
             Target::Client { client, id, .. } => {

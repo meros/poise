@@ -17,6 +17,8 @@
 //! output power changes, lock, unlock and commits (a lock surface getting its buffer). It only
 //! tells the idle notifier when the answer changes.
 
+use std::time::Duration;
+
 use poise_types::{OutputId, SurfaceId};
 use serde_json::{Value, json};
 use smithay::reexports::wayland_server::Resource;
@@ -34,8 +36,19 @@ impl PoiseState {
             self.idle_inhibited = inhibited;
             let inhibitors = self.clients.idle_inhibitors().count();
             info!(inhibited, active, inhibitors, "idle inhibition changed");
-            self.idle_notifier_state.set_is_inhibited(inhibited);
+            self.clients.keep_awake(inhibited, self.now_ms());
         }
+    }
+
+    /// How long until somebody waited long enough for the user to do nothing.
+    pub(crate) fn next_idle(&self) -> Option<Duration> {
+        let due = self.clients.next_idle()?;
+        Some(Duration::from_millis(due.saturating_sub(self.now_ms())))
+    }
+
+    /// Tell who waits for it that the user is idle.
+    pub(crate) fn tick_idle(&mut self) {
+        self.clients.tell_idle(self.now_ms());
     }
 
     fn active_idle_inhibitors(&self) -> usize {

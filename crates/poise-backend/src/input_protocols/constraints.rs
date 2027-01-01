@@ -75,7 +75,7 @@ impl PoiseState {
         match self.active_pointer_constraint() {
             Some(active) if active.kind == ConstraintKind::Locked => {
                 // The cursor (and the DRM cursor plane) stays where it is.
-                self.idle_notifier_state.notify_activity(&self.seat);
+                self.clients.user_acted(self.now_ms());
             }
             Some(active) => {
                 let clamped =

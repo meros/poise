@@ -40,6 +40,7 @@ pub mod dispatch;
 pub mod event;
 mod fractional_scale;
 mod idle_inhibit;
+mod idle_notify;
 mod serial;
 mod surfaces;
 

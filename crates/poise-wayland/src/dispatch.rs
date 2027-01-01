@@ -11,6 +11,9 @@ use crate::{ClientEvent, ClientHost, Clients};
 
 /// The objects by their names, for this crate and for [`delegate!`](crate::delegate).
 pub mod wire {
+    pub use wayland_protocols::ext::idle_notify::v1::server::{
+        ext_idle_notification_v1, ext_idle_notifier_v1,
+    };
     pub use wayland_protocols::wp::content_type::v1::server::{
         wp_content_type_manager_v1, wp_content_type_v1,
     };
@@ -24,6 +27,8 @@ pub mod wire {
         xdg_activation_token_v1, xdg_activation_v1,
     };
 
+    pub use ext_idle_notification_v1::ExtIdleNotificationV1;
+    pub use ext_idle_notifier_v1::ExtIdleNotifierV1;
     pub use wp_content_type_manager_v1::WpContentTypeManagerV1;
     pub use wp_content_type_v1::WpContentTypeV1;
     pub use wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
@@ -81,12 +86,15 @@ macro_rules! interfaces {
 interfaces! {
     $
     globals {
+        ExtIdleNotifierV1,
         WpContentTypeManagerV1,
         WpFractionalScaleManagerV1,
         XdgActivationV1,
         ZwpIdleInhibitManagerV1,
     }
     objects {
+        ExtIdleNotificationV1: Plain,
+        ExtIdleNotifierV1: Plain,
         WpContentTypeManagerV1: Plain,
         WpContentTypeV1: OfSurface,
         WpFractionalScaleManagerV1: Plain,

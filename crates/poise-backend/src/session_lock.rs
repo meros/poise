@@ -141,7 +141,7 @@ impl PoiseState {
     /// would take the keyboard from the window that had it before the lock.
     pub(crate) fn return_pointer_from_lock_surface(&mut self) {
         self.set_cursor_image(CursorImageStatus::default_named());
-        self.idle_notifier_state.notify_activity(&self.seat);
+        self.clients.user_acted(self.now_ms());
         self.rebase_pointer();
     }
 }

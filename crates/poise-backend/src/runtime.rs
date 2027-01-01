@@ -3,7 +3,7 @@
 //!
 //! All event sources — Wayland client listener, `Display::backend().poll_fd()`, the shell's
 //! sockets (`SWAYSOCK` and `POISE_AI_SOCK` of the i3 shell, through `Engine::fd_watch`),
-//! `IdleNotifierState`, `linux-drm-syncobj-v1` acquire blockers,
+//! `linux-drm-syncobj-v1` acquire blockers,
 //! `wp_security_context_v1` listeners, XWayland lazy sockets, shutdown signal `eventfd`, and
 //! backend-specific sources (DRM/udev/libinput/libseat/winit) — live on a single
 //! `calloop::EventLoop<'static, PoiseState>`.
@@ -323,6 +323,7 @@ impl SharedRuntime {
         consider(&mut earliest, state.next_key_repeat_deadline());
         consider(&mut earliest, state.next_pointer_hide());
         consider(&mut earliest, state.next_suspend());
+        consider(&mut earliest, state.next_idle());
         consider(&mut earliest, state.next_keep_ready());
         // A new window settling: wake each frame until it commits or its timeout passes.
         consider(
@@ -393,6 +394,7 @@ impl SharedRuntime {
             state.tick_key_repeat();
             state.tick_pointer_hide();
             state.tick_suspend();
+            state.tick_idle();
             state.tick_keep_ready();
 
             // The shell answers what waits on its sockets (non-blocking) and sends its events.

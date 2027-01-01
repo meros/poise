@@ -31,7 +31,7 @@ impl PoiseState {
     fn gesture_phase(&mut self, kind: GestureKind, phase: GesturePhase, time: u32) {
         self.pointer_is_back(true);
         if let GesturePhase::Begin { .. } = phase {
-            self.idle_notifier_state.notify_activity(&self.seat);
+            self.clients.user_acted(self.now_ms());
             // A begin without the last end: end that one first.
             self.cancel_shell_gesture(time);
             self.input_protocols.gesture = None;

@@ -31,7 +31,6 @@ use smithay::wayland::compositor::{CompositorClientState, CompositorState};
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::{DmabufGlobal, DmabufState};
 use smithay::wayland::drm_syncobj::DrmSyncobjState;
-use smithay::wayland::idle_notify::IdleNotifierState;
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::selection::SelectionTarget;
 use smithay::wayland::selection::data_device::DataDeviceState;
@@ -199,7 +198,6 @@ pub struct PoiseState {
     pub cursor_shape_state: CursorShapeManagerState,
     /// Every protocol that `poise-wayland` speaks, and the numbers of the surfaces.
     pub clients: Clients<Self>,
-    pub idle_notifier_state: IdleNotifierState<Self>,
     /// An inhibitor can be seen, and the idle notifier knows (`idle_inhibit.rs`).
     pub(crate) idle_inhibited: bool,
     pub foreign_toplevel_list: ForeignToplevelList,
@@ -502,7 +500,6 @@ impl PoiseState {
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&display_handle);
         TabletManagerState::new::<Self>(&display_handle);
         let clients = Clients::new(&display_handle);
-        let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
         let fd_watch = crate::engine::LoopWatch::shared(loop_handle.clone());
         let foreign_toplevel_list = ForeignToplevelList::new(&display_handle);
         let mut seat_state = SeatState::new();
@@ -577,7 +574,6 @@ impl PoiseState {
             viewporter_state,
             cursor_shape_state,
             clients,
-            idle_notifier_state,
             idle_inhibited: false,
             foreign_toplevel_list,
             seat_state,

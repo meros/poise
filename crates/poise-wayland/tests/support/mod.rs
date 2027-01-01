@@ -129,7 +129,7 @@ impl Desk {
     pub fn new() -> Self {
         let display = Display::new().expect("display");
         let handle = display.handle();
-        handle.create_global::<TestHost, WlSeat, ()>(1, ());
+        handle.create_global::<TestHost, WlSeat, ()>(5, ());
         let host = TestHost {
             clients: Clients::new(&handle),
             heard: Vec::new(),
