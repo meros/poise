@@ -56,6 +56,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::ExtIdleNotifierV1, H>(display);
         announce::<wire::WpContentTypeManagerV1, H>(display);
         announce::<wire::WpFractionalScaleManagerV1, H>(display);
+        announce::<wire::WpPresentation, H>(display);
         announce::<wire::XdgActivationV1, H>(display);
         announce::<wire::ZwpIdleInhibitManagerV1, H>(display);
         Self {

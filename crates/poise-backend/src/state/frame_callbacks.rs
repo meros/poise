@@ -7,7 +7,6 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::compositor::{
     SurfaceAttributes, TraversalAction, with_states, with_surface_tree_downward,
 };
-use smithay::wayland::presentation::PresentationFeedbackCachedState;
 
 use super::PoiseState;
 use crate::desktop_compat::monotonic_now;
@@ -240,25 +239,15 @@ impl PoiseState {
     }
 
     fn scan_pending_frame_callbacks(&self) -> bool {
-        self.clients.surfaces.objects().any(|wl_surf| {
+        self.clients.surfaces.iter().any(|(sid, wl_surf)| {
             if !wl_surf.is_alive() {
                 return false;
             }
-            with_states(wl_surf, |states| {
-                let has_frame = !states
-                    .cached_state
-                    .get::<SurfaceAttributes>()
-                    .current()
-                    .frame_callbacks
-                    .is_empty();
-                let has_pres = !states
-                    .cached_state
-                    .get::<PresentationFeedbackCachedState>()
-                    .current()
-                    .callbacks
-                    .is_empty();
-                has_frame || has_pres
-            })
+            let has_frame = with_states(wl_surf, |states| {
+                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                !attrs.current().frame_callbacks.is_empty()
+            });
+            has_frame || self.clients.waits_to_be_shown(sid)
         })
     }
 }

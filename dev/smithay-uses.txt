@@ -33,7 +33,6 @@ poise-backend: wayland::keyboard_shortcuts_inhibit
 poise-backend: wayland::output
 poise-backend: wayland::pointer_constraints
 poise-backend: wayland::pointer_gestures
-poise-backend: wayland::presentation
 poise-backend: wayland::relative_pointer
 poise-backend: wayland::seat
 poise-backend: wayland::security_context

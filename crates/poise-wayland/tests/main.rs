@@ -6,5 +6,6 @@ mod content_type;
 mod fractional_scale;
 mod idle_inhibit;
 mod idle_notify;
+mod presentation;
 mod support;
 mod surfaces;

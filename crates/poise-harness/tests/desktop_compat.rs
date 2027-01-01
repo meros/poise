@@ -14,6 +14,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use poise_harness::common::{find_app, run};
+use poise_harness::raw_client::{A, RawClient};
 use poise_harness::shm::{shm_buffer, solid};
 use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
 use poise_ipc::{EventType, IpcTreeNode, MessageType};
@@ -607,6 +608,20 @@ fn wp_presentation_feedback_is_presented() {
         "feedback must be presented (discarded: {})",
         client.state.discarded
     );
+}
+
+/// An app that knows the screens hears on which one it was shown.
+#[test]
+fn a_shown_picture_names_its_screen() {
+    let comp = HeadlessCompositor::start(640, 360);
+    let mut app = RawClient::connect(&comp.wayland_socket);
+    let screen = app.global("wl_output");
+    let window = app.window("player");
+    let presentation = app.global("wp_presentation");
+    let object = app.call(presentation, "feedback", vec![A::O(window.surface)]);
+    app.draw(window.surface, 64, 64, 0xffff_0000);
+    app.expect(object, "presented");
+    assert_eq!(app.expect(object, "sync_output").word(0), screen);
 }
 
 #[test]

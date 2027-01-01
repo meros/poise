@@ -66,7 +66,6 @@ pub mod keyboard_shortcuts_inhibit;
 pub mod output;
 pub mod pointer_constraints;
 pub mod pointer_gestures;
-pub mod presentation;
 pub mod relative_pointer;
 pub mod seat;
 pub mod security_context;

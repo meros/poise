@@ -1,7 +1,6 @@
 //! Desktop-ecosystem protocols that Sway users expect from a daily-driver compositor:
 //!
 //! - `zwlr_foreign_toplevel_management_v1` (waybar `wlr/taskbar`, rofi/fuzzel window switchers)
-//! - `wp_presentation` (video players, games, frame pacing)
 //! - `wp_tearing_control_v1` (games, mpv)
 //! - `zwlr_data_control_v1` + `ext_data_control_v1` (wl-clipboard `--watch`, cliphist, clipman)
 //! - `xdg_wm_dialog_v1`
@@ -15,12 +14,10 @@ use std::time::Duration;
 
 use poise_shell::{Event, Request};
 use poise_types::{OutputId, WindowId};
-use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
+use poise_wayland::{Flip, Refresh, Shown};
 use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
-use smithay::wayland::compositor::with_states;
-use smithay::wayland::presentation::{PresentationFeedbackCachedState, PresentationState, Refresh};
 use smithay::wayland::security_context::{
     SecurityContext, SecurityContextHandler, SecurityContextListenerSource, SecurityContextState,
 };
@@ -34,8 +31,8 @@ use smithay::wayland::selection::wlr_data_control::{
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use smithay::wayland::shell::xdg::dialog::{XdgDialogHandler, XdgDialogState};
 use smithay::{
-    delegate_data_control, delegate_ext_data_control, delegate_presentation,
-    delegate_security_context, delegate_xdg_dialog,
+    delegate_data_control, delegate_ext_data_control, delegate_security_context,
+    delegate_xdg_dialog,
 };
 use tracing::{debug, info, warn};
 
@@ -48,9 +45,6 @@ use crate::protocols::tearing_control::{
 };
 use crate::state::{PoiseClientState, PoiseState};
 use crate::{delegate_tearing_control, delegate_wlr_foreign_toplevel};
-
-/// `CLOCK_MONOTONIC`, the clock advertised by `wp_presentation`.
-const PRESENTATION_CLOCK: u32 = libc::CLOCK_MONOTONIC as u32;
 
 /// Shell run at bare-metal shutdown: stop `targets` and drop the session variables.
 fn systemd_session_stop() -> String {
@@ -83,7 +77,6 @@ const fn systemd_session_start() -> &'static str {
 
 /// Globals for desktop-ecosystem compatibility (see module docs).
 pub struct DesktopCompatState {
-    pub presentation: PresentationState,
     pub tearing_control: TearingControlState,
     pub wlr_data_control: WlrDataControlState,
     pub ext_data_control: ExtDataControlState,
@@ -109,7 +102,6 @@ impl DesktopCompatState {
     pub fn new(dh: &DisplayHandle, primary_selection: &PrimarySelectionState) -> Self {
         // No `xdg_toplevel_icon_v1`: Poise shows no icons.
         Self {
-            presentation: PresentationState::new::<PoiseState>(dh, PRESENTATION_CLOCK),
             tearing_control: TearingControlState::new::<PoiseState>(dh),
             wlr_data_control: WlrDataControlState::new::<PoiseState, _>(
                 dh,
@@ -157,14 +149,14 @@ impl PoiseState {
             .is_some_and(|wl| wl.is_alive() && wl_surface_allows_tearing(wl))
     }
 
-    /// Mark committed `wp_presentation_feedback`s on surfaces visible on `output_id` as presented,
-    /// stamped with the real VBlank/presentation timestamp, refresh period, sequence, and flags.
+    /// Tell the apps whose surfaces are visible on `output_id` that they were shown. `flip` is for
+    /// a real screen.
     pub fn send_presentation_feedback_for_output(
         &mut self,
         output_id: OutputId,
         timestamp: Duration,
         hw_seq: Option<u64>,
-        flags: wp_presentation_feedback::Kind,
+        flip: Option<Flip>,
     ) {
         self.callbacks_may_have_changed();
         let Some((output, refresh_mhz)) = self
@@ -181,9 +173,9 @@ impl PoiseState {
         let refresh = if refresh_mhz > 0 {
             let period = Duration::from_secs_f64(1_000.0 / f64::from(refresh_mhz));
             if vrr {
-                Refresh::variable(period)
+                Refresh::AfterAtLeast(period)
             } else {
-                Refresh::fixed(period)
+                Refresh::Every(period)
             }
         } else {
             Refresh::Unknown
@@ -194,28 +186,19 @@ impl PoiseState {
             .entry(output_id)
             .or_insert(0);
         *counter = counter.saturating_add(1);
-        let seq = hw_seq.filter(|&s| s > 0).unwrap_or(*counter);
+        let shown = Shown {
+            at: timestamp,
+            refresh,
+            count: hw_seq.filter(|&s| s > 0).unwrap_or(*counter),
+            flip,
+        };
 
         let mut visible = self.visible_surfaces_on_output(output_id);
         self.leave_views_to_their_pace(output_id, &mut visible);
         for sid in visible {
-            let Some(wl_surf) = self.clients.surfaces.object(sid) else {
-                continue;
-            };
-            if !wl_surf.is_alive() {
-                continue;
-            }
-            let feedbacks = with_states(wl_surf, |states| {
-                std::mem::take(
-                    &mut states
-                        .cached_state
-                        .get::<PresentationFeedbackCachedState>()
-                        .current()
-                        .callbacks,
-                )
-            });
-            for fb in feedbacks {
-                fb.presented(&output, timestamp, refresh, seq, flags);
+            let object = self.clients.surfaces.object(sid);
+            if object.is_some_and(Resource::is_alive) {
+                self.clients.shown(sid, &output, &shown);
             }
         }
     }
@@ -229,12 +212,7 @@ impl PoiseState {
             .filter(|id| !self.output_off(*id))
             .collect();
         for oid in output_ids {
-            self.send_presentation_feedback_for_output(
-                oid,
-                now,
-                None,
-                wp_presentation_feedback::Kind::Vsync,
-            );
+            self.send_presentation_feedback_for_output(oid, now, None, None);
         }
     }
 
@@ -454,7 +432,6 @@ impl XdgDialogHandler for PoiseState {
     }
 }
 
-delegate_presentation!(PoiseState);
 delegate_tearing_control!(PoiseState);
 delegate_data_control!(PoiseState);
 delegate_ext_data_control!(PoiseState);
