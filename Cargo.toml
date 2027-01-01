@@ -140,6 +140,7 @@ libc = "0.2"
 zbus = "5"
 async-channel = "2"
 libseat = { version = "0.2", default-features = false }
+udev = "0.9"
 drm = "0.14"
 drm-ffi = "0.9"
 drm-fourcc = "2.2"
