@@ -1,7 +1,7 @@
 //! Hands a frame to the kernel: which picture goes on which plane.
 
 use poise_buffer::Fence;
-use poise_kms::{Card, Crop, Framebuffer, Place, Refusal};
+use poise_kms::{Card, CommitId, Crop, Framebuffer, Place, Refusal};
 use poise_math::{Rect, YuvCoding};
 use poise_render::OverlayPlanePlan;
 use poise_types::OutputTransform;
@@ -170,7 +170,7 @@ impl KmsOutputPresenter {
         main: &Picture<'_>,
         overlays: &[PreparedOverlay],
         cursor_at: Option<(i32, i32)>,
-    ) -> Result<(), FrameError> {
+    ) -> Result<CommitId, FrameError> {
         let sets_mode = self.screen.sets_mode(card);
         let refused = |refusal| FrameError::Refused { refusal, sets_mode };
         if sets_mode && self.pretend_late_refusal() {
@@ -183,7 +183,7 @@ impl KmsOutputPresenter {
         if shown.is_err() && self.power.lit() && !card.is_lit(self.screen.crtc) {
             self.went_dark();
         }
-        self.flip = Some(shown.map_err(refused)?);
+        let commit = shown.map_err(refused)?;
         if let Some(link_was) = link_was {
             let hdr = self.screen.signal.hdr;
             info!(
@@ -196,7 +196,7 @@ impl KmsOutputPresenter {
                 "connector switched"
             );
         }
-        Ok(())
+        Ok(commit)
     }
 }
 

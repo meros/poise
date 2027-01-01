@@ -52,8 +52,9 @@ impl KmsOutputPresenter {
         &mut self,
         card: &mut Card,
     ) -> Result<Option<PresentOutcome>, FrameError> {
+        let hardware_cursor = self.frames.look().hardware_cursor;
         match self.screen.recolor(card) {
-            Ok(commit) => self.flip = Some(commit),
+            Ok(commit) => self.frames.sent_without_picture(commit, hardware_cursor),
             Err(refusal @ (Refusal::Busy | Refusal::Away)) => {
                 return Err(FrameError::Refused {
                     refusal,
@@ -62,8 +63,6 @@ impl KmsOutputPresenter {
             }
             Err(_) => return Ok(None),
         }
-        self.pending_was_direct_scanout = self.last_direct_scanout;
-        self.ready_fence = None;
         self.stats
             .record_cursor_only_submit(Instant::now(), monotonic_now());
         Ok(Some(PresentOutcome::CursorOnly))
@@ -161,7 +160,6 @@ impl KmsOutputPresenter {
             return;
         }
         card.give_up(self.screen.crtc);
-        self.flip = None;
         self.stats.clear_pending_flip(false);
         self.went_dark();
         self.pending_damage.mark_full();

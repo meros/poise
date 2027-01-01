@@ -78,10 +78,10 @@ impl KmsOutputPresenter {
         state: &PoiseState,
         output_rect: Rect,
     ) -> Result<Option<PresentOutcome>, FrameError> {
-        if self.active_frame.is_none()
+        if !self.frames.has_picture()
             || !self.hardware_cursor_enabled
             || self.screen.planes.cursor.is_none()
-            || self.last_overlay_count > 0
+            || self.frames.look().overlays > 0
             || self.transform != OutputTransform::Normal
             || self.screen.sets_mode(card)
         {
@@ -116,14 +116,16 @@ impl KmsOutputPresenter {
 
         // If cursor is hidden/off-output AND was already off on the hardware cursor plane,
         // no KMS flip is needed at all!
-        if cursor_geom.is_none() && !self.last_hardware_cursor {
+        if cursor_geom.is_none() && !self.frames.look().hardware_cursor {
             self.cursor_dirty = false;
             return Ok(Some(PresentOutcome::WaitingVBlank));
         }
 
         let pointer = self.pointer_at(cursor_geom);
         match self.screen.point(card, pointer.as_ref()) {
-            Ok(commit) => self.flip = Some(commit),
+            Ok(commit) => self
+                .frames
+                .sent_without_picture(commit, cursor_geom.is_some()),
             // It says nothing of the pointer, which goes there a refresh later.
             Err(refusal @ (Refusal::Busy | Refusal::Away)) => {
                 return Err(FrameError::Refused {
@@ -133,15 +135,12 @@ impl KmsOutputPresenter {
             }
             Err(_) => return Ok(None),
         }
-        self.pending_was_direct_scanout = self.last_direct_scanout;
-        self.ready_fence = None;
         self.stats
             .record_cursor_only_submit(Instant::now(), monotonic_now());
         self.cursor_dirty = false;
-        self.last_hardware_cursor = cursor_geom.is_some();
         trace!(
             output = %self.name,
-            hw_cursor = self.last_hardware_cursor,
+            hw_cursor = cursor_geom.is_some(),
             "cursor-only KMS plane flip submitted (zero GLES3 work)"
         );
         Ok(Some(PresentOutcome::CursorOnly))
