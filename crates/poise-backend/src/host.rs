@@ -545,8 +545,8 @@ impl PoiseState {
             .iter()
             .filter_map(|(&window, toplevel)| {
                 let surface = toplevel.wl_surface();
-                let sid = self.surface_to_id.get(&surface.id())?;
-                let drawn = self.scene.surfaces.get(*sid).and_then(|s| s.live_buffer);
+                let sid = self.clients.surfaces.id(surface)?;
+                let drawn = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
                 drawn.is_none().then(|| (window, surface.clone()))
             })
             .collect();

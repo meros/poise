@@ -14,7 +14,6 @@ use poise_shell::{
     RgbaImage, Shell, WatchToken, World,
 };
 use poise_types::{LayerAnchor, LayerExclusiveZone, SurfaceId, WindowId};
-use smithay::reexports::wayland_server::Resource;
 
 use crate::state::PoiseState;
 
@@ -33,7 +32,7 @@ impl Engine for PoiseState {
 
     fn window_surface(&self, window: WindowId) -> Option<SurfaceId> {
         let toplevel = self.window_toplevels.get(&window)?;
-        self.surface_to_id.get(&toplevel.wl_surface().id()).copied()
+        self.clients.surfaces.id(toplevel.wl_surface())
     }
 
     fn held(&self) -> &BTreeSet<WindowId> {

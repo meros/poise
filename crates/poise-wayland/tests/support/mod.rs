@@ -7,19 +7,18 @@ use std::time::Duration;
 
 use fussy::client::RawClient;
 use poise_wayland::{ClientEvent, ClientHost, Clients};
-use smithay::input::pointer::CursorImageStatus;
-use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::wayland::compositor::{CompositorClientState, CompositorHandler, CompositorState};
 use wayland_server::backend::ClientData;
+use wayland_server::protocol::wl_seat::{self, WlSeat};
 use wayland_server::protocol::wl_surface::WlSurface;
-use wayland_server::{Client, Display, Resource};
+use wayland_server::{
+    Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource,
+};
 
 pub struct TestHost {
     pub clients: Clients<Self>,
     pub heard: Vec<ClientEvent>,
     compositor: CompositorState,
-    seats: SeatState<Self>,
-    _seat: Seat<Self>,
 }
 
 /// So that [`Clients`] of it can be printed, for [`Desk::is_as_new`].
@@ -66,23 +65,33 @@ impl CompositorHandler for TestHost {
 
 smithay::delegate_compositor!(TestHost);
 
-// Until #290: and the seat.
+// Until #290: a seat that an app can name.
 
-impl SeatHandler for TestHost {
-    type KeyboardFocus = WlSurface;
-    type PointerFocus = WlSurface;
-    type TouchFocus = WlSurface;
-
-    fn seat_state(&mut self) -> &mut SeatState<Self> {
-        &mut self.seats
+impl GlobalDispatch<WlSeat, ()> for TestHost {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        seat: New<WlSeat>,
+        (): &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
+        init.init(seat, ());
     }
-
-    fn focus_changed(&mut self, _: &Seat<Self>, _: Option<&WlSurface>) {}
-
-    fn cursor_image(&mut self, _: &Seat<Self>, _: CursorImageStatus) {}
 }
 
-smithay::delegate_seat!(TestHost);
+impl Dispatch<WlSeat, ()> for TestHost {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WlSeat,
+        _: wl_seat::Request,
+        (): &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
 
 /// A server with its host. Everything happens when a test asks for it.
 pub struct Desk {
@@ -94,13 +103,11 @@ impl Desk {
     pub fn new() -> Self {
         let display = Display::new().expect("display");
         let handle = display.handle();
-        let mut seats = SeatState::new();
+        handle.create_global::<TestHost, WlSeat, ()>(1, ());
         let host = TestHost {
             clients: Clients::new(&handle),
             heard: Vec::new(),
             compositor: CompositorState::new::<TestHost>(&handle),
-            _seat: seats.new_wl_seat(&handle, "seat0"),
-            seats,
         };
         Self { display, host }
     }

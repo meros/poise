@@ -58,7 +58,7 @@ impl PoiseState {
                 Point::new(g.hotspot.x as f32, g.hotspot.y as f32)
             })
         });
-        let surface = self.surface_to_id.get(&wl_surface.id()).copied();
+        let surface = self.clients.surfaces.id(wl_surface);
         let entry = surface.and_then(|id| self.scene.surfaces.get(id));
         let Some((entry, buffer)) = entry.and_then(|s| Some((s, s.effective_buffer(false)?)))
         else {
@@ -223,7 +223,7 @@ impl PoiseState {
         self.pointer_rebase.target = hit.map(|h| (h.surface_id, h.local_pos));
         if let Some(pointer) = self.seat.get_pointer() {
             let focus = hit.and_then(|h| {
-                let wl_surf = self.surface_id_to_wl.get(&h.surface_id)?.clone();
+                let wl_surf = self.clients.surfaces.object(h.surface_id)?.clone();
                 if !wl_surf.is_alive() {
                     return None;
                 }
@@ -474,15 +474,16 @@ impl PoiseState {
             return;
         };
         let hit = poise_input::hit_test(&self.scene, self.pointer_pos).filter(|h| {
-            self.surface_id_to_wl
-                .get(&h.surface_id)
+            self.clients
+                .surfaces
+                .object(h.surface_id)
                 .is_some_and(WlSurface::is_alive)
         });
         let target = hit.map(|h| (h.surface_id, h.local_pos));
         // Smithay's focus, not only what was recorded here: a lock, a mode or a grab may have
         // moved it since.
         let same_surface = pointer.current_focus().as_ref()
-            == hit.and_then(|h| self.surface_id_to_wl.get(&h.surface_id));
+            == hit.and_then(|h| self.clients.surfaces.object(h.surface_id));
         let same_place = match (self.pointer_rebase.target, target) {
             (None, None) => true,
             (Some((was, at)), Some((now, to))) => {
@@ -495,7 +496,7 @@ impl PoiseState {
         }
         self.pointer_rebase.target = target;
         let focus = hit.and_then(|h| {
-            let wl_surf = self.surface_id_to_wl.get(&h.surface_id)?.clone();
+            let wl_surf = self.clients.surfaces.object(h.surface_id)?.clone();
             let origin_x = f64::from(self.pointer_pos.x) - f64::from(h.local_pos.x);
             let origin_y = f64::from(self.pointer_pos.y) - f64::from(h.local_pos.y);
             Some((

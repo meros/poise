@@ -292,7 +292,7 @@ impl PoiseState {
         if let Some(managed) = self.outputs.remove(&output_id) {
             self.color_management_state.remove_output(&managed.name);
             self.display_handle.remove_global::<Self>(managed.global_id);
-            for surface in self.surface_id_to_wl.values().filter(|s| s.is_alive()) {
+            for surface in self.clients.surfaces.objects().filter(|s| s.is_alive()) {
                 managed.smithay_output.leave(surface);
             }
         }

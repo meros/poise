@@ -6,7 +6,6 @@ use poise_math::Rect;
 use poise_shell::{Edges, Focus, Shell, WindowPlan, WindowStates};
 use poise_types::{OutputId, Wallpaper, WindowId};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
-use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Serial, Size as SmithaySize};
 
 use super::PoiseState;
@@ -213,7 +212,7 @@ impl PoiseState {
     /// subsurfaces.
     fn sync_lags(&mut self) {
         for (&window, toplevel) in &self.window_toplevels {
-            if let Some(&sid) = self.surface_to_id.get(&toplevel.wl_surface().id()) {
+            if let Some(sid) = self.clients.surfaces.id(toplevel.wl_surface()) {
                 let lags = self.transactions.lags(window);
                 self.scene.surfaces.set_lags(sid, lags);
             }
@@ -230,10 +229,10 @@ impl PoiseState {
     fn draw_desktop(&mut self, shell: &mut dyn Shell, now: u64) {
         self.sync_world_seat();
         let toplevels = &self.window_toplevels;
-        let surface_ids = &self.surface_to_id;
+        let surface_ids = &self.clients.surfaces;
         let surfaces = |w| {
             let toplevel = toplevels.get(&w)?;
-            surface_ids.get(&toplevel.wl_surface().id()).copied()
+            surface_ids.id(toplevel.wl_surface())
         };
         let frame = poise_shell::Frame {
             world: &self.world,
@@ -329,7 +328,7 @@ impl PoiseState {
                 let _ = Self::configure_toplevel(toplevel, plan_size(wp), &wp.states);
                 continue;
             }
-            if let Some(&sid) = self.surface_to_id.get(&toplevel.wl_surface().id()) {
+            if let Some(sid) = self.clients.surfaces.id(toplevel.wl_surface()) {
                 self.scene.surfaces.freeze_current_frame(sid);
             }
             if !wp.live && toplevel.with_pending_state(|state| state.size != size) {

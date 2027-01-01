@@ -1,6 +1,7 @@
 //! The loop: what wakes it, what it does then, and that it sleeps otherwise.
 
 use std::io::Write as _;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::Ordering;
 
@@ -16,7 +17,10 @@ fn i3(state: &mut PoiseState) -> &mut ShellI3 {
 }
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::reexports::wayland_server::Resource;
+use smithay::reexports::wayland_server::backend::protocol::Message;
+use smithay::reexports::wayland_server::backend::{ClientId, Handle, ObjectData, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferUserData;
 
 use super::*;
@@ -851,6 +855,23 @@ fn explicit_sync_retains_buffer_until_fence_fd_signals() {
     );
 }
 
+/// The data of an object of which nothing is asked.
+struct Silent;
+
+impl ObjectData<PoiseState> for Silent {
+    fn request(
+        self: Arc<Self>,
+        _: &Handle,
+        _: &mut PoiseState,
+        _: ClientId,
+        _: Message<ObjectId, OwnedFd>,
+    ) -> Option<Arc<dyn ObjectData<PoiseState>>> {
+        None
+    }
+
+    fn destroyed(self: Arc<Self>, _: &Handle, _: &mut PoiseState, _: ClientId, _: ObjectId) {}
+}
+
 #[test]
 fn forget_surface_purges_surface_maps_and_pending_uploads() {
     let (_tmp, runtime, mut state) = make_test_runtime_and_state();
@@ -861,21 +882,15 @@ fn forget_surface_purges_surface_maps_and_pending_uploads() {
         .insert_client(server_sock, Arc::new(PoiseClientState::default()))
         .expect("insert client");
 
-    let dummy_res = client
-        .create_resource::<WlBuffer, _, PoiseState>(
+    let surface = client
+        .create_resource_from_objdata::<WlSurface, PoiseState>(
             &runtime.display.handle(),
             1,
-            SinglePixelBufferUserData {
-                r: u32::MAX,
-                g: 0,
-                b: 0,
-                a: u32::MAX,
-            },
+            Arc::new(Silent),
         )
-        .expect("create resource id");
-    let key = dummy_res.id();
-    let sid = state.scene.surfaces.create_surface();
-    state.surface_to_id.insert(key.clone(), sid);
+        .expect("create a surface");
+    let key = surface.id();
+    let sid = state.ensure_surface_id(&surface);
     let buf_id = 999u64;
     state.scene.surfaces.commit_buffer(
         sid,
@@ -898,14 +913,14 @@ fn forget_surface_purges_surface_maps_and_pending_uploads() {
             opaque: true,
             rgba: [255, 0, 0, 255],
         });
-    assert!(state.surface_to_id.contains_key(&key));
+    assert_eq!(state.clients.surfaces.id_of(&key), Some(sid));
     assert!(state.scene.surfaces.get(sid).is_some());
     assert_eq!(state.pending_shm_uploads.len(), 1);
 
     state.forget_surface(&key);
 
-    assert!(!state.surface_to_id.contains_key(&key));
-    assert!(!state.surface_id_to_wl.contains_key(&sid));
+    assert_eq!(state.clients.surfaces.id_of(&key), None);
+    assert_eq!(state.clients.surfaces.object(sid), None);
     assert!(!state.surface_latest_buffer.contains_key(&sid));
     assert!(state.scene.surfaces.get(sid).is_none());
     assert!(state.pending_shm_uploads.is_empty());

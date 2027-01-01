@@ -15,6 +15,7 @@ poise-buffer = { workspace = true }
 poise-kms = { workspace = true }
 poise-host = { workspace = true }
 poise-wire = { workspace = true, features = ["describe"] }
+poise-wayland = { workspace = true }
 poise-scene = { workspace = true }
 poise-shell = { workspace = true }
 poise-input = { workspace = true }

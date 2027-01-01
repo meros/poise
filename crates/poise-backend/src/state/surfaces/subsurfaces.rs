@@ -345,7 +345,7 @@ impl PoiseState {
                 self.pending_shm_uploads.retain(|u| u.surface_id() != sid);
                 self.pending_dmabuf_imports.retain(|u| u.surface_id != sid);
                 detached_any = true;
-                if let Some(wl) = self.surface_id_to_wl.get(&sid).cloned()
+                if let Some(wl) = self.clients.surfaces.object(sid).cloned()
                     && !wl.is_alive()
                 {
                     self.forget_surface(&wl.id());

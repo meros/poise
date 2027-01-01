@@ -52,6 +52,7 @@ crates/
 ├── poise-types         ids, output settings, materials
 ├── poise-buffer        pixels in GPU memory: formats, buffers, the swapchain, fences, the open card; depends on no other crate here
 ├── poise-kms           what a screen shows as a value, and what the kernel is told for it
+├── poise-wayland       the protocol objects of the apps and their state; tells its host what an app did
 ├── poise-scene         the scene graph: nodes, damage, motion, clones
 ├── poise-shell         contract 1: World, Event, Effect, Plan, trait Shell
 ├── poise-input         keymap matching, gestures, hit-testing through transforms
@@ -89,7 +90,8 @@ Engine crates never depend on shell crates, and a window manager never depends o
 [rules](ENGINE_AND_SHELL.md#crates) are checked by a script.
 
 Smithay and the graphics libraries stay in `poise-backend` and `poise-render`, and in the harness and
-the benchmark; the same script checks who uses Smithay. The copy is no member of the workspace, so
+the benchmark; the same script checks who uses Smithay. `poise-wayland` uses it until it has the surfaces
+and the seat itself ([#265](https://github.com/meros/poise/issues/265)). The copy is no member of the workspace, so
 clippy and `cargo fmt` leave it as upstream has it. Its [UPSTREAM.md](../../vendor/smithay/UPSTREAM.md)
 says which version it is, what was left out, and how to work on it. The logic crates
 (`poise-math`, `poise-types`, `poise-scene`, `poise-wm`, `poise-input`, `poise-ipc`, `poise-config`,
@@ -142,7 +144,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | Rings, title bars, tabs, colours | `poise-look-edge/src/edge.rs` and `poise-look-edge/src/edge/` |
 | How windows move | `poise-look-edge/src/reconciler.rs`; the motions: `poise-scene/src/motion.rs`, `poise-scene/src/frame.rs` (a window's geometry), `poise-math/src/motion.rs` (the formula) |
 | When a new layout shows | `poise-backend/src/transaction.rs` (the settle rule) |
-| A Wayland protocol | `poise-backend/src/protocols/`, or by subject in `poise-backend/src/state/` |
+| A Wayland protocol | `poise-wayland/src/`, a file for each ([how to add one](#protocols-and-sockets)), and what Poise does with it: `poise-backend/src/clients.rs`. Those that have not moved yet: `poise-backend/src/protocols/`, or by subject in `poise-backend/src/state/` |
 | A tab dragged out of a browser | `poise-backend/src/protocols/toplevel_drag.rs` (the protocol), `poise-backend/src/app_drag.rs` (the drag), `poise-wm/src/tiled_drag.rs` (the window in the hand) |
 | The session lock | `poise-backend/src/state/lock.rs` and `poise-backend/src/session_lock.rs` |
 | Screens, modes and scale | `poise-backend/src/outputs.rs`; on real hardware: `poise-backend/src/drm/connectors.rs` |
@@ -239,7 +241,21 @@ switching on a virtual screen.
 
 ## Protocols and sockets
 
-- **Wayland.** The adapters are in `poise-backend/src/protocols/` and `poise-backend/src/state/`. A
+- **Wayland, in `poise-wayland`.** Protocols move there one after the other
+  ([#281](https://github.com/meros/poise/issues/281)); `xdg-activation` is the first.
+
+  ```text
+  app ── request ──► Clients ── ClientEvent ──► the host (PoiseState, or the one of the tests)
+  app ◄── event ──── Clients ◄── command ────── the host
+  ```
+
+  `Clients` has every protocol object and its state. The host (`ClientHost`) hears what an app did as a
+  plain value, in the order of the requests, and answers with commands. A command sends no event to the
+  host: it returns what the host has to know. So no handler runs inside another. A surface is a
+  `SurfaceId` everywhere, which is never used again. The crate has no clock and no loop. The rules, and how
+  to add a protocol, are at the top of `poise-wayland/src/lib.rs`. Its tests speak as an app with a
+  `Clients` and a host that writes down what it hears; each takes a few milliseconds and starts no Poise.
+- **Wayland, the rest.** The adapters are in `poise-backend/src/protocols/` and `poise-backend/src/state/`. A
   client from a sandbox (`wp-security-context-v1`) does not see the protocols for capture, injected
   input and window lists. `ext-workspace`, `xdg-foreign`, `fifo` and `commit-timing` are not
   implemented. `ext-background-effect` and `xdg-toplevel-drag` are written here, as Smithay has only

@@ -1706,6 +1706,7 @@ dependencies = [
  "poise-shell-i3",
  "poise-smithay",
  "poise-types",
+ "poise-wayland",
  "poise-wire",
  "poise-wm",
  "rustix 1.1.6",

@@ -4,7 +4,9 @@
 1. An engine crate does not depend on a crate below the line.
 2. A WM crate and a look crate do not reach each other, also not through other crates.
 3. Only the crates in USES_SMITHAY use the copy of Smithay in vendor/.
-4. fussy, which tests Poise from outside, uses nothing of Poise but poise-wire.
+4. poise-wayland, which speaks with the apps, reaches nothing that draws, lays out or drives a device, also
+   not through other crates.
+5. fussy, which tests Poise from outside, uses nothing of Poise but poise-wire.
 
 And one line inside a crate: the layouts in poise-wm/src/layout/ see their windows, an area and a gap,
 and nothing of the WM around them (docs/LAYOUTS.md). Their tests may.
@@ -29,6 +31,8 @@ ENGINE = {
     "poise-types",
     "poise-buffer",
     "poise-kms",
+    # Every protocol object of the apps, and its state.
+    "poise-wayland",
     "poise-scene",
     "poise-shell",
     "poise-input",
@@ -64,9 +68,9 @@ OTHER = {
 KNOWN = ENGINE | WM | LOOK | OTHER
 
 # The copy of Smithay (vendor/smithay/UPSTREAM.md) is no workspace crate. Who may use it: the engine's
-# two heavy crates, and what tests and measures a whole Poise.
+# two heavy crates, poise-wayland until the surfaces and the seat are there too, and what tests and measures a whole Poise.
 SMITHAY = "poise-smithay"
-USES_SMITHAY = {"poise-render", "poise-backend", "poise-harness", "poise-bench"}
+USES_SMITHAY = {"poise-render", "poise-backend", "poise-wayland", "poise-harness", "poise-bench"}
 
 # What a layout may name, but for the other parts of its folder.
 LAYOUT_USES = {
@@ -76,6 +80,10 @@ LAYOUT_USES = {
     "crate::id::WindowId",
 }
 LAYOUT_CRATES = {"std", "core", "poise_math", "serde"}
+
+# Speaks with the apps and tells its host what they do. A test of it starts no Poise.
+SPEAKER = "poise-wayland"
+SPEAKER_NEVER = {"poise-scene", "poise-shell", "poise-input", "poise-render", "poise-kms"}
 
 # A test client that also runs on other compositors: it must not lean on what it tests.
 OUTSIDER = "fussy"
@@ -123,6 +131,9 @@ def violations(edges):
     for crate in sorted(edges.keys() - USES_SMITHAY):
         if SMITHAY in edges[crate]:
             found[crate, SMITHAY] = "only some crates may use Smithay (USES_SMITHAY)"
+    for dep in sorted(SPEAKER_NEVER & edges.keys()):
+        if path := path_between(edges, SPEAKER, dep):
+            found[SPEAKER, dep] = f"it must not know what is done with what it tells ({' -> '.join(path)})"
     for dep in sorted(edges.get(OUTSIDER, set()) - OUTSIDER_USES):
         found[OUTSIDER, dep] = "a test client from outside uses nothing of Poise but poise-wire"
     return found

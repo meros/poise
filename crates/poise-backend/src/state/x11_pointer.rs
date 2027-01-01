@@ -67,7 +67,7 @@ impl PoiseState {
         let focus = self.seat.get_pointer().and_then(|p| p.current_focus());
         let density = focus
             .filter(|surface| self.is_xwayland_surface(surface))
-            .and_then(|surface| self.surface_to_id.get(&surface.id()).copied())
+            .and_then(|surface| self.clients.surfaces.id(&surface))
             .and_then(|id| self.scene.surfaces.get(id))
             .and_then(|surface| {
                 let buffer = surface.effective_buffer(false)?;
@@ -82,9 +82,10 @@ impl PoiseState {
     /// The pixels and hot spot of a client's pointer in shared memory, as it drew them.
     pub(crate) fn client_pointer_image(&self, surface: &WlSurface) -> Option<LoadedCursor> {
         let buffer = self
-            .surface_to_id
-            .get(&surface.id())
-            .and_then(|sid| self.surface_latest_buffer.get(sid))
+            .clients
+            .surfaces
+            .id(surface)
+            .and_then(|sid| self.surface_latest_buffer.get(&sid))
             .and_then(|id| self.committed_buffers.get(id))
             .map(|record| record.renderer_buffer.clone())
             .or_else(|| {

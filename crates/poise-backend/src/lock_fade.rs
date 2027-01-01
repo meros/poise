@@ -32,7 +32,6 @@ use std::time::{Duration, Instant};
 
 use poise_types::{OutputId, SurfaceId};
 use serde_json::json;
-use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::compositor::get_parent;
 use tracing::info;
 
@@ -161,17 +160,17 @@ impl PoiseState {
         if !self.lock_hides_desktop() {
             return false;
         }
-        let Some(mut root) = self.surface_id_to_wl.get(&surface).cloned() else {
+        let Some(mut root) = self.clients.surfaces.object(surface).cloned() else {
             return false;
         };
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
-        let root = self.surface_to_id.get(&root.id());
+        let root = self.clients.surfaces.id(&root);
         !self
             .session_lock
             .surfaces()
-            .is_some_and(|locks| locks.values().any(|l| Some(&l.surface_id) == root))
+            .is_some_and(|locks| locks.values().any(|l| Some(l.surface_id) == root))
     }
 
     /// The alpha the client gave its lock surface; 0 before it has drawn.

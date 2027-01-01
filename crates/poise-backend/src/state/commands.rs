@@ -74,7 +74,7 @@ impl PoiseState {
                 .seat
                 .get_keyboard()
                 .and_then(|kb| kb.current_focus())
-                .and_then(|s| self.surface_to_id.get(&s.id()).copied())
+                .and_then(|s| self.clients.surfaces.id(&s))
                 .map(|sid| sid.0);
             let kb_focus_layer_ns = self
                 .seat
@@ -120,9 +120,10 @@ impl PoiseState {
             self.sync_scene(0.0);
             let paint = self.scene.collect_paint_order();
             let surfaces: Vec<_> = self
-                .surface_to_id
-                .values()
-                .filter_map(|sid| self.scene.surfaces.get(*sid))
+                .clients
+                .surfaces
+                .ids()
+                .filter_map(|sid| self.scene.surfaces.get(sid))
                 .map(|src| {
                     json!({
                         "surface_id": src.id.0,
@@ -220,13 +221,15 @@ impl PoiseState {
                 })
                 .collect();
             let surfaces: Vec<_> = self
-                .surface_to_id
-                .values()
-                .filter_map(|&sid| {
+                .clients
+                .surfaces
+                .ids()
+                .filter_map(|sid| {
                     let src = self.scene.surfaces.get(sid)?;
                     let window_id = self
-                        .surface_id_to_wl
-                        .get(&sid)
+                        .clients
+                        .surfaces
+                        .object(sid)
                         .and_then(|wl| self.surface_to_window.get(&wl.id()))
                         .map(|w| w.0);
                     Some(json!({

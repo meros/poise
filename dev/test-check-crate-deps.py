@@ -56,11 +56,18 @@ class CheckCrateDeps(unittest.TestCase):
         self.assertIn("which side", errors({"poise-new": []})[0])
 
     def test_only_some_crates_use_the_copy_of_smithay(self):
-        for crate in ("poise-render", "poise-backend", "poise-harness", "poise-bench"):
+        for crate in ("poise-render", "poise-backend", "poise-wayland", "poise-harness", "poise-bench"):
             self.assertEqual(errors({crate: ["poise-smithay"]}), [])
         for crate in ("poise-wm", "poise-scene", "poise-look-edge", "poise-compositor", "poisectl"):
             self.assertIn(f"{crate} -> poise-smithay", errors({crate: ["poise-smithay"]})[0])
         self.assertEqual(errors({"poise-look-retro": ["dev:poise-smithay"]}), [])
+
+    def test_who_speaks_with_the_apps_knows_nothing_of_the_screen(self):
+        self.assertEqual(errors({"poise-types": [], "poise-wayland": ["poise-types"]}), [])
+        for never in ("poise-scene", "poise-shell", "poise-input", "poise-render", "poise-kms"):
+            self.assertIn("must not know", errors({never: [], "poise-wayland": [never]})[0])
+            via = errors({never: [], "poise-types": [never], "poise-wayland": ["poise-types"]})
+            self.assertIn(f"poise-wayland -> poise-types -> {never}", via[0])
 
     def test_fussy_stays_an_outsider(self):
         self.assertEqual(errors({"poise-wire": [], "fussy": ["poise-wire"]}), [])

@@ -56,6 +56,14 @@ impl Surfaces {
         self.objects.iter().map(|(id, surface)| (*id, surface))
     }
 
+    pub fn ids(&self) -> impl Iterator<Item = SurfaceId> {
+        self.objects.keys().copied()
+    }
+
+    pub fn objects(&self) -> impl Iterator<Item = &WlSurface> {
+        self.objects.values()
+    }
+
     /// `object` is gone, or starts anew. Returns the number that it had.
     pub fn forget(&mut self, object: &ObjectId) -> Option<SurfaceId> {
         let id = self.ids.remove(object)?;
