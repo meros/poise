@@ -7,6 +7,8 @@
 //!
 //! An app answers each configure or only the last one, and nobody waits here: a new state can go out
 //! whatever is open.
+//!
+//! Pure: names no Wayland type.
 
 use std::collections::VecDeque;
 

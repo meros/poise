@@ -1,6 +1,8 @@
 //! Who waits for the user to do nothing, and when each has waited long enough.
 //!
 //! Times are milliseconds of the host's clock.
+//!
+//! Pure: names no Wayland type.
 
 /// All who wait. `K` says who.
 #[derive(Debug)]

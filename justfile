@@ -61,7 +61,7 @@ pr BASE="origin/main": check
     # libraries, and builds them again.
     {{nextest}} --workspace --no-tests pass -E "$tests"
 
-# Dependency direction between the workspace crates (docs/internals/ENGINE_AND_SHELL.md), what is used of Smithay, that only poise-kms changes screens, the files the docs name, the bench's features, the developer's own updates (dev/live/), and the USB image's programs (dev/usb-image/)
+# Dependency direction between the workspace crates (docs/internals/ENGINE_AND_SHELL.md), what is used of Smithay, that only poise-kms changes screens, that pure files name nothing of Wayland, which files add to PoiseState, the files the docs name, the bench's features, the developer's own updates (dev/live/), and the USB image's programs (dev/usb-image/)
 check-deps:
     python3 dev/test-check-crate-deps.py
     python3 dev/check-crate-deps.py
@@ -71,6 +71,10 @@ check-deps:
     python3 dev/check-quirks.py
     python3 dev/test-check-kms-writes.py
     python3 dev/check-kms-writes.py
+    python3 dev/test-check-pure-files.py
+    python3 dev/check-pure-files.py
+    python3 dev/test-check-poise-state.py
+    python3 dev/check-poise-state.py
     python3 dev/test-upstream-fixes.py
     python3 dev/test-wlcs.py
     python3 dev/check-files.py

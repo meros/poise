@@ -4,6 +4,8 @@
 Poise can keep, compare and send whole what a screen shows because one crate does it. A second writer makes
 that untrue: a commit beside it can be refused as busy, and after a sleep nobody knows what is set.
 
+Taking a framebuffer away is a write too: one that is shown takes the screen with it.
+
 It finds the calls of the `drm` crate that change a screen, by name. So it finds a slip and proves nothing.
 
 Usage: check-kms-writes.py [ROOT]
@@ -17,10 +19,12 @@ WRITER = "poise-kms"
 # File -> why it may.
 EXCEPTIONS = {
     "crates/poise-host/src/kms.rs": "makes the screens dark when no Poise runs",
+    "crates/poise-backend/src/drm/takeover.rs": "takes away what the last Poise showed, until #429 has it in Card",
 }
 
 WRITES = re.compile(
-    r"""\b(?: AtomicModeReq | atomic_commit | (?:page_flip|set_crtc|set_plane|set_property)(?=\() )\b
+    r"""\b(?: AtomicModeReq | atomic_commit | (?:page_flip|set_crtc|set_plane|set_property|destroy_framebuffer)(?=\()
+          | \w*CLOSEFB )\b
       | \.set_gamma\([^(){},]*,          # of a card: with the screen and three ramps
       | \.set_cursor2?\([\s&*\w.]*crtc """,
     re.X,
@@ -62,7 +66,7 @@ def main():
         print(f"error: {error}", file=sys.stderr)
     if errors:
         sys.exit(1)
-    print(f"only {WRITER} changes screens, {len(EXCEPTIONS)} exception")
+    print(f"only {WRITER} changes screens, {len(EXCEPTIONS)} exceptions")
 
 
 if __name__ == "__main__":
