@@ -61,6 +61,9 @@ Put a test on the lowest level that can show the bug.
 - **Ignored tests** need a graphics card or an older build, draw pictures, or measure something. `dev/gate.sh`
   runs most of those that need the card.
 - **Awkward apps.** `poise-harness/tests/fussy_cases.rs` runs the cases of [`fussy`](FUSSY.md).
+- **What apps are told.** `poise-harness/tests/shell_messages.rs` compares every message about windows, menus and
+  panels with the lists in `poise-harness/tests/told/`, and each mistake with the error that it ends in. Apps rely
+  on more than the protocols promise, so explain each line that changes ([real apps](#what-real-apps-are-told)).
 - **The conformance suite.** `dev/run-wlcs.sh` runs [WLCS](#wlcs), which others wrote to test any compositor.
 - **Against sway.** `dev/run-sway-parity.sh` sends the same commands to Poise and to a real sway and compares the
   trees ([SWAY_PARITY.md](../SWAY_PARITY.md)).
@@ -129,6 +132,23 @@ be called unsteady only with a reason why both answers are right.
 
 A test that fails: `WLCS_OUT=<folder>` keeps what each test printed. GitHub keeps it as the artifact `wlcs`. With
 `WAYLAND_DEBUG=1` that has all messages between WLCS and Poise.
+
+## What real apps are told
+
+`dev/record-apps.py` runs real apps, each on a Poise that nobody sees and with a home and a D-Bus of its own.
+It opens, resizes, hides and closes their windows, opens their menus, and writes down each message about them. Use it
+for a change to a protocol that every app speaks: record with the build before it and the build after it, and
+compare.
+
+```sh
+POISE_BIN=<the old poise> nix develop -c dev/record-apps.py before
+nix develop -c dev/record-apps.py after
+dev/record-apps.py --compare before after
+```
+
+It takes the apps that it finds: terminals, GTK 3 and 4, Qt, Firefox, Chrome, mpv, an X11 app through
+`xwayland-satellite`, and Posture with its launcher, settings and lock. `RECORD_APPS_PATH` names folders with
+more of them. A busy computer changes when an app answers, so record twice before you believe a difference.
 
 ## Virtual screens
 
@@ -220,7 +240,7 @@ These are environment variables. What a user can set is in [SETTINGS.md](../SETT
 | Variable | What it does |
 | --- | --- |
 | `POISE_FAILED_FRAMES=<dir>` | Saves the pictures of a failed comparison there |
-| `POISE_UPDATE_GOLDENS=1` | Draws the golden pictures again (`just update-goldens`) |
+| `POISE_UPDATE_GOLDENS=1` | Draws the golden pictures again (`just update-goldens`), and writes the lists in `tests/told/` |
 | `POISE_TEST_RENDERER=vulkan` | The harness draws with Vulkan |
 | `POISE_TEST_TIMEOUT_SCALE=<n>` | Longer limits, for a slow computer |
 | `POISE_REQUIRE_XWAYLAND=1` | Fails instead of skipping where Xwayland is missing |

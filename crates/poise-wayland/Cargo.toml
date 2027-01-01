@@ -25,6 +25,7 @@ wayland-server = { workspace = true }
 [dev-dependencies]
 # Its client speaks by name, and can say what no library would.
 fussy = { workspace = true }
+proptest = { workspace = true }
 tempfile = { workspace = true }
 
 # One program for all test files, as in poise-harness.

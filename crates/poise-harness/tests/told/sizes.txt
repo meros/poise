@@ -1,0 +1,16 @@
+floating, 400 x 300
+    can maximize fullscreen minimize
+    toplevel 396x296 activated
+    configure
+500 x 300, and nothing was acked
+    toplevel 496x296 activated
+    configure
+600 x 300
+    toplevel 596x296 activated
+    configure
+ack and picture of 500 x 300
+600 x 300 once more
+ack and picture of 600 x 300
+600 x 300 once more
+the same ack again
+    xdg_wm_base error 4

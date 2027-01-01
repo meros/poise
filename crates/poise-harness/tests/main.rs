@@ -114,6 +114,7 @@ mod seam_drag;
 mod selection_after_focus_loss;
 mod session_lock;
 mod shell_float;
+mod shell_messages;
 mod stack_zoom;
 mod subsurface_order;
 mod subsurface_places;

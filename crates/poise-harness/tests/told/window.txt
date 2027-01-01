@@ -1,0 +1,27 @@
+a toplevel is made
+first commit
+    bounds 0x0
+    can fullscreen
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+ack, and the first picture
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+another picture
+another window opens beside it
+    toplevel 630x708 tiled_left tiled_right tiled_top tiled_bottom
+    configure
+that one closes, and no size was acked
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+ack of the last one only
+hidden, with an empty buffer
+first commit again
+    bounds 0x0
+    can fullscreen
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+ack, and a picture
+    toplevel 1268x708 activated tiled_left tiled_right tiled_top tiled_bottom
+    configure
+destroyed
