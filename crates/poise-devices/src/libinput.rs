@@ -1,5 +1,6 @@
 //! Input devices through libinput, as plain events.
 
+mod plugins;
 mod settings;
 
 use std::cell::RefCell;
@@ -57,6 +58,7 @@ impl LibinputReader {
     /// Opens all devices of a udev seat.
     pub fn new(opener: Rc<RefCell<Opener>>, seat: &str) -> Result<Self, String> {
         let mut context = Libinput::new_with_udev(Interface(opener));
+        plugins::load(&context);
         context
             .udev_assign_seat(seat)
             .map_err(|()| format!("libinput cannot look for the devices of the seat '{seat}'"))?;
