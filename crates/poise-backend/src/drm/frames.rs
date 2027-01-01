@@ -95,7 +95,7 @@ impl DrmRuntime {
             .and_then(|gpu| gpu.outputs.get_mut(&crtc_handle))
             .and_then(|presenter| {
                 let was_direct = presenter.on_vblank(shown.commit, kernel_flip)?;
-                let frame = health::refresh_period(mode_refresh_mhz(&presenter.screen.mode));
+                let frame = health::refresh_period(mode_refresh_mhz(&presenter.show.screen.mode));
                 Some((
                     presenter.output_id,
                     was_direct,
@@ -215,9 +215,9 @@ impl DrmRuntime {
             return false;
         }
         p.last_refresh = Some(flip);
-        let wait = p
-            .late_draw
-            .wait(health::refresh_period(mode_refresh_mhz(&p.screen.mode)));
+        let wait = p.late_draw.wait(health::refresh_period(mode_refresh_mhz(
+            &p.show.screen.mode,
+        )));
         let since = crate::desktop_compat::monotonic_now().saturating_sub(flip);
         let left = wait.saturating_sub(since);
         if left.is_zero() {
@@ -248,8 +248,8 @@ impl DrmRuntime {
                 let other = Other {
                     commit: p.stats.submitted_at()?,
                     drawing: p.drawing(),
-                    period: health::refresh_period(mode_refresh_mhz(&p.screen.mode)),
-                    blank: mode_vblank(&p.screen.mode),
+                    period: health::refresh_period(mode_refresh_mhz(&p.show.screen.mode)),
+                    blank: mode_vblank(&p.show.screen.mode),
                 };
                 Some((p.turns.clone(), other))
             })
@@ -261,10 +261,10 @@ impl DrmRuntime {
             return false;
         }
         let now = crate::desktop_compat::monotonic_now();
-        let period = health::refresh_period(mode_refresh_mhz(&p.screen.mode));
+        let period = health::refresh_period(mode_refresh_mhz(&p.show.screen.mode));
         let mine = Mine {
             now,
-            deadline: (flip + period).saturating_sub(mode_vblank(&p.screen.mode)),
+            deadline: (flip + period).saturating_sub(mode_vblank(&p.show.screen.mode)),
         };
         let others = others.iter().map(|(turns, other)| (turns, *other));
         let until = if self.test_give_way {
@@ -331,7 +331,7 @@ impl DrmRuntime {
         if !p.vblank_pending() {
             return;
         }
-        let period = health::refresh_period(mode_refresh_mhz(&p.screen.mode));
+        let period = health::refresh_period(mode_refresh_mhz(&p.show.screen.mode));
         let took = crate::desktop_compat::monotonic_now().saturating_sub(read);
         p.late_draw.drew(took);
         // Only right after a refresh is it known when the next one is.
@@ -520,8 +520,8 @@ impl DrmRuntime {
         }
         refresh_before(
             flip,
-            crate::desktop_compat::monotonic_now() + mode_vblank(&p.screen.mode),
-            health::refresh_period(mode_refresh_mhz(&p.screen.mode)),
+            crate::desktop_compat::monotonic_now() + mode_vblank(&p.show.screen.mode),
+            health::refresh_period(mode_refresh_mhz(&p.show.screen.mode)),
         )
     }
 
@@ -553,7 +553,7 @@ impl DrmRuntime {
         self.gpus
             .values()
             .flat_map(|gpu| gpu.outputs.values())
-            .map(|p| health::refresh_period(mode_refresh_mhz(&p.screen.mode)))
+            .map(|p| health::refresh_period(mode_refresh_mhz(&p.show.screen.mode)))
             .min()
             .unwrap_or_else(|| health::refresh_period(0))
     }
@@ -644,9 +644,11 @@ impl DrmRuntime {
         if let Err(err) = &result
             && !err.says_nothing()
             && presenter.hdr.unproven()
-            && presenter
-                .vrr
-                .commit_failed(&mut presenter.screen, &mut gpu.card, &presenter.name)
+            && presenter.vrr.commit_failed(
+                &mut presenter.show.screen,
+                &mut gpu.card,
+                &presenter.name,
+            )
         {
             state.set_vrr_active(presenter.output_id, false);
             result = presenter.render_and_present(&mut gpu.card, state, screen);
@@ -670,10 +672,11 @@ impl DrmRuntime {
                 || (refusal.is_some() && !err.says_nothing()))
         {
             let first = refusal.get_or_insert_with(|| err.clone());
-            if presenter
-                .vrr
-                .commit_failed(&mut presenter.screen, &mut gpu.card, &presenter.name)
-            {
+            if presenter.vrr.commit_failed(
+                &mut presenter.show.screen,
+                &mut gpu.card,
+                &presenter.name,
+            ) {
                 state.set_vrr_active(presenter.output_id, false);
             } else if !presenter.try_plainer_layouts(&err.to_string()) {
                 if !presenter.hdr.frame_failed() {
@@ -723,6 +726,8 @@ impl DrmRuntime {
                 import_ms = steps.import.as_millis() as u64,
                 draw_ms = steps.draw.as_millis() as u64,
                 kms_ms = elapsed.saturating_sub(steps.import + steps.draw).as_millis() as u64,
+                plan_ms = steps.plan.as_millis() as u64,
+                show_ms = steps.show.as_millis() as u64,
                 driver_ms = driver.total.as_millis() as u64,
                 driver_calls = driver.calls,
                 slowest_call,
@@ -731,6 +736,7 @@ impl DrmRuntime {
                     format!("{} {} ms", client_name(state, buffer), took.as_millis())
                 }),
                 unfinished_clients = %presenter
+                    .draw
                     .unfinished_buffers
                     .iter()
                     .map(|&buffer| client_name(state, buffer))
@@ -814,7 +820,7 @@ impl DrmRuntime {
             }
             Ok(scanout::PresentOutcome::CursorOnly | scanout::PresentOutcome::WaitingVBlank) => {}
             Err(err) if err.is_busy() => {
-                let period = health::refresh_period(mode_refresh_mhz(&presenter.screen.mode));
+                let period = health::refresh_period(mode_refresh_mhz(&presenter.show.screen.mode));
                 let log = presenter.stats.held_busy(Instant::now(), period);
                 let (name, total) = (presenter.name.clone(), presenter.stats.busy_commits);
                 if log {
@@ -837,13 +843,13 @@ impl DrmRuntime {
             }
             Err(err) => {
                 if presenter.vrr.commit_failed(
-                    &mut presenter.screen,
+                    &mut presenter.show.screen,
                     &mut gpu.card,
                     &presenter.name,
                 ) {
                     state.set_vrr_active(presenter.output_id, false);
                 } else if err.refuses_mode() {
-                    let mode = mode_info(&presenter.screen.mode);
+                    let mode = mode_info(&presenter.show.screen.mode);
                     state.frame_mode_refused(&presenter.name, mode, "the first frame was refused");
                 }
                 if presenter.stats.record_present_error() {

@@ -2,8 +2,8 @@
 
 use std::time::Instant;
 
-use poise_buffer::{Allocator, GbmAllocator, GbmBufferFlags};
 use poise_kms::{Card, Gamma, Refusal, Signal};
+use poise_math::ColorDescription;
 use poise_types::OutputTransform;
 use smithay::reexports::drm::control::Mode;
 use tracing::warn;
@@ -13,8 +13,6 @@ use crate::desktop_compat::monotonic_now;
 use crate::drm::connectors::object_property;
 use crate::drm::hdr::signal;
 use crate::drm::health::FrameError;
-use crate::outputs::HdrSwitch;
-use crate::state::PoiseState;
 
 impl KmsOutputPresenter {
     /// The night light of this output changed.
@@ -26,8 +24,8 @@ impl KmsOutputPresenter {
     /// The card applies the ramp, or Poise does.
     fn place_ramp(&mut self, card: &Card) {
         let hdr = self.hdr.on();
-        let steps = card.gamma_steps(self.screen.crtc);
-        self.screen.set_gamma(match &self.ramp {
+        let steps = card.gamma_steps(self.show.screen.crtc);
+        self.show.screen.set_gamma(match &self.ramp {
             NightRamp::Left if !hdr => Gamma::Left,
             NightRamp::Set(table) if !hdr => Gamma::of_table(table, steps),
             _ => Gamma::Off,
@@ -40,7 +38,7 @@ impl KmsOutputPresenter {
 
     /// Whether the card refused the night light's ramp, which is over then.
     pub fn ramp_refused(&mut self) -> bool {
-        let refused = self.screen.take_gamma_refusal();
+        let refused = self.show.screen.take_gamma_refusal();
         if refused {
             self.ramp = NightRamp::None;
         }
@@ -52,9 +50,8 @@ impl KmsOutputPresenter {
         &mut self,
         card: &mut Card,
     ) -> Result<Option<PresentOutcome>, FrameError> {
-        let hardware_cursor = self.frames.look().hardware_cursor;
-        match self.screen.recolor(card) {
-            Ok(commit) => self.frames.sent_without_picture(commit, hardware_cursor),
+        match self.show.recolor(card) {
+            Ok(()) => {}
             Err(refusal @ (Refusal::Busy | Refusal::Away)) => {
                 return Err(FrameError::Refused {
                     refusal,
@@ -82,46 +79,42 @@ impl KmsOutputPresenter {
     /// Whether the primary plane and the renderer share a 10-bit format.
     #[must_use]
     pub const fn has_10bit_format(&self) -> bool {
-        self.hdr_layouts.is_some()
+        self.draw.has_10bit_format()
     }
 
     /// Brings the signal, the format of the buffers and the output's colours to what `self.hdr` wants.
-    /// Called with no flip in flight, before a frame is drawn: that frame changes all of it at once.
-    pub(super) fn sync_color(&mut self, card: &Card, state: &mut PoiseState) {
+    /// Called with no flip in flight, before a frame is planned: that frame changes all of it at once.
+    /// Gives the output's colours if they change. `direct`: with no dark moment in between.
+    pub(super) fn sync_color(&mut self, card: &Card, direct: bool) -> Option<ColorDescription> {
         if !self.hdr.take_dirty() {
-            return;
+            return None;
         }
         let target = self.hdr.target();
         let ten_bit = target.is_some();
         self.hdr.draw_for(ten_bit);
-        self.screen.set_signal(card, signal(target.as_ref()));
-        self.screen.direct = state.output_mgmt.hdr_switch == HdrSwitch::Direct;
-        let hdr_layouts = self.hdr_layouts.as_ref().filter(|_| ten_bit);
-        self.swapchain
-            .set_layouts(hdr_layouts.unwrap_or(&self.sdr_layouts));
-        state.set_output_color_description(
-            self.output_id,
-            target.unwrap_or_else(poise_math::ColorDescription::srgb),
-        );
+        self.show.screen.set_signal(card, signal(target.as_ref()));
+        self.show.screen.direct = direct;
+        self.draw.set_hdr(ten_bit);
         // The cursor image and the ramp depend on the encoding.
         self.cursor_signature = None;
         self.place_ramp(card);
         self.pending_damage.mark_full();
         self.needs_redraw = true;
         self.cursor_dirty = true;
+        Some(target.unwrap_or_else(ColorDescription::srgb))
     }
 
     /// The card refused a frame that sets a mode, although it took the mode with a plain buffer.
     /// Returns whether the same frame is worth another try, with plainer layouts. If not, the next
     /// mode starts with the best ones again.
     pub fn try_plainer_layouts(&mut self, reason: &str) -> bool {
-        let refused = self.swapchain.modifiers().to_vec();
-        let more = self.swapchain.plainer();
+        let refused = self.draw.swapchain.modifiers().to_vec();
+        let more = self.draw.swapchain.plainer();
         if more {
             warn!(
                 output = %self.name,
                 ?refused,
-                next = ?self.swapchain.modifiers(),
+                next = ?self.draw.swapchain.modifiers(),
                 "the card refused the first frame, the same mode with a plainer buffer follows: {reason}"
             );
         } else {
@@ -135,8 +128,8 @@ impl KmsOutputPresenter {
     /// For the log, as some screens stay black after such a change: what the kernel says of the link before
     /// it. `None`: the next frame does not change the signal.
     pub(super) fn link_before_switch(&self, card: &Card) -> Option<&'static str> {
-        self.screen.changes_signal(card).then(|| {
-            match object_property(&self.file, self.screen.connector, "link-status") {
+        self.show.screen.changes_signal(card).then(|| {
+            match object_property(&self.file, self.show.screen.connector, "link-status") {
                 Some(0) => "good",
                 Some(_) => "bad",
                 None => "unknown",
@@ -146,7 +139,7 @@ impl KmsOutputPresenter {
 
     /// Before a VT switch: whoever draws next gets an SDR screen. One in HDR goes dark for that.
     pub fn leave_hdr(&mut self, card: &mut Card) {
-        let carried = card.carries(self.screen.connector);
+        let carried = card.carries(self.show.screen.connector);
         let sdr = carried.is_some_and(|carried| !carried.becomes(&Signal::default()));
         if sdr && !self.hdr.comes_back() {
             return;
@@ -155,11 +148,11 @@ impl KmsOutputPresenter {
         if sdr {
             return;
         }
-        if let Err(err) = self.screen.hand_over(card) {
+        if let Err(err) = self.show.screen.hand_over(card) {
             warn!(output = %self.name, "could not turn HDR off before the VT switch: {err}");
             return;
         }
-        card.give_up(self.screen.crtc);
+        card.give_up(self.show.screen.crtc);
         self.stats.clear_pending_flip(false);
         self.went_dark();
         self.pending_damage.mark_full();
@@ -171,7 +164,7 @@ impl KmsOutputPresenter {
     pub fn refuse_hdr(&mut self, reason: &str) {
         warn!(output = %self.name, "HDR refused, the output stays SDR: {reason}");
         self.hdr.refuse(reason.to_string());
-        self.swapchain.start_with_the_best();
+        self.draw.swapchain.start_with_the_best();
         self.pending_damage.mark_full();
         self.needs_redraw = true;
     }
@@ -182,7 +175,7 @@ impl KmsOutputPresenter {
             return;
         }
         self.transform = transform;
-        self.swapchain.resize(self.framebuffer_size());
+        self.draw.swapchain.resize(self.framebuffer_size());
         self.pending_damage.mark_full();
         self.needs_redraw = true;
     }
@@ -196,35 +189,22 @@ impl KmsOutputPresenter {
         if transform == OutputTransform::Normal {
             return Ok(());
         }
-        self.ask(card, self.screen.mode, transform)
+        self.ask(card, self.show.screen.mode, transform)
             .map_err(|e| format!("KMS rejected transform {}: {e}", transform.sway_name()))
     }
 
-    /// Asks the kernel with buffers as the frames will have: with the best layout, and where it
-    /// refuses that, with the plainest. Nothing changes on the screen.
+    /// Asks the kernel with buffers as the frames will have. Nothing changes on the screen.
     fn ask(&self, card: &mut Card, mode: Mode, transform: OutputTransform) -> Result<(), String> {
         let (width, height) = mode.size();
         let size = transform.transformed_size(u32::from(width).max(1), u32::from(height).max(1));
-        let hdr = self.hdr_layouts.as_ref().filter(|_| self.hdr.on());
-        let layouts = hdr.unwrap_or(&self.sdr_layouts);
-        let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
-        let mut allocator = GbmAllocator::new(self.gbm.clone(), flags);
-        let mut ask = |modifiers: &[_]| {
-            let buffer = allocator
-                .create_buffer(size, layouts.fourcc(), modifiers)
-                .and_then(|buffer| buffer.export())
-                .map_err(|e| format!("test buffer: {e}"))?;
+        self.draw.ask(size, self.hdr.on(), |buffer| {
             let picture = card
-                .framebuffer(&buffer, true)
+                .framebuffer(buffer, true)
                 .map_err(|e| format!("test framebuffer: {e}"))?;
-            self.screen
+            self.show
+                .screen
                 .test(card, mode, transform, picture, size)
                 .map_err(|e| e.to_string())
-        };
-        let steps = layouts.steps();
-        ask(&steps[0]).or_else(|refused| match steps {
-            [_, .., plainest] => ask(plainest),
-            _ => Err(refused),
         })
     }
 
@@ -232,7 +212,7 @@ impl KmsOutputPresenter {
     /// nothing.
     pub fn update_mode(&mut self, card: &mut Card, mode: Mode, scale: f32) -> Result<(), String> {
         // What the last Poise left may be this very mode. The first frame finds out.
-        if card.state(self.screen.crtc).is_some() || !card.is_lit(self.screen.crtc) {
+        if card.state(self.show.screen.crtc).is_some() || !card.is_lit(self.show.screen.crtc) {
             self.ask(card, mode, self.transform)
                 .map_err(|e| format!("the card refuses the mode: {e}"))?;
         }
@@ -242,13 +222,13 @@ impl KmsOutputPresenter {
 
     /// Has the next frame set `mode`, whatever the kernel says.
     pub fn take_mode(&mut self, mode: Mode, scale: f32) {
-        self.screen.mode = mode;
+        self.show.screen.mode = mode;
         self.planner.start_anew();
-        self.swapchain.start_with_the_best();
+        self.draw.swapchain.start_with_the_best();
         self.scale = scale.clamp(0.25, 8.0);
         self.power.try_now();
         self.vrr.configure(self.vrr.setting);
-        self.swapchain.resize(self.framebuffer_size());
+        self.draw.swapchain.resize(self.framebuffer_size());
         self.pending_damage.mark_full();
         self.needs_redraw = true;
     }

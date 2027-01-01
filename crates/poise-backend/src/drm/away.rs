@@ -169,7 +169,7 @@ impl DrmRuntime {
         }
         if swapchains {
             for presenter in gpu.outputs.values_mut() {
-                presenter.swapchain.free_buffers();
+                presenter.draw.swapchain.free_buffers();
             }
             // The kernel keeps a buffer for as long as it has a framebuffer.
             gpu.card.sweep();

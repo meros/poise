@@ -162,8 +162,8 @@ impl DrmRuntime {
             {
                 // It comes back as it was asked to be, not as dark as a failed power-on left it.
                 state.report_output_power(presenter.output_id, presenter.power.wanted());
-                let _ = presenter.screen.turn_off(&mut gpu.card);
-                gpu.card.give_up(presenter.screen.crtc);
+                let _ = presenter.show.screen.turn_off(&mut gpu.card);
+                gpu.card.give_up(presenter.show.screen.crtc);
             }
             info!(output = %meta.name, "hot-unplugged DRM connector");
             gone.push(meta.name);
@@ -227,7 +227,7 @@ impl DrmRuntime {
         let Some(presenter) = crtc.and_then(|c| gpu.outputs.get_mut(c)) else {
             return;
         };
-        let mode = mode_info(&presenter.screen.mode);
+        let mode = mode_info(&presenter.show.screen.mode);
         match presenter.link.went_bad(Instant::now()) {
             None => return,
             Some(LinkFix::SetAgain) => {
@@ -346,8 +346,8 @@ impl DrmRuntime {
                 && let Some(crtc) = gpu.connector_to_crtc.remove(&conn)
                 && let Some(mut presenter) = gpu.outputs.remove(&crtc)
             {
-                let _ = presenter.screen.turn_off(&mut gpu.card);
-                gpu.card.give_up(presenter.screen.crtc);
+                let _ = presenter.show.screen.turn_off(&mut gpu.card);
+                gpu.card.give_up(presenter.show.screen.crtc);
                 to_disable.push(p.name.clone());
             }
         }
@@ -392,7 +392,7 @@ impl DrmRuntime {
             for p in gpu.outputs.values_mut() {
                 let backlight = gpu
                     .connectors
-                    .get(&p.screen.connector)
+                    .get(&p.show.screen.connector)
                     .and_then(|m| m.backlight.as_ref());
                 if p.sdr_brightness.is_none()
                     && let Some(bl) = backlight
@@ -416,19 +416,19 @@ impl DrmRuntime {
         let presenter = gpu.outputs.get_mut(&crtc).ok_or("presenter gone")?;
         let backlight = gpu
             .connectors
-            .get(&presenter.screen.connector)
+            .get(&presenter.show.screen.connector)
             .and_then(|m| m.backlight.as_ref());
         configure_hdr(presenter, state, p, backlight);
         configure_overlays(presenter, p, gpu.quirks);
         pretend_refusals(gpu.refusals.as_ref(), crtc, state, &p.name);
-        let meta = gpu.connectors.get(&presenter.screen.connector);
+        let meta = gpu.connectors.get(&presenter.show.screen.connector);
         let modes = meta.map_or(&[][..], |m| &m.modes);
         let mut p = p.clone();
         let card = &mut gpu.card;
         // It keeps the mode it has when none of the others is taken.
         state.settle_mode(&mut p, strict, |p| {
             let mode = find_kms_mode(modes, &p.mode).ok_or("mode not available")?;
-            if presenter.screen.mode == mode {
+            if presenter.show.screen.mode == mode {
                 Ok(())
             } else {
                 presenter.update_mode(card, mode, p.scale as f32)
@@ -485,7 +485,11 @@ impl DrmRuntime {
             find_kms_mode(modes, &p.mode).ok_or_else(|| "mode not available".to_string())
         };
         let mut p = p.clone();
-        let taken: Vec<&Planes> = gpu.outputs.values().map(|o| &o.screen.planes).collect();
+        let taken: Vec<&Planes> = gpu
+            .outputs
+            .values()
+            .map(|o| &o.show.screen.planes)
+            .collect();
         let planes = Planes::claim(&gpu.card, crtc_handle, &taken)
             .ok_or("the card has no free plane for the screen")?;
         let screen = Screen::new(crtc_handle, conn, planes, kms_mode(&p)?);
