@@ -358,6 +358,57 @@ fn a_new_poise_takes_the_screens_over_without_a_black_moment() {
     assert_eq!(next.after(FRAME).len(), 1);
 }
 
+#[test]
+fn what_the_poise_before_showed_stays_until_the_first_flip() {
+    let mut desk = desk();
+    desk.light(0);
+    desk.flip(0).expect("its last frame");
+    desk.fake.advance(FRAME);
+    let shown = desk.seen(0);
+    assert_eq!(desk.fake.not_freed().0, 2);
+
+    let taken = Card::taking_over(Box::new(desk.fake.clone()));
+    let (card, left) = taken.expect("the card is there");
+    let all = Left {
+        closed: 2,
+        removed: 0,
+        flips: 1,
+    };
+    assert_eq!(left, all);
+    assert_eq!(desk.fake.not_freed().0, 0);
+    let mut next = Desk { card, ..desk };
+    assert_eq!(next.seen(0), shown);
+    assert!(next.after(FRAME).is_empty(), "that flip was not ours");
+
+    next.flip(0).expect("no mode set");
+    assert_eq!(next.after(FRAME).len(), 1);
+    assert_eq!(next.seen(0).layers.len(), 1);
+}
+
+#[test]
+fn an_old_kernel_takes_the_picture_with_the_framebuffer() {
+    let mut desk = desk();
+    desk.light(0);
+    desk.fake.cannot_close();
+    let taken = Card::taking_over(Box::new(desk.fake.clone()));
+    let (card, left) = taken.expect("the card is there");
+    assert_eq!((left.closed, left.removed), (0, 1));
+    assert_eq!(desk.fake.not_freed().0, 0);
+    let mut next = Desk { card, ..desk };
+    assert!(next.seen(0).layers.is_empty());
+    next.light(0);
+    assert_eq!(next.seen(0).layers.len(), 1);
+}
+
+#[test]
+fn a_file_that_nobody_had_has_nothing_to_take_over() {
+    let fake = FakeCard::new(Model::Full);
+    let taken = Card::taking_over(Box::new(fake.clone()));
+    assert_eq!(taken.expect("the card is there").1, Left::default());
+    fake.unplug();
+    assert!(Card::taking_over(Box::new(fake)).is_err());
+}
+
 /// The first commits of both have the same place in the count.
 #[test]
 fn a_flip_of_the_poise_before_is_not_taken_for_an_own_one() {

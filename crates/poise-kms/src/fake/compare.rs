@@ -43,12 +43,13 @@ pub fn run(path: &Path) -> io::Result<Vec<String>> {
     if file.get_driver()?.name() != "vkms" {
         return Err(io::Error::other("this is no virtual card"));
     }
-    let real = DrmCard::new(file)?;
+    let real = DrmCard::new(file.clone())?;
     let fake = FakeCard::new(Model::Vkms);
     let mut differences = properties(&real.objects()?, &fake.objects()?);
     let buffers = [dumb(&memory)?, dumb(&memory)?];
     differences.extend(answers(&real, &fake, &buffers)?);
     differences.extend(through_card(real, &buffers)?);
+    differences.extend(taken_over(&file, &buffers)?);
     Ok(differences)
 }
 
@@ -480,6 +481,50 @@ fn through_card(real: DrmCard, buffers: &[Dmabuf; 2]) -> io::Result<Vec<String>>
     let off = OutputState::Off;
     let dark = card.commit(&[(crtc, &off)], &[], Way::Modeset);
     wrong.extend(dark.err().map(|err| format!("dark: {err}")));
+    Ok(wrong)
+}
+
+/// A second Poise on the same open file: the picture stays until it shows one, without a mode set.
+fn taken_over(file: &CardFile, buffers: &[Dmabuf; 2]) -> io::Result<Vec<String>> {
+    let kernel = || DrmCard::new(file.clone());
+    let mut first = Card::new(Box::new(kernel()?))?;
+    let crtc = first.screens().next().ok_or(Errno::NXIO)?;
+    let connector = first.connectors().next().ok_or(Errno::NXIO)?;
+    let plane = primary(&first, crtc).ok_or(Errno::NXIO)?;
+    let show = |card: &mut Card, buffer, way| -> io::Result<Option<String>> {
+        let state = whole_screen(connector, plane, card.framebuffer(buffer, true)?);
+        let answer = card.commit(&[(crtc, &state)], &[], way);
+        Ok(answer.err().map(|err| format!("takeover, {way:?}: {err}")))
+    };
+    let mut wrong = Vec::new();
+    wrong.extend(show(&mut first, &buffers[0], Way::Modeset)?);
+    drop(first);
+    let on_screen = || -> io::Result<Option<u64>> {
+        let objects = kernel()?.objects()?;
+        let shown = objects.planes.iter().find(|p| p.0.id == plane);
+        Ok(shown.and_then(|p| named(&p.1, "FB_ID")).map(|p| p.value))
+    };
+    let before = on_screen()?;
+    // Those of the cards before, too.
+    let all = kernel()?.framebuffers()?.len();
+    // Its flip is done by then, and nobody reads it.
+    std::thread::sleep(Duration::from_millis(50));
+    let (mut next, left) = Card::taking_over(Box::new(kernel()?))?;
+    if (left.closed, left.removed, left.flips) != (all, 0, 1) {
+        wrong.push(format!("takeover of {all}: {left:?}"));
+    }
+    if !kernel()?.framebuffers()?.is_empty() {
+        wrong.push("takeover: a framebuffer is still there".to_owned());
+    }
+    let after = on_screen()?;
+    if before != after || matches!(after, None | Some(0)) {
+        wrong.push(format!(
+            "takeover: the screen shows {after:?} for {before:?}"
+        ));
+    }
+    wrong.extend(show(&mut next, &buffers[1], Way::Flip)?);
+    let dark = next.commit(&[(crtc, &OutputState::Off)], &[], Way::Modeset);
+    wrong.extend(dark.err().map(|err| format!("takeover, dark: {err}")));
     Ok(wrong)
 }
 

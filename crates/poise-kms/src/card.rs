@@ -39,6 +39,17 @@ pub enum End {
     Lost,
 }
 
+/// What another Poise had left on an open file, and [`Card::taking_over`] took away.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Left {
+    /// Framebuffers that stay on their screen until something else is shown there.
+    pub closed: usize,
+    /// Framebuffers that left their screen at once, as Linux before 6.8 knows no other way.
+    pub removed: usize,
+    /// Flips that nobody had heard of.
+    pub flips: usize,
+}
+
 struct Kept {
     of: WeakDmabuf,
     opaque: bool,
@@ -91,6 +102,28 @@ impl Card {
             blobs: Vec::new(),
             flips: Vec::new(),
         })
+    }
+
+    /// For an open file that another Poise had before: what is left of it there is not ours, and its
+    /// framebuffers hold its memory. They go, and the screens keep their picture.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::new`].
+    pub fn taking_over(kernel: Box<dyn Kernel>) -> io::Result<(Self, Left)> {
+        let (mut left, mut flips) = (Left::default(), Vec::new());
+        // What cannot be read is no flip of this one either: each commit has its own number.
+        let _ = kernel.flips(&mut flips);
+        left.flips = flips.len();
+        for id in kernel.framebuffers()? {
+            if kernel.close_framebuffer(id).is_ok() {
+                left.closed += 1;
+            } else if kernel.remove_framebuffer(id).is_ok() {
+                left.removed += 1;
+            }
+        }
+        // After that, as a screen may have lost its picture.
+        Ok((Self::new(kernel)?, left))
     }
 
     pub fn screens(&self) -> impl Iterator<Item = crtc::Handle> {

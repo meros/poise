@@ -104,6 +104,14 @@ impl<K: Kernel> Kernel for PretendHdr<K> {
         self.card.remove_framebuffer(id)
     }
 
+    fn framebuffers(&self) -> io::Result<Vec<framebuffer::Handle>> {
+        self.card.framebuffers()
+    }
+
+    fn close_framebuffer(&self, id: framebuffer::Handle) -> io::Result<()> {
+        self.card.close_framebuffer(id)
+    }
+
     fn commit(&self, request: &Request, flags: Flags, number: u64) -> io::Result<()> {
         let (mut rest, mut pretended) = (Request::default(), Vec::new());
         let mut from = 0;
