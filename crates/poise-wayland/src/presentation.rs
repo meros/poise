@@ -96,6 +96,9 @@ impl<H> Clients<H> {
     /// Whether an app waits to hear that the picture of `surface` was shown.
     #[must_use]
     pub fn waits_to_be_shown(&self, surface: SurfaceId) -> bool {
+        if self.feedbacks == 0 {
+            return false;
+        }
         let object = self.surfaces.object(surface);
         object.is_some_and(|s| {
             with_states(s, |states| {
@@ -106,6 +109,9 @@ impl<H> Clients<H> {
 
     /// The picture of `surface` came on `output`.
     pub fn shown(&self, surface: SurfaceId, output: &Output, shown: &Shown) {
+        if self.feedbacks == 0 {
+            return;
+        }
         let Some(surface) = self.surfaces.object(surface) else {
             return;
         };
@@ -146,13 +152,14 @@ impl Interface for wire::WpPresentation {
     type Data = Plain;
 
     fn request<H: Host>(
-        _: Call<'_, Self, H>,
+        call: Call<'_, Self, H>,
         request: Self::Request,
         new: &mut DataInit<'_, H>,
     ) -> Option<ClientEvent> {
         use wire::wp_presentation::Request;
         if let Request::Feedback { surface, callback } = request {
             let object = new.init(callback, ());
+            call.clients.feedbacks += 1;
             with_states(&surface, |states| {
                 states.cached_state.get::<Asked>().pending().0.push(object);
             });
@@ -170,6 +177,11 @@ impl Interface for wire::WpPresentationFeedback {
         _: Self::Request,
         _: &mut DataInit<'_, H>,
     ) -> Option<ClientEvent> {
+        None
+    }
+
+    fn gone<H: Host>(clients: &mut Clients<H>, _: &Self, _: &Plain) -> Option<ClientEvent> {
+        clients.feedbacks -= 1;
         None
     }
 }

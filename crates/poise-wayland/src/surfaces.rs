@@ -40,7 +40,7 @@ pub struct Surfaces {
 impl Surfaces {
     /// The number of `surface`, a new one if it has none.
     pub fn name(&mut self, surface: &WlSurface) -> SurfaceId {
-        self.entry(surface).0
+        self.id(surface).unwrap_or_else(|| self.entry(surface).0)
     }
 
     /// The same, and what is kept of it.

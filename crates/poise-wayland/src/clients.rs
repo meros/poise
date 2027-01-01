@@ -45,6 +45,8 @@ pub struct Clients<H> {
     pub(crate) idle_notify: IdleNotify,
     pub(crate) inhibitors: Inhibitors,
     pub(crate) sandboxes: Sandboxes,
+    /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
+    pub(crate) feedbacks: usize,
     host: PhantomData<fn(&mut H)>,
 }
 
@@ -68,6 +70,7 @@ impl<H: Host> Clients<H> {
             idle_notify: IdleNotify::default(),
             inhibitors: Inhibitors::default(),
             sandboxes: Sandboxes::default(),
+            feedbacks: 0,
             host: PhantomData,
         }
     }
