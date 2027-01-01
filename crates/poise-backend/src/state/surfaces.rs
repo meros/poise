@@ -29,7 +29,6 @@ use crate::protocols::background_effect::committed_blur_region;
 use crate::protocols::color_management::commit_surface_color_description;
 use crate::protocols::color_representation::check_pixel_format;
 use crate::protocols::effect_shape::commit_surface_effect_shape;
-use crate::protocols::layer_shell::commit_layer_surface_state;
 use crate::protocols::window_view::committed_views;
 use crate::{delegate_alpha_modifier, delegate_effect_shape};
 
@@ -711,12 +710,9 @@ impl CompositorHandler for PoiseState {
             self.drop_picture_of_same_size(window, sid);
         }
 
-        // If this surface is a custom zwlr-layer-shell surface, commit double-buffered layer state
-        // and re-run the exclusive-zone solver.
         // A panel that only draws a new frame (a clock ticking) keeps its place: no arrange.
-        if let Some(state_changed) = commit_layer_surface_state(surface)
-            && let Some(layer_entry) = self.layer_surfaces.get_mut(&surface.id())
-        {
+        let state_changed = self.clients.layer_committed(sid);
+        if let Some(layer_entry) = self.layer_surfaces.get_mut(&surface.id()) {
             let has_buf = self
                 .scene
                 .surfaces

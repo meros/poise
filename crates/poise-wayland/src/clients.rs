@@ -79,6 +79,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::WpSecurityContextManagerV1, H>(display);
         announce::<wire::XdgActivationV1, H>(display);
         announce::<wire::ZwlrGammaControlManagerV1, H>(display);
+        announce::<wire::ZwlrLayerShellV1, H>(display);
         announce::<wire::ZwlrOutputManagerV1, H>(display);
         announce::<wire::ZwlrScreencopyManagerV1, H>(display);
         announce::<wire::ZwpIdleInhibitManagerV1, H>(display);

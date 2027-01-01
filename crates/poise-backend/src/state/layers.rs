@@ -7,22 +7,18 @@ use poise_scene::{SceneNodeId, SceneNodeKind};
 use poise_types::{
     LayerKeyboardInteractivity, LayerPlane, LayerSpec, OutputId, SurfaceId, arrange_layers,
 };
+use poise_wayland::{LayerEvent, LayerWish};
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ObjectId;
-use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1;
 
 use super::PoiseState;
-use crate::delegate_poise_layer_shell;
-use crate::protocols::layer_shell::{
-    LayerSurfaceConfig, PoiseLayerShellHandler, PoiseLayerSurface,
-};
 
 /// Layer-shell surface tracking for posture glass overlays, bars, and OSDs.
 pub struct TrackedLayerSurface {
     pub id: u64,
-    pub layer_surface: PoiseLayerSurface,
+    pub surface: WlSurface,
     pub surface_id: SurfaceId,
     pub scene_node: SceneNodeId,
     pub output_id: Option<OutputId>,
@@ -62,13 +58,14 @@ impl PoiseState {
 
             let mut specs = Vec::with_capacity(entries.len());
             let mut key_by_id: HashMap<u64, ObjectId> = HashMap::new();
-            let mut cfg_by_id: HashMap<u64, LayerSurfaceConfig> = HashMap::new();
+            let mut cfg_by_id: HashMap<u64, LayerWish> = HashMap::new();
 
             for (key, id) in &entries {
                 let Some(tracked) = self.layer_surfaces.get(key) else {
                     continue;
                 };
-                let cfg = tracked.layer_surface.current_config();
+                let wish = self.clients.layer_wish(tracked.surface_id);
+                let cfg = wish.unwrap_or_default();
 
                 // Fallback desired size from surface viewport/buffer if client left desired size 0
                 // on a non-stretched axis (common with GTK4 layer-shell widgets).
@@ -133,9 +130,8 @@ impl PoiseState {
                     }
 
                     let (_, _, w, h) = rect.to_i32_rounded();
-                    tracked
-                        .layer_surface
-                        .send_configure_if_needed(w.max(1) as u32, h.max(1) as u32);
+                    let size = (w.max(1) as u32, h.max(1) as u32);
+                    self.clients.resize_layer(tracked.surface_id, size);
                 }
             }
 
@@ -170,8 +166,7 @@ impl PoiseState {
         for (_, key) in gone {
             self.dismiss_popups_of_layer(&key);
             if let Some(layer) = self.take_layer_surface(&key) {
-                // The object stays until its client destroys it, and does nothing any more.
-                layer.layer_surface.shell_surface().closed();
+                self.clients.close_layer(layer.surface_id);
             }
         }
     }
@@ -185,10 +180,8 @@ impl PoiseState {
         for layer in self.layer_surfaces.values_mut() {
             if layer.output_id.is_none() {
                 layer.output_id = Some(output);
-                let surface = layer.layer_surface.wl_surface();
-                let surface = self.clients.surfaces.name(surface);
-                self.clients.show_on(surface, &[output]);
-                self.clients.set_scale(surface, scale);
+                self.clients.show_on(layer.surface_id, &[output]);
+                self.clients.set_scale(layer.surface_id, scale);
             }
         }
     }
@@ -291,30 +284,32 @@ impl PoiseState {
     }
 }
 
-impl PoiseLayerShellHandler for PoiseState {
-    fn new_layer_popup(
-        &mut self,
-        parent: WlSurface,
-        popup: &smithay::reexports::wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup,
-    ) {
-        if let Some(surface) = self.xdg_shell_state.get_popup(popup) {
-            self.adopt_layer_popup(parent, &surface);
+impl PoiseState {
+    pub(crate) fn layer_event(&mut self, event: LayerEvent) {
+        match event {
+            LayerEvent::Opened {
+                surface,
+                screen,
+                layer,
+                namespace,
+            } => self.layer_opened(surface, screen, layer, namespace),
+            LayerEvent::Popup { parent, popup } => self.layer_popup(parent, &popup),
+            LayerEvent::Closed { surface } => self.layer_closed(surface),
         }
     }
 
-    fn new_layer_surface(
+    /// An app made a panel on `screen`, or where it suits.
+    fn layer_opened(
         &mut self,
-        surface: PoiseLayerSurface,
-        output: Option<WlOutput>,
+        surface: SurfaceId,
+        screen: Option<OutputId>,
         layer: LayerPlane,
         namespace: String,
     ) {
-        let wl_surface = surface.wl_surface().clone();
-        let output_id = output
-            .as_ref()
-            .and_then(|o| self.clients.screen(o))
-            .or(self.focused_output())
-            .or(self.primary_output_id);
+        let Some(wl_surface) = self.clients.surfaces.object(surface).cloned() else {
+            return;
+        };
+        let output_id = screen.or(self.focused_output()).or(self.primary_output_id);
         self.show_on(&wl_surface, output_id);
 
         let sid = self.ensure_surface_id(&wl_surface);
@@ -349,7 +344,7 @@ impl PoiseLayerShellHandler for PoiseState {
             wl_surface.id(),
             TrackedLayerSurface {
                 id,
-                layer_surface: surface,
+                surface: wl_surface,
                 surface_id: sid,
                 scene_node,
                 output_id,
@@ -369,13 +364,21 @@ impl PoiseLayerShellHandler for PoiseState {
         self.sync_scene(0.0);
     }
 
-    fn layer_destroyed(&mut self, shell_surface: &ZwlrLayerSurfaceV1) {
-        let Some(key) = self
-            .layer_surfaces
-            .iter()
-            .find(|(_, l)| l.layer_surface.shell_surface() == shell_surface)
-            .map(|(k, _)| k.clone())
-        else {
+    /// The app gave a popup to one of its panels.
+    fn layer_popup(&mut self, parent: SurfaceId, popup: &XdgPopup) {
+        if let Some(parent) = self.clients.surfaces.object(parent).cloned()
+            && let Some(popup) = self.xdg_shell_state.get_popup(popup)
+        {
+            self.adopt_layer_popup(parent, &popup);
+        }
+    }
+
+    fn layer_closed(&mut self, surface: SurfaceId) {
+        // The surface itself may be gone.
+        let mut all = self.layer_surfaces.iter();
+        let found = all.find(|(_, l)| l.surface_id == surface);
+        let Some(key) = found.map(|(key, _)| key.clone()) else {
+            // It went with its screen.
             return;
         };
         self.take_layer_surface(&key);
@@ -383,5 +386,3 @@ impl PoiseLayerShellHandler for PoiseState {
         self.sync_scene(0.0);
     }
 }
-
-delegate_poise_layer_shell!(PoiseState);
