@@ -65,6 +65,7 @@ MAY["fussy"] = {"poise-wire"}
 TESTS_MAY = {
     # Its client can say what no library would.
     "poise-wayland": {"fussy"},
+    "poise-render": {"poise-golden"},
 }
 WM = {"poise-wm", "poise-wm-i3"}
 LOOK = {"poise-look-edge", "poise-look-retro"}
@@ -83,6 +84,8 @@ OTHER = {
     "poise-portal",
     "poise-harness",
     "poise-bench",
+    # Reads pictures and compares them with the golden ones, for tests.
+    "poise-golden",
     "poise-testkit",
     "fussy",
     # What WLCS loads to test Poise (dev/run-wlcs.sh). Not in the package.

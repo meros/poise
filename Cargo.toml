@@ -29,6 +29,7 @@ members = [
     "crates/poise-portal",
     "crates/poise-harness",
     "crates/poise-bench",
+    "crates/poise-golden",
     "crates/poise-testkit",
     "crates/fussy",
     "crates/poise-wlcs",
@@ -81,6 +82,7 @@ poise-shell-i3 = { path = "crates/poise-shell-i3", default-features = false }
 poise-render = { path = "crates/poise-render" }
 poise-wayland = { path = "crates/poise-wayland" }
 poise-backend = { path = "crates/poise-backend" }
+poise-golden = { path = "crates/poise-golden" }
 poise-testkit = { path = "crates/poise-testkit" }
 poise-shell-float = { path = "crates/poise-shell-float" }
 

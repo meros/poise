@@ -20,6 +20,7 @@ use poise_ai::AiClient;
 use poise_backend::HeadlessConfig;
 use poise_backend::headless::run_headless_with_ready;
 use poise_config::PoiseConfig;
+use poise_golden::Golden as _;
 use poise_ipc::{IpcClient, IpcOutput, IpcTreeNode, IpcWorkspace};
 use poise_render::{RendererPreference, RgbaFrame};
 use shm::{shm_buffer, solid};

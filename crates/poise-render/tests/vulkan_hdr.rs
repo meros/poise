@@ -9,6 +9,7 @@
 //! - Mixed HDR10 + Windows-scRGB + SDR composition with ITU-R BT.2408 Hermite tone-mapping.
 //! - Direct Scanout demotion on color-space mismatch and promotion on HDR10 match.
 
+use poise_golden::Golden as _;
 use poise_math::{
     ColorDescription, LinearRgba, Oklch, Rect, RenderingIntent, Squircle, nits_to_pq,
 };

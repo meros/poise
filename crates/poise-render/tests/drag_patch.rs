@@ -4,6 +4,7 @@
 //! walks in full. After each change both must give the same paint order, the same damage and the
 //! same render graph, which is what every renderer draws from.
 
+use poise_golden::Golden as _;
 use poise_math::{LinearRgba, Mat4, Rect, Squircle, Srgba};
 use poise_render::{KeptGraph, KmsCapabilities, RenderGraph};
 use poise_scene::{BufferHandle, HeavySides, SceneGraph, SceneNodeId, SceneNodeKind};

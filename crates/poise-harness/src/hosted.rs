@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use poise_ai::AiClient;
+use poise_golden::Golden as _;
 use poise_ipc::{IpcClient, IpcTreeNode, IpcWorkspace};
 use poise_render::RgbaFrame;
 use serde_json::{Value, json};

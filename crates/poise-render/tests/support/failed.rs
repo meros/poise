@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use poise_golden::Golden as _;
 use poise_render::RgbaFrame;
 
 pub fn save(name: &str, got: &RgbaFrame, want: &RgbaFrame, mask: &RgbaFrame) {

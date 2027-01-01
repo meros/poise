@@ -13,6 +13,7 @@ use poise_buffer::dmabuf::{DmabufFlags, Plane};
 use poise_buffer::{
     Allocator, Dmabuf, Fence, Format, Fourcc, GbmAllocator, GbmBufferFlags, GbmDevice, Modifier,
 };
+use poise_golden::Golden as _;
 use poise_math::{
     ColorDescription, LinearRgba, Mat4, Rect, RenderingIntent, Squircle, YuvCoding, YuvMatrix,
     YuvRange,

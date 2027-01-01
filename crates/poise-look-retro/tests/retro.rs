@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use mirror::Mirror;
 use poise_desktop::{Desktop, Item, ItemKey, Part, ResizeEdge, Shown};
+use poise_golden::Golden as _;
 use poise_look_retro::{OutputInfo, RetroLook, Target};
 use poise_math::{Point, Rect};
 use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};

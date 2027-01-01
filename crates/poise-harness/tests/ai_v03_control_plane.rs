@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use poise_golden::Golden as _;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use poise_render::RgbaFrame;
 

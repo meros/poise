@@ -77,6 +77,7 @@ crates/
 ├── poisectl            the binary `poisectl`
 ├── poise-portal        global shortcuts for apps over D-Bus, which Poise itself does not speak
 │  tests
+├── poise-golden        reads and compares pictures, for tests
 ├── poise-testkit       the glue between window manager and look, for tests
 ├── poise-harness       a whole Poise without a screen, and test clients
 ├── fussy               the binary `fussy`: acts as the apps that are hard to please, on any compositor
