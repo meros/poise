@@ -19,7 +19,7 @@ use poise_buffer::{
 };
 use poise_kms::pretend::PretendHdr;
 use poise_kms::{Card, DrmCard};
-use poise_render::gles::{GlDevice, WallpaperWaker};
+use poise_render::gles::{GlDevice, GlesRenderer, WallpaperWaker};
 use poise_render::{Renderer, RendererPreference, RendererSelectionReport, VulkanDevicePreference};
 use smithay::backend::session::Session;
 use smithay::reexports::drm::control::{PlaneType, connector, crtc};
@@ -341,7 +341,7 @@ impl DrmRuntime {
         );
 
         // A wallpaper picture is decoded off the loop; when it is ready, draw again.
-        let mut gles = GlesScene::from(gl);
+        let mut gles = GlesScene::new(GlesRenderer::on(gl));
         let mut wallpaper_waker: Option<WallpaperWaker> = None;
         match calloop::ping::make_ping() {
             Ok((ping, ready)) => {

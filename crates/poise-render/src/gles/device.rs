@@ -6,7 +6,7 @@
 mod helper;
 mod uploads;
 mod video;
-mod winit;
+mod window;
 
 use std::error::Error as _;
 use std::ffi::{CStr, c_void};
@@ -31,7 +31,7 @@ use super::ImportedTexture;
 use crate::backend::RenderError;
 
 pub use self::helper::{HelperContext, SpareContext};
-pub use self::winit::InWindow;
+pub use self::window::{GlWindow, OpenWindow};
 pub(crate) use smithay::backend::renderer::gles::ffi;
 
 /// A picture in the memory of the GPU. It goes when the last clone does.

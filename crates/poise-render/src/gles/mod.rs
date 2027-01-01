@@ -45,7 +45,9 @@ use frame::{GlesFrame, lap_time};
 use pipeline::GlesPipeline;
 
 use self::device::ffi;
-pub use self::device::{GlDevice, GlTarget, GlTexture, HelperContext, InWindow, SpareContext};
+pub use self::device::{
+    GlDevice, GlTarget, GlTexture, GlWindow, HelperContext, OpenWindow, SpareContext,
+};
 pub use self::pool::target_allocations;
 pub use self::renderer::GlesRenderer;
 pub use crate::memory::{ClientTextureMemory, GpuMemory};
@@ -299,7 +301,7 @@ impl GlesRenderBackend {
         }
     }
 
-    /// Execute `graph` onto a winit/windowed or offscreen `target` using our full linear `F16`
+    /// Execute `graph` onto a window's or an offscreen `target` using our full linear `F16`
     /// GLES3 shader pipeline.
     pub fn render_into_frame(
         &mut self,

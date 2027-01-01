@@ -98,7 +98,6 @@ regex = { version = "1", default-features = false, features = ["std", "unicode",
 xkbcommon = { version = "0.8", default-features = false }
 smithay = { package = "poise-smithay", path = "vendor/smithay", default-features = false, features = [
     "wayland_frontend",
-    "backend_winit",
     "backend_drm",
     "backend_gbm",
     "backend_udev",
@@ -117,6 +116,10 @@ unicode-script = "0.5"
 ash = { version = "0.38", default-features = false, features = ["loaded", "std", "debug"] }
 calloop = "0.14"
 wayland-server = "0.31"
+# The window of a nested Poise, and GL in it.
+winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "rwh_06"] }
+raw-window-handle = "0.6"
+wayland-egl = "0.32"
 # Only for Handle::set_client_max_buffer_size: the feature links nothing while the Rust
 # backend is used (no server_system), it only unlocks the method.
 wayland-backend = { version = "0.3", features = ["libwayland_server_1_23"] }

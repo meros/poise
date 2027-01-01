@@ -818,17 +818,3 @@ pub enum InputEvent<B: InputBackend> {
     /// Special event specific of this backend
     Special(B::SpecialEvent),
 }
-
-/// Converts an xorg mouse button to the format used by libinput.
-///
-/// Taken from https://sources.debian.org/src/xserver-xorg-input-libinput/1.1.0-1/src/xf86libinput.c/?hl=1508#L236-L252
-#[cfg(feature = "backend_winit")]
-pub(crate) fn xorg_mouse_to_libinput(xorg: u32) -> u32 {
-    match xorg {
-        0 => 0,
-        1 => 0x110,            // BTN_LEFT
-        2 => 0x112,            // BTN_MIDDLE
-        3 => 0x111,            // BTN_RIGHT
-        _ => xorg - 8 + 0x113, // BTN_SIZE
-    }
-}

@@ -18,5 +18,3 @@ pub use wayland_protocols_misc;
 pub use wayland_protocols_wlr;
 #[cfg(feature = "wayland_frontend")]
 pub use wayland_server;
-#[cfg(feature = "backend_winit")]
-pub use winit;

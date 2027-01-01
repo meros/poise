@@ -1719,6 +1719,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-scanner",
  "wayland-server",
+ "winit",
 ]
 
 [[package]]
@@ -1973,10 +1974,12 @@ dependencies = [
  "poise-testkit",
  "poise-types",
  "poise-wm",
+ "raw-window-handle",
  "serde",
  "thiserror 2.0.21",
  "tracing",
  "unicode-script",
+ "wayland-egl",
 ]
 
 [[package]]
@@ -2071,14 +2074,10 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "udev",
- "wayland-client",
- "wayland-cursor",
- "wayland-egl",
  "wayland-protocols",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
  "wayland-server",
- "winit",
  "xkbcommon",
 ]
 
