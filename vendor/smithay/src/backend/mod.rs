@@ -25,8 +25,7 @@
 //! all inputs events from it. Smithay is build to support different possible sources for
 //! that input data, with a generic API provided by the traits and types defined in the
 //! [`input`] module. An input provider following this API based on `libinput` is given in the
-//! [`libinput`] module, gated by the `backend_libinput` cargo feature. The winit backend
-//! (see below) also provides an input provider.
+//! [`libinput`] module, gated by the `backend_libinput` cargo feature.
 //!
 //! ### Graphics
 //!
@@ -63,16 +62,6 @@
 //! the window assuming you can provide it with a [`Dmabuf`](poise_buffer::Dmabuf).
 //! The X11 backend is also an input provider, and is accessible in the [`x11`] module, gated by
 //! the `backend_x11` cargo feature.
-//!
-//! ## Winit backend
-//!
-//! Alongside this infrastructure, Smithay also provides an alternative backend based on
-//! [winit](https://crates.io/crates/winit), which makes it possible to run your compositor as
-//! a Wayland or X11 client. You are encouraged to use the X11 backend where possible since winit
-//! does not integrate into calloop too well. This backend is generally quite helpful for
-//! development and debugging. That backend is both a renderer and an input provider, and is
-//! accessible in the [`winit`] module, gated by the `backend_winit` cargo feature.
-//!
 
 pub mod input;
 pub mod renderer;
@@ -85,9 +74,6 @@ pub mod libinput;
 pub mod session;
 #[cfg(feature = "backend_udev")]
 pub mod udev;
-
-#[cfg(feature = "backend_winit")]
-pub mod winit;
 
 /// Error that can happen when swapping buffers.
 #[derive(Debug, thiserror::Error)]

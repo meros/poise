@@ -200,6 +200,9 @@ and a clip with round corners. Something that moves has a goal and a remaining d
 Whatever reads devices, libinput's reader, the nested window or a test, turns them into the same plain events.
 From there on nobody asks where input came from.
 
+A nested Poise opens its window with winit (`poise-backend/src/nested/`), and GLES draws in it. With Vulkan the
+frames are drawn as for a screen, and GLES copies them into the window.
+
 Hit-testing walks the scene as last drawn and maps the pointer back through each node's transform. A
 window that is drawn small, moved or cloned therefore takes clicks exactly where the user sees it.
 

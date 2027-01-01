@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 default = []
-gles = ["dep:poise-buffer", "dep:smithay", "dep:image"]
+gles = ["dep:poise-buffer", "dep:smithay", "dep:image", "dep:raw-window-handle", "dep:wayland-egl"]
 vulkan = ["dep:ash", "dep:libc", "dep:poise-buffer"]
 
 [dependencies]
@@ -27,6 +27,8 @@ unicode-script = { workspace = true }
 smithay = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 ash = { workspace = true, optional = true }
+raw-window-handle = { workspace = true, optional = true }
+wayland-egl = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 
 [dev-dependencies]

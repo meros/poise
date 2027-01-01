@@ -148,8 +148,9 @@ one, and a workflow writes them into [#314](https://github.com/meros/poise/issue
 | `7a4f80bd`, `4e8da008` | not needed | Several cards in one renderer are not in our copy |
 | `b551a05e`, `5aa2680c`, `7305bc76`, `20d2dacd`, `aca33b88`, `81191be5`, `eda9f80c`, `cb9ea262`, `e84a4ca8`, `5219e893`, `181d3172`, `551a3c7f`, `805654f0`, `432cefa3`, `9cf08401`, `812bd332`, `ff410f61`, `33d0e3ea`, `a96a4fb1`, `263e57a2`, `2dd7e0d8` | not needed | The renderer written anew, and functions that Poise does not call |
 | `ab7a3f1d`, `82b574b7`, `b5040fdc`, `f0907b0c`, `1623fab4`, `3aa5ab7c`, `93bf3e85`, `2fab511f`, `f2fabbbf`, `cdc03f73` | not needed | Buffers written anew, and formats and versions without a use here |
-| `0bb29c0e`, `9de40c4d` | not needed | Poise in a window takes no touch |
-| `928d4a9b`, `ec18b193`, `614baab0`, `5470feec`, `f1c29704`, `47404d0f`, `5627819c`, `f949fa48`, `73f2570c`, `905ecda4`, `71871342` | not needed | Gestures and pens for Poise in a window, and a newer `winit` |
+| `0bb29c0e` | replaced | The window of a nested Poise is its own (`nested/events.rs`), and a finger is at a part of its height too |
+| `9de40c4d` | not needed | The same: the window is not in our copy |
+| `928d4a9b`, `ec18b193`, `614baab0`, `5470feec`, `f1c29704`, `47404d0f`, `5627819c`, `f949fa48`, `73f2570c`, `905ecda4`, `71871342` | not needed | More for `backend/winit`, which is not in our copy |
 | `8ed76f1d`, `436d82a4`, `74c51e3d`, `7ff0ede4`, `732a21ae`, `22920152`, `caba3cd4`, `ebdd5705`, `ca5e77cc`, `3d6f08e0`, `4c1836dd`, `1ce7b74d`, `1602f961`, `2608eb12`, `f106c620` | not needed | Functions and protocols that Poise does not call. What it has of them is its own |
 | `0b7a490a`, `0d14cd65`, `447f22ca`, `162dad5e`, `1ca641f5`, `8fd9fe0c`, `9d6b3e36`, `30bd06e0`, `72a81567`, `c1328901` | not needed | Written anew without another behaviour, or for XWayland inside the compositor |
 | `4d6cac00`, `8e12be53`, `138ddbb6`, `c7a26ade`, `590862c7`, `b252c0fa`, `62ec78db`, `ddc4c126`, `0ebbbe95`, `dba255cd`, `f3177bd0`, `925a412a` | not needed | Other processors and systems, newer Rust, and upstream's CI |
@@ -159,7 +160,7 @@ one, and a workflow writes them into [#314](https://github.com/meros/poise/issue
 ## What is not here
 
 - The rest of the repository: examples, benchmarks, anvil, smallvil.
-- The modules that Poise does not reach: `desktop`, `xwayland`; the X11 and Vulkan backends; the Vulkan
+- The modules that Poise does not reach: `desktop`, `xwayland`; the winit, X11 and Vulkan backends; the Vulkan
   and dumb allocators; `DrmCompositor`, `DrmOutput`, `GbmBufferedSurface`, dumb framebuffers; the
   renderers glow, pixman and multigpu; render elements and the damage tracker; and the protocols
   alpha-modifier, commit-timing, drm-lease, fifo, foreign-toplevel-list, xdg-foreign, system-bell,

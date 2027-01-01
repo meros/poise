@@ -1,5 +1,8 @@
 //! Poise in a window of another desktop (`--nested`), and drawing for nobody to see (`--offscreen`).
 
+mod events;
+mod window;
+
 use std::collections::HashSet;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
@@ -7,23 +10,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use poise_math::Point;
-use poise_render::gles::{GlTarget, GlesRenderer, InWindow};
+use poise_render::gles::GlesRenderer;
 use poise_render::{
     CursorPlanePlan, DrawOp, PassKind, RenderGraph, RendererPreference, RgbaFrame,
     VulkanDevicePreference,
 };
-use poise_types::input::{DeviceType, Input, InputEvent, Scroll, ScrollBy, ScrollSource};
-use smithay::backend::input::{
-    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event as _, InputEvent as WindowInput,
-    KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-};
+use poise_types::input::{Device, DeviceId, DeviceType, Input, InputEvent};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
-use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend, WinitInput};
-use smithay::reexports::winit::dpi::LogicalSize;
-use smithay::reexports::winit::window::Window as WinitWindow;
-use smithay::utils::Rectangle;
 use tracing::{info, warn};
 
+use self::events::WindowEvent;
+pub(crate) use self::window::HostWindow;
 use crate::capture::service_captures;
 use crate::host::Pretend;
 use crate::renderer::{AnyScene, GlesScene, start_offscreen};
@@ -31,9 +28,6 @@ use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::spring_clock::spring_step;
 use crate::state::PoiseState;
 use crate::vulkan_window::VulkanWindow;
-
-/// The window of Smithay, with what draws in it.
-pub(crate) type GlesWindow = WinitGraphicsBackend<InWindow<GlesScene>>;
 
 const FRAME_INTERVAL_60HZ: Duration = Duration::from_micros(16_667);
 
@@ -152,9 +146,10 @@ fn save_screenshot(picture: &RgbaFrame, path: &Path) {
 }
 
 struct NestedHooks {
-    /// The window, and the GLES renderer that draws it.
-    window: GlesWindow,
-    /// Draws the frames when Vulkan was asked for and works; the window then only shows them.
+    window: HostWindow,
+    /// Draws in the window.
+    gles: GlesScene,
+    /// Draws the frames when Vulkan was asked for and works; GLES then only copies them.
     vulkan: Option<VulkanWindow>,
     last_frame: Instant,
     /// Whether a spring ran at the end of the last frame ([`crate::spring_clock`]).
@@ -167,19 +162,25 @@ impl NestedHooks {
     fn scene(&mut self) -> &mut AnyScene {
         match &mut self.vulkan {
             Some(vulkan) => &mut vulkan.scene,
-            None => &mut self.window.renderer().0,
+            None => &mut self.gles,
         }
     }
 
-    /// Draws `graph` into the window, which the caller then submits.
+    /// Draws `graph` into the window, which the caller then shows.
     fn draw(&mut self, state: &mut PoiseState, graph: &RenderGraph) -> Result<(), String> {
         if let Some(vulkan) = &mut self.vulkan {
-            return vulkan.draw(&mut self.window, state, graph);
+            return vulkan.draw(
+                &mut self.window,
+                &mut self.gles.renderer.device,
+                state,
+                graph,
+            );
         }
-        self.window.renderer().0.import_dmabufs(state, graph);
+        self.gles.import_dmabufs(state, graph);
         let sampled = collect_graph_buffers(graph, state);
-        let (InWindow(scene), framebuffer) = self.window.bind().map_err(|e| e.to_string())?;
-        let drawn = (scene.renderer).draw_in_window(&mut GlTarget::from(framebuffer), graph);
+        let gles = &mut self.gles.renderer;
+        let drawn = (self.window.target(&mut gles.device))
+            .and_then(|mut target| gles.draw_in_window(&mut target, graph));
         drop(sampled);
         let stats = drawn.map_err(|e| e.to_string())?;
         state.scene.damage.add_rects(stats.copies_wait_at);
@@ -201,7 +202,7 @@ impl NestedHooks {
 impl BackendLoopHooks for NestedHooks {
     fn on_quiet(&mut self) {
         self.scene().release_uploads();
-        self.window.renderer().0.release_uploads();
+        self.gles.release_uploads();
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {
@@ -236,22 +237,21 @@ impl BackendLoopHooks for NestedHooks {
         let damage = state.scene.damage.take_clipped(out_rect);
         let graph = RenderGraph::compile(&state.scene, out_rect, damage);
         let drawn = self.draw(state, &graph);
-        if let Err(err) = &drawn {
-            warn!("frame render failed: {err}");
-        }
         if let Some(path) = state.pending_screenshot_path.take() {
             match self.scene().picture(&graph) {
                 Ok((_, picture)) => save_screenshot(&picture, &path),
                 Err(err) => warn!("screenshot failed: {err}"),
             }
         }
-        let full = Rectangle::from_size(self.window.window_size());
         // A failed frame is not shown: the window keeps the last one.
-        let shown = drawn.is_ok() && self.window.submit(Some(&[full])).is_ok();
+        let shown = drawn.and_then(|()| self.window.show().map_err(|e| e.to_string()));
+        if let Err(err) = &shown {
+            warn!("frame render failed: {err}");
+        }
         let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
         state.note_shown_frame(frame_start);
         state.record_frame(frame_us, false);
-        state.confirm_session_lock(shown);
+        state.confirm_session_lock(shown.is_ok());
         state.send_frame_callbacks();
         state.send_presentation_feedback();
     }
@@ -266,15 +266,11 @@ impl BackendLoopHooks for NestedHooks {
 }
 
 pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
-    let (mut window, winit_evt_loop): (GlesWindow, _) = winit::init_from_attributes(
-        WinitWindow::default_attributes()
-            .with_inner_size(LogicalSize::new(1280.0, 800.0))
-            .with_title("Poise"),
-    )?;
-    let (vulkan, report) = VulkanWindow::start(cfg.renderer, &window.renderer().0.renderer.device);
-    let initial_size = window.window_size();
-    let width = initial_size.w.max(1) as u32;
-    let height = initial_size.h.max(1) as u32;
+    let (window, device, events) = HostWindow::open()?;
+    let (vulkan, report) = VulkanWindow::start(cfg.renderer, &device);
+    let gles = GlesScene::new(GlesRenderer::on(device));
+    let (width, height) = window.size();
+    let (width, height) = (width.max(1), height.max(1));
 
     let shell = cfg.shell.make(&crate::runtime::shell_args(
         &cfg.ipc_socket,
@@ -301,10 +297,9 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     );
     match &vulkan {
         Some(vulkan) => {
-            let presenter = &window.renderer().0.renderer.device;
-            state.init_dmabuf_from(&vulkan.scene, Some(presenter));
+            state.init_dmabuf_from(&vulkan.scene, Some(&gles.renderer.device));
         }
-        None => state.init_dmabuf_from(&window.renderer().0, None),
+        None => state.init_dmabuf_from(&gles, None),
     }
     state.renderer = Some(report);
     if let Some(id) = state.primary_output_id {
@@ -323,41 +318,10 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     }
     runtime.start_session(&mut state);
 
-    // Register winit directly on the single main `calloop::EventLoop` (zero polling!).
-    runtime
-        .loop_handle
-        .insert_source(winit_evt_loop, |event, _, state| match event {
-            WinitEvent::Resized { size, .. } => {
-                state.resize_primary_output(size.w.max(1) as u32, size.h.max(1) as u32);
-            }
-            WinitEvent::CloseRequested => {
-                state.running = false;
-            }
-            WinitEvent::Redraw => {
-                state.scene.damage.mark_full();
-            }
-            WinitEvent::Input(event) => {
-                let Some((ty, time, input)) = translate(event) else {
-                    return;
-                };
-                let Some(device) = state.virtual_input_device(ty) else {
-                    return;
-                };
-                // The window is one output, also when Poise has more.
-                if let Input::MotionAbsolute { at } = input {
-                    let out = state.output_rect();
-                    let at = Point::new(out.w * at.0 as f32, out.h * at.1 as f32);
-                    state.forward_pointer_motion(at, time.as_millis() as u32);
-                    return;
-                }
-                state.take_input(&InputEvent {
-                    device,
-                    time,
-                    input,
-                });
-            }
-            _ => {}
-        })?;
+    let mut touchscreen = None;
+    (runtime.loop_handle).insert_source(events, move |event, _, state| {
+        take_window_event(state, &mut touchscreen, event);
+    })?;
 
     info!(
         wayland_display = %runtime.wayland_label,
@@ -385,6 +349,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut hooks = NestedHooks {
         window,
+        gles,
         vulkan,
         last_frame: Instant::now() - FRAME_INTERVAL_60HZ,
         springs_ran: false,
@@ -393,49 +358,58 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     runtime.run(&mut state, &mut hooks)
 }
 
-/// What the window's events are, and what they come from. `None` for touch, which the window does not
-/// have yet.
-fn translate(event: WindowInput<WinitInput>) -> Option<(DeviceType, Duration, Input)> {
-    let (ty, us, input) = match event {
-        WindowInput::Keyboard { event } => {
-            let key = Input::Key {
-                code: event.key_code().raw().saturating_sub(8),
-                pressed: event.state() == KeyState::Pressed,
+/// What happened in the window. `touchscreen` is the host's, once it was used.
+fn take_window_event(
+    state: &mut PoiseState,
+    touchscreen: &mut Option<DeviceId>,
+    (time, event): (Duration, WindowEvent),
+) {
+    match event {
+        WindowEvent::Resized((w, h)) => state.resize_primary_output(w.max(1), h.max(1)),
+        WindowEvent::Close => state.running = false,
+        WindowEvent::Redraw => state.scene.damage.mark_full(),
+        WindowEvent::LetGoOfKeys => state.release_held_keys(),
+        // The window is one output, also when Poise has more.
+        WindowEvent::Input(_, Input::MotionAbsolute { at }) => {
+            let out = state.output_rect();
+            let at = Point::new(out.w * at.0 as f32, out.h * at.1 as f32);
+            state.forward_pointer_motion(at, time.as_millis() as u32);
+        }
+        WindowEvent::Input(ty, input) => {
+            let device = if ty == DeviceType::Touch {
+                Some(*touchscreen.get_or_insert_with(|| add_touchscreen(state, time)))
+            } else {
+                state.virtual_input_device(ty)
             };
-            (DeviceType::Keyboard, event.time(), key)
+            if let Some(device) = device {
+                state.take_input(&InputEvent {
+                    device,
+                    time,
+                    input,
+                });
+            }
         }
-        WindowInput::PointerMotionAbsolute { event } => {
-            let at = (event.x_transformed(1), event.y_transformed(1));
-            let motion = Input::MotionAbsolute { at };
-            (DeviceType::Pointer, event.time(), motion)
-        }
-        WindowInput::PointerButton { event } => {
-            let button = Input::Button {
-                code: event.button_code(),
-                pressed: event.state() == ButtonState::Pressed,
-            };
-            (DeviceType::Pointer, event.time(), button)
-        }
-        WindowInput::PointerAxis { event } => {
-            let along = |axis| {
-                let v120 = event.amount_v120(axis);
-                let distance = event.amount(axis).or(v120.map(|v| v / 120.0 * 15.0))?;
-                Some(ScrollBy { distance, v120 })
-            };
-            let scroll = Input::Scroll(Scroll {
-                source: if event.source() == AxisSource::Wheel {
-                    ScrollSource::Wheel
-                } else {
-                    ScrollSource::Continuous
-                },
-                horizontal: along(Axis::Horizontal),
-                vertical: along(Axis::Vertical),
-            });
-            (DeviceType::Pointer, event.time(), scroll)
-        }
-        _ => return None,
-    };
-    Some((ty, Duration::from_micros(us), input))
+    }
+}
+
+/// Apps hear of a touchscreen only when the host has one, and the window tells with the first finger.
+fn add_touchscreen(state: &mut PoiseState, time: Duration) -> DeviceId {
+    let device = DeviceId::unique();
+    let input = Input::Added(Box::new(Device {
+        name: "Poise window touchscreen".to_string(),
+        vendor: 0,
+        product: 0,
+        types: vec![DeviceType::Touch],
+        builtin: false,
+        size_mm: None,
+        configurable: false,
+    }));
+    state.take_input(&InputEvent {
+        device,
+        time,
+        input,
+    });
+    device
 }
 
 struct OffscreenHooks {

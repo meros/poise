@@ -1,7 +1,5 @@
 //! Type safe native types for safe context/surface creation
 
-#[cfg(feature = "backend_winit")]
-use super::wrap_egl_call_ptr;
 use super::{
     display::{DamageSupport, EGLDisplayHandle},
     ffi, wrap_egl_call_bool, EGLDevice, SwapBuffersError,
@@ -9,17 +7,10 @@ use super::{
 #[cfg(feature = "backend_gbm")]
 use crate::utils::DevPath;
 use crate::utils::{Physical, Rectangle};
-#[cfg(feature = "backend_winit")]
-use std::os::raw::c_int;
 use std::os::raw::c_void;
 #[cfg(feature = "backend_gbm")]
 use std::os::unix::io::AsFd;
 use std::{fmt::Debug, marker::PhantomData, sync::Arc};
-
-#[cfg(feature = "backend_winit")]
-use wayland_egl as wegl;
-#[cfg(feature = "backend_winit")]
-use winit::window::Window as WinitWindow;
 
 #[cfg(feature = "backend_gbm")]
 use gbm::{AsRaw, Device as GbmDevice};
@@ -156,65 +147,6 @@ impl<A: AsFd + Send + 'static> EGLNativeDisplay for GbmDevice<A> {
 
     fn identifier(&self) -> Option<String> {
         self.dev_path().map(|p| p.to_string_lossy().into_owned())
-    }
-}
-
-#[cfg(feature = "backend_winit")]
-impl EGLNativeDisplay for Arc<WinitWindow> {
-    fn supported_platforms(&self) -> Vec<EGLPlatform<'_>> {
-        use winit::raw_window_handle::{self, HasDisplayHandle};
-
-        match self.display_handle().map(|handle| handle.as_raw()) {
-            Ok(raw_window_handle::RawDisplayHandle::Xlib(handle)) => {
-                let display = handle.display.unwrap().as_ptr();
-                vec![
-                    // see: https://www.khronos.org/registry/EGL/extensions/KHR/EGL_KHR_platform_x11.txt
-                    egl_platform!(PLATFORM_X11_KHR, display, &["EGL_KHR_platform_x11"]),
-                    // see: https://www.khronos.org/registry/EGL/extensions/EXT/EGL_EXT_platform_x11.txt
-                    egl_platform!(PLATFORM_X11_EXT, display, &["EGL_EXT_platform_x11"]),
-                    // see: https://raw.githubusercontent.com/google/angle/main/extensions/EGL_ANGLE_platform_angle.txt
-                    egl_platform!(
-                        PLATFORM_ANGLE_ANGLE,
-                        display,
-                        &["EGL_ANGLE_platform_angle", "EGL_ANGLE_platform_angle_vulkan"],
-                        vec![
-                            ffi::egl::PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE,
-                            ffi::egl::PLATFORM_X11_EXT as _,
-                            ffi::egl::PLATFORM_ANGLE_TYPE_ANGLE,
-                            ffi::egl::PLATFORM_ANGLE_TYPE_VULKAN_ANGLE,
-                            ffi::egl::NONE as ffi::EGLint
-                        ]
-                    ),
-                ]
-            }
-            Ok(raw_window_handle::RawDisplayHandle::Wayland(handle)) => {
-                let display = handle.display.as_ptr();
-                vec![
-                    // see: https://www.khronos.org/registry/EGL/extensions/KHR/EGL_KHR_platform_wayland.txt
-                    egl_platform!(PLATFORM_WAYLAND_KHR, display, &["EGL_KHR_platform_wayland"]),
-                    // see: https://www.khronos.org/registry/EGL/extensions/EXT/EGL_EXT_platform_wayland.txt
-                    egl_platform!(PLATFORM_WAYLAND_EXT, display, &["EGL_EXT_platform_wayland"]),
-                    // see: https://raw.githubusercontent.com/google/angle/main/extensions/EGL_ANGLE_platform_angle.txt
-                    egl_platform!(
-                        PLATFORM_ANGLE_ANGLE,
-                        display,
-                        &[
-                            "EGL_ANGLE_platform_angle",
-                            "EGL_ANGLE_platform_angle_vulkan",
-                            "EGL_EXT_platform_wayland",
-                        ],
-                        vec![
-                            ffi::egl::PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE,
-                            ffi::egl::PLATFORM_WAYLAND_EXT as _,
-                            ffi::egl::PLATFORM_ANGLE_TYPE_ANGLE,
-                            ffi::egl::PLATFORM_ANGLE_TYPE_VULKAN_ANGLE,
-                            ffi::egl::NONE as ffi::EGLint
-                        ]
-                    ),
-                ]
-            }
-            _ => unreachable!("No backends for winit other then Wayland and X11 are supported"),
-        }
     }
 }
 
@@ -358,67 +290,5 @@ pub unsafe trait EGLNativeSurface: Send {
     /// String identifying this native surface from its counterparts of the same platform, if applicable.
     fn identifier(&self) -> Option<String> {
         None
-    }
-}
-
-#[cfg(feature = "backend_winit")]
-static WINIT_SURFACE_ATTRIBUTES: [c_int; 3] = [
-    ffi::egl::RENDER_BUFFER as c_int,
-    ffi::egl::BACK_BUFFER as c_int,
-    ffi::egl::NONE as c_int,
-];
-
-#[cfg(feature = "backend_winit")]
-/// Typed Xlib window for the `X11` backend
-#[derive(Debug)]
-pub struct XlibWindow(pub std::os::raw::c_ulong);
-
-#[cfg(feature = "backend_winit")]
-unsafe impl EGLNativeSurface for XlibWindow {
-    unsafe fn create(
-        &self,
-        display: &Arc<EGLDisplayHandle>,
-        config_id: ffi::egl::types::EGLConfig,
-    ) -> Result<*const c_void, super::EGLError> {
-        wrap_egl_call_ptr(|| unsafe {
-            let mut id = self.0;
-            ffi::egl::CreatePlatformWindowSurfaceEXT(
-                display.handle,
-                config_id,
-                (&mut id) as *mut std::os::raw::c_ulong as *mut _,
-                WINIT_SURFACE_ATTRIBUTES.as_ptr(),
-            )
-        })
-    }
-
-    fn identifier(&self) -> Option<String> {
-        Some("Winit/X11".into())
-    }
-}
-
-#[cfg(feature = "backend_winit")]
-unsafe impl EGLNativeSurface for wegl::WlEglSurface {
-    unsafe fn create(
-        &self,
-        display: &Arc<EGLDisplayHandle>,
-        config_id: ffi::egl::types::EGLConfig,
-    ) -> Result<*const c_void, super::EGLError> {
-        wrap_egl_call_ptr(|| unsafe {
-            ffi::egl::CreatePlatformWindowSurfaceEXT(
-                display.handle,
-                config_id,
-                self.ptr() as *mut _,
-                WINIT_SURFACE_ATTRIBUTES.as_ptr(),
-            )
-        })
-    }
-
-    fn resize(&self, width: i32, height: i32, dx: i32, dy: i32) -> bool {
-        wegl::WlEglSurface::resize(self, width, height, dx, dy);
-        true
-    }
-
-    fn identifier(&self) -> Option<String> {
-        Some("Winit/Wayland".into())
     }
 }

@@ -6,7 +6,6 @@ poise-backend: backend::renderer::utils
 poise-backend: backend::session
 poise-backend: backend::session::libseat
 poise-backend: backend::udev
-poise-backend: backend::winit
 poise-backend: input
 poise-backend: input::keyboard
 poise-backend: input::pointer
@@ -18,7 +17,6 @@ poise-backend: reexports::wayland_protocols
 poise-backend: reexports::wayland_protocols_misc
 poise-backend: reexports::wayland_protocols_wlr
 poise-backend: reexports::wayland_server
-poise-backend: reexports::winit
 poise-backend: utils
 poise-backend: wayland::buffer
 poise-backend: wayland::compositor
@@ -47,6 +45,7 @@ poise-bench: input::keyboard
 poise-harness: input::keyboard
 poise-harness: reexports::drm
 poise-render: backend::egl
+poise-render: backend::egl::context
 poise-render: backend::egl::display
 poise-render: backend::egl::ffi
 poise-render: backend::egl::native

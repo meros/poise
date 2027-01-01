@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use poise_buffer::{Dmabuf, Fence, Fourcc};
 use poise_math::{LinearRgba, Rect};
-use poise_render::gles::{DEFAULT_CLEAR_LINEAR, GlDevice, GlesRenderer};
+use poise_render::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderer};
 use poise_render::wallpaper::{WallpaperSource, WallpaperWaker};
 use poise_render::{
     ActiveRendererKind, CaptureLook, FrameStats, PixelRect, Pixels, RenderError, RenderGraph,
@@ -92,25 +92,6 @@ pub(crate) struct ScreenFrame<'a> {
     /// How many frames ago the buffer was drawn; 0 for a new one.
     pub age: u8,
     pub clear: LinearRgba,
-}
-
-impl From<GlDevice> for GlesScene {
-    fn from(device: GlDevice) -> Self {
-        Self::new(GlesRenderer::on(device))
-    }
-}
-
-/// For the window that Smithay makes, which draws with this device.
-impl AsRef<GlDevice> for GlesScene {
-    fn as_ref(&self) -> &GlDevice {
-        &self.renderer.device
-    }
-}
-
-impl AsMut<GlDevice> for GlesScene {
-    fn as_mut(&mut self) -> &mut GlDevice {
-        &mut self.renderer.device
-    }
 }
 
 impl VulkanScene {
