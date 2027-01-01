@@ -18,6 +18,7 @@ mod pipelines;
 mod pool;
 mod pyramids;
 mod recorder;
+mod renderer;
 mod shaders;
 mod textures;
 
@@ -38,6 +39,7 @@ use crate::copies::Wanted;
 use crate::font::GlyphAtlas;
 use crate::graph::{RenderGraph, ramp_texels};
 use crate::memory::GpuMemory;
+use crate::renderer::CaptureLook;
 use crate::targets::{
     MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, OutputPoolKey, POOL_RELEASE_AFTER,
     RELEASE_AFTER, SPARE_KEPT, SceneFormats, TargetFormat, UPLOAD_RELEASE_AFTER, idle_since,
@@ -99,15 +101,6 @@ pub enum VulkanDevicePreference {
     Software,
     /// The GPU with this DRM render node, by its device number.
     RenderNode(u64),
-}
-
-/// How a capture differs from a frame for the screen.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CaptureLook {
-    pub clear_color: LinearRgba,
-    pub wallpaper: bool,
-    /// The picture's size in pixels.
-    pub size: (u32, u32),
 }
 
 impl CaptureLook {

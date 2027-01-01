@@ -6,7 +6,7 @@
 //! Checked on every path that draws it: GLES with framebuffer fetch, GLES without, and Vulkan.
 
 use poise_math::{ColorDescription, Rect, RenderingIntent, Squircle};
-use poise_render::gles::OffscreenGlesRenderer;
+use poise_render::gles::GlesRenderer;
 use poise_render::{RenderGraph, RgbaFrame, VulkanDevicePreference, VulkanRenderBackend};
 use poise_scene::{BufferHandle, CrossfadeParams, SceneGraph, SceneNodeId, SceneNodeKind};
 use poise_types::WindowBlur;
@@ -38,7 +38,7 @@ const SHAPES: [Shape; 3] = [
 ];
 
 enum Gpu {
-    Gles(Box<OffscreenGlesRenderer>),
+    Gles(Box<GlesRenderer>),
     Vulkan(Box<VulkanRenderBackend>),
 }
 
@@ -48,7 +48,7 @@ impl Gpu {
         let gles = |no_fetch: &str| {
             // SAFETY: nextest runs each test in a process of its own, and no other thread runs yet.
             unsafe { std::env::set_var("POISE_GLES_NO_FETCH", no_fetch) };
-            let mut gles = OffscreenGlesRenderer::new_software().expect("llvmpipe");
+            let mut gles = GlesRenderer::new_software().expect("llvmpipe");
             eprintln!("GLES on {}", gles.gl_renderer_name());
             let empty = RenderGraph::compile(&SceneGraph::new(), OUT, vec![OUT]);
             gles.render_graph(&empty).expect("first frame");

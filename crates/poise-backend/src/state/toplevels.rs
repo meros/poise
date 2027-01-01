@@ -3,12 +3,11 @@
 use poise_shell::{DecorationWish, Edges, SizeRule, WindowPlan, WindowStates};
 use poise_types::{SurfaceId, WindowId};
 use poise_wayland::{
-    Serial, Sides, TitleBar, TitleBarWish, ToplevelAct, ToplevelEvent, ToplevelState,
+    Clients, Serial, Sides, TitleBar, TitleBarWish, ToplevelAct, ToplevelEvent, ToplevelState,
 };
 
 use super::PoiseState;
 use crate::desktop_compat::monotonic_now;
-use crate::shell_copy::ShellCopy;
 
 impl PoiseState {
     /// The initial configure of a window that mapped before it was sent one: what the plan says.
@@ -23,7 +22,8 @@ impl PoiseState {
         };
         self.configure_serials.insert(window, wp.serial);
         let size = plan_size(wp);
-        if let Some(serial) = Self::configure_toplevel(&mut self.xdg, surface, size, &wp.states) {
+        if let Some(serial) = Self::configure_toplevel(&mut self.clients, surface, size, &wp.states)
+        {
             self.transactions.send_size(window, serial);
         }
     }
@@ -33,19 +33,19 @@ impl PoiseState {
     /// [`crate::transaction::Transactions::send`]: as sway's `should_configure`, a configure
     /// that repeats the last one is nothing to wait for.
     pub(crate) fn configure_toplevel(
-        xdg: &mut ShellCopy,
+        clients: &mut Clients<PoiseState>,
         surface: SurfaceId,
         size: (i32, i32),
         states: &WindowStates,
     ) -> Option<Serial> {
-        xdg.plan_toplevel(surface, |state| {
+        clients.plan_toplevel(surface, |state| {
             state.size = Some(size);
             set_layout_states(state, states);
             state.activated = states.activated;
             state.resizing = states.resizing;
         });
-        let changed = xdg.toplevel_has_news(surface);
-        xdg.configure_toplevel(surface).filter(|_| changed)
+        let changed = clients.toplevel_has_news(surface);
+        clients.configure_toplevel(surface).filter(|_| changed)
     }
 }
 
@@ -157,7 +157,10 @@ impl PoiseState {
     /// For the tests of what happens when Poise does.
     fn crash_if_asked(&self, surface: SurfaceId) {
         if let Some(deadly) = crate::host::CRASH_ON_TITLE.get() {
-            let title = self.toplevel_wish(surface).and_then(|says| says.title);
+            let title = self
+                .clients
+                .toplevel_wish(surface)
+                .and_then(|says| says.title);
             assert!(title.as_ref() != Some(deadly), "asked to crash on {deadly}");
         }
     }

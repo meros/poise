@@ -4,7 +4,6 @@ use std::os::fd::{AsRawFd as _, OwnedFd};
 
 use poise_math::Rect;
 use poise_types::{AskedShortcut, LayerPlane, OutputId, ShortcutSession, SurfaceId, WindowId};
-use wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup;
 use wayland_server::Client;
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
@@ -114,9 +113,6 @@ impl From<InputEvent> for ClientEvent {
 }
 
 /// Of windows one by one.
-///
-/// The copy of Smithay speaks with the apps about windows and menus, and the host makes these events
-/// of what it hears there, until both are here (#285).
 #[derive(Debug, PartialEq, Eq)]
 pub enum ToplevelEvent {
     /// `surface` is a window now. It shows nothing yet.
@@ -179,11 +175,7 @@ pub enum LayerEvent {
         namespace: String,
     },
     /// `popup` belongs to the panel `parent`.
-    Popup {
-        parent: SurfaceId,
-        /// Until popups come here too (#285).
-        popup: XdgPopup,
-    },
+    Popup { parent: SurfaceId, popup: SurfaceId },
     /// `surface` is no panel any more, or is gone.
     Closed { surface: SurfaceId },
 }

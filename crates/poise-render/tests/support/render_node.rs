@@ -1,7 +1,7 @@
-use poise_render::gles::{GlDevice, OffscreenGlesRenderer};
+use poise_render::gles::{GlDevice, GlesRenderer};
 
 /// A GLES renderer on the first GPU render node through GBM, as the DRM backend makes it.
-pub fn render_node(width: u32, height: u32) -> OffscreenGlesRenderer {
+pub fn render_node(width: u32, height: u32) -> GlesRenderer {
     use poise_buffer::{CardFile, GbmDevice};
     use std::os::fd::OwnedFd;
 
@@ -23,5 +23,5 @@ pub fn render_node(width: u32, height: u32) -> OffscreenGlesRenderer {
     let fd = CardFile::new(OwnedFd::from(file));
     let gbm = GbmDevice::new(fd).expect("GBM");
     let device = GlDevice::on_gbm(gbm).expect("EGL on GBM");
-    OffscreenGlesRenderer::sized(device, width, height).expect("GLES")
+    GlesRenderer::sized(device, width, height).expect("GLES")
 }

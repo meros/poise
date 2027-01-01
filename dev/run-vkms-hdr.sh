@@ -38,12 +38,15 @@ start() { # start <case> <POISE_TEST_HDR value, or empty>
     POISE_TEST_HDR="$2" VKMS_OUT="$OUT/$CASE" VKMS_RESTORE_DELAY_MS=0 VKMS_TIMEOUT=180 \
         "$ROOT/dev/run-vkms.sh" --keep >"$OUT/$CASE/run.log" 2>&1 &
     RUN_PID=$!
-    for _ in $(seq 1 120); do
+    for ((i = 0; i < 120; i++)); do
+        # It gives up by itself when another run keeps the card for too long.
+        [[ "$(tail -n1 "$OUT/$CASE/run.log")" == *"waiting for another run"* ]] && i=0
         SOCK="$(grep -o 'SWAYSOCK=[^ ]*' "$OUT/$CASE/run.log" 2>/dev/null | cut -d= -f2 || true)"
         [[ -n "$SOCK" ]] && break
         kill -0 "$RUN_PID" 2>/dev/null || { cat "$OUT/$CASE/run.log" >&2; exit 1; }
         sleep 0.5
     done
+    [[ -n "$SOCK" ]] || { cat "$OUT/$CASE/run.log" >&2; say "FAIL $CASE: Poise did not start"; exit 1; }
     wait_for "the first frame" 'all(.[]; .stats.frames_presented > 0)'
 }
 ipc() { timeout 5 "$CTL" -s "$SOCK" "$@" >/dev/null; }

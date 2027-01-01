@@ -17,11 +17,11 @@ pub mod gles;
 pub mod graph;
 mod kept;
 pub mod memory;
-#[cfg(feature = "gles")]
-pub mod offscreen;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 pub mod pipeline;
 pub mod png;
+#[cfg(any(feature = "gles", feature = "vulkan"))]
+mod renderer;
 #[cfg(feature = "gles")]
 pub mod shaders;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
@@ -49,8 +49,8 @@ pub use kept::KeptGraph;
 pub use pipeline::RendererSelectionReport;
 pub use png::{GoldenDiff, PngError, RgbaFrame};
 #[cfg(any(feature = "gles", feature = "vulkan"))]
+pub use renderer::{CaptureLook, PixelRect, Pixels, Renderer, RendererMemory};
+#[cfg(any(feature = "gles", feature = "vulkan"))]
 pub use targets::{FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for};
 #[cfg(feature = "vulkan")]
-pub use vulkan::{
-    CaptureLook, GpuWaker, VulkanCapabilities, VulkanDevicePreference, VulkanRenderBackend,
-};
+pub use vulkan::{GpuWaker, VulkanCapabilities, VulkanDevicePreference, VulkanRenderBackend};

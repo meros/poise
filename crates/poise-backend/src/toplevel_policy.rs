@@ -104,7 +104,7 @@ impl PoiseState {
     /// a new one with the rect it will map at.
     fn asks_early(&mut self, surface: SurfaceId, ask: impl FnOnce(&mut AskedEarly)) {
         ask(self.toplevel_policy.asked_early.entry(surface).or_default());
-        if self.xdg.toplevel_started(surface)
+        if self.clients.toplevel_started(surface)
             && self.pending_toplevels.contains(&surface)
             && let Some(object) = self.clients.surfaces.object(surface).cloned()
         {
@@ -146,8 +146,8 @@ impl PoiseState {
     /// Repeat the current state to a client that asked for something it does not get.
     pub(crate) fn answer_with_configure(&mut self, surface: SurfaceId) {
         // Nothing may be sent before the first commit, which gets a configure anyway.
-        if self.xdg.toplevel_started(surface) {
-            self.xdg.configure_toplevel(surface);
+        if self.clients.toplevel_started(surface) {
+            self.clients.configure_toplevel(surface);
         }
     }
 }

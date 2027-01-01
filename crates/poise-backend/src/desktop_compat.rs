@@ -275,7 +275,7 @@ impl PoiseState {
         };
         let request = match wish {
             WindowWish::Close => {
-                self.xdg.close_toplevel(surface);
+                self.clients.close_toplevel(surface);
                 self.ping_window(window, crate::xdg_ping::PingReason::Close);
                 return;
             }

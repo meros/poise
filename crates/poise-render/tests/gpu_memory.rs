@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use buffer::buffer;
 use poise_math::Rect;
-use poise_render::gles::{GpuMemory, OffscreenGlesRenderer};
+use poise_render::gles::{GlesRenderer, GpuMemory};
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
 use poise_wm::{LayerEffects, WindowBlur};
@@ -115,8 +115,8 @@ fn scene(effect: Effect) -> SceneGraph {
     scene
 }
 
-fn renderer() -> OffscreenGlesRenderer {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+fn renderer() -> GlesRenderer {
+    let mut gpu = GlesRenderer::new_software().expect("llvmpipe EGL init");
     gpu.import_rgba(1, 640, 400, &vec![90; 640 * 400 * 4])
         .expect("upload");
     gpu.import_rgba(2, 300, 200, &vec![60; 300 * 200 * 4])
@@ -125,7 +125,7 @@ fn renderer() -> OffscreenGlesRenderer {
 }
 
 /// Draw `scene` in full and return what the renderer holds afterwards.
-fn draw(gpu: &mut OffscreenGlesRenderer, scene: &SceneGraph) -> GpuMemory {
+fn draw(gpu: &mut GlesRenderer, scene: &SceneGraph) -> GpuMemory {
     let graph = RenderGraph::compile_for_output(
         scene,
         OUTPUT,

@@ -146,6 +146,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | When a new layout shows | `poise-backend/src/transaction.rs` (the settle rule) |
 | A Wayland protocol | `poise-wayland/src/`, a file for each ([how to add one](#protocols-and-sockets)), and what Poise does with it: `poise-backend/src/clients.rs`. Those that have not moved yet: `poise-backend/src/protocols/`, or by subject in `poise-backend/src/state/` |
 | A tab dragged out of a browser | `poise-backend/src/protocols/toplevel_drag.rs` (the protocol), `poise-backend/src/app_drag.rs` (the drag), `poise-wm/src/tiled_drag.rs` (the window in the hand) |
+| What an app says of its window, and what it is told | `poise-wayland/src/shell/toplevel.rs`; what Poise does with it: `poise-backend/src/state/toplevels.rs`; what of it goes to the app, and when its answer counts: `poise-wayland/src/shell/configures.rs` |
 | A bar, a wallpaper, a launcher | `poise-wayland/src/shell/layer.rs` (what its app wants), `poise-types/src/layer.rs` (where it goes), `poise-backend/src/state/layers.rs` (the rest) |
 | Where a menu or a tooltip goes | `poise-wayland/src/shell/positioner.rs` (the rules of its app), `poise-backend/src/popups.rs` (what it has to fit in) |
 | What is in a screenshot or a recording, and when | `poise-backend/src/capture.rs`; the protocols: `poise-wayland/src/capture/`; private windows: `poise-backend/src/privacy.rs` |
@@ -156,6 +157,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | What is drawn, and in which order | `poise-render/src/graph/emit.rs`; what is left out: `poise-render/src/graph/culling.rs` |
 | How it is drawn | `poise-render/src/gles/` and `poise-render/src/vulkan/`; the shaders of both: `poise-render/src/shaders.rs` |
 | The GL context, uploads and imports of GLES | `poise-render/src/gles/device.rs` |
+| What both renderers can do | `poise-render/src/renderer.rs` (the interface); who draws, and what a renderer has of the apps' pictures: `poise-backend/src/renderer.rs` |
 | An answer to `swaymsg` | `poise-ipc/src/server.rs`; its JSON: `poise-ipc/src/types.rs` |
 | What agents can do | `poise-ai/src/protocol/dispatch/` and `poise-shell-i3/src/ai/` |
 | Which windows were used last, and Alt+Tab | `poise-wm/src/recent.rs`, `poise-shell-i3/src/window_switcher.rs` and, for its row of pictures, `poise-shell-i3/src/window_row.rs` |
@@ -209,8 +211,9 @@ goes [straight to the screen](RENDERING.md#direct-scanout) where the hardware al
 else is drawn in linear light, only where something changed, and encoded for the screen in a last pass.
 
 Two renderers run the same graph from the same shader source: Vulkan 1.3, preferred on a real graphics
-card, and GLES 3 everywhere else. Text is shaped with `cosmic-text` and the system's fonts, with Inter
-built in as the last resort. More in [RENDERING.md](RENDERING.md).
+card, and GLES 3 everywhere else. The rest of Poise sees one interface, `Renderer`. Text is shaped with
+`cosmic-text` and the system's fonts, with Inter built in as the last resort. More in
+[RENDERING.md](RENDERING.md).
 
 ## Colour and HDR
 

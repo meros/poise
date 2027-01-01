@@ -91,7 +91,7 @@ impl PoiseState {
     /// What `World` will know of a toplevel when it maps. The decoration wish is read, not taken,
     /// when `take` is false.
     fn toplevel_info(&mut self, surface: &WlSurface, sid: SurfaceId, take: bool) -> WindowInfo {
-        let says = self.toplevel_wish(sid).unwrap_or_default();
+        let says = self.clients.toplevel_wish(sid).unwrap_or_default();
         let said_size = said_size(&says);
         let title = says.title.unwrap_or_else(|| "Untitled".to_string());
         let app_id = says.app_id.unwrap_or_else(|| "unknown".to_string());
@@ -146,7 +146,7 @@ impl PoiseState {
         self.update_all_surface_scales();
         let (size, states) =
             preview.map_or(((0, 0), WindowStates::default()), |p| (p.size, p.states));
-        Self::configure_toplevel(&mut self.xdg, sid, size, &states);
+        Self::configure_toplevel(&mut self.clients, sid, size, &states);
     }
 
     /// A toplevel maps (its first commit with a buffer), or after a live switch makes its initial
@@ -188,7 +188,7 @@ impl PoiseState {
         self.toplevel_policy.set_opens_on(sid, None);
         if returned.is_some() {
             self.toplevel_policy.forget_surface(sid);
-            self.suspension.returned(window_id, &mut self.xdg, sid);
+            self.suspension.returned(window_id, &mut self.clients, sid);
         }
         self.transactions.join(window_id);
         self.call_shell(|shell, me, fx| {
@@ -218,7 +218,7 @@ impl PoiseState {
             self.refresh_keyboard_focus();
         }
 
-        if !self.xdg.toplevel_started(sid) {
+        if !self.clients.toplevel_started(sid) {
             self.configure_from_plan(window_id);
         }
         self.transactions.finish(self.now_ms());
@@ -229,7 +229,7 @@ impl PoiseState {
     /// toplevel handles hear of a new title or app id. True when anything changed that the
     /// look or the clients see, for step 7a's `world_changed`.
     pub(crate) fn toplevel_committed(&mut self, window_id: WindowId, sid: SurfaceId) -> bool {
-        let says = self.toplevel_wish(sid).unwrap_or_default();
+        let says = self.clients.toplevel_wish(sid).unwrap_or_default();
         let said_size = said_size(&says);
         let mut world_changed =
             self.clients
@@ -247,7 +247,7 @@ impl PoiseState {
                 has_content: drawn.is_some(),
             },
         );
-        if let Some(asked) = self.xdg.answers(sid) {
+        if let Some(asked) = self.clients.answers(sid) {
             let (size, now) = (self.committed_size(window_id), self.now_ms());
             changes.resized_itself = (self.own_sizes).drew(window_id, asked, before, size, now);
         }
@@ -258,7 +258,8 @@ impl PoiseState {
                 changes,
             });
         }
-        if !self.xdg.toplevel_started(sid) && self.window_plan(window_id).map(|p| p.frame).is_some()
+        if !self.clients.toplevel_started(sid)
+            && self.window_plan(window_id).map(|p| p.frame).is_some()
         {
             self.configure_from_plan(window_id);
             world_changed = true;
@@ -268,7 +269,10 @@ impl PoiseState {
 
     /// `xdg_toplevel.set_parent` after the window opened.
     pub(crate) fn toplevel_parent_changed(&mut self, window: WindowId, surface: SurfaceId) {
-        let parent = self.toplevel_wish(surface).and_then(|says| says.parent);
+        let parent = self
+            .clients
+            .toplevel_wish(surface)
+            .and_then(|says| says.parent);
         let has_parent = parent.is_some();
         let parent = parent.and_then(|p| self.surface_to_window.get(&p).copied());
         let mut changes = self.world.update_window(window, |w| {
@@ -299,7 +303,7 @@ impl PoiseState {
             if let Some(object) = self.clients.surfaces.object(surface) {
                 self.toplevel_drag.detach(&object.id());
             }
-            crate::suspend::set_suspended(&mut self.xdg, surface, false);
+            crate::suspend::set_suspended(&mut self.clients, surface, false);
         }
         self.transactions.forget(window);
         self.clients.unlist_window(window);
@@ -326,9 +330,9 @@ impl PoiseState {
             Decoration::Client => TitleBar::App,
             Decoration::Server => TitleBar::Host,
         });
-        (self.xdg).plan_toplevel(surface, |state| state.title_bar = title_bar);
-        if self.xdg.toplevel_started(surface) {
-            self.xdg.tell_toplevel(surface);
+        (self.clients).plan_toplevel(surface, |state| state.title_bar = title_bar);
+        if self.clients.toplevel_started(surface) {
+            self.clients.tell_toplevel(surface);
         }
         let Some(&window) = self.surface_to_window.get(&surface) else {
             self.toplevel_policy.wish_decoration(surface, wish);

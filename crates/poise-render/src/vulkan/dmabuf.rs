@@ -268,11 +268,15 @@ pub(super) fn import(
         ))
     };
     let format = known(code).ok_or_else(|| refuse("unknown format"))?;
-    let offered = dev
-        .dmabuf_formats
-        .iter()
-        .find(|f| f.format == dmabuf.format() && if target { f.target } else { f.sampled })
+    let offered = (dev.dmabuf_formats.iter())
+        .find(|f| f.format == dmabuf.format())
         .ok_or_else(|| refuse("the device does not offer it"))?;
+    if target && !offered.target {
+        return Err(refuse("the driver only reads it"));
+    }
+    if !target && !offered.sampled {
+        return Err(refuse("the driver does not read it"));
+    }
     let planes = dmabuf.planes();
     if planes.len() != offered.planes as usize {
         return Err(refuse("wrong number of planes"));

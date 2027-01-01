@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::geometry::Sampling;
 use ash::vk;
 use poise_buffer::format::is_yuv;
-use poise_buffer::{Dmabuf, Fence, Fourcc};
+use poise_buffer::{Dmabuf, Fence};
 use poise_math::{Rect, YuvCoding};
 use poise_types::OutputTransform;
 
@@ -21,6 +21,7 @@ use super::recorder::Recorder;
 use super::{ClientBuffer, VulkanRenderBackend, dmabuf};
 use crate::backend::RenderError;
 use crate::memory::ClientTextureMemory;
+use crate::renderer::{PixelRect, Pixels};
 use crate::vulkan::Resources;
 
 /// A client buffer on the GPU.
@@ -162,32 +163,25 @@ impl VulkanRenderBackend {
         Ok(())
     }
 
-    /// Uploads parts of a `wl_shm` buffer, `stride` bytes a row, into the texture of `buffer_id`.
-    /// Without such a texture of that size and format, or with no `damage`, it uploads all of it.
-    #[allow(clippy::too_many_arguments)]
+    /// Uploads parts of a `wl_shm` buffer into the texture of `buffer_id`. Without such a texture of
+    /// that size and format, or with no `damage`, it uploads all of it.
     pub fn upload_shm(
         &mut self,
         buffer_id: u64,
-        fourcc: Fourcc,
-        (width, height): (u32, u32),
-        stride: usize,
-        pixels: &[u8],
-        damage: &[(u32, u32, u32, u32)],
+        picture: &Pixels<'_>,
+        damage: &[PixelRect],
         opaque: bool,
     ) -> Result<(), RenderError> {
+        let Pixels {
+            fourcc,
+            size: (width, height),
+            stride,
+            bytes: pixels,
+        } = *picture;
         let format = dmabuf::shm_format(fourcc).ok_or_else(|| {
             RenderError::Backend(format!("no upload for the pixel format {fourcc}"))
         })?;
-        let row = width as usize * 4;
-        let needed = stride
-            .checked_mul((height as usize).saturating_sub(1))
-            .and_then(|n| n.checked_add(row));
-        if width == 0 || height == 0 || stride < row || needed.is_none_or(|n| pixels.len() < n) {
-            return Err(RenderError::Backend(format!(
-                "{} bytes are too few for {width}x{height} with {stride} bytes a row",
-                pixels.len()
-            )));
-        }
+        picture.check()?;
         let have = self.res_mut().textures.get(&buffer_id).is_some_and(|t| {
             (t.image.width, t.image.height, t.image.format) == (width, height, format)
                 && t.image.dmabuf.is_none()
@@ -326,11 +320,14 @@ impl VulkanRenderBackend {
     }
 
     /// The next frame that shows the dmabuf `buffer_id` copies it, and later frames draw the copy.
-    /// So the client may have the buffer back when the GPU is done with that frame.
-    pub fn take_over(&mut self, buffer_id: u64) {
-        if let Some(texture) = self.res_mut().textures.get_mut(&buffer_id) {
-            texture.takes_over = texture.image.dmabuf.is_some();
-        }
+    /// So the client may have the buffer back when the GPU is done with that frame. `false` without
+    /// such a picture.
+    pub fn take_over(&mut self, buffer_id: u64) -> bool {
+        let Some(texture) = self.res_mut().textures.get_mut(&buffer_id) else {
+            return false;
+        };
+        texture.takes_over = texture.image.dmabuf.is_some();
+        true
     }
 
     /// A frame that showed the dmabufs `shown` is on its way: those that it copied to keep are

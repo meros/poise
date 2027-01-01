@@ -9,7 +9,7 @@ use wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::color_representation::Representation;
 use crate::fractional_scale::Scale;
-use crate::shell::Layer;
+use crate::shell::{Layer, Popup, Toplevel};
 
 #[derive(Debug)]
 struct Surface {
@@ -28,6 +28,10 @@ pub(crate) struct Kept {
     pub(crate) scale: Scale,
     /// The screens that it is on.
     pub(crate) screens: Vec<OutputId>,
+    /// It is a window.
+    pub(crate) toplevel: Option<Toplevel>,
+    /// It is a menu.
+    pub(crate) popup: Option<Popup>,
     /// It is a panel.
     pub(crate) layer: Option<Layer>,
 }

@@ -305,9 +305,9 @@ impl PoiseState {
             // to answer. In a configure of its own, so that no transaction waits for this alone.
             if known.is_some()
                 && (shows || wp.serial != last)
-                && (self.suspension).let_draw(window, (&mut self.xdg, surface), now)
+                && (self.suspension).let_draw(window, (&mut self.clients, surface), now)
             {
-                self.xdg.tell_toplevel(surface);
+                self.clients.tell_toplevel(surface);
                 told = true;
             }
             if wp.serial == last {
@@ -315,18 +315,19 @@ impl PoiseState {
             }
             told = true;
             let size = plan_size(wp);
-            let planned = self.xdg.planned(surface).and_then(|state| state.size);
+            let planned = self.clients.planned(surface).and_then(|state| state.size);
             let resized = planned != Some(size);
             // The app chose this size: it has it already, so nothing waits for its answer.
             if resized && self.own_sizes.has_already(window, size) {
-                let _ = Self::configure_toplevel(&mut self.xdg, surface, size, &wp.states);
+                let _ = Self::configure_toplevel(&mut self.clients, surface, size, &wp.states);
                 continue;
             }
             self.scene.surfaces.freeze_current_frame(surface);
             if !wp.live && resized {
                 may_draw.push(window);
             }
-            if let Some(serial) = Self::configure_toplevel(&mut self.xdg, surface, size, &wp.states)
+            if let Some(serial) =
+                Self::configure_toplevel(&mut self.clients, surface, size, &wp.states)
             {
                 if resized {
                     if wp.live && known.is_some() {
@@ -343,7 +344,7 @@ impl PoiseState {
         let mut sent = Vec::new();
         for (&window, &surface) in &self.window_toplevels {
             // The first configure has the state and content size in it.
-            if !self.xdg.toplevel_started(surface) {
+            if !self.clients.toplevel_started(surface) {
                 continue;
             }
             let wp = plan.windows.get(&window);
@@ -351,7 +352,7 @@ impl PoiseState {
             // goes out of the transaction.
             let resizing = wp.is_some_and(|p| p.states.resizing);
             let resizing_changed =
-                (self.xdg).plan_toplevel(surface, |state| state.resizing = resizing);
+                (self.clients).plan_toplevel(surface, |state| state.resizing = resizing);
             let states = wp.map_or(
                 WindowStates {
                     tiled: Edges::ALL,
@@ -361,7 +362,7 @@ impl PoiseState {
             );
             let size = wp.map(plan_size);
             let mut resized = false;
-            let changed = self.xdg.plan_toplevel(surface, |state| {
+            let changed = self.clients.plan_toplevel(surface, |state| {
                 set_layout_states(state, &states);
                 resized = size.is_some() && state.size != size;
                 state.size = size.or(state.size);
@@ -371,10 +372,10 @@ impl PoiseState {
             }
             told |= changed;
             if changed {
-                if (self.suspension).let_draw(window, (&mut self.xdg, surface), now) {
+                if (self.suspension).let_draw(window, (&mut self.clients, surface), now) {
                     may_draw.push(window);
                 }
-                let Some(serial) = self.xdg.configure_toplevel(surface) else {
+                let Some(serial) = self.clients.configure_toplevel(surface) else {
                     continue;
                 };
                 if resized && let Some(wp) = wp.filter(|p| p.live) {
@@ -382,7 +383,7 @@ impl PoiseState {
                 }
                 sent.push((window, surface, serial, resized));
             } else if resizing_changed {
-                self.xdg.tell_toplevel(surface);
+                self.clients.tell_toplevel(surface);
             }
         }
         let focus = plan.focus;

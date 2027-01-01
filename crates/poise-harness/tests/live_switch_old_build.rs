@@ -10,6 +10,7 @@ use poise_harness::WaylandTestClient;
 use poise_harness::capture::CaptureClient;
 use poise_harness::hosted::HostedDesk;
 use poise_harness::input_client::InputTestClient;
+use poise_harness::raw_client::{A, RawClient, Window};
 use serde_json::{Value, json};
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
@@ -375,4 +376,127 @@ fn a_panel_with_a_window_view_outlives_a_build_without_them() {
     let _again = panel.add_view(&id, [160.0, 100.0, 160.0, 100.0]);
     panel.commit_surface();
     red_at(&mut panel, 200, 150);
+}
+
+/// The app draws each window and panel in the size that it was told. The client has answered already.
+fn answer(app: &mut RawClient, windows: &[&Window], (surface, panel): (u32, u32)) {
+    app.roundtrip();
+    for w in windows {
+        let size = app.of(w.role, "configure").last();
+        let Some((width, height)) = size.map(|e| (e.int(0).max(50), e.int(1).max(50))) else {
+            continue;
+        };
+        let all = [0, 0, width, height].map(A::I).into();
+        app.call(w.xdg, "set_window_geometry", all);
+        app.draw(w.surface, width, height, 0xff20_8040);
+    }
+    if app.count(panel, "configure") > 0 {
+        app.draw(surface, 300, 30, 0xff80_8080);
+    }
+    app.events.clear();
+    app.roundtrip();
+}
+
+/// An app that has everything open: a window with a title bar by Poise, a dialog that it waits for, a
+/// panel, and menus of them. All but the menus are as they were, in both directions. Menus close
+/// with each switch, and new ones open.
+#[test]
+#[ignore = "needs an older build of Poise in POISE_OLD"]
+fn windows_dialogs_panels_and_menus_go_over_it() {
+    let desk = HostedDesk::start_with(&["--probation", "0", "--switch-limit", "20"], &[]);
+    let new: Vec<String> =
+        serde_json::from_value(desk.status()["command"].clone()).expect("command");
+    let old = old_build(&desk);
+    switch(&desk, &old);
+
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let main = app.window("main");
+    let bars = app.global("zxdg_decoration_manager_v1");
+    let bar = app.call(bars, "get_toplevel_decoration", vec![A::O(main.role)]);
+    app.call(bar, "set_mode", vec![A::U(2)]);
+    let dialog = {
+        let shell = app.global("xdg_wm_base");
+        let surface = app.surface();
+        let xdg = app.call(shell, "get_xdg_surface", vec![A::O(surface)]);
+        let role = app.call(xdg, "get_toplevel", vec![]);
+        app.call(role, "set_title", vec![A::S("dialog")]);
+        app.call(role, "set_parent", vec![A::O(main.role)]);
+        app.call(role, "set_min_size", vec![A::I(120), A::I(90)]);
+        let dialogs = app.global("xdg_wm_dialog_v1");
+        let dialog = app.call(dialogs, "get_xdg_dialog", vec![A::O(role)]);
+        app.call(dialog, "set_modal", vec![]);
+        app.call(surface, "commit", vec![]);
+        app.expect(xdg, "configure");
+        Window { surface, xdg, role }
+    };
+    let panel = {
+        let shell = app.global("zwlr_layer_shell_v1");
+        let surface = app.surface();
+        let args = vec![A::O(surface), A::O(0), A::U(2), A::S("panel")];
+        let panel = app.call(shell, "get_layer_surface", args);
+        app.call(panel, "set_size", vec![A::U(300), A::U(30)]);
+        app.call(panel, "set_anchor", vec![A::U(1)]);
+        app.call(panel, "set_exclusive_zone", vec![A::I(30)]);
+        app.call(surface, "commit", vec![]);
+        app.expect(panel, "configure");
+        (surface, panel)
+    };
+    let windows = [&main, &dialog];
+    answer(&mut app, &windows, panel);
+
+    let order = [&new, &old, &new, &old, &new];
+    for (round, to) in order.into_iter().enumerate() {
+        for _ in 0..3 {
+            answer(&mut app, &windows, panel);
+        }
+        let menu = app.popup(main.xdg);
+        let submenu = app.popup(menu.xdg);
+        let of_dialog = app.popup(dialog.xdg);
+        let menus = [submenu, menu, of_dialog];
+        for menu in &menus {
+            assert_eq!(app.count(menu.role, "popup_done"), 0, "{round}");
+        }
+        let _ = desk.command("[title=^dialog$] focus");
+        // Poise reports its state at most every 16 ms.
+        std::thread::sleep(Duration::from_millis(100));
+        let before = desk.windows();
+        assert_eq!(before.len(), 2, "{before:?}");
+        app.events.clear();
+
+        switch(&desk, to);
+        for menu in &menus {
+            app.expect(menu.role, "popup_done");
+        }
+        for menu in menus {
+            app.close_window(menu);
+        }
+        for _ in 0..3 {
+            assert_eq!(app.count(main.role, "close"), 0, "{round}");
+            assert_eq!(app.count(panel.1, "closed"), 0, "{round}");
+            answer(&mut app, &windows, panel);
+        }
+        let after = desk.windows();
+        let names = |all: &[(String, i64, [i64; 4], bool)]| -> Vec<_> {
+            all.iter().map(|w| (w.0.clone(), w.3)).collect()
+        };
+        assert_eq!(names(&after), names(&before), "{round}");
+        // The size that it is told now is what it has, so that it goes on to hear of others.
+        let _ = desk.command("[title=^dialog$] resize set 400 300");
+        app.expect(dialog.xdg, "configure");
+        let told = app.of(dialog.role, "configure").last();
+        let told = told.map(|e| (e.int(0), e.int(1)));
+        answer(&mut app, &windows, panel);
+        let _ = desk.command("[title=^dialog$] resize set 200 150");
+        app.expect(dialog.xdg, "configure");
+        let then = app.of(dialog.role, "configure").last();
+        assert_ne!(told, then.map(|e| (e.int(0), e.int(1))), "{round}");
+        answer(&mut app, &windows, panel);
+    }
+    // What the app asks for now is answered by the last of them.
+    app.call(main.role, "set_fullscreen", vec![A::O(0)]);
+    let full = |c: &RawClient| c.of(main.role, "configure").any(|e| e.list(2).contains(&2));
+    assert!(app.wait(full), "{:?}", app.error);
+    app.close_window(dialog);
+    app.roundtrip();
+    assert_eq!(desk.windows().len(), 1);
 }

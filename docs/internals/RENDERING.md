@@ -56,6 +56,10 @@ within them.
 Poise draws with OpenGL ES 3 or with Vulkan 1.3. Two renderers are worth their cost only if they cannot
 drift apart, so they share everything that decides what a pixel looks like:
 
+- **One interface.** `Renderer` in `crates/poise-render/src/renderer.rs` has what the compositor asks of either:
+  take an app's picture, draw a frame into a buffer, read a picture back, free memory. What only one of them can
+  do, such as GLES drawing into a window, is not in it. `crates/poise-render/tests/one_renderer.rs` asks the same
+  of both.
 - **One shader source.** Both use the GLSL in `crates/poise-render/src/shaders.rs`. For Vulkan,
   `crates/poise-render/build.rs` compiles it to SPIR-V, and no `.spv` file is checked in. A changed shader
   reaches both.

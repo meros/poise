@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use poise_math::Rect;
 use poise_render::RenderGraph;
-use poise_render::gles::OffscreenGlesRenderer;
+use poise_render::gles::{GlesRenderer, WallpaperSource};
 use poise_render::png::RgbaFrame;
 use poise_scene::SceneGraph;
 use poise_wm::wallpaper::Wallpaper;
@@ -44,13 +44,13 @@ fn write_picture(path: &Path) {
 }
 
 fn draw(
-    gpu: &mut OffscreenGlesRenderer,
+    gpu: &mut GlesRenderer,
     wallpaper: &Wallpaper,
     out: (u32, u32),
     outputs: &[(u32, u32)],
 ) -> RgbaFrame {
-    gpu.backend
-        .ensure_wallpaper(&mut gpu.device, Some(wallpaper), outputs.iter().copied());
+    let outputs = outputs.iter().copied();
+    WallpaperSource::default().show_on(gpu, Some(wallpaper), outputs, true);
     let rect = Rect::new(0.0, 0.0, out.0 as f32, out.1 as f32);
     let graph = RenderGraph::compile(&SceneGraph::new(), rect, vec![rect]);
     gpu.render_rgba_with_age(&graph, &HashMap::new(), 0)
@@ -123,7 +123,7 @@ fn a_larger_output_loads_the_wallpaper_again_and_a_smaller_one_does_not() {
     write_picture(&path);
     let wallpaper = Wallpaper::Image(path.clone());
     let mut gpu = render_node(EDP.0, EDP.1);
-    let bytes = |gpu: &OffscreenGlesRenderer| gpu.backend.gpu_memory().wallpaper;
+    let bytes = |gpu: &GlesRenderer| gpu.backend.gpu_memory().wallpaper;
 
     draw(&mut gpu, &wallpaper, EDP, &[EDP]);
     assert_eq!(bytes(&gpu), 2880 * 1920 * 4, "the laptop alone");

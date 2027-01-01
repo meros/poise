@@ -8,7 +8,6 @@ use poise_types::{
     LayerKeyboardInteractivity, LayerPlane, LayerSpec, OutputId, SurfaceId, arrange_layers,
 };
 use poise_wayland::{LayerEvent, LayerWish};
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
@@ -295,7 +294,7 @@ impl PoiseState {
                 layer,
                 namespace,
             } => self.layer_opened(surface, screen, layer, namespace),
-            LayerEvent::Popup { parent, popup } => self.layer_popup(parent, &popup),
+            LayerEvent::Popup { parent, popup } => self.adopt_layer_popup(parent, popup),
             LayerEvent::Closed { surface } => self.layer_closed(surface),
         }
     }
@@ -364,15 +363,6 @@ impl PoiseState {
             layer: format!("{layer:?}").to_ascii_lowercase(),
         });
         self.sync_scene(0.0);
-    }
-
-    /// The app gave a popup to one of its panels.
-    fn layer_popup(&mut self, panel: SurfaceId, popup: &XdgPopup) {
-        if let Some(parent) = self.clients.surfaces.object(panel).cloned()
-            && let Some(popup) = self.xdg.give_parent(popup, &parent)
-        {
-            self.adopt_layer_popup(panel, popup);
-        }
     }
 
     fn layer_closed(&mut self, surface: SurfaceId) {

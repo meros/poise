@@ -10,13 +10,12 @@ use poise_buffer::{
 };
 use poise_math::YuvCoding;
 use poise_render::VulkanDevicePreference;
-use poise_render::gles::{GlDevice, GlTarget, GlTexture};
-use poise_render::{RenderGraph, RendererPreference, RendererSelectionReport};
-use smithay::backend::winit::WinitGraphicsBackend;
+use poise_render::gles::{DEFAULT_CLEAR_LINEAR, GlDevice, GlTarget, GlTexture, InWindow};
+use poise_render::{RenderGraph, Renderer, RendererPreference, RendererSelectionReport};
 use tracing::{info, warn};
 
-use crate::nested::collect_graph_buffers;
-use crate::renderer::{CaptureRenderer, VulkanScene, start_vulkan};
+use crate::nested::{GlesWindow, collect_graph_buffers};
+use crate::renderer::{VulkanScene, start_vulkan};
 use crate::state::PoiseState;
 
 const FORMAT: Fourcc = Fourcc::Xrgb8888;
@@ -70,7 +69,7 @@ impl VulkanWindow {
     /// Draws `graph` and copies it to the window, which the caller then submits.
     pub fn draw(
         &mut self,
-        window: &mut WinitGraphicsBackend<GlDevice>,
+        window: &mut GlesWindow,
         state: &mut PoiseState,
         graph: &RenderGraph,
     ) -> Result<(), String> {
@@ -90,14 +89,17 @@ impl VulkanWindow {
             let age = buffers.begin(&slot);
             let (stats, fence) = self
                 .scene
-                .vk
-                .render_to_dmabuf(graph, &dmabuf, age, Vec::new())
+                .renderer
+                .draw(graph, &dmabuf, age, DEFAULT_CLEAR_LINEAR)
                 .map_err(|e| e.to_string())?;
             buffers.submitted(&slot);
             state.scene.damage.add_rects(stats.copies_wait_at);
             self.shown = Some(slot);
             let picture = window
                 .renderer()
+                .0
+                .renderer
+                .device
                 .import(&dmabuf, YuvCoding::default(), true)
                 .map_err(|e| format!("the window cannot read the frame: {e}"))?
                 .texture;
@@ -105,13 +107,16 @@ impl VulkanWindow {
         } else {
             let (stats, frame) = self
                 .scene
-                .vk
-                .render_rgba_with_age(graph, 1)
+                .renderer
+                .draw_pixels(graph)
                 .map_err(|e| e.to_string())?;
             state.scene.damage.add_rects(stats.copies_wait_at);
             let size = (frame.width, frame.height);
             let picture = window
                 .renderer()
+                .0
+                .renderer
+                .device
                 .upload(&frame.data, Fourcc::Abgr8888, size)
                 .map_err(|e| format!("the window cannot take the frame: {e}"))?;
             (picture, None)
@@ -124,19 +129,22 @@ impl VulkanWindow {
 }
 
 fn copy_to_window(
-    window: &mut WinitGraphicsBackend<GlDevice>,
+    window: &mut GlesWindow,
     picture: &GlTexture,
     done: Option<&Fence>,
 ) -> Result<(), String> {
     // Before the window is bound: the wait makes the context current without the window's surface.
     if let Some(done) = done {
-        let waited = window.renderer().wait(done);
+        let waited = window.renderer().0.renderer.device.wait(done);
         waited.map_err(|e| e.to_string())?;
     }
     let size = window.window_size();
     let size = (size.w.max(0) as u32, size.h.max(0) as u32);
-    let (device, target) = window.bind().map_err(|e| format!("window: {e}"))?;
-    let shown = device.show(&mut GlTarget::from(target), size, picture);
+    let (InWindow(scene), target) = window.bind().map_err(|e| format!("window: {e}"))?;
+    let shown = scene
+        .renderer
+        .device
+        .show(&mut GlTarget::from(target), size, picture);
     shown.map_err(|e| e.to_string())
 }
 
@@ -146,8 +154,12 @@ fn buffers(
     scene: &VulkanScene,
     device: &GlDevice,
 ) -> Result<Buffers, String> {
-    let layouts = Layouts::for_format(FORMAT, &device.dmabuf_formats(), &scene.formats().1)
-        .ok_or_else(|| format!("no common modifier for {FORMAT:?}"))?;
+    let layouts = Layouts::for_format(
+        FORMAT,
+        &device.dmabuf_formats(),
+        &scene.renderer.dmabuf_render_formats(),
+    )
+    .ok_or_else(|| format!("no common modifier for {FORMAT:?}"))?;
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)

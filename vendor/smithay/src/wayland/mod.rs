@@ -23,10 +23,6 @@
 //!
 //! The most fundamental module is the [`compositor`] module, which provides the necessary
 //! logic to handle the fundamental component by which clients build their windows: surfaces.
-//! Following this, the [`shell`] module contains the logic allowing clients to use their
-//! surface to build concrete windows with the usual interactions. Different kind of shells
-//! exist, but in general you will want to support at least the [`xdg`](shell::xdg) variant,
-//! which is the standard used by most applications.
 //!
 //! Then, the [`seat`] module contains logic related to input handling. These helpers are used
 //! to forward input (such as pointer action or keystrokes) to clients, and manage the input
@@ -64,7 +60,6 @@ pub mod relative_pointer;
 pub mod seat;
 pub mod selection;
 pub mod session_lock;
-pub mod shell;
 pub mod shm;
 pub mod single_pixel_buffer;
 pub mod tablet_manager;

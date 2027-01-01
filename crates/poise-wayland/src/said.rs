@@ -9,7 +9,7 @@ use smithay::wayland::compositor::{Cacheable, with_states};
 use wayland_server::DisplayHandle;
 
 use crate::color_representation::Coding;
-use crate::shell::LayerSaid;
+use crate::shell::{LayerSaid, ShellSaid};
 use crate::surfaces::Only;
 use crate::{Clients, ContentType, Surfaces, WindowView};
 
@@ -32,6 +32,7 @@ pub struct Said {
     /// The windows that show on it, from the bottom up.
     pub views: Vec<WindowView>,
     pub(crate) layer: LayerSaid,
+    pub(crate) shell: ShellSaid,
 }
 
 impl Default for Said {
@@ -46,6 +47,7 @@ impl Default for Said {
             shapes: None,
             views: Vec::new(),
             layer: LayerSaid::default(),
+            shell: ShellSaid::default(),
         }
     }
 }

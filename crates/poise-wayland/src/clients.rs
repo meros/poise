@@ -15,6 +15,7 @@ use crate::idle_notify::IdleNotify;
 use crate::output_management::OutputManagement;
 use crate::screens::Screens;
 use crate::security_context::Sandboxes;
+use crate::shell::Shells;
 use crate::virtual_pointer::VirtualPointers;
 use crate::window_control::WindowControl;
 use crate::window_list::WindowList;
@@ -65,6 +66,7 @@ pub struct Clients<H> {
     pub(crate) views: Views,
     pub(crate) window_control: WindowControl,
     pub(crate) window_list: WindowList,
+    pub(crate) shells: Shells,
     /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
     pub(crate) feedbacks: usize,
     pub(crate) display: DisplayHandle,
@@ -96,6 +98,8 @@ impl<H: Host> Clients<H> {
         announce::<wire::WpSecurityContextManagerV1, H>(display);
         announce::<wire::WpTearingControlManagerV1, H>(display);
         announce::<wire::XdgActivationV1, H>(display);
+        announce::<wire::XdgWmBase, H>(display);
+        announce::<wire::XdgWmDialogV1, H>(display);
         announce::<wire::ZwlrForeignToplevelManagerV1, H>(display);
         announce::<wire::ZwlrGammaControlManagerV1, H>(display);
         announce::<wire::ZwlrLayerShellV1, H>(display);
@@ -103,6 +107,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::ZwlrScreencopyManagerV1, H>(display);
         announce::<wire::ZwlrVirtualPointerManagerV1, H>(display);
         announce::<wire::ZwpIdleInhibitManagerV1, H>(display);
+        announce::<wire::ZxdgDecorationManagerV1, H>(display);
         announce::<wire::ZxdgOutputManagerV1, H>(display);
         Self {
             surfaces: Surfaces::default(),
@@ -120,6 +125,7 @@ impl<H: Host> Clients<H> {
             views: Views::default(),
             window_control: WindowControl::default(),
             window_list: WindowList::default(),
+            shells: Shells::default(),
             feedbacks: 0,
             display: display.clone(),
             host: PhantomData,
