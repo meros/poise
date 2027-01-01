@@ -23,11 +23,6 @@ poise-backend: wayland::pointer_constraints
 poise-backend: wayland::pointer_gestures
 poise-backend: wayland::relative_pointer
 poise-backend: wayland::seat
-poise-backend: wayland::selection
-poise-backend: wayland::selection::data_device
-poise-backend: wayland::selection::ext_data_control
-poise-backend: wayland::selection::primary_selection
-poise-backend: wayland::selection::wlr_data_control
 poise-backend: wayland::shm
 poise-backend: wayland::single_pixel_buffer
 poise-backend: wayland::tablet_manager

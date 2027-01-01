@@ -147,7 +147,9 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | How windows move | `poise-look-edge/src/reconciler.rs`; the motions: `poise-scene/src/motion.rs`, `poise-scene/src/frame.rs` (a window's geometry), `poise-math/src/motion.rs` (the formula) |
 | When a new layout shows | `poise-backend/src/transaction.rs` (the settle rule) |
 | A Wayland protocol | `poise-wayland/src/`, a file for each ([how to add one](#protocols-and-sockets)), and what Poise does with it: `poise-backend/src/clients.rs`. Those that have not moved yet: `poise-backend/src/protocols/`, or by subject in `poise-backend/src/state/` |
-| A tab dragged out of a browser | `poise-backend/src/protocols/toplevel_drag.rs` (the protocol), `poise-backend/src/app_drag.rs` (the drag), `poise-wm/src/tiled_drag.rs` (the window in the hand) |
+| What is copied, who may copy and who hears of it | `poise-wayland/src/selection/board.rs`, and a file for each protocol beside it |
+| Drag and drop | `poise-wayland/src/selection/drag.rs` (what the apps hear), `poise-wayland/src/selection/choice.rs` (what becomes of a drop), `poise-backend/src/app_drag.rs` (the pointer), `poise-backend/src/dnd_icon.rs` (its picture) |
+| A tab dragged out of a browser | The same, `poise-wayland/src/selection/toplevel_drag.rs` (which window goes along), `poise-wm/src/tiled_drag.rs` (the window in the hand) |
 | What an app says of its window, and what it is told | `poise-wayland/src/shell/toplevel.rs`; what Poise does with it: `poise-backend/src/state/toplevels.rs`; what of it goes to the app, and when its answer counts: `poise-wayland/src/shell/configures.rs` |
 | A bar, a wallpaper, a launcher | `poise-wayland/src/shell/layer.rs` (what its app wants), `poise-types/src/layer.rs` (where it goes), `poise-backend/src/state/layers.rs` (the rest) |
 | Where a menu or a tooltip goes | `poise-wayland/src/shell/positioner.rs` (the rules of its app), `poise-backend/src/popups.rs` (what it has to fit in) |
@@ -292,8 +294,7 @@ switching on a virtual screen.
 - **Wayland, the rest.** The adapters are in `poise-backend/src/protocols/` and `poise-backend/src/state/`. A
   client from a sandbox (`wp-security-context-v1`) does not see the protocols for capture, injected
   input and window lists. `ext-workspace`, `xdg-foreign`, `fifo` and `commit-timing` are not
-  implemented. `xdg-toplevel-drag` is written here, as Smithay has only the bindings: see
-  [a drag of an app that has a window](ENGINE_AND_SHELL.md#a-drag-of-an-app-that-has-a-window).
+  implemented.
 - **`SWAYSOCK`** speaks sway's IPC, so `swaymsg`, bars and scripts work.
 - **`POISE_AI_SOCK`** is JSON-RPC for agents ([AI_AGENTS.md](../AI_AGENTS.md)). A program that connects
   without a token has all rights, so any program of the same user can use it.

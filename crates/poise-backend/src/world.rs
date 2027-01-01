@@ -12,7 +12,6 @@ use poise_shell::{
 use poise_types::input::{Device, DeviceType};
 use poise_types::{OutputId, SurfaceId, WindowId};
 use poise_wayland::{TitleBar, ToplevelWish};
-use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::input_method::InputMethodSeat as _;
 
@@ -128,7 +127,7 @@ impl PoiseState {
             size: said_size.or(drawn).unwrap_or_default(),
             has_content: drawn.is_some(),
             started_at,
-            carried: self.app_drag_holds(surface),
+            carried: self.app_drag_holds(sid),
         }
     }
 
@@ -190,6 +189,7 @@ impl PoiseState {
         self.surface_to_window.insert(sid, window_id);
         self.window_toplevels.insert(window_id, sid);
         self.toplevel_policy.set_opens_on(sid, None);
+        self.clients.dragged_window_shows(sid);
         if returned.is_some() {
             self.toplevel_policy.forget_surface(sid);
             self.suspension.returned(window_id, &mut self.clients, sid);
@@ -321,9 +321,7 @@ impl PoiseState {
         let surface = self.window_toplevels.remove(&window);
         if let Some(surface) = surface {
             self.surface_to_window.remove(&surface);
-            if let Some(object) = self.clients.surfaces.object(surface) {
-                self.toplevel_drag.detach(&object.id());
-            }
+            self.clients.detach_from_drag(surface);
             crate::suspend::set_suspended(&mut self.clients, surface, false);
         }
         self.transactions.forget(window);

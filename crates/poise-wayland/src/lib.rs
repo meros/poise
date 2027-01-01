@@ -63,6 +63,7 @@ mod region;
 mod said;
 mod screens;
 mod security_context;
+mod selection;
 mod serial;
 mod shell;
 mod surface;
@@ -82,8 +83,8 @@ pub use color_management::ImageId;
 pub use color_representation::{BufferChange, Coding};
 pub use content_type::ContentType;
 pub use event::{
-    CaptureEvent, ClientEvent, Handed, InputEvent, LayerEvent, LockEvent, PopupEvent, SandboxEvent,
-    ScreenEvent, ShellEvent, SurfaceEvent, ToplevelEvent,
+    CaptureEvent, ClientEvent, DragEvent, Handed, InputEvent, LayerEvent, LockEvent, PopupEvent,
+    SandboxEvent, ScreenEvent, ShellEvent, SurfaceEvent, ToplevelEvent,
 };
 pub use globals::globals;
 pub use lock::NewPicture;
@@ -93,6 +94,7 @@ pub use region::region_steps;
 pub use said::Said;
 pub use screens::ScreenInfo;
 pub use security_context::Sandbox;
+pub use selection::DragPlace;
 pub use serial::Serial;
 pub use shell::{
     Adjust, Answers, LayerWish, Place, Positioner, Side, Sides, TitleBar, TitleBarWish,

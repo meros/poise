@@ -1,8 +1,14 @@
 # nobody took a type
 a drag begins
     left: pointer.leave
+    left: device.data_offer offer 1
+    left: offer 1.offer "text/plain"
+    left: offer 1.offer "text/html"
+    left: offer 1.source_actions copy
+    left: device.enter at 294,354 offer 1
 it is over the right app
     left: keyboard.leave
+    left: device.leave
     right: keyboard.enter
     right: device.selection nothing
     right: device.data_offer offer 1
@@ -24,8 +30,14 @@ it lets go of the offer
 # no type any more
 a drag begins
     left: pointer.leave
+    left: device.data_offer offer 1
+    left: offer 1.offer "text/plain"
+    left: offer 1.offer "text/html"
+    left: offer 1.source_actions copy
+    left: device.enter at 294,354 offer 1
 it is over the right app
     left: keyboard.leave
+    left: device.leave
     right: keyboard.enter
     right: device.selection nothing
     right: device.data_offer offer 1
@@ -47,8 +59,14 @@ it lets go of the offer
 # no action
 a drag begins
     left: pointer.leave
+    left: device.data_offer offer 1
+    left: offer 1.offer "text/plain"
+    left: offer 1.offer "text/html"
+    left: offer 1.source_actions copy
+    left: device.enter at 294,354 offer 1
 it is over the right app
     left: keyboard.leave
+    left: device.leave
     right: keyboard.enter
     right: device.selection nothing
     right: device.data_offer offer 1
@@ -67,8 +85,14 @@ it lets go of the offer
 # no action that both can
 a drag begins
     left: pointer.leave
+    left: device.data_offer offer 1
+    left: offer 1.offer "text/plain"
+    left: offer 1.offer "text/html"
+    left: offer 1.source_actions copy
+    left: device.enter at 294,354 offer 1
 it is over the right app
     left: keyboard.leave
+    left: device.leave
     right: keyboard.enter
     right: device.selection nothing
     right: device.data_offer offer 1
@@ -87,8 +111,14 @@ it lets go of the offer
 # the source names no action
 a drag begins
     left: pointer.leave
+    left: device.data_offer offer 1
+    left: offer 1.offer "text/plain"
+    left: offer 1.offer "text/html"
+    left: offer 1.source_actions none
+    left: device.enter at 294,354 offer 1
 it is over the right app
     left: keyboard.leave
+    left: device.leave
     right: keyboard.enter
     right: device.selection nothing
     right: device.data_offer offer 1
@@ -107,8 +137,14 @@ it lets go of the offer
 # a drop that is not finished
 a drag begins
     left: pointer.leave
+    left: device.data_offer offer 1
+    left: offer 1.offer "text/plain"
+    left: offer 1.offer "text/html"
+    left: offer 1.source_actions copy
+    left: device.enter at 294,354 offer 1
 it is over the right app
     left: keyboard.leave
+    left: device.leave
     right: keyboard.enter
     right: device.selection nothing
     right: device.data_offer offer 1
@@ -131,8 +167,14 @@ it lets go of the offer
 # a wish that is none of what it can
 a drag begins
     left: pointer.leave
+    left: device.data_offer offer 1
+    left: offer 1.offer "text/plain"
+    left: offer 1.offer "text/html"
+    left: offer 1.source_actions copy move
+    left: device.enter at 294,354 offer 1
 it is over the right app
     left: keyboard.leave
+    left: device.leave
     right: keyboard.enter
     right: device.selection nothing
     right: device.data_offer offer 1

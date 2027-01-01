@@ -18,8 +18,6 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point as SmithayPoint, SERIAL_COUNTER};
 use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes, with_states};
-use smithay::wayland::selection::data_device::set_data_device_focus;
-use smithay::wayland::selection::primary_selection::set_primary_focus;
 use smithay::wayland::viewporter::ViewportCachedState;
 use tracing::{debug, info, warn};
 
@@ -254,8 +252,8 @@ impl PoiseState {
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, surface, serial);
         }
-        set_data_device_focus(&self.display_handle, &self.seat, None);
-        set_primary_focus(&self.display_handle, &self.seat, None);
+        // No lock screen hears what is copied.
+        self.keyboard_went_to(None, serial);
     }
 
     pub(crate) fn lock_surface_focus_at(

@@ -2,7 +2,7 @@
 //! `xwayland.rs` for what it needs.
 
 use std::io::Read as _;
-use std::os::fd::{AsRawFd as _, BorrowedFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
@@ -143,9 +143,8 @@ fn what_is_copied_goes_between_x11_and_wayland() {
             x.wait_focus_in(window, Duration::from_secs(10)),
             "the focus"
         );
-        // Without a key satellite copies with the number of the keyboard's `enter`, which Poise does
-        // not take.
-        press(&comp);
+        // No key was pressed, as when the user copies with the mouse: satellite then copies with the
+        // number of the keyboard's `enter`.
         let atom = x.atom(place);
         x.conn.set_selection_owner(window, atom, 0u32).unwrap();
         x.conn.flush().unwrap();
@@ -195,12 +194,7 @@ fn what_is_copied_goes_between_x11_and_wayland() {
                 app.roundtrip();
                 while let Some(i) = app.events.iter().position(|e| e.name == "send") {
                     let sent = app.events.remove(i);
-                    let poise_host::wire::Arg::Fd(fd) = &sent.args[1] else {
-                        panic!("no file");
-                    };
-                    // SAFETY: `fd` is open as long as `sent`.
-                    let fd = unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) };
-                    let mut to = std::fs::File::from(fd.try_clone_to_owned().unwrap());
+                    let mut to = std::fs::File::from(sent.file(1));
                     std::io::Write::write_all(&mut to, b"from Wayland").unwrap();
                 }
                 if let Some(text) = got(&x, window) {

@@ -22,6 +22,10 @@ pub mod wire {
     pub use wayland_protocols::ext::background_effect::v1::server::{
         ext_background_effect_manager_v1, ext_background_effect_surface_v1,
     };
+    pub use wayland_protocols::ext::data_control::v1::server::{
+        ext_data_control_device_v1, ext_data_control_manager_v1, ext_data_control_offer_v1,
+        ext_data_control_source_v1,
+    };
     pub use wayland_protocols::ext::foreign_toplevel_list::v1::server::{
         ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1,
     };
@@ -63,6 +67,10 @@ pub mod wire {
     pub use wayland_protocols::wp::presentation_time::server::{
         wp_presentation, wp_presentation_feedback,
     };
+    pub use wayland_protocols::wp::primary_selection::zv1::server::{
+        zwp_primary_selection_device_manager_v1, zwp_primary_selection_device_v1,
+        zwp_primary_selection_offer_v1, zwp_primary_selection_source_v1,
+    };
     pub use wayland_protocols::wp::security_context::v1::server::{
         wp_security_context_manager_v1, wp_security_context_v1,
     };
@@ -79,8 +87,15 @@ pub mod wire {
     pub use wayland_protocols::xdg::shell::server::{
         xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
     };
+    pub use wayland_protocols::xdg::toplevel_drag::v1::server::{
+        xdg_toplevel_drag_manager_v1, xdg_toplevel_drag_v1,
+    };
     pub use wayland_protocols::xdg::xdg_output::zv1::server::{
         zxdg_output_manager_v1, zxdg_output_v1,
+    };
+    pub use wayland_protocols_wlr::data_control::v1::server::{
+        zwlr_data_control_device_v1, zwlr_data_control_manager_v1, zwlr_data_control_offer_v1,
+        zwlr_data_control_source_v1,
     };
     pub use wayland_protocols_wlr::foreign_toplevel::v1::server::{
         zwlr_foreign_toplevel_handle_v1, zwlr_foreign_toplevel_manager_v1,
@@ -101,10 +116,17 @@ pub mod wire {
     pub use wayland_protocols_wlr::virtual_pointer::v1::server::{
         zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1,
     };
-    pub use wayland_server::protocol::wl_output;
+    pub(crate) use wayland_server::protocol::wl_surface::WlSurface;
+    pub use wayland_server::protocol::{
+        wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_output,
+    };
 
     pub use ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
     pub use ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
+    pub use ext_data_control_device_v1::ExtDataControlDeviceV1;
+    pub use ext_data_control_manager_v1::ExtDataControlManagerV1;
+    pub use ext_data_control_offer_v1::ExtDataControlOfferV1;
+    pub use ext_data_control_source_v1::ExtDataControlSourceV1;
     pub use ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
     pub use ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1;
     pub use ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
@@ -124,6 +146,10 @@ pub mod wire {
     pub use poise_global_shortcuts_session_v1::PoiseGlobalShortcutsSessionV1;
     pub use poise_window_view_manager_v1::PoiseWindowViewManagerV1;
     pub use poise_window_view_v1::PoiseWindowViewV1;
+    pub use wl_data_device::WlDataDevice;
+    pub use wl_data_device_manager::WlDataDeviceManager;
+    pub use wl_data_offer::WlDataOffer;
+    pub use wl_data_source::WlDataSource;
     pub use wl_output::WlOutput;
     pub use wlrfx_background_effect_shape_manager_v1::WlrfxBackgroundEffectShapeManagerV1;
     pub use wlrfx_background_effect_shape_v1::WlrfxBackgroundEffectShapeV1;
@@ -156,8 +182,14 @@ pub mod wire {
     pub use xdg_positioner::XdgPositioner;
     pub use xdg_surface::XdgSurface;
     pub use xdg_toplevel::XdgToplevel;
+    pub use xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1;
+    pub use xdg_toplevel_drag_v1::XdgToplevelDragV1;
     pub use xdg_wm_base::XdgWmBase;
     pub use xdg_wm_dialog_v1::XdgWmDialogV1;
+    pub use zwlr_data_control_device_v1::ZwlrDataControlDeviceV1;
+    pub use zwlr_data_control_manager_v1::ZwlrDataControlManagerV1;
+    pub use zwlr_data_control_offer_v1::ZwlrDataControlOfferV1;
+    pub use zwlr_data_control_source_v1::ZwlrDataControlSourceV1;
     pub use zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1;
     pub use zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
     pub use zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1;
@@ -175,6 +207,10 @@ pub mod wire {
     pub use zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
     pub use zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
     pub use zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1;
+    pub use zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
+    pub use zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1;
+    pub use zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
+    pub use zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
     pub use zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
     pub use zxdg_output_manager_v1::ZxdgOutputManagerV1;
     pub use zxdg_output_v1::ZxdgOutputV1;
@@ -203,6 +239,7 @@ pub struct OfXdgSurface {
     pub(crate) shell: wire::XdgWmBase,
 }
 pub use crate::output_management::{HeadMode, HeadName, LayoutHead};
+pub use crate::selection::{OfferOf, SourceId};
 pub use crate::window_view::OfView;
 pub use poise_types::{ShortcutId, ShortcutSession};
 
@@ -255,6 +292,7 @@ interfaces! {
     $
     globals {
         ExtBackgroundEffectManagerV1,
+        ExtDataControlManagerV1,
         ExtForeignToplevelImageCaptureSourceManagerV1,
         ExtForeignToplevelListV1,
         ExtIdleNotifierV1,
@@ -263,6 +301,7 @@ interfaces! {
         ExtSessionLockManagerV1,
         PoiseGlobalShortcutsManagerV1,
         PoiseWindowViewManagerV1,
+        WlDataDeviceManager,
         WlrfxBackgroundEffectShapeManagerV1,
         WpAlphaModifierV1,
         WpColorManagerV1,
@@ -273,8 +312,10 @@ interfaces! {
         WpSecurityContextManagerV1,
         WpTearingControlManagerV1,
         XdgActivationV1,
+        XdgToplevelDragManagerV1,
         XdgWmBase,
         XdgWmDialogV1,
+        ZwlrDataControlManagerV1,
         ZwlrForeignToplevelManagerV1,
         ZwlrGammaControlManagerV1,
         ZwlrLayerShellV1,
@@ -282,12 +323,17 @@ interfaces! {
         ZwlrScreencopyManagerV1,
         ZwlrVirtualPointerManagerV1,
         ZwpIdleInhibitManagerV1,
+        ZwpPrimarySelectionDeviceManagerV1,
         ZxdgDecorationManagerV1,
         ZxdgOutputManagerV1,
     }
     objects {
         ExtBackgroundEffectManagerV1: Plain,
         ExtBackgroundEffectSurfaceV1: OfSurface,
+        ExtDataControlDeviceV1: Plain,
+        ExtDataControlManagerV1: Plain,
+        ExtDataControlOfferV1: OfferOf,
+        ExtDataControlSourceV1: SourceId,
         ExtForeignToplevelHandleV1: OfWindow,
         ExtForeignToplevelImageCaptureSourceManagerV1: Plain,
         ExtForeignToplevelListV1: Plain,
@@ -302,11 +348,15 @@ interfaces! {
         ExtSessionLockManagerV1: Plain,
         ExtSessionLockSurfaceV1: OfSurface,
         ExtSessionLockV1: LockId,
-        PoiseGlobalShortcutV1: ShortcutId,
         PoiseGlobalShortcutsManagerV1: Plain,
         PoiseGlobalShortcutsSessionV1: ShortcutSession,
+        PoiseGlobalShortcutV1: ShortcutId,
         PoiseWindowViewManagerV1: Plain,
         PoiseWindowViewV1: OfView,
+        WlDataDevice: Plain,
+        WlDataDeviceManager: Plain,
+        WlDataOffer: OfferOf,
+        WlDataSource: SourceId,
         WlOutput: OfScreen,
         WlrfxBackgroundEffectShapeManagerV1: Plain,
         WlrfxBackgroundEffectShapeV1: OfSurface,
@@ -332,15 +382,21 @@ interfaces! {
         WpSecurityContextV1: Plain,
         WpTearingControlManagerV1: Plain,
         WpTearingControlV1: OfSurface,
-        XdgActivationV1: Plain,
         XdgActivationTokenV1: Plain,
+        XdgActivationV1: Plain,
         XdgDialogV1: OfSurface,
         XdgPopup: OfSurface,
         XdgPositioner: Plain,
         XdgSurface: OfXdgSurface,
         XdgToplevel: OfSurface,
+        XdgToplevelDragManagerV1: Plain,
+        XdgToplevelDragV1: SourceId,
         XdgWmBase: Plain,
         XdgWmDialogV1: Plain,
+        ZwlrDataControlDeviceV1: Plain,
+        ZwlrDataControlManagerV1: Plain,
+        ZwlrDataControlOfferV1: OfferOf,
+        ZwlrDataControlSourceV1: SourceId,
         ZwlrForeignToplevelHandleV1: OfWindow,
         ZwlrForeignToplevelManagerV1: Plain,
         ZwlrGammaControlManagerV1: Plain,
@@ -358,6 +414,10 @@ interfaces! {
         ZwlrVirtualPointerV1: MaybeScreen,
         ZwpIdleInhibitManagerV1: Plain,
         ZwpIdleInhibitorV1: Plain,
+        ZwpPrimarySelectionDeviceManagerV1: Plain,
+        ZwpPrimarySelectionDeviceV1: Plain,
+        ZwpPrimarySelectionOfferV1: OfferOf,
+        ZwpPrimarySelectionSourceV1: SourceId,
         ZxdgDecorationManagerV1: Plain,
         ZxdgOutputManagerV1: Plain,
         ZxdgOutputV1: OfScreen,

@@ -140,7 +140,6 @@ impl PoiseState {
     /// A `wl_surface` is gone, and all that there was of it.
     pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
         self.forget_content(key);
-        self.toplevel_drag.detach(key);
         self.clients.surfaces.forget(key);
     }
 

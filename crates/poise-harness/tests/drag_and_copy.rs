@@ -2,7 +2,6 @@
 //! to the other. Also for apps with an old version of the protocol.
 
 use std::io::{Read as _, Write as _};
-use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
@@ -10,7 +9,6 @@ use poise_harness::HeadlessCompositor;
 use poise_harness::common::run;
 use poise_harness::raw_client::{A, RawClient, Window};
 use poise_harness::wait::wait_for;
-use poise_host::wire::Arg;
 
 const TEXT: &str = "text/plain";
 const COPY: u32 = 1;
@@ -155,12 +153,7 @@ fn an_app_that_ends_in_the_middle_of_a_paste_leaves_no_one_waiting() {
             .call(offer, "receive", vec![A::S(TEXT), A::Fd(write.into())]);
         other.c.roundtrip();
         let sent = app.c.expect(source, "send");
-        let Arg::Fd(fd) = &sent.args[1] else {
-            panic!("no file");
-        };
-        // SAFETY: `fd` is open as long as `sent`.
-        let fd = unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) };
-        let mut to = UnixStream::from(fd.try_clone_to_owned().unwrap());
+        let mut to = UnixStream::from(sent.file(1));
         let half = vec![7; 3_000_000];
         let writes = {
             let half = half.clone();

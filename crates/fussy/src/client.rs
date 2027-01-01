@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::rc::Rc;
@@ -82,6 +82,19 @@ impl Event {
             Arg::Array(bytes) => bytes,
             _ => &[],
         }
+    }
+
+    /// Argument `i` as an open file. It is another handle of the same.
+    ///
+    /// # Panics
+    ///
+    /// If it is none.
+    #[must_use]
+    pub fn file(&self, i: usize) -> OwnedFd {
+        let Arg::Fd(fd) = &self.args[i] else {
+            panic!("{self:?} has no file at {i}");
+        };
+        fd.as_fd().try_clone_to_owned().expect("a handle")
     }
 
     /// Argument `i` as text.

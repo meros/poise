@@ -39,7 +39,6 @@ mod runtime_settings;
 pub mod safety;
 mod sandbox;
 pub mod seat_requests;
-pub mod selection_focus;
 pub mod session_env;
 pub mod session_lock;
 pub mod shell_box;

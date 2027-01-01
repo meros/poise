@@ -1,8 +1,14 @@
 # from version 3 to 2
 a drag begins
     left: pointer.leave
+    left: device.data_offer offer 1
+    left: offer 1.offer "text/plain"
+    left: offer 1.offer "text/html"
+    left: offer 1.source_actions copy move
+    left: device.enter at 294,354 offer 1
 it is over the right app
     left: keyboard.leave
+    left: device.leave
     right: keyboard.enter
     right: device.selection nothing
     right: device.data_offer offer 1
@@ -23,8 +29,13 @@ it is read, and done
 # from version 2 to 3
 a drag begins
     left: pointer.leave
+    left: device.data_offer offer 1
+    left: offer 1.offer "text/plain"
+    left: offer 1.offer "text/html"
+    left: device.enter at 294,354 offer 1
 it is over the right app
     left: keyboard.leave
+    left: device.leave
     right: keyboard.enter
     right: device.selection nothing
     right: device.data_offer offer 1
@@ -45,8 +56,13 @@ it is read, and done
 # from version 1 to 1
 a drag begins
     left: pointer.leave
+    left: device.data_offer offer 1
+    left: offer 1.offer "text/plain"
+    left: offer 1.offer "text/html"
+    left: device.enter at 294,354 offer 1
 it is over the right app
     left: keyboard.leave
+    left: device.leave
     right: keyboard.enter
     right: device.selection nothing
     right: device.data_offer offer 1

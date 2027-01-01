@@ -1,11 +1,12 @@
 a drag begins
     left: pointer.leave
-it moves over its own app
     left: device.data_offer offer 1
     left: offer 1.offer "text/plain"
     left: offer 1.offer "text/html"
     left: offer 1.source_actions copy move
-    left: device.enter at 304,354 offer 1
+    left: device.enter at 294,354 offer 1
+it moves over its own app
+    left: device.motion 304,354
 and on
     left: device.motion 314,354
 it is over the right app
@@ -45,8 +46,6 @@ it goes back
     right: keyboard.leave
     right: device.leave
 the right app still asks for the old offer
-    left: source.action move
-    right: offer 1.action move
 it is over the right app
     left: keyboard.leave
     left: device.leave
