@@ -16,11 +16,14 @@ use poise_wm::WindowRule;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
-    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _, CreateWindowAux,
-    EventMask, GrabMode, GrabStatus, PropMode, Window, WindowClass,
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux,
+    ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, GrabStatus, PropMode, Window,
+    WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
+
+const UTILITY: &str = "_NET_WM_WINDOW_TYPE_UTILITY";
 
 pub(crate) fn xwayland_available() -> bool {
     let have_xwayland = std::env::var_os("PATH")
@@ -181,7 +184,7 @@ impl X11Client {
     }
 
     /// Map an override-redirect window (how X11 toolkits draw menus) at root coordinates.
-    fn open_menu(&self, x: i16, y: i16, w: u16, h: u16) -> Window {
+    fn open_menu(&self, x: i16, y: i16, w: u16, h: u16, window_type: Option<&str>) -> Window {
         let screen = &self.conn.setup().roots[self.screen];
         let win = self.conn.generate_id().unwrap();
         self.conn
@@ -202,8 +205,28 @@ impl X11Client {
                     .event_mask(EventMask::BUTTON_PRESS),
             )
             .unwrap();
+        if let Some(ty) = window_type {
+            let (property, ty) = (self.atom("_NET_WM_WINDOW_TYPE"), self.atom(ty));
+            self.conn
+                .change_property32(PropMode::REPLACE, win, property, AtomEnum::ATOM, &[ty])
+                .unwrap();
+        }
         self.conn.map_window(win).unwrap();
         self.conn.flush().unwrap();
+        win
+    }
+
+    /// An app's own notification, as Steam's: it says that it is no window to work in, names no
+    /// parent, and slides up from below the screen to (`x`, `y`).
+    fn open_toast(&self, x: i16, y: i16, w: u16, h: u16) -> Window {
+        let below = self.conn.setup().roots[self.screen].height_in_pixels as i16;
+        let win = self.open_menu(x, below, w, h, Some(UTILITY));
+        for step in (0..4).rev() {
+            std::thread::sleep(Duration::from_millis(30));
+            let at = ConfigureWindowAux::new().y(i32::from(y + (below - y) / 4 * step));
+            self.conn.configure_window(win, &at).unwrap();
+            self.conn.flush().unwrap();
+        }
         win
     }
 
@@ -396,7 +419,7 @@ fn x11_clients_tile_float_match_criteria_and_take_focus() {
         .unwrap()
         .reply()
         .unwrap();
-    let menu = x.open_menu(at.dst_x, at.dst_y, 120, 80);
+    let menu = x.open_menu(at.dst_x, at.dst_y, 120, 80, None);
     // Menu-local (50,40) in Poise's global coordinates.
     let click = format!(
         "poise_click {} {}",
@@ -544,4 +567,137 @@ fn x11_window_buttons_work_on_a_floating_window() {
     x.conn.map_window(win).unwrap();
     x.conn.flush().unwrap();
     until("open again", &|| node().is_some());
+}
+
+fn with_xwayland() -> PoiseConfig {
+    let mut config = PoiseConfig::default();
+    config.appearance.animate_layout = false;
+    config.xwayland = XwaylandMode::Enable;
+    config
+}
+
+fn x11_client(comp: &HeadlessCompositor) -> X11Client {
+    let status: serde_json::Value =
+        serde_json::from_str(&comp.run_command("poise_xwayland")).unwrap();
+    X11Client::connect(status[0]["display"].as_str().expect("display"))
+}
+
+/// What an X11 app shows by itself, while nobody uses the app, is where the app put it: over the
+/// windows, without the focus, and no window of Poise. The app puts it at `at`, and the click that
+/// should be 10 and 20 pixels into it goes to `click`. `before` runs with the app's connection.
+/// Returns the window that was in use all the time.
+fn toast_shows_by_itself(
+    comp: &HeadlessCompositor,
+    at: (i16, i16),
+    click: (i32, i32),
+    before: impl FnOnce(&X11Client),
+) -> IpcTreeNode {
+    let x = x11_client(comp);
+    before(&x);
+    let _ = comp.run_command("workspace 5");
+    let mut wl = WaylandTestClient::connect(&comp.wayland_socket);
+    wl.open_toplevel("in use", "foot");
+    let windows = || {
+        let mut out = Vec::new();
+        all_windows(&comp.get_tree(), false, &mut out);
+        let about = |(n, floating): (IpcTreeNode, bool)| (n.name, n.focused, floating);
+        out.into_iter().map(about).collect::<Vec<_>>()
+    };
+    let in_use = (Some("in use".to_owned()), true, false);
+    wait_for("the focus", Duration::from_secs(20), || {
+        wl.pump(Duration::from_millis(10));
+        windows().contains(&in_use).then_some(())
+    });
+    let usual = windows();
+
+    let toast = x.open_toast(at.0, at.1, 425, 105);
+    let click = format!("poise_click {} {}", click.0, click.1);
+    let pos = wait_for("click on the toast", Duration::from_secs(20), || {
+        assert_eq!(windows(), usual, "a toast is no window, and takes no focus");
+        let _ = comp.run_command(&click);
+        wl.pump(Duration::from_millis(50));
+        x.button_press_on(toast)
+    });
+    assert_eq!(pos, (10, 20), "where the app put it");
+    assert_eq!(windows(), usual, "nor after a click");
+    let mut out = Vec::new();
+    all_windows(&comp.get_tree(), false, &mut out);
+    let in_use = out.into_iter().find(|(n, _)| n.focused);
+    in_use.expect("the window in use").0
+}
+
+#[test]
+fn x11_toast_without_an_x11_window_in_use_before() {
+    if xwayland_available() {
+        let comp = HeadlessCompositor::start_with_config(1280, 720, with_xwayland());
+        toast_shows_by_itself(&comp, (840, 600), (850, 620), |_| {});
+    }
+}
+
+#[test]
+fn x11_toast_while_the_window_of_its_app_is_hidden() {
+    if xwayland_available() {
+        let comp = HeadlessCompositor::start_with_config(1280, 720, with_xwayland());
+        toast_shows_by_itself(&comp, (840, 600), (850, 620), |x| {
+            let main = x.open("its app", "PoiseX11Main", None, None);
+            assert!(x.wait_focus_in(main, Duration::from_secs(10)));
+        });
+    }
+}
+
+#[test]
+fn x11_toast_over_the_fullscreen_window_of_another_app() {
+    if xwayland_available() {
+        let comp = HeadlessCompositor::start_with_config(1280, 720, with_xwayland());
+        let other = x11_client(&comp);
+        let main = other.open("another app", "PoiseX11Other", None, None);
+        assert!(other.wait_focus_in(main, Duration::from_secs(10)));
+        let _ = comp.run_command("for_window [app_id=foot] fullscreen enable");
+        let in_use = toast_shows_by_itself(&comp, (840, 600), (850, 620), |_| {});
+        assert_eq!(in_use.fullscreen_mode, 1);
+    }
+}
+
+/// In X11 an output begins at its place in Poise, and has all its pixels.
+#[test]
+fn x11_toast_on_a_dense_second_output() {
+    if xwayland_available() {
+        let comp = HeadlessCompositor::start_with_two_outputs(1280, 720, with_xwayland());
+        let _ = comp.run_command("output HEADLESS-1 scale 2 pos 0 0");
+        let _ = comp.run_command("output HEADLESS-2 scale 2 pos 640 0");
+        let _ = comp.run_command("focus output HEADLESS-2");
+        toast_shows_by_itself(&comp, (640 + 840, 600), (640 + 425, 310), |_| {});
+    }
+}
+
+/// Apps have menus of the same kind as a toast, and place them by their own window, whose place
+/// they do not know.
+#[test]
+fn x11_utility_menu_opens_at_the_window_in_use() {
+    if !xwayland_available() {
+        return;
+    }
+    let comp = HeadlessCompositor::start_with_config(1280, 720, with_xwayland());
+    let mut wl = WaylandTestClient::connect(&comp.wayland_socket);
+    wl.open_toplevel("to the left", "foot");
+    let x = x11_client(&comp);
+    let main = x.open("its app", "PoiseX11Main", None, None);
+    let node = wait_for("the window", Duration::from_secs(20), || {
+        wl.pump(Duration::from_millis(10));
+        x11_window(&comp, "PoiseX11Main").filter(|(n, _)| n.rect.x > 600)
+    });
+    assert!(x.wait_focus_in(main, Duration::from_secs(10)));
+    let menu = x.open_menu(60, 100, 120, 80, Some(UTILITY));
+    let inside = node.0.rect;
+    let click = format!("poise_click {} {}", inside.x + 110, inside.y + 140);
+    let pos = wait_for("click on the menu", Duration::from_secs(20), || {
+        let _ = comp.run_command(&click);
+        std::thread::sleep(Duration::from_millis(50));
+        x.button_press_on(menu)
+    });
+    // The borders of the window are in the way of an exact place.
+    assert!(
+        (pos.0 - 50).abs() <= 5 && (pos.1 - 40).abs() <= 40,
+        "{pos:?}"
+    );
 }
