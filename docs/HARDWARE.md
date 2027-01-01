@@ -191,6 +191,10 @@ screen and in its colours. The pointer may be over it.
 Keyboards, mice, touchpads and lid switches work through libinput. Settings can be for one device,
 for one kind of device or for all: see [SETTINGS.md](SETTINGS.md#input-output-and-seat).
 
+A mouse or keyboard that behaves oddly can be repaired with a
+[libinput plugin](https://wayland.freedesktop.org/libinput/doc/latest/lua-plugins.html) in
+`/etc/libinput/plugins`, with libinput 1.30 or newer. Poise reads them when it starts.
+
 Touchscreens work with several fingers, and pens with pressure, tilt, side buttons and eraser. The
 buttons and rings of drawing tablets do nothing.
 [SWAY_PARITY.md](SWAY_PARITY.md#touchscreens-and-pens) has the full list.

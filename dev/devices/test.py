@@ -28,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 SEAT = os.environ.get("VKMS_SEAT", "seat-vkms")
 BIN = Path(os.environ["POISE_BIN"]).parent
 OUT = Path(os.environ.get("VKMS_OUT") or tempfile.mkdtemp(prefix="poise-vkms-devices."))
-KEY_A = 30
+KEY_A, KEY_B = 30, 48
 # The message type of `poisectl debug`.
 INSPECT = 0x1000
 NOTHING = {"keys": [], "buttons": []}
@@ -366,6 +366,23 @@ def reports(poise, devices, update):
                     say(f"     expected {json.dumps(w)}\n                       got      {json.dumps(g)}")
 
 
+def plugin(p):
+    """libinput runs the plugins in /etc/libinput/plugins (plugin.lua makes this keyboard's A a B)."""
+    odd = ui.keyboard("odd keyboard", 7)
+    until(lambda: odd.name in p.inputs())
+
+    def keys():
+        odd.press(KEY_A, True)
+        odd.press(KEY_A, False)
+        time.sleep(0.1)
+        return {m["code"] for n, k, m in p.events() if n == "odd keyboard" and k == "Key"}
+
+    heard = until(keys)
+    check("a plugin of libinput's changes what a keyboard says", heard == {KEY_B}, heard)
+    odd.unplug()
+    until(lambda: odd.name not in p.inputs())
+
+
 # 2. Every way to go away and come back.
 
 def orders(p):
@@ -494,6 +511,7 @@ def main():
                 closed = ("switches", "Switch", {"switch": "Lid", "on": True})
                 check(f"{mode}: a lid that is closed at the start is known", until(lambda: closed in p.events(), 3))
                 reports(p, everything, args.update)
+                plugin(p)
                 desk = {"keyboard": ui.keyboard(), "mouse": ui.mouse()}
                 until(lambda: len(p.inputs()) == 2)
             if len(builds) > 1:

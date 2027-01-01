@@ -20,6 +20,7 @@ pkgs.testers.runNixOSTest {
       SUBSYSTEM=="input", ATTRS{name}=="poise test *", TAG+="seat", ENV{ID_SEAT}="seat-vkms"
     '';
     environment.variables.VKMS_KEYBOARD = "1";
+    environment.etc."libinput/plugins/10-poise-test.lua".source = ../dev/devices/plugin.lua;
     # dev/devices/logind.py takes devices away as root.
     security.sudo.wheelNeedsPassword = false;
 
