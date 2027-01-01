@@ -11,10 +11,10 @@
 //! Poise spawned): every toplevel from that client is an X11 window
 //! (`shell: "xwayland"`, `class` = `WM_CLASS`). See `docs/internals/ARCHITECTURE.md` (XWayland) for why
 //! Poise uses satellite instead of Smithay's built-in `X11Wm`.
+//!
+//! `satellite` runs the program. This file connects it to the loop.
 
-use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
-use std::time::{Duration, Instant};
 
 use calloop::channel::{Event as ChannelEvent, Sender, channel};
 use calloop::generic::Generic;
@@ -26,50 +26,49 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use tracing::{info, warn};
 
+mod satellite;
+
+pub use poise_host::x11::find_satellite;
+use poise_host::x11::{SATELLITE_ENV, XDisplay};
+use satellite::Satellite;
+
 use crate::state::PoiseState;
 
-use poise_host::x11::{QUICK_EXIT, satellite_command};
-pub use poise_host::x11::{SATELLITE_ENV, XDisplay, find_satellite, restart_backoff};
-
-/// XWayland integration state held by `PoiseState`.
+/// X11 for a Poise without `poise-host`, which otherwise has it.
 #[derive(Default)]
-pub struct XwaylandState {
-    pub mode: XwaylandMode,
-    pub display: Option<XDisplay>,
-    satellite_bin: Option<PathBuf>,
-    /// Pid of the running satellite; toplevels of the Wayland client with this pid are X11 windows.
-    satellite_pid: Option<u32>,
-    started_at: Option<Instant>,
-    /// Satellite exits in a row that came soon after its start (crash loop guard).
-    quick_failures: u32,
+pub(crate) struct XwaylandState {
+    mode: XwaylandMode,
+    /// `None`: it is off, or there is no such program.
+    armed: Option<Armed>,
+}
+
+/// Waits for the first X11 app, or serves it.
+struct Armed {
+    satellite: Satellite,
     wake_sources: Vec<RegistrationToken>,
-    exit_tx: Option<Sender<ExitStatus>>,
-    loop_handle: Option<LoopHandle<'static, PoiseState>>,
-    /// How many times satellite has been started (for IPC and tests).
-    pub starts: u32,
+    exits: Sender<ExitStatus>,
+}
+
+impl Armed {
+    /// Whether an app that connects wakes the loop.
+    fn listen(&self, handle: &LoopHandle<'static, PoiseState>, on: bool) {
+        for token in &self.wake_sources {
+            let set = if on {
+                handle.enable(token)
+            } else {
+                handle.disable(token)
+            };
+            if let Err(err) = set {
+                warn!("xwayland: cannot re-arm X socket source: {err}");
+            }
+        }
+    }
 }
 
 impl XwaylandState {
-    /// `DISPLAY` for spawned commands, when XWayland is enabled.
-    #[must_use]
-    pub fn display_name(&self) -> Option<String> {
-        self.display.as_ref().map(XDisplay::name)
-    }
-
-    #[must_use]
-    pub fn is_running(&self) -> bool {
-        self.satellite_pid.is_some()
-    }
-}
-
-impl Drop for XwaylandState {
-    fn drop(&mut self) {
-        if let Some(pid) = self.satellite_pid.take() {
-            // SAFETY: plain kill(2) on the child we spawned.
-            unsafe {
-                libc::kill(pid as i32, libc::SIGTERM);
-            }
-        }
+    /// The process of satellite, while it runs here.
+    fn satellite_pid(&self) -> Option<u32> {
+        self.armed.as_ref()?.satellite.pid()
     }
 }
 
@@ -99,7 +98,7 @@ impl PoiseState {
         let display_name = display.name();
         info!(display = %display_name, satellite = %bin.display(), ?mode, "xwayland ready (lazy)");
 
-        let (tx, rx) = channel::<ExitStatus>();
+        let (exits, rx) = channel::<ExitStatus>();
         if let Err(err) = handle.insert_source(rx, |event, _, state| {
             if let ChannelEvent::Msg(status) = event {
                 state.on_satellite_exit(status);
@@ -109,9 +108,9 @@ impl PoiseState {
             return;
         }
 
-        let mut tokens = Vec::new();
-        let listeners = display.listeners();
-        for listener in listeners {
+        let satellite = Satellite::new(bin, display);
+        let mut wake_sources = Vec::new();
+        for listener in satellite.listeners() {
             match handle.insert_source(
                 Generic::new(listener, Interest::READ, Mode::Level),
                 |_, _, state| {
@@ -119,109 +118,69 @@ impl PoiseState {
                     Ok(PostAction::Disable)
                 },
             ) {
-                Ok(t) => tokens.push(t),
+                Ok(token) => wake_sources.push(token),
                 Err(err) => warn!("xwayland: cannot watch X socket: {err}"),
             }
         }
-
-        self.xwayland.display = Some(display);
-        self.xwayland.satellite_bin = Some(bin);
-        self.xwayland.wake_sources = tokens;
-        self.xwayland.exit_tx = Some(tx);
-        self.xwayland.loop_handle = Some(handle.clone());
+        self.xwayland.armed = Some(Armed {
+            satellite,
+            wake_sources,
+            exits,
+        });
 
         if mode == XwaylandMode::Force {
             self.spawn_satellite();
         }
     }
 
-    fn set_wake_sources(&self, enabled: bool) {
-        let Some(handle) = &self.xwayland.loop_handle else {
-            return;
-        };
-        for token in &self.xwayland.wake_sources {
-            let res = if enabled {
-                handle.enable(token)
-            } else {
-                handle.disable(token)
-            };
-            if let Err(err) = res {
-                warn!("xwayland: cannot re-arm X socket source: {err}");
-            }
-        }
-    }
-
     /// Start xwayland-satellite with the X sockets and a private Wayland connection.
     fn spawn_satellite(&mut self) {
-        if self.xwayland.is_running() {
-            return;
-        }
-        let (Some(display), Some(bin), Some(tx)) = (
-            self.xwayland.display.as_ref(),
-            self.xwayland.satellite_bin.clone(),
-            self.xwayland.exit_tx.clone(),
-        ) else {
+        let Some(armed) = &mut self.xwayland.armed else {
             return;
         };
-        let display_name = display.name();
-        let mut cmd = satellite_command(&bin, display, &self.wayland_display_name);
-        match cmd.spawn() {
-            Ok(mut child) => {
-                let pid = child.id();
-                info!(display = %display_name, pid, "started xwayland-satellite");
-                self.xwayland.satellite_pid = Some(pid);
-                self.xwayland.started_at = Some(Instant::now());
-                self.xwayland.starts += 1;
-                self.set_wake_sources(false);
-                let spawned = std::thread::Builder::new()
-                    .name("poise-xwayland-wait".into())
-                    .spawn(move || {
-                        if let Ok(status) = child.wait() {
-                            let _ = tx.send(status);
-                        }
-                    });
-                if let Err(err) = spawned {
-                    warn!("xwayland: cannot watch satellite: {err}");
-                }
+        let exits = armed.exits.clone();
+        let started = armed
+            .satellite
+            .start(&self.wayland_display_name, move |status| {
+                let _ = exits.send(status);
+            });
+        match started {
+            Ok(Some(pid)) => {
+                info!(display = %armed.satellite.display_name(), pid, "started xwayland-satellite");
+                armed.listen(&self.loop_handle, false);
             }
-            Err(err) => {
-                warn!("xwayland: failed to start {}: {err}", bin.display());
-            }
+            Ok(None) => {}
+            Err(err) => warn!("xwayland: failed to start {err}"),
         }
     }
 
     fn on_satellite_exit(&mut self, status: ExitStatus) {
-        self.xwayland.satellite_pid = None;
-        let uptime = self
-            .xwayland
-            .started_at
-            .take()
-            .map_or(Duration::MAX, |t| t.elapsed());
-        if uptime >= QUICK_EXIT {
-            self.xwayland.quick_failures = 0;
-            warn!(%status, "xwayland-satellite exited; restarting on the next X11 connection");
-            self.set_wake_sources(true);
+        let Some(armed) = &mut self.xwayland.armed else {
             return;
-        }
-        self.xwayland.quick_failures += 1;
-        let delay = restart_backoff(self.xwayland.quick_failures);
+        };
+        let Some(delay) = armed.satellite.ended() else {
+            warn!(%status, "xwayland-satellite exited; restarting on the next X11 connection");
+            armed.listen(&self.loop_handle, true);
+            return;
+        };
         warn!(
             %status,
-            failures = self.xwayland.quick_failures,
+            failures = armed.satellite.failures(),
             delay_secs = delay.as_secs(),
             "xwayland-satellite exited right after starting; backing off before re-arming"
         );
-        let Some(handle) = self.xwayland.loop_handle.clone() else {
-            return;
-        };
-        if let Err(err) = handle.insert_source(Timer::from_duration(delay), |_, _, state| {
-            if !state.xwayland.is_running() {
-                state.set_wake_sources(true);
+        let timer = Timer::from_duration(delay);
+        let waits = self.loop_handle.insert_source(timer, |_, _, state| {
+            if let Some(armed) = &state.xwayland.armed
+                && armed.satellite.pid().is_none()
+            {
+                armed.listen(&state.loop_handle, true);
             }
             TimeoutAction::Drop
-        }) {
+        });
+        if let Err(err) = waits {
             warn!("xwayland: cannot schedule re-arm: {err}");
-            self.set_wake_sources(true);
+            armed.listen(&self.loop_handle, true);
         }
     }
 
@@ -233,7 +192,7 @@ impl PoiseState {
         {
             return info.xwayland;
         }
-        let Some(satellite_pid) = self.xwayland.satellite_pid else {
+        let Some(satellite_pid) = self.xwayland.satellite_pid() else {
             return false;
         };
         self.display_handle
@@ -244,8 +203,8 @@ impl PoiseState {
     }
 
     fn x_display_name(&self) -> Option<String> {
-        self.xwayland
-            .display_name()
+        let here = self.xwayland.armed.as_ref();
+        here.map(|armed| armed.satellite.display_name())
             .or_else(|| self.host_x_display())
     }
 
@@ -263,8 +222,8 @@ impl PoiseState {
             "success": true,
             "mode": self.xwayland.mode,
             "display": self.x_display_name(),
-            "running": self.xwayland.is_running(),
-            "starts": self.xwayland.starts,
+            "running": self.xwayland.satellite_pid().is_some(),
+            "starts": self.xwayland.armed.as_ref().map_or(0, |armed| armed.satellite.starts()),
         }])
         .to_string()
     }
