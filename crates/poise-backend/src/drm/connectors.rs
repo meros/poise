@@ -5,21 +5,18 @@ use std::path::Path;
 use std::time::Instant;
 
 use calloop::LoopHandle;
-use poise_buffer::CardFile;
-use poise_kms::Card;
 use poise_kms::pretend::Refusals;
+use poise_kms::{Card, Port};
 use poise_types::{AdaptiveSync, OutputModeInfo, OutputTransform};
-use smithay::reexports::drm::control::{
-    Device as ControlDevice, Mode, PlaneType, ResourceHandles, connector, crtc, property,
-};
+use smithay::reexports::drm::control::{Mode, PlaneType, connector, crtc};
 use tracing::{info, warn};
 
-use super::{DrmRuntime, backlight, edid, link};
+use super::{DrmRuntime, backlight, edid};
 use crate::drm::backlight::NitsBacklight;
 use crate::drm::hdr::{DEFAULT_SDR_WHITE_NITS, DisplayHdr, PRETENDED, ScreenHdr};
 use crate::drm::link::LinkFix;
 use crate::drm::output::{
-    ModeCandidate, connector_name, mode_refresh_mhz, resolve_output_scale, select_mode_index,
+    ModeCandidate, mode_refresh_mhz, resolve_output_scale, select_mode_index,
 };
 use crate::drm::scanout::{KmsOutputPresenter, NightRamp};
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan, Reread, TestRefusal};
@@ -54,14 +51,8 @@ impl DrmRuntime {
         // A dock brings connectors with it.
         if let Err(err) = gpu.card.rescan() {
             warn!(?dev_id, "the card does not say what it has now: {err}");
-        }
-        let Ok(res_handles) = gpu.file.resource_handles() else {
-            warn!(
-                ?dev_id,
-                "failed to read DRM resource handles during hotplug scan"
-            );
             return;
-        };
+        }
 
         // What refused a mode may be gone now: another screen that took the bandwidth, a dock that
         // was not ready.
@@ -71,24 +62,21 @@ impl DrmRuntime {
         let mut found = Vec::new();
         let mut bad_links = Vec::new();
         let pretend_bad = std::mem::take(&mut self.test_bad_links);
-        for &conn_handle in res_handles.connectors() {
-            let Ok(info) = gpu.file.get_connector(conn_handle, true) else {
+        for conn_handle in gpu.card.connectors() {
+            let Ok(port) = gpu.card.port(conn_handle, true) else {
                 continue;
             };
-            if info.state() != connector::State::Connected {
+            if !port.connected {
                 continue;
             }
             connected_now.insert(conn_handle);
-            let name = connector_name(&info);
-            if pretend_bad.contains(&name)
-                || object_property(&gpu.file, conn_handle, "link-status")
-                    .is_some_and(|status| status != link::GOOD)
-            {
+            let name = port.name.clone();
+            if pretend_bad.contains(&name) || port.link_good == Some(false) {
                 bad_links.push(conn_handle);
             }
             let pretend = self.test_monitors.get(&name);
-            let modes: Vec<Mode> = info
-                .modes()
+            let modes: Vec<Mode> = port
+                .modes
                 .iter()
                 .filter(|m| pretend.is_none_or(|p| p.has_size(m.size())))
                 .copied()
@@ -98,17 +86,7 @@ impl DrmRuntime {
                 warn!(output = %name, "connected output reported no usable DRM modes");
                 continue;
             }
-            let edid = connector_edid(&gpu.file, conn_handle);
-            let mut head = describe_connector(
-                &gpu.file,
-                &gpu.card,
-                &res_handles,
-                conn_handle,
-                &info,
-                &name,
-                &modes,
-                edid.as_deref(),
-            );
+            let mut head = describe_port(&gpu.card, &port, &modes);
             if let Some(pretend) = pretend {
                 head.make = "Poise".to_string();
                 head.model = "Pretend".to_string();
@@ -142,7 +120,7 @@ impl DrmRuntime {
                     }
                 }
             }
-            found.push((conn_handle, name, modes, edid, head));
+            found.push((conn_handle, name, modes, port.edid, head));
         }
 
         // First what went away, also where another monitor took its place.
@@ -453,32 +431,18 @@ impl DrmRuntime {
         p: &HeadPlan,
     ) -> Result<(), String> {
         let gpu = self.gpus.get_mut(&dev).ok_or("gpu gone")?;
-        let res_handles = gpu
-            .file
-            .resource_handles()
-            .map_err(|e| format!("resource handles: {e}"))?;
-        let info = gpu
-            .file
-            .get_connector(conn, false)
+        let port = gpu
+            .card
+            .port(conn, false)
             .map_err(|e| format!("connector: {e}"))?;
         let used: HashSet<crtc::Handle> = gpu.outputs.keys().copied().collect();
         // The CRTC that drives the connector now, if any: after a takeover it shows the last
         // Poise's frame, and moving the connector to another CRTC would need a modeset.
-        let current = info
-            .current_encoder()
-            .and_then(|e| gpu.file.get_encoder(e).ok())
-            .and_then(|e| e.crtc())
-            .filter(|c| !used.contains(c));
-        let crtc_handle = current
-            .or_else(|| {
-                info.encoders().iter().find_map(|&enc_handle| {
-                    let enc = gpu.file.get_encoder(enc_handle).ok()?;
-                    res_handles
-                        .filter_crtcs(enc.possible_crtcs())
-                        .into_iter()
-                        .find(|c| !used.contains(c))
-                })
-            })
+        let crtc_handle = port
+            .screen
+            .into_iter()
+            .chain(port.screens)
+            .find(|c| !used.contains(c))
             .ok_or("no free compatible CRTC")?;
         let modes = gpu.connectors.get(&conn).map_or(&[][..], |m| &m.modes);
         let kms_mode = |p: &HeadPlan| {
@@ -493,7 +457,7 @@ impl DrmRuntime {
         let planes = Planes::claim(&gpu.card, crtc_handle, &taken)
             .ok_or("the card has no free plane for the screen")?;
         let screen = Screen::new(crtc_handle, conn, planes, kms_mode(&p)?);
-        let gamma_size = ramp_size(&gpu.file, &gpu.card, crtc_handle);
+        let gamma_size = gpu.card.told_gamma_steps(crtc_handle);
         let renderer_formats = gpu.screen_formats();
         let cfg = state.output_mgmt.heads.get(&p.name).and_then(|h| {
             state
@@ -505,14 +469,12 @@ impl DrmRuntime {
 
         let mut presenter = KmsOutputPresenter::new(
             &gpu.card,
-            gpu.file.clone(),
             screen,
             p.name.clone(),
             p.scale as f32,
             (direct_scanout, hw_cursor),
             gpu.allocator.clone(),
             &renderer_formats,
-            gpu.cursor_size,
         );
         pretend_refusals(gpu.refusals.as_ref(), crtc_handle, state, &p.name);
         let card = &mut gpu.card;
@@ -648,45 +610,6 @@ fn pretend_refusals(card: Option<&Refusals>, crtc: crtc::Handle, state: &PoiseSt
     }
 }
 
-/// How many steps an app's ramp for `crtc` has. An app is told once and keeps to it, also when another
-/// Poise takes over: so it is what the kernel says for its old call, and not how many the card has.
-fn ramp_size<D: ControlDevice>(drm: &D, card: &Card, crtc: crtc::Handle) -> u32 {
-    if card.gamma_steps(crtc) == 0 {
-        return 0;
-    }
-    let told = drm.get_crtc(crtc).map_or(0, |c| c.gamma_length());
-    if told == 0 { 256 } else { told }
-}
-
-/// Read a KMS object property's raw value by name.
-pub(super) fn object_property<D: ControlDevice>(
-    drm: &D,
-    object: impl smithay::reexports::drm::control::ResourceHandle,
-    name: &str,
-) -> Option<u64> {
-    object_property_handle(drm, object, name).map(|(_, value)| value)
-}
-
-/// The same with the property's handle, to write it.
-pub(super) fn object_property_handle<D: ControlDevice>(
-    drm: &D,
-    object: impl smithay::reexports::drm::control::ResourceHandle,
-    name: &str,
-) -> Option<(property::Handle, u64)> {
-    let props = drm.get_properties(object).ok()?;
-    let (handles, values) = props.as_props_and_values();
-    handles.iter().zip(values).find_map(|(h, v)| {
-        let info = drm.get_property(*h).ok()?;
-        (info.name().to_str().ok()? == name).then_some((*h, *v))
-    })
-}
-
-fn connector_edid(drm: &CardFile, conn: connector::Handle) -> Option<Vec<u8>> {
-    object_property(drm, conn, "EDID")
-        .filter(|&blob| blob != 0)
-        .and_then(|blob| drm.get_property_blob(blob).ok())
-}
-
 /// Tell the loop when the backlight setting changes. The source ends with the backlight.
 fn watch_backlight(loop_handle: &LoopHandle<'static, PoiseState>, name: &str, path: &Path) {
     use calloop::generic::Generic;
@@ -738,18 +661,8 @@ pub(super) fn mode_info(mode: &Mode) -> OutputModeInfo {
     }
 }
 
-/// Build the head description of a connected connector (modes, EDID identity, caps).
-#[allow(clippy::too_many_arguments)]
-fn describe_connector(
-    drm: &CardFile,
-    card: &Card,
-    res: &ResourceHandles,
-    conn: connector::Handle,
-    info: &connector::Info,
-    name: &str,
-    kms_modes: &[Mode],
-    edid: Option<&[u8]>,
-) -> HeadInfo {
+/// The head of a monitor: its modes, who it is, and what the card can do with it.
+fn describe_port(card: &Card, port: &Port, kms_modes: &[Mode]) -> HeadInfo {
     let mut modes: Vec<OutputModeInfo> = Vec::new();
     for m in kms_modes {
         let mi = mode_info(m);
@@ -762,36 +675,29 @@ fn describe_connector(
     let candidates: Vec<ModeCandidate> =
         kms_modes.iter().map(ModeCandidate::from_drm_mode).collect();
     let preferred = select_mode_index(&candidates, None).map(|i| candidates[i]);
-    let phys_mm = info.size().unwrap_or((0, 0));
+    let phys_mm = port.millimetres.unwrap_or((0, 0));
     let auto_scale = preferred.map_or(1.0, |p| {
         f64::from(resolve_output_scale((p.width, p.height), phys_mm, None))
     });
 
+    let edid = port.edid.as_deref();
     let edid = edid.and_then(edid::parse_edid).unwrap_or_default();
 
-    let crtcs: Vec<crtc::Handle> = info
-        .encoders()
-        .iter()
-        .filter_map(|&e| drm.get_encoder(e).ok())
-        .flat_map(|enc| res.filter_crtcs(enc.possible_crtcs()))
-        .collect();
     let mut primary = card.planes().filter(|p| p.kind == PlaneType::Primary);
-    let rotation = primary.any(|p| {
-        crtcs.iter().any(|c| p.crtcs.contains(c))
-            && object_property(drm, p.id, "rotation").is_some()
-    });
-    let gamma_size = crtcs.first().map_or(0, |c| ramp_size(drm, card, *c));
-    let vrr_capable = object_property(drm, conn, "vrr_capable") == Some(1);
+    let rotation =
+        primary.any(|p| port.screens.iter().any(|c| p.crtcs.contains(c)) && card.turns(p.id));
+    let first = port.screens.first();
+    let gamma_size = first.map_or(0, |c| card.told_gamma_steps(*c));
 
     HeadInfo {
-        name: name.to_string(),
+        name: port.name.clone(),
         make: if edid.make.is_empty() {
             "Unknown".to_string()
         } else {
             edid.make
         },
         model: if edid.model.is_empty() {
-            name.to_string()
+            port.name.clone()
         } else {
             edid.model
         },
@@ -815,7 +721,7 @@ fn describe_connector(
             } else {
                 HeadCaps::NORMAL_ONLY
             },
-            adaptive_sync: vrr_capable,
+            adaptive_sync: port.varies,
             gamma_size,
             kms_hdr: true,
         },

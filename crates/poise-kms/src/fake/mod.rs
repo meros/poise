@@ -5,22 +5,27 @@
 
 pub mod compare;
 pub(crate) mod models;
+mod monitor;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use drm::control::{AtomicCommitFlags as Flags, connector, crtc, framebuffer, plane};
-use poise_buffer::{Dmabuf, Format, format};
+use poise_buffer::{Dmabuf, Format, Fourcc, Modifier, fake as memory, format};
+use rustix::event::{EventfdFlags, eventfd};
 use rustix::io::Errno;
 
 use crate::kernel::{Flip, Kernel};
 use crate::plan::LINK_GOOD;
+use crate::ports::{About, Port};
 use crate::properties::{Kind, Objects, Property, named};
 use crate::request::Request;
 pub use models::Model;
 use models::object;
+pub use monitor::Monitor;
 
 /// The card and its handle in one: clones are the same card.
 #[derive(Clone)]
@@ -34,11 +39,16 @@ struct Inner {
     objects: Objects,
     /// Those that a connector does not reach. All others it does.
     unreached: HashSet<(connector::Handle, crtc::Handle)>,
+    about: About,
+    /// By the connector, with the name of each.
+    monitors: Vec<(connector::Handle, String, Option<Monitor>)>,
     clock: Duration,
     /// When each lit screen started its first refresh.
     lit_at: HashMap<crtc::Handle, Duration>,
     waiting: Vec<Waiting>,
     events: Vec<Flip>,
+    /// Can be read while there are `events`.
+    news: OwnedFd,
     odd: VecDeque<Odd>,
     refuse: VecDeque<Errno>,
     rules: Vec<Rule>,
@@ -145,10 +155,26 @@ const INVALID: Errno = Errno::INVAL;
 const GIVES_UP_AFTER: Duration = Duration::from_secs(10);
 
 impl FakeCard {
+    /// A monitor is on each of its connectors, `DP-1` and `DP-2`.
+    ///
+    /// # Panics
+    ///
+    /// The process has too many open files.
     #[must_use]
     pub fn new(model: Model) -> Self {
+        let objects = model.objects();
+        let connectors = objects.connectors.iter().zip(1..);
+        let monitors = connectors.map(|(c, n)| (c.0, format!("DP-{n}"), Some(Monitor::default())));
+        let flags = EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK;
         Self(Arc::new(Mutex::new(Inner {
-            objects: model.objects(),
+            monitors: monitors.collect(),
+            objects,
+            about: About {
+                driver: "fake".to_owned(),
+                pointer: (64, 64),
+                tears: model == Model::Full,
+            },
+            news: eventfd(0, flags).expect("a file descriptor"),
             unreached: HashSet::new(),
             clock: Duration::from_secs(1),
             lit_at: HashMap::new(),
@@ -263,7 +289,40 @@ impl FakeCard {
         self.meddle(connector, "link-status", LINK_GOOD + 1);
     }
 
-    /// Plugs in a dock: one more connector.
+    /// The connector with this name.
+    ///
+    /// # Panics
+    ///
+    /// There is none.
+    #[must_use]
+    pub fn connector(&self, name: &str) -> connector::Handle {
+        let inner = self.inner();
+        let found = inner.monitors.iter().find(|m| m.1 == name);
+        found.expect("a connector of the card").0
+    }
+
+    /// Plugs `monitor` into `connector`, or pulls out the one that is there. Whoever drives the card has
+    /// to be told to look.
+    pub fn plug(&self, connector: connector::Handle, monitor: Option<Monitor>) {
+        let mut inner = self.inner();
+        let mut all = inner.monitors.iter_mut();
+        if let Some(port) = all.find(|m| m.0 == connector) {
+            port.2 = monitor;
+        }
+    }
+
+    /// The screen that drives `connector`.
+    #[must_use]
+    pub fn screen_of(&self, connector: connector::Handle) -> Option<crtc::Handle> {
+        let inner = self.inner();
+        let screens = inner.objects.crtcs.iter().map(|c| c.0);
+        screens.into_iter().find(|screen| {
+            let mut on = inner.connectors_on(&inner.objects, *screen);
+            on.any(|c| c.0 == connector)
+        })
+    }
+
+    /// Plugs in a dock: one more connector, with nothing on it.
     ///
     /// # Panics
     ///
@@ -284,6 +343,8 @@ impl FakeCard {
             property.value = 0;
         }
         inner.objects.connectors.push((id, like));
+        let name = format!("DP-{}", inner.monitors.len() + 1);
+        inner.monitors.push((id, name, None));
         id
     }
 
@@ -291,6 +352,7 @@ impl FakeCard {
     pub fn remove_connector(&self, connector: connector::Handle) {
         let mut inner = self.inner();
         inner.objects.connectors.retain(|c| c.0 != connector);
+        inner.monitors.retain(|m| m.0 != connector);
     }
 
     /// Whether `connector` can be on `screen`, which changes with what else hangs on a USB-C port.
@@ -461,6 +523,8 @@ impl Inner {
             };
             let times = if odd == Some(Odd::Twice) { 2 } else { 1 };
             self.events.extend(std::iter::repeat_n(flip, times));
+            // It fails only when nobody has read for 2^64 flips.
+            let _ = rustix::io::write(&self.news, &1_u64.to_ne_bytes());
         }
     }
 
@@ -747,6 +811,52 @@ impl Kernel for FakeCard {
         Ok(inner.objects.clone())
     }
 
+    fn about(&self) -> About {
+        self.inner().about.clone()
+    }
+
+    fn port(&self, id: connector::Handle, _look: bool) -> io::Result<Port> {
+        let inner = self.inner();
+        inner.is_there()?;
+        let found = inner.monitors.iter().find(|m| m.0 == id);
+        let (_, name, monitor) = found.ok_or(Errno::NOENT)?;
+        let properties = inner.objects.connectors.iter().find(|c| c.0 == id);
+        let all = properties.map_or(&[][..], |c| &c.1);
+        let screens = inner.objects.crtcs.iter().map(|c| c.0);
+        let screen = value(all, "CRTC_ID");
+        Ok(Port {
+            id,
+            name: name.clone(),
+            connected: monitor.is_some(),
+            modes: monitor.as_ref().map_or_else(Vec::new, Monitor::timings),
+            millimetres: monitor.as_ref().map(|m| m.millimetres),
+            screens: screens
+                .clone()
+                .filter(|s| !inner.unreached.contains(&(id, *s)))
+                .collect(),
+            screen: screens
+                .into_iter()
+                .find(|s| u64::from(u32::from(*s)) == screen),
+            link_good: named(all, "link-status").map(|p| p.value == LINK_GOOD),
+            varies: monitor.as_ref().is_some_and(|m| m.varies),
+            edid: monitor.as_ref().map(Monitor::edid),
+        })
+    }
+
+    fn old_gamma_steps(&self, _screen: crtc::Handle) -> u32 {
+        256
+    }
+
+    fn pointer_picture(&self, size: (u32, u32), argb: &[u8]) -> io::Result<Dmabuf> {
+        let format = Format {
+            code: Fourcc::Argb8888,
+            modifier: Modifier::Linear,
+        };
+        let picture = memory::buffer(size, format)?;
+        memory::write(&picture, 0, argb)?;
+        Ok(picture)
+    }
+
     fn create_blob(&self, data: &[u8]) -> io::Result<u64> {
         let mut inner = self.inner();
         inner.is_there()?;
@@ -836,7 +946,14 @@ impl Kernel for FakeCard {
 
     /// The kernel does not say here that the card is gone.
     fn flips(&self, out: &mut Vec<Flip>) -> io::Result<()> {
-        out.append(&mut self.inner().events);
+        let mut inner = self.inner();
+        out.append(&mut inner.events);
+        // It has nothing to read where there was none.
+        let _ = rustix::io::read(&inner.news, &mut [0; 8]);
         Ok(())
+    }
+
+    fn news(&self) -> io::Result<OwnedFd> {
+        self.inner().news.as_fd().try_clone_to_owned()
     }
 }

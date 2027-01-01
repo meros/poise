@@ -1,7 +1,6 @@
 use std::fs::File;
 
 use drm::control::{PlaneType, plane};
-use poise_buffer::dmabuf::{DmabufFlags, Plane as BufferPlane};
 use poise_buffer::{Format, Fourcc, Modifier};
 use poise_types::OutputTransform;
 use proptest::prelude::*;
@@ -17,13 +16,7 @@ const LINEAR: Modifier = Modifier::Linear;
 const PACKED: Modifier = Modifier::I915_y_tiled_gen12_rc_ccs;
 
 fn buffer(code: Fourcc, modifier: Modifier) -> Dmabuf {
-    let plane = BufferPlane {
-        fd: tempfile::tempfile().expect("a file").into(),
-        offset: 0,
-        stride: BUFFER.0 * 4,
-    };
-    let format = Format { code, modifier };
-    Dmabuf::new(vec![plane], BUFFER, format, DmabufFlags::empty(), None).expect("a buffer")
+    poise_buffer::fake::buffer(BUFFER, Format { code, modifier }).expect("a buffer")
 }
 
 fn card(fake: &FakeCard) -> Card {
@@ -727,7 +720,7 @@ fn a_screen_is_lit_while_one_that_was_left_dark_goes_off() {
 #[test]
 fn a_buffer_that_no_plane_can_show_is_refused_at_once() {
     let mut desk = desk();
-    let odd = buffer(Fourcc::Yuyv, LINEAR);
+    let odd = buffer(Fourcc::P010, LINEAR);
     assert!(desk.card.framebuffer(&odd, false).is_err());
     // Its alpha counts for nothing, so a plane without one can have it.
     let clear = buffer(Fourcc::Argb8888, LINEAR);
@@ -1252,4 +1245,54 @@ fn a_card_that_pretends_hdr_keeps_what_is_set() {
     let (_, set) = metadata(&pretend);
     assert_ne!(set, blob);
     assert_eq!(pretend.blob(set).expect("still set"), [7; 32]);
+}
+
+#[test]
+fn a_port_says_which_monitor_is_there() {
+    use crate::fake::Monitor;
+    let fake = FakeCard::new(Model::Full);
+    let card = Card::new(Box::new(fake.clone())).expect("a card");
+    let id = fake.connector("DP-2");
+    let other = Monitor {
+        serial: "77".to_owned(),
+        modes: vec![(2560, 1440, 165), (1920, 1080, 60)],
+        ..Monitor::default()
+    };
+    fake.plug(id, Some(other));
+    let port = card.port(id, true).expect("a port");
+    assert!(port.connected && port.link_good == Some(true) && port.screen.is_none());
+    assert_eq!((port.name.as_str(), port.screens.len()), ("DP-2", 2));
+    assert_eq!(port.modes[0].size(), (2560, 1440));
+    assert_eq!(
+        port.modes.iter().map(|m| m.vrefresh()).collect::<Vec<_>>(),
+        [165, 60]
+    );
+    let edid = port.edid.expect("it says who it is");
+    for block in edid.chunks(128) {
+        assert_eq!(block.iter().fold(0_u8, |sum, b| sum.wrapping_add(*b)), 0);
+    }
+    fake.break_link(id);
+    fake.plug(id, None);
+    let port = card.port(id, false).expect("a port");
+    assert!(!port.connected && port.modes.is_empty() && port.edid.is_none());
+    assert_eq!(port.link_good, Some(false));
+    fake.remove_connector(id);
+    assert!(card.port(id, true).is_err());
+}
+
+#[test]
+fn news_can_be_read_while_there_are_flips() {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let mut desk = crate::desk::desk();
+    let news = desk.card.news().expect("a file");
+    let waits = || {
+        let mut files = [PollFd::new(&news, PollFlags::IN)];
+        poll(&mut files, Some(&Timespec::default())).expect("it can be asked") == 1
+    };
+    desk.show(false).expect("a frame");
+    assert!(!waits());
+    desk.fake.advance(crate::desk::FRAME);
+    assert!(waits());
+    desk.card.results(&mut Vec::new()).expect("its flip");
+    assert!(!waits());
 }

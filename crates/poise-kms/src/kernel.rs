@@ -1,11 +1,13 @@
 //! What Poise asks of the kernel for its screens. The real card and [`crate::fake`] answer it.
 
 use std::io;
+use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-use drm::control::{AtomicCommitFlags, crtc, framebuffer};
+use drm::control::{AtomicCommitFlags, connector, crtc, framebuffer};
 use poise_buffer::Dmabuf;
 
+use crate::ports::{About, Port};
 use crate::properties::Objects;
 use crate::request::Request;
 
@@ -13,6 +15,18 @@ use crate::request::Request;
 pub trait Kernel {
     /// What the card has now, and what its properties are set to.
     fn objects(&self) -> io::Result<Objects>;
+
+    fn about(&self) -> About;
+
+    /// `look`: the driver asks the cable who is there, which takes a while. Without it the kernel says
+    /// what it knows.
+    fn port(&self, id: connector::Handle, look: bool) -> io::Result<Port>;
+
+    /// How many steps the ramp of `screen` has by the kernel's old call for it. 0: that has none.
+    fn old_gamma_steps(&self, screen: crtc::Handle) -> u32;
+
+    /// A picture in memory that the pointer's layer reads, from rows of 32 bits a pixel without gaps.
+    fn pointer_picture(&self, size: (u32, u32), argb: &[u8]) -> io::Result<Dmabuf>;
 
     fn create_blob(&self, data: &[u8]) -> io::Result<u64>;
     fn destroy_blob(&self, id: u64) -> io::Result<()>;
@@ -33,6 +47,9 @@ pub trait Kernel {
 
     /// Adds the flips that were done since the last call. It does not wait.
     fn flips(&self, out: &mut Vec<Flip>) -> io::Result<()>;
+
+    /// Can be read while there are flips to ask for.
+    fn news(&self) -> io::Result<OwnedFd>;
 }
 
 /// The kernel says that a screen shows a commit.

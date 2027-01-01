@@ -4,13 +4,15 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::rc::Rc;
 
-use drm::control::{AtomicCommitFlags as Flags, PlaneType, crtc, framebuffer};
+use drm::control::{AtomicCommitFlags as Flags, PlaneType, connector, crtc, framebuffer};
 use poise_buffer::Dmabuf;
 use rustix::io::Errno;
 
 use crate::kernel::{Flip, Kernel};
+use crate::ports::{About, Port};
 use crate::properties::{Id, Kind, Objects, Property, named};
 use crate::request::Request;
 
@@ -75,6 +77,26 @@ impl<K: Kernel> Kernel for PretendHdr<K> {
             }));
         }
         Ok(objects)
+    }
+
+    fn about(&self) -> About {
+        self.card.about()
+    }
+
+    fn port(&self, id: connector::Handle, look: bool) -> io::Result<Port> {
+        self.card.port(id, look)
+    }
+
+    fn old_gamma_steps(&self, screen: crtc::Handle) -> u32 {
+        self.card.old_gamma_steps(screen)
+    }
+
+    fn pointer_picture(&self, size: (u32, u32), argb: &[u8]) -> io::Result<Dmabuf> {
+        self.card.pointer_picture(size, argb)
+    }
+
+    fn news(&self) -> io::Result<OwnedFd> {
+        self.card.news()
     }
 
     fn create_blob(&self, data: &[u8]) -> io::Result<u64> {
@@ -284,6 +306,26 @@ impl<K: Kernel> Kernel for PretendRefusals<K> {
             main.map(|p| u32::from(p.0.id)).collect(),
         );
         Ok(objects)
+    }
+
+    fn about(&self) -> About {
+        self.card.about()
+    }
+
+    fn port(&self, id: connector::Handle, look: bool) -> io::Result<Port> {
+        self.card.port(id, look)
+    }
+
+    fn old_gamma_steps(&self, screen: crtc::Handle) -> u32 {
+        self.card.old_gamma_steps(screen)
+    }
+
+    fn pointer_picture(&self, size: (u32, u32), argb: &[u8]) -> io::Result<Dmabuf> {
+        self.card.pointer_picture(size, argb)
+    }
+
+    fn news(&self) -> io::Result<OwnedFd> {
+        self.card.news()
     }
 
     fn create_blob(&self, data: &[u8]) -> io::Result<u64> {

@@ -1,9 +1,9 @@
 //! What the kernel has for a CRTC and a connector, for `poisectl debug dump`: why a screen is black
 //! although Poise draws on it. Read when asked for, and never changed here.
 
-use poise_kms::HdrMetadata;
+use poise_kms::{Card, HdrMetadata, Kind, Property};
 use serde_json::{Value, json};
-use smithay::reexports::drm::control::{Device as ControlDevice, ResourceHandle, crtc, property};
+use smithay::reexports::drm::control::crtc;
 
 /// The value of a property, as its name where the kernel gives it one.
 enum Prop {
@@ -11,38 +11,24 @@ enum Prop {
     Other(Value),
 }
 
-/// The properties of `object` that are in `names`, in that order. `None`: there is no such property.
-fn read<D: ControlDevice, const N: usize>(
-    dev: &D,
-    object: impl ResourceHandle,
-    names: [&str; N],
-) -> [Option<Prop>; N] {
-    let mut found = [const { None }; N];
-    let Ok(props) = dev.get_properties(object) else {
-        return found;
-    };
-    let (handles, values) = props.as_props_and_values();
-    for (&handle, &raw) in handles.iter().zip(values) {
-        let Ok(info) = dev.get_property(handle) else {
-            continue;
-        };
-        let Some(at) = names.iter().position(|n| info.name().to_str() == Ok(*n)) else {
-            continue;
-        };
-        found[at] = Some(match info.value_type() {
-            property::ValueType::Blob if raw == 0 => Prop::Other(Value::Null),
-            property::ValueType::Blob => match dev.get_property_blob(raw) {
+/// Those of `all` that are in `names`, in that order. `None`: there is no such property.
+fn read<const N: usize>(card: &Card, all: &[Property], names: [&str; N]) -> [Option<Prop>; N] {
+    names.map(|name| {
+        let property = all.iter().find(|p| p.name == name)?;
+        let raw = property.value;
+        Some(match &property.kind {
+            Kind::Blob if raw == 0 => Prop::Other(Value::Null),
+            Kind::Blob => match card.blob(raw) {
                 Ok(bytes) => Prop::Blob(bytes),
                 Err(err) => Prop::Other(json!({ "error": err.to_string() })),
             },
-            property::ValueType::Enum(values) => {
-                let name = values.values().1.iter().find(|v| v.value() == raw);
-                Prop::Other(name.map_or(json!(raw), |v| json!(v.name().to_string_lossy())))
+            Kind::Enum(values) => {
+                let named = values.iter().find(|v| v.1 == raw);
+                Prop::Other(named.map_or(json!(raw), |v| json!(v.0)))
             }
             _ => Prop::Other(json!(raw)),
-        });
-    }
-    found
+        })
+    })
 }
 
 fn as_json(prop: Option<Prop>, blob: impl Fn(&[u8]) -> Value) -> Value {
@@ -86,9 +72,9 @@ fn metadata(bytes: &[u8]) -> Value {
 }
 
 /// In every field `null` is "not set" and `"none"` is "the driver has no such property".
-pub(super) fn crtc_json<D: ControlDevice>(dev: &D, crtc: crtc::Handle) -> Value {
+pub(super) fn crtc_json(card: &Card, crtc: crtc::Handle, all: &[Property]) -> Value {
     let [active, degamma, ctm, gamma] =
-        read(dev, crtc, ["ACTIVE", "DEGAMMA_LUT", "CTM", "GAMMA_LUT"]);
+        read(card, all, ["ACTIVE", "DEGAMMA_LUT", "CTM", "GAMMA_LUT"]);
     let active = match active {
         Some(Prop::Other(value)) => value.as_u64().map(|v| v == 1),
         _ => None,
@@ -102,10 +88,7 @@ pub(super) fn crtc_json<D: ControlDevice>(dev: &D, crtc: crtc::Handle) -> Value 
     })
 }
 
-pub(super) fn connector_json<D: ControlDevice>(
-    dev: &D,
-    connector: smithay::reexports::drm::control::connector::Handle,
-) -> Value {
+pub(super) fn connector_json(card: &Card, all: &[Property]) -> Value {
     let names = [
         "link-status",
         "DPMS",
@@ -113,7 +96,7 @@ pub(super) fn connector_json<D: ControlDevice>(
         "max bpc",
         "HDR_OUTPUT_METADATA",
     ];
-    let [link, dpms, space, bpc, hdr] = read(dev, connector, names);
+    let [link, dpms, space, bpc, hdr] = read(card, all, names);
     let blob = |_: &[u8]| Value::Null;
     json!({
         "link_status": as_json(link, blob),

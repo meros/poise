@@ -7,7 +7,6 @@ use std::time::Duration;
 use crate::fake::{Attempt, Calls, FakeCard, Model, Seen};
 use crate::{Card, CommitId, Crop, Outcome, Place, Refusal};
 use drm::control::Mode;
-use poise_buffer::dmabuf::{DmabufFlags, Plane as BufferPlane};
 use poise_buffer::{Dmabuf, Fence, Format, Fourcc, Modifier};
 use poise_math::YuvCoding;
 use poise_types::OutputTransform;
@@ -36,13 +35,7 @@ pub fn mode(clock: u32) -> Mode {
 }
 
 pub fn buffer(code: Fourcc, size: (u32, u32), modifier: Modifier) -> Dmabuf {
-    let plane = BufferPlane {
-        fd: tempfile::tempfile().expect("a file").into(),
-        offset: 0,
-        stride: size.0 * 4,
-    };
-    let format = Format { code, modifier };
-    Dmabuf::new(vec![plane], size, format, DmabufFlags::empty(), None).expect("a buffer")
+    poise_buffer::fake::buffer(size, Format { code, modifier }).expect("a buffer")
 }
 
 pub struct Desk {

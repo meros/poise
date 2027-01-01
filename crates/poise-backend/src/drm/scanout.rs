@@ -27,7 +27,7 @@ mod pictures;
 
 use std::time::{Duration, Instant};
 
-use poise_buffer::{CardAllocator, CardBuffer, CardFile, Dmabuf, Fence, FormatSet, Layouts, Slot};
+use poise_buffer::{CardAllocator, CardBuffer, Dmabuf, Fence, FormatSet, Layouts, Slot};
 use poise_kms::{Card, CommitId, Crop};
 use poise_math::{LinearRgba, Point, Rect, YuvCoding};
 use poise_render::gles::DEFAULT_CLEAR_LINEAR;
@@ -38,8 +38,6 @@ use poise_render::{
 use poise_scene::DamageTracker;
 use poise_types::{AdaptiveSync, OutputId, OutputTransform};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
-use smithay::reexports::drm::Device as DrmCapDevice;
-use smithay::reexports::drm::DriverCapability;
 use tracing::{debug, info, trace};
 
 use crate::desktop_compat::monotonic_now;
@@ -123,8 +121,6 @@ pub struct KmsOutputPresenter {
     planner: Planner,
     pub draw: Drawing,
     pub show: Showing<FrameBuffer>,
-    /// The card, for the pointer's buffers and what a connector says.
-    pub(super) file: CardFile,
     pub output_id: OutputId,
     pub name: String,
     pub scale: f32,
@@ -230,14 +226,12 @@ impl KmsOutputPresenter {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         card: &Card,
-        file: CardFile,
         screen: Screen,
         name: String,
         scale: f32,
         (direct_scanout_enabled, hardware_cursor_enabled): (bool, bool),
         allocator: CardAllocator,
         drawn_formats: &FormatSet,
-        cursor_size: (u32, u32),
     ) -> Self {
         let (phys_w, phys_h) = screen.mode.size();
         let mut planes = card.planes();
@@ -253,16 +247,14 @@ impl KmsOutputPresenter {
             "selected KMS swapchain format"
         );
         let size = (u32::from(phys_w).max(1), u32::from(phys_h).max(1));
-        let async_flip_supported = file
-            .get_driver_capability(DriverCapability::AtomicASyncPageFlip)
-            .is_ok_and(|v| v != 0);
+        let about = card.about();
+        let (async_flip_supported, pointer) = (about.tears, about.pointer);
         let power = OutputPower::new(card.is_lit(screen.crtc));
         let late_draw = LateDraw::new(refresh_period(mode_refresh_mhz(&screen.mode)));
         Self {
             planner: Planner::new(),
             draw: Drawing::new(allocator, size, sdr_layouts, hdr_layouts),
             show: Showing::new(screen),
-            file,
             output_id: OutputId(0),
             name,
             scale: scale.clamp(0.25, 8.0),
@@ -270,7 +262,7 @@ impl KmsOutputPresenter {
             hardware_cursor_enabled,
             overlays_enabled: true,
             async_flip_supported,
-            cursor_size: (cursor_size.0.max(32), cursor_size.1.max(32)),
+            cursor_size: (pointer.0.max(32), pointer.1.max(32)),
             cursor_theme: CursorThemeCache::from_env(),
             cursor_signature: None,
             draw_at: None,
