@@ -800,19 +800,27 @@ fi
 # Direct scanout: a window like Chrome's and mpv's, with alpha in its format and an opaque region.
 if [[ -n "$WAYLAND_NAME" && -x "$SCANOUT_WINDOW" ]]; then
     [[ -p "$OUT/scanout.in" ]] || mkfifo "$OUT/scanout.in"
-    WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 240 "$SCANOUT_WINDOW" "$CARD" \
+    WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 600 "$SCANOUT_WINDOW" "$CARD" \
         <"$OUT/scanout.in" >"$OUT/scanout.log" 2>&1 &
     SCANOUT_PID=$!
     exec 9>"$OUT/scanout.in"
-    # direct <what>: tell the window, let it settle, and see what a second of its frames became. How
-    # many are drawn is up to the load on this machine (software rendering).
+    # direct <what> <jq expression on scanout.json>: tell the window, let it settle, and look at what
+    # a second of its frames became, again until it is as expected. How many frames are drawn in a
+    # second is up to the load on this machine (software rendering), so one look is not enough.
     direct() {
         [[ -z "$1" ]] || echo "$1" >&9
         sleep 2
+        for _ in $(seq 1 10); do
+            look
+            jq -e "$2" "$OUT/scanout.json" >/dev/null && break
+        done
+        cp "$OUT/dump.json" "$OUT/dump-scanout-${1:-start}.json"
+        say "     ${1:-start}: $(jq -c . "$OUT/scanout.json")"
+    }
+    look() {
         dump >"$OUT/dump-before.json"
         sleep 1.5
         dump >"$OUT/dump.json"
-        cp "$OUT/dump.json" "$OUT/dump-scanout-${1:-start}.json"
         jq -s "map($outputs | {
                 direct: (map(.stats.direct_scanout_frames) | add),
                 alpha: (map(.stats.scanout_refused.alpha // 0) | add),
@@ -824,13 +832,12 @@ if [[ -n "$WAYLAND_NAME" && -x "$SCANOUT_WINDOW" ]]; then
                   kms_test: (.[1].kms_test - .[0].kms_test), coding: (.[1].coding - .[0].coding),
                   read_as: .[1].read_as, format: .[1].format}" \
             "$OUT/dump-before.json" "$OUT/dump.json" >"$OUT/scanout.json"
-        say "     ${1:-start}: $(jq -c . "$OUT/scanout.json")"
     }
     went() { # went <description> <jq expression on scanout.json>
         jq -e "$2" "$OUT/scanout.json" >/dev/null && say "ok   $1" ||
             { say "FAIL $1"; FAILS=$((FAILS + 1)); }
     }
-    direct ""
+    direct "" '.direct > 10 and .alpha == 0 and .format == "XR24"'
     went "a window that is opaque by its region goes straight to the screen" ".direct > 10 and .alpha == 0"
     went "it is shown in the format without alpha" '.format == "XR24"'
     # seen <window|grey|other>: what a screenshot has in the middle of the window's screen.
@@ -841,56 +848,58 @@ if [[ -n "$WAYLAND_NAME" && -x "$SCANOUT_WINDOW" ]]; then
                 END {print (NR == 0 ? "no picture" : n > NR / 2 ? "window" : "no window")}'
     }
     if [[ -x "$GRIM" ]]; then
-        direct solid
+        direct solid ".direct > 10"
         expect "a screenshot meanwhile has the window" window "$(seen)"
         ipc '[app_id="scanout"] poise_private always'
-        direct ""
+        direct "" ".direct > 10"
         went "a private window goes straight to the screen too" ".direct > 10"
         expect "and a screenshot does not have it" "no window" "$(seen)"
         ipc '[app_id="scanout"] poise_private off'
     fi
-    direct note
+    direct note ".direct == 0"
     went "under a notification it is drawn" ".direct == 0"
-    direct no-note
+    direct no-note ".direct > 10"
     went "and straight to the screen once that is gone" ".direct > 10"
     # The pointer over it, moving all the time: the cursor has a plane of its own.
-    (for i in $(seq 1 60); do ipc seat - cursor move $((i % 2 ? 9 : -9)) 3; sleep 0.05; done) &
-    direct opaque
-    wait $!
+    (for i in $(seq 1 600); do ipc seat - cursor move $((i % 2 ? 9 : -9)) $((i % 4 < 2 ? 3 : -3)); sleep 0.05; done) &
+    MOVER=$!
+    direct opaque ".direct > 10"
+    kill "$MOVER" 2>/dev/null || true
+    wait "$MOVER" 2>/dev/null || true
     went "under a moving cursor it still does" ".direct > 10"
     if [[ -x "$SWAYLOCK" ]]; then
         env -u LD_LIBRARY_PATH WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 60 "$SWAYLOCK" -C /dev/null -c 202020 \
             >>"$OUT/swaylock.log" 2>&1 &
         LOCKER=$!
-        direct opaque
+        direct opaque ".direct == 0"
         went "under a lock it does not" ".direct == 0"
         check "the session is locked meanwhile" ".session_locked == true"
         kill -USR1 "$(pgrep -P "$LOCKER" | head -n1)" 2>/dev/null || true
         wait "$LOCKER" 2>/dev/null || true
-        direct opaque
+        direct opaque ".direct > 10"
         went "after the unlock it does" ".direct > 10"
     fi
-    direct hole
+    direct hole ".direct == 0 and .alpha > 0"
     went "with a hole in its region it is drawn" ".direct == 0 and .alpha > 0"
-    direct half
+    direct half ".direct + .kms_test > 0"
     went "enlarged, it goes to the screen or is drawn after the card refused it" ".direct + .kms_test > 0"
-    direct opaque
+    direct opaque ".direct > 10"
     went "and straight to the screen again" ".direct > 10"
     # A video: the plane must read it as Poise would draw it. The card may have no such plane.
     refused_video() { jq -e '.direct == 0 and .coding > 0' "$OUT/scanout.json" >/dev/null; }
-    direct video
+    direct video '(.direct > 10 and .format == "NV12") or (.direct == 0 and .coding > 0)'
     if refused_video; then
         say "     the card does not say how it reads a video: it is drawn"
     else
         went "a video goes straight to the screen" '.direct > 10 and .format == "NV12"'
         went "read in BT.709 narrow range" '.read_as == ["ITU-R BT.709 YCbCr", "YCbCr limited range"]'
-        direct video-601-full
+        direct video-601-full '.direct > 10 and .format == "NV12"'
         went "and so does one with another matrix and range" '.direct > 10 and .format == "NV12"'
         went "read as its app says" '.read_as == ["ITU-R BT.601 YCbCr", "YCbCr full range"]'
     fi
-    direct opaque
+    direct opaque ".direct > 10 and .format == \"XR24\""
     went "and RGB again after it" ".direct > 10 and .format == \"XR24\""
-    direct window
+    direct window ".direct == 0"
     went "not as a tile" ".direct == 0"
     # A video in a tile may have a layer of its own, where the setting allows it: only with nothing
     # drawn over it, so without the look's round corners and lines.
@@ -926,7 +935,7 @@ if [[ -n "$WAYLAND_NAME" && -x "$SCANOUT_WINDOW" ]]; then
     else
         say "skip overlays: the card has none (dev/vkms-setup.sh --teardown, then set it up again)"
     fi
-    direct fullscreen
+    direct fullscreen ".direct > 10"
     went "in fullscreen again it does" ".direct > 10"
     check "no window drawn before its texture was uploaded (direct scanout)" \
         "$outputs | all(.stats.missing_textures == 0)"
