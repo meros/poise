@@ -47,6 +47,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   and keeps inside the screen, if the app asks for that. Before, a part of it could end up off the screen.
 - **Menus get the keys themselves:** While an app has a menu open, that menu has the keyboard, as in GNOME and KDE, and
   its window has it again when the menu closes. Before, it stayed on the window, and an app could miss keys in its menu.
+- **What a share hides stays out of your own picture:** With the OpenGL renderer, the covers over private windows in a
+  screen share could show on your own screen until something changed there. On a screen in HDR, a share also made Poise
+  do much more work for each picture.
 - **Parts of a window lie in the right order:** Where an app puts its video or page below its window, that covered the
   buttons and subtitles on top of it, and of two parts the wrong one was in front.
 - **A part of a window goes with the part it is in:** When an app hid a part that has other parts in it, those stayed on

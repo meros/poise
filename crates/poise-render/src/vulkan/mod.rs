@@ -49,7 +49,7 @@ use dmabuf::Use;
 use frame::{FrameContext, Output, Pyramid};
 use memory_target::{MemoryKey, MemoryTarget};
 use pipelines::Pipelines;
-use pool::{Environment, FramePlan, OutputPool, PoolKey, Redraw, vk_format};
+use pool::{Environment, FramePlan, OutputPool, Redraw, vk_format};
 use recorder::Recorder;
 use textures::{SpareImages, Texture, take_where, upload_new};
 
@@ -657,7 +657,7 @@ impl VulkanRenderBackend {
                     pool.finish(plan);
                 }
                 self.let_go_of_copied(&shown);
-                self.make_room_for_copies(key.output.format, now);
+                self.make_room_for_copies(key.format, now);
                 Ok((stats, fence))
             }
             Err(e) => {
@@ -709,7 +709,7 @@ impl VulkanRenderBackend {
         done
     }
 
-    fn pool_mut(&mut self, key: PoolKey) -> Option<&mut OutputPool> {
+    fn pool_mut(&mut self, key: OutputPoolKey) -> Option<&mut OutputPool> {
         self.res_mut().pools.iter_mut().find(|p| p.key == key)
     }
 
@@ -729,10 +729,7 @@ impl VulkanRenderBackend {
             now,
             self.scene_format,
         );
-        let key = PoolKey {
-            output: OutputPoolKey::from_output(graph.output_rect, w, h, format),
-            capture,
-        };
+        let key = OutputPoolKey::from_output(graph.output_rect, (w, h), format, capture);
         let dev = &self.dev;
         let pools = &mut self.res.as_mut().expect("resources live until drop").pools;
         let mut stale: Vec<Image> = Vec::new();
@@ -741,13 +738,7 @@ impl VulkanRenderBackend {
             Some(at) => Ok(at),
             None => {
                 // The output's pool in another format holds an old picture from now on.
-                let elsewhere = |p: &OutputPool| {
-                    let output = OutputPoolKey {
-                        format,
-                        ..p.key.output
-                    };
-                    PoolKey { output, ..p.key } != key
-                };
+                let elsewhere = |p: &OutputPool| OutputPoolKey { format, ..p.key } != key;
                 while let Some(old) = pools.iter().position(|p| !elsewhere(p)) {
                     stale.extend(pools.swap_remove(old).into_images());
                 }
@@ -779,7 +770,7 @@ impl VulkanRenderBackend {
     /// loses its scene.
     fn release_idle(
         &mut self,
-        keep: Option<(PoolKey, &Target<'_>)>,
+        keep: Option<(OutputPoolKey, &Target<'_>)>,
         now: Instant,
         after: Duration,
     ) {
@@ -856,7 +847,7 @@ impl VulkanRenderBackend {
     fn record(
         &mut self,
         graph: &RenderGraph,
-        key: PoolKey,
+        key: OutputPoolKey,
         target: &Target<'_>,
         shown: &[u64],
         quant_steps: f32,
@@ -975,7 +966,7 @@ impl VulkanRenderBackend {
     /// the glyph atlas say has not happened. The output's targets are made again, and the atlas is
     /// uploaded whole. Client textures are left as they were: a frame only samples them, though it
     /// takes dmabufs over and may have waited for their clients.
-    fn forget_unfinished_frame(&mut self, key: PoolKey, target: &Target<'_>, shown: &[u64]) {
+    fn forget_unfinished_frame(&mut self, key: OutputPoolKey, target: &Target<'_>, shown: &[u64]) {
         self.upload_whole_atlas = true;
         let res = self.res_mut();
         let mut copies = Vec::new();

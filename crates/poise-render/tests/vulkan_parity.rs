@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use mirror::Mirror;
 use poise_math::{ColorDescription, LinearRgba, Mat4, Rect, RenderingIntent, Squircle, Srgba};
+use poise_render::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderer, target_allocations};
 use poise_render::{
     CaptureLook, CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, RenderPass, RgbaFrame,
     TargetFormat, VulkanDevicePreference, VulkanRenderBackend,
@@ -1341,34 +1342,81 @@ fn captures_have_their_own_size_and_background() {
 }
 
 /// The frames of an output build on each other, and a capture of the same output between two of them
-/// draws something else in the same place.
+/// draws something else in the same place: another background, or covers over private windows with
+/// all else as on the screen. A screen has a few buffers, so the next frame goes into one that is two
+/// frames old, and brings the damage of the frame before with it.
 #[test]
 fn a_capture_does_not_show_in_the_next_partial_frame() {
-    let mut vulkan = VulkanRenderBackend::new_validated(VulkanDevicePreference::Software).unwrap();
-    // Without one of these an x-ray blur is drawn again in the next frame.
-    for (id, w, h, seed) in [(1, 200, 150, 0), (3, 260, 110, 2)] {
-        let px = pixels(w, h, seed, false);
-        vulkan.import_rgba8(id, w, h, &px, false).unwrap();
-    }
+    let mut gpu = gpu();
+    let textures = gpu.textures.clone();
     let all = || vec![OUTPUT];
     let frame = |i: usize, damage| card_and_square(1.0, true, square(i), damage);
-    vulkan.render_rgba_with_age(&frame(0, all()), 0).unwrap();
-    let other = graph(1.0, vec![over_backdrop([])]);
-    let look = CaptureLook {
-        clear_color: LinearRgba::new(1.0, 0.0, 0.0, 1.0),
-        wallpaper: false,
+    let cover = solid(
+        Rect::new(110.0, 60.0, 120.0, 90.0),
+        LinearRgba::new(0.0, 0.9, 0.1, 1.0),
+        None,
+    );
+    let covered = graph(1.0, vec![over_backdrop([cover])]);
+    let as_the_screen = CaptureLook {
+        clear_color: DEFAULT_CLEAR_LINEAR,
+        wallpaper: true,
         size: (400, 300),
     };
-    vulkan.capture_rgba(&other, look).unwrap();
-    let damage = vec![square(0), square(1)];
-    let (stats, partial) = vulkan.render_rgba_with_age(&frame(1, damage), 1).unwrap();
-    assert!(
-        stats.partial_damage_active,
-        "the capture cost a full redraw"
-    );
-    let (_, whole) = vulkan.render_rgba(&frame(1, all())).unwrap();
-    assert!(worst_delta(&partial, &whole) <= 1);
-    assert_eq!(vulkan.validation_messages(), Some(0));
+    let red = CaptureLook {
+        clear_color: LinearRgba::new(1.0, 0.0, 0.0, 1.0),
+        wallpaper: false,
+        ..as_the_screen
+    };
+    for (what, look) in [("covers", as_the_screen), ("red", red)] {
+        gpu.render_rgba_with_age(&frame(0, all()), &textures, 0)
+            .unwrap();
+        gpu.capture(&covered, look);
+        let next = frame(1, vec![square(0), square(1)]);
+        let gles: &mut GlesRenderer = &mut gpu;
+        let (gles_stats, gles_partial) = gles.render_rgba_with_age(&next, &textures, 2).unwrap();
+        let (_, gles_whole) = gles
+            .render_rgba_with_age(&frame(1, all()), &textures, 0)
+            .unwrap();
+        let vulkan = gpu.vulkan();
+        let (vulkan_stats, vulkan_partial) = vulkan.render_rgba_with_age(&next, 2).unwrap();
+        let (_, vulkan_whole) = vulkan.render_rgba(&frame(1, all())).unwrap();
+        for (renderer, stats, partial, whole) in [
+            ("OpenGL", gles_stats, gles_partial, gles_whole),
+            ("Vulkan", vulkan_stats, vulkan_partial, vulkan_whole),
+        ] {
+            let off = worst_delta(&partial, &whole);
+            // A partial frame of OpenGL is as much off without a capture.
+            assert!(off <= 2, "{renderer}, {what}: {off} off a full redraw");
+            assert!(
+                stats.partial_damage_active,
+                "{renderer}, {what}: the capture cost a full redraw"
+            );
+        }
+    }
+    assert_eq!(gpu.vulkan().validation_messages(), Some(0));
+}
+
+/// A capture of an HDR screen has the colours of an SDR one, and so targets of another format.
+#[test]
+fn captures_of_an_hdr_screen_make_no_targets_after_the_second_frame() {
+    let mut gpu = gpu();
+    let textures = gpu.textures.clone();
+    let look = CaptureLook {
+        clear_color: DEFAULT_CLEAR_LINEAR,
+        wallpaper: true,
+        size: (400, 300),
+    };
+    let mut made = Vec::new();
+    for i in 0..5 {
+        let mut screen = card_and_square(1.0, true, square(i), vec![square(i), square(i + 1)]);
+        screen.output_color = ColorDescription::hdr10_bt2020_pq(1000.0, 203.0);
+        let gles: &mut GlesRenderer = &mut gpu;
+        gles.render_rgba_with_age(&screen, &textures, 1).unwrap();
+        gpu.vulkan().render_rgba_with_age(&screen, 1).unwrap();
+        gpu.capture(&graph(1.0, vec![over_backdrop([])]), look);
+        made.push((target_allocations(), gpu.vulkan().target_allocations()));
+    }
+    assert!(made[1..].iter().all(|m| *m == made[1]), "{made:?}");
 }
 
 /// Every kind of frame for the CPU has its own target. One that no frame has used for a while is

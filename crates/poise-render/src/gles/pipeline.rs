@@ -526,12 +526,14 @@ impl GlesPipeline {
         }
         // The output changed to another scene format: its old pool misses what is drawn from now on,
         // so coming back must start with a new one.
-        let place = |k: &OutputPoolKey| (k.origin_x, k.origin_y, k.width, k.height);
         let old: Vec<OutputPoolKey> = self
             .output_pools
             .keys()
-            .filter(|k| place(k) == place(&key))
             .copied()
+            .filter(|k| {
+                let format = key.format;
+                OutputPoolKey { format, ..*k } == key
+            })
             .collect();
         for k in old {
             if let Some(pool) = self.output_pools.remove(&k) {

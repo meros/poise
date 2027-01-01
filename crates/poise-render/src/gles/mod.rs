@@ -327,6 +327,7 @@ impl GlesRenderBackend {
             None,
             0,
             false,
+            false,
         )?;
         Ok(stats)
     }
@@ -363,6 +364,7 @@ impl GlesRenderBackend {
             None,
             buffer_age,
             is_10bit_target,
+            false,
         )
     }
 
@@ -404,6 +406,7 @@ impl GlesRenderBackend {
             Some(&mut rgba),
             buffer_age,
             false,
+            false,
         )?;
         Ok((stats, rgba))
     }
@@ -438,6 +441,7 @@ impl GlesRenderBackend {
             readback_out,
             0,
             false,
+            true,
         );
         if let Some(wallpaper) = hidden_wallpaper {
             self.wallpaper_texture = wallpaper;
@@ -460,6 +464,7 @@ impl GlesRenderBackend {
         readback_out: Option<&mut Vec<u8>>,
         buffer_age: u8,
         is_10bit_target: bool,
+        capture: bool,
     ) -> Result<(FrameStats, Option<Fence>), RenderError> {
         let (out_w, out_h) = (size.0.max(1) as i32, size.1.max(1) as i32);
         let scale = scale.clamp(0.25, 8.0);
@@ -495,6 +500,7 @@ impl GlesRenderBackend {
             buffer_age,
             is_10bit_target,
             uploaded,
+            capture,
         };
         let mut render_res: Result<(), RenderError> = Ok(());
         frame.with_gl(|gl| {

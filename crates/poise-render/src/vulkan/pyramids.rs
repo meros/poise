@@ -9,13 +9,14 @@ use tracing::warn;
 use super::device::{Device, Image, ImageKind};
 use super::frame::Pyramid;
 use super::pipelines::{Pipelines, Program};
-use super::pool::{PoolKey, vk_format};
+use super::pool::vk_format;
 use super::recorder::Recorder;
 use super::textures::{SpareImages, Texture};
 use super::{VulkanRenderBackend, frame, shaders};
 use crate::backend::{FrameStats, RenderError};
 use crate::copies::{self, Wanted};
 use crate::graph::RenderGraph;
+use crate::targets::OutputPoolKey;
 use crate::targets::TargetFormat;
 
 impl VulkanRenderBackend {
@@ -25,11 +26,11 @@ impl VulkanRenderBackend {
     pub(super) fn build_pyramids(
         &mut self,
         graph: &RenderGraph,
-        (key, once): (PoolKey, bool),
+        (key, once): (OutputPoolKey, bool),
         now: Instant,
         stats: &mut FrameStats,
     ) -> Result<(), RenderError> {
-        let format = key.output.format;
+        let format = key.format;
         let primaries = graph.working_primaries();
         let frame_seq = self.frame_seq;
         let res = self.res.as_mut().expect("resources live until drop");
