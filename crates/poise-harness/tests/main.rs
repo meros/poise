@@ -96,6 +96,7 @@ mod overview_moves;
 mod overview_names;
 mod overview_put_away;
 mod part_styles;
+mod pen_messages;
 mod per_output_scale;
 mod pins;
 mod pointer_during_drag;
