@@ -2,8 +2,8 @@
 //!
 //! Poise has one xkb state for the seat, shared by every physical keyboard. When its locked
 //! modifiers change, smithay calls `SeatHandler::led_state_changed`; the new state is kept here
-//! with a generation counter, and the DRM backend sets the lights of every libinput keyboard when
-//! the generation moves on, and of a keyboard plugged in later as soon as it appears, as sway does.
+//! with a generation counter, and the DRM backend tells `poise-devices` when the
+//! generation moves on, which sets them on every keyboard, also on one that is plugged in later, as sway does.
 //! Headless and nested backends have no lights: for them this is only state, shown in
 //! `poisectl debug dump`.
 //!
@@ -12,9 +12,9 @@
 //! new keyboard because each has its own state; here a keyboard plugged in later shares the seat's
 //! state, so it gets the current lights instead, and a Num Lock the user turned off stays off.
 
+use poise_devices::Lights;
 use serde_json::{Value, json};
 use smithay::input::keyboard::{KeyboardHandle, LedState};
-use smithay::reexports::input::{self as libinput_rs, DeviceCapability};
 use tracing::debug;
 
 use crate::state::PoiseState;
@@ -67,33 +67,13 @@ impl KeyboardLeds {
     }
 }
 
-/// libinput's light bits for `state`. A light the keymap does not have stays off.
+/// A light the keymap does not have stays off.
 #[must_use]
-pub fn libinput_leds(state: LedState) -> libinput_rs::Led {
-    let mut leds = libinput_rs::Led::empty();
-    if state.num == Some(true) {
-        leds |= libinput_rs::Led::NUMLOCK;
-    }
-    if state.caps == Some(true) {
-        leds |= libinput_rs::Led::CAPSLOCK;
-    }
-    if state.scroll == Some(true) {
-        leds |= libinput_rs::Led::SCROLLLOCK;
-    }
-    leds
-}
-
-/// Set the lights of every keyboard among `devices` to `state`.
-pub(crate) fn update_device_leds<'a>(
-    devices: impl IntoIterator<Item = &'a mut libinput_rs::Device>,
-    state: LedState,
-) {
-    let leds = libinput_leds(state);
-    for device in devices
-        .into_iter()
-        .filter(|d| d.has_capability(DeviceCapability::Keyboard))
-    {
-        device.led_update(leds);
+pub fn lights(state: LedState) -> Lights {
+    Lights {
+        num_lock: state.num == Some(true),
+        caps_lock: state.caps == Some(true),
+        scroll_lock: state.scroll == Some(true),
     }
 }
 
@@ -163,26 +143,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lights_map_to_libinput_bits_and_unknown_lights_stay_off() {
-        assert_eq!(
-            libinput_leds(LedState::default()),
-            libinput_rs::Led::empty()
-        );
+    fn a_light_that_the_keymap_does_not_have_stays_off() {
+        assert_eq!(lights(LedState::default()), Lights::default());
         let caps = LedState {
             num: Some(false),
             caps: Some(true),
             scroll: None,
         };
-        assert_eq!(libinput_leds(caps), libinput_rs::Led::CAPSLOCK);
-        let all = LedState {
-            num: Some(true),
-            caps: Some(true),
-            scroll: Some(true),
+        let only = Lights {
+            caps_lock: true,
+            ..Lights::default()
         };
-        assert_eq!(
-            libinput_leds(all),
-            libinput_rs::Led::NUMLOCK | libinput_rs::Led::CAPSLOCK | libinput_rs::Led::SCROLLLOCK
-        );
+        assert_eq!(lights(caps), only);
     }
 
     #[test]

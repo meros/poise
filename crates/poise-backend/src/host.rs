@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction};
+use poise_devices::Signal;
 use poise_host::control::{ClientInfo, Ended, FromHost, FromPoise, Lock, Welcome};
 use poise_host::wire::Link;
 use poise_math::Point;
@@ -165,13 +166,6 @@ pub struct Pretend {
 
 /// For tests: a fault in Poise that an app sets off with a window of this title.
 pub static CRASH_ON_TITLE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// What the seat session hears from the host, for the DRM backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SeatSignal {
-    Pause,
-    Activate,
-}
 
 /// An app as the host knows it.
 struct HostApp {
@@ -446,12 +440,9 @@ impl PoiseState {
                     channel.send(&FromPoise::Pong { id });
                     let _ = channel.flush();
                 }
-                FromHost::Pause => host.channel.borrow_mut().seat.push_back(SeatSignal::Pause),
+                FromHost::Pause => host.channel.borrow_mut().seat.push_back(Signal::Pause),
                 FromHost::Activate => {
-                    host.channel
-                        .borrow_mut()
-                        .seat
-                        .push_back(SeatSignal::Activate);
+                    host.channel.borrow_mut().seat.push_back(Signal::Activate);
                 }
                 FromHost::DeviceOpened { path, .. } => {
                     warn!(path, "poise-host opened a device nobody waits for");

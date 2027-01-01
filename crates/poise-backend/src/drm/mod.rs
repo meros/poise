@@ -32,7 +32,6 @@ pub mod host_session;
 mod in_flight;
 mod input;
 mod late_draw;
-mod libinput_config;
 mod link;
 pub mod output;
 pub mod power;
@@ -44,39 +43,37 @@ mod sleep;
 mod stall_watch;
 mod takeover;
 mod turns;
-pub mod untold;
 mod vrr;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use calloop::{LoopHandle, RegistrationToken};
+use calloop::generic::Generic;
+use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
+use poise_devices::cards::{CardNews, Cards, primary_card};
+use poise_devices::devices::NoReader;
+use poise_devices::libinput::LibinputReader;
+use poise_devices::opener::place_in_sys;
 use poise_devices::recording::Recorder;
+use poise_devices::{Devices, LibSeat, Opener, Reader, SharedSession};
 use poise_kms::pretend;
 use poise_render::{Renderer, RendererPreference};
-use poise_types::input::DeviceId;
 use serde_json::json;
-use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
-use smithay::backend::session::Event as SessionEvent;
-use smithay::backend::session::Session;
-use smithay::backend::session::libseat::LibSeatSession;
-use smithay::backend::udev::{self, UdevBackend, UdevEvent};
 use smithay::reexports::drm::control::{Device as ControlDevice, PlaneType};
-use smithay::reexports::input::{self as libinput_rs, Libinput};
 use tracing::{debug, info, warn};
 
 use crate::auto_renderer::Guard;
 use crate::capture::service_captures;
 use crate::drm::gpu_restore::{GpuRestore, RESTORE_LIMIT, VulkanWaker};
 use crate::drm::health::FLIP_TIMEOUT;
-use crate::drm::host_session::{HostSession, SeatSession};
+use crate::drm::host_session::HostSession;
 use crate::drm::scanout::KmsOutputPresenter;
-use crate::host::{Pretend, SeatSignal};
+use crate::host::Pretend;
 use crate::keys::emergency::EmergencyChord;
 use crate::outputs::TestMonitor;
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
@@ -149,8 +146,11 @@ impl Default for DrmConfig {
 }
 
 struct DrmRuntime {
-    session: SeatSession,
-    libinput: Libinput,
+    session: SharedSession,
+    /// The same session, when `poise-host` has the seat.
+    host: Option<HostSession>,
+    /// The input devices, and whether the session is here.
+    devices: Devices,
     gpus: HashMap<libc::dev_t, GpuDevice>,
     /// Every card that was opened, also one that could not be used.
     opened_cards: HashMap<libc::dev_t, PathBuf>,
@@ -160,7 +160,6 @@ struct DrmRuntime {
     cards_to_retry: HashMap<libc::dev_t, RegistrationToken>,
     primary_gpu_id: Option<libc::dev_t>,
     loop_handle: LoopHandle<'static, PoiseState>,
-    session_active: bool,
     /// Steps the scene's springs from refresh to refresh.
     springs: SpringClock,
     /// Raw modifier tracker for the hard-wired Ctrl+Alt+Shift+Escape emergency exit.
@@ -173,11 +172,9 @@ struct DrmRuntime {
     /// GPUs whose connectors are ignored because they are not the primary (render) GPU.
     ignored_secondary_gpus: HashSet<libc::dev_t>,
     last_health_log: Instant,
-    /// Live libinput devices, re-configured when the input config generation changes.
-    input_devices: Vec<(libinput_rs::Device, DeviceId)>,
     input_recorder: Option<Recorder>,
     applied_input_generation: u64,
-    /// `state.keyboard_leds` generation last set on the libinput keyboards.
+    /// `state.keyboard_leds` generation last set on the keyboards.
     applied_led_generation: u64,
     /// `DrmConfig::devices`, canonicalized. Empty: every card on the seat.
     device_allowlist: Vec<PathBuf>,
@@ -214,8 +211,6 @@ struct DrmRuntime {
     /// `poise_test_session` may pause and resume the session.
     test_session_switches: bool,
     sleep_watch: sleep::SleepWatch,
-    /// Input devices that were revoked although the session seems to be here.
-    untold: untold::Untold,
     /// By port: monitors that only seem to be there (`poise_test_monitor`).
     test_monitors: HashMap<String, TestMonitor>,
     /// `poise_test_bad_link`, until the next look at the connectors.
@@ -257,7 +252,7 @@ impl BackendLoopHooks for DrmHooks {
             let extra = json!({
                 "gpu_memory": gpu_memory,
                 "dmabuf_imports": state_dmabuf_imports,
-                "session_active": rt_ref.session_active,
+                "session_active": rt_ref.devices.is_here(),
                 "session_pauses": rt_ref.session_pauses,
                 "gpu_restoring": rt_ref.gpu_restoring(),
                 "vulkan_failures": rt_ref.vulkan_failures,
@@ -342,7 +337,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     // Under `poise-host --seat` the host holds the seat and its devices, so they outlive this
     // process; a Poise after the first takes over the screens as they are.
-    let (session, session_notifier, takeover) = match &wayland_spec {
+    let (session, host, libseat, takeover): (SharedSession, _, _, _) = match &wayland_spec {
         WaylandSocketSpec::Host(host) => {
             let Some(seat) = &host.welcome.seat else {
                 return Err("poise --drm under poise-host needs `poise-host --seat`".into());
@@ -351,46 +346,53 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
                 // The host starts the next Poise when the session is back.
                 return Err("the session is not active; poise-host starts Poise on return".into());
             }
-            let session = SeatSession::Host(HostSession::new(host.channel(), seat));
+            let session = HostSession::new(host.channel(), seat);
             let takeover = (host.welcome.generation > 1).then(|| Takeover {
                 outputs_off: crate::host::outputs_off(&host.welcome)
                     .into_iter()
                     .collect(),
             });
-            (session, None, takeover)
+            let shared = Rc::new(RefCell::new(session.clone()));
+            (shared, Some(session), None, takeover)
         }
         _ => {
-            let (session, notifier) = LibSeatSession::new().map_err(|e| {
-                format!("failed to open libseat session (is seatd/logind running?): {e}")
-            })?;
-            (SeatSession::Libseat(session), Some(notifier), None)
+            let session = LibSeat::open()
+                .map_err(|e| format!("cannot open the seat (is logind or seatd running?): {e}"))?;
+            let session = Rc::new(RefCell::new(session));
+            (
+                Rc::clone(&session) as SharedSession,
+                None,
+                Some(session),
+                None,
+            )
         }
     };
-    let session_seat = session.seat();
+    let session_seat = session.borrow().seat();
     let seat_name = cfg.seat.clone().unwrap_or_else(|| session_seat.clone());
     info!(
         seat = %session_seat,
         udev_seat = %seat_name,
-        hosted = session.host().is_some(),
+        hosted = host.is_some(),
         takeover = takeover.is_some(),
         "opened the seat session"
     );
     let device_allowlist = canonical_device_list(&cfg.devices)?;
 
-    let udev_backend = UdevBackend::new(&seat_name)
-        .map_err(|e| format!("failed to initialize udev DRM monitor: {e}"))?;
+    let mut cards =
+        Cards::new(&seat_name).map_err(|e| format!("cannot watch for graphics cards: {e}"))?;
+    let card_socket = cards.as_fd().try_clone_to_owned()?;
 
-    let interface: LibinputSessionInterface<SeatSession> = session.clone().into();
-    let libinput = if cfg.libinput {
-        let mut libinput = Libinput::new_with_udev(interface);
-        libinput
-            .udev_assign_seat(&seat_name)
-            .map_err(|()| format!("failed to assign libinput seat '{seat_name}'"))?;
-        libinput
+    let opener = Opener::new(Rc::clone(&session), Box::new(place_in_sys));
+    let opener = Rc::new(RefCell::new(opener));
+    let (reader, input_socket): (Box<dyn Reader>, _) = if cfg.libinput {
+        let reader = LibinputReader::new(Rc::clone(&opener), &seat_name)?;
+        let socket = reader.as_fd().try_clone_to_owned()?;
+        (Box::new(reader), Some(socket))
     } else {
         info!("libinput disabled (--no-libinput): no input devices are opened");
-        Libinput::new_from_path(interface)
+        (Box::new(NoReader), None)
     };
+    let devices = Devices::new(Rc::clone(&session), opener, reader);
     let input_recorder = match &cfg.record_input {
         Some(path) => {
             let recorder = Recorder::open(path)
@@ -400,7 +402,6 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
-    let libinput_backend = LibinputInputBackend::new(libinput.clone());
 
     let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket)?;
     let loop_handle = runtime.loop_handle.clone();
@@ -416,23 +417,20 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     // Before the screens light up below, so that a takeover needs no modeset.
     runtime.restore_outputs(&mut poise);
 
-    let initial_devices: Vec<(libc::dev_t, PathBuf)> = udev_backend
-        .device_list()
-        .map(|(id, p)| (id, p.to_path_buf()))
-        .collect();
-    let preferred_primary = udev::primary_gpu(&seat_name).ok().flatten();
+    let initial_devices = cards.all();
+    let preferred_primary = primary_card(&seat_name).ok().flatten();
 
-    let hosted = session.host().is_some();
+    let hosted = host.is_some();
     let drm_rt = Rc::new(RefCell::new(DrmRuntime {
         session,
-        libinput,
+        host,
+        devices,
         gpus: HashMap::new(),
         opened_cards: HashMap::new(),
         unusable_cards: Vec::new(),
         cards_to_retry: HashMap::new(),
         primary_gpu_id: None,
         loop_handle: loop_handle.clone(),
-        session_active: true,
         springs: SpringClock::default(),
         emergency: EmergencyChord::default(),
         paused_at: None,
@@ -440,7 +438,6 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         drm_errors: 0,
         ignored_secondary_gpus: HashSet::new(),
         last_health_log: Instant::now(),
-        input_devices: Vec::new(),
         input_recorder,
         applied_input_generation: 0,
         applied_led_generation: 0,
@@ -482,54 +479,47 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         test_session_switches: hosted
             || std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
         sleep_watch: sleep::SleepWatch::new(),
-        untold: untold::Untold::default(),
         test_monitors: HashMap::new(),
         test_bad_links: Vec::new(),
         takeover,
     }));
 
-    // 1. Register libseat session pause/activate notifier (VT switching) on the single main loop.
-    // Under the host, `Pause` and `Activate` come over the control socket (`post_dispatch`).
-    let session_weak = Rc::downgrade(&drm_rt);
-    let session_token = session_notifier
-        .map(|notifier| {
-            loop_handle
-                .insert_source(notifier, move |event, _, state| {
-                    if let Some(rt) = session_weak.upgrade() {
-                        match event {
-                            SessionEvent::PauseSession => rt.borrow_mut().on_pause_session(state),
-                            SessionEvent::ActivateSession => {
-                                rt.borrow_mut().on_activate_session(state);
-                            }
-                        }
-                    }
-                })
-                .map_err(|e| e.error)
+    // The seat, when it is ours. Under the host its word comes over the control socket, and is taken
+    // in `post_dispatch`.
+    let session_token = libseat
+        .map(|libseat| {
+            let socket = libseat.borrow_mut().poll_fd()?;
+            let weak = Rc::downgrade(&drm_rt);
+            wake_for(&loop_handle, socket, move |state| {
+                libseat.borrow_mut().dispatch();
+                if let Some(rt) = weak.upgrade() {
+                    rt.borrow_mut().take_device_news(state);
+                }
+            })
         })
         .transpose()?;
 
-    // 2. Register libinput bare-metal input source on the single main loop.
-    let input_weak = Rc::downgrade(&drm_rt);
-    let input_token = loop_handle.insert_source(libinput_backend, move |event, _, state| {
-        if let Some(rt) = input_weak.upgrade() {
-            rt.borrow_mut().handle_libinput_event(state, event);
-        }
-    })?;
+    let input_token = input_socket
+        .map(|socket| {
+            let weak = Rc::downgrade(&drm_rt);
+            wake_for(&loop_handle, socket, move |state| {
+                if let Some(rt) = weak.upgrade() {
+                    let mut rt = rt.borrow_mut();
+                    rt.devices.readable();
+                    rt.take_device_news(state);
+                }
+            })
+        })
+        .transpose()?;
 
-    // 3. Register udev hotplug monitor for GPUs & connectors on the single main loop.
-    let udev_weak = Rc::downgrade(&drm_rt);
-    let udev_token = loop_handle.insert_source(udev_backend, move |event, _, state| {
-        if let Some(rt) = udev_weak.upgrade() {
-            match event {
-                UdevEvent::Added { device_id, path } => {
-                    DrmRuntime::card_announced(&rt, state, device_id, &path);
-                }
-                UdevEvent::Changed { device_id } => {
-                    rt.borrow_mut().scan_gpu_connectors(state, device_id);
-                }
-                UdevEvent::Removed { device_id } => {
-                    rt.borrow_mut().remove_gpu_device(state, device_id);
-                }
+    let weak = Rc::downgrade(&drm_rt);
+    let card_token = wake_for(&loop_handle, card_socket, move |state| {
+        let Some(rt) = weak.upgrade() else { return };
+        for news in cards.news() {
+            match news {
+                CardNews::Added { id, node } => DrmRuntime::card_announced(&rt, state, id, &node),
+                CardNews::Changed { id } => rt.borrow_mut().scan_gpu_connectors(state, id),
+                CardNews::Removed { id } => rt.borrow_mut().remove_gpu_device(state, id),
             }
         }
     })?;
@@ -612,11 +602,10 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     poise.stop_systemd_session();
     // Explicit teardown order: remove loop sources and clear KMS surfaces/GPUs first (while we
     // still hold the libseat session), then drop the session to hand the VT back to logind/seatd.
-    if let Some(token) = session_token {
+    for token in session_token.into_iter().chain(input_token) {
         loop_handle.remove(token);
     }
-    loop_handle.remove(input_token);
-    loop_handle.remove(udev_token);
+    loop_handle.remove(card_token);
     {
         let mut rt = drm_rt.borrow_mut();
         let tokens: Vec<RegistrationToken> = rt.gpus.values().map(|g| g.events_token).collect();
@@ -632,7 +621,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
                 std::mem::forget(std::mem::take(&mut rt.gpus));
             }
         }
-        if rt.session.host().is_some() {
+        if rt.host.is_some() {
             // The host keeps the cards open for the next Poise. Dropping them would give DRM master
             // back on the shared file, which breaks the next Poise. Leave the screen as it is, as
             // a crash would; the kernel frees what was this process's own.
@@ -643,6 +632,20 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     drop(hooks);
     drop(drm_rt);
     run_result
+}
+
+/// Calls `read` while `socket` has something to read.
+fn wake_for(
+    loop_handle: &LoopHandle<'static, PoiseState>,
+    socket: OwnedFd,
+    mut read: impl FnMut(&mut PoiseState) + 'static,
+) -> Result<RegistrationToken, Box<dyn std::error::Error>> {
+    let source = Generic::new(socket, Interest::READ, Mode::Level);
+    let added = loop_handle.insert_source(source, move |_, _, state| {
+        read(state);
+        Ok(PostAction::Continue)
+    });
+    Ok(added.map_err(|e| e.error)?)
 }
 
 /// JSON snapshot of every GPU, output presenter and KMS plane for `poisectl debug dump`.
@@ -715,28 +718,12 @@ impl DrmRuntime {
     }
 
     fn post_dispatch(&mut self, state: &mut PoiseState) {
-        if let Some(host) = self.session.host().cloned() {
-            for signal in host.take_signals() {
-                match signal {
-                    SeatSignal::Pause if self.session_active => {
-                        self.on_pause_session(state);
-                        host.paused();
-                    }
-                    // Already paused (a test switch): the host still waits for the answer.
-                    SeatSignal::Pause => host.paused(),
-                    SeatSignal::Activate if !self.session_active => {
-                        self.on_activate_session(state);
-                    }
-                    SeatSignal::Activate => {}
-                }
-            }
-        }
         if let Some(active) = state.test_session_switch.take() {
-            self.test_session_switch(state, active);
+            self.test_session_switch(active);
         }
-        self.notice_untold_return(state);
+        self.take_device_news(state);
         self.notice_sleep(state);
-        if !self.session_active {
+        if !self.devices.is_here() {
             self.try_confirm_lock(state);
             return;
         }
@@ -755,26 +742,24 @@ impl DrmRuntime {
         self.apply_output_power(state);
         self.step_hidden_release(state);
 
-        // Re-apply libinput settings (tap, natural scroll, accel...) after a config reload.
+        // New settings for devices that are there.
         let generation = state.input_protocols.input_config_generation;
         if generation != self.applied_input_generation {
             self.applied_input_generation = generation;
-            for (device, id) in &mut self.input_devices {
-                let in_force = libinput_config::configure(device, &state.input_settings(*id));
-                state.input_device_set(*id, in_force);
-            }
+            let all = self.devices.ids().to_vec();
             info!(
-                devices = self.input_devices.len(),
-                "libinput devices re-configured"
+                devices = all.len(),
+                "the input devices get their settings again"
             );
+            for id in all {
+                self.set_input_device(state, id);
+            }
         }
         // Caps/Num/Scroll Lock lights on every keyboard, as sway does.
         if state.keyboard_leds.generation() != self.applied_led_generation {
             self.applied_led_generation = state.keyboard_leds.generation();
-            crate::keyboard_leds::update_device_leds(
-                self.input_devices.iter_mut().map(|(device, _)| device),
-                state.keyboard_leds.state(),
-            );
+            let lights = crate::keyboard_leds::lights(state.keyboard_leds.state());
+            self.devices.set_lights(lights);
         }
         if !state.output_mgmt.test_bad_links.is_empty() {
             self.take_test_bad_links(state);
@@ -845,7 +830,7 @@ impl DrmRuntime {
     }
 
     fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
-        if !self.session_active {
+        if !self.devices.is_here() {
             return None;
         }
         // A frame showed that an output needs another mode.
@@ -886,7 +871,7 @@ impl DrmRuntime {
             .into_iter()
             .chain(self.hidden_release.next_wakeup(now))
             .chain(self.dark_release.next_wakeup(now))
-            .chain(self.untold.next_look(now))
+            .chain(self.devices.wake_in(now))
             .min();
         // A failed power-on, and clients waiting for a frame on an output with no flip coming.
         for p in self.presenters() {

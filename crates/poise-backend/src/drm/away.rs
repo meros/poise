@@ -10,6 +10,7 @@ use calloop::{LoopHandle, RegistrationToken};
 use smithay::reexports::drm::Device as _;
 use tracing::{debug, info, warn};
 
+use poise_devices::Signal;
 use poise_render::Renderer as _;
 
 use super::gpus::GpuDevice;
@@ -19,9 +20,7 @@ use crate::state::PoiseState;
 
 impl DrmRuntime {
     pub(super) fn on_pause_session(&mut self, state: &mut PoiseState) {
-        info!("libseat paused session (VT switched away or suspending); dropping DRM master");
-        self.untold.told();
-        self.session_active = false;
+        info!("the session went away (another console or sleep); dropping DRM master");
         self.session_pauses += 1;
         // The first frame on return is the lock.
         state.cut_lock_fade("the session is paused");
@@ -29,7 +28,6 @@ impl DrmRuntime {
         state.hold_input();
         self.paused_at = Some(Instant::now());
         self.emergency.reset();
-        self.libinput.suspend();
         for gpu in self.gpus.values_mut().filter(|g| g.file.took_master()) {
             if let Err(err) = gpu.file.release_master_lock() {
                 warn!("giving the screens to the next session failed: {err}");
@@ -46,19 +44,10 @@ impl DrmRuntime {
             .paused_at
             .take()
             .map(|t| t.elapsed().as_millis() as u64);
-        info!(
-            ?paused_for_ms,
-            "libseat activated session (VT switched back / resumed); regaining DRM master"
-        );
-        self.untold.told();
-        self.session_active = true;
+        info!(?paused_for_ms, "the session is back; regaining DRM master");
         self.emergency.reset();
         let started = Instant::now();
         self.springs.restart(crate::desktop_compat::monotonic_now());
-        if let Err(err) = self.libinput.resume() {
-            warn!("failed to resume libinput on VT activation: {err:?}");
-        }
-        let input_done = Instant::now();
         let (mut devices, mut scan) = (Duration::ZERO, Duration::ZERO);
         let dev_ids: Vec<libc::dev_t> = self.gpus.keys().copied().collect();
         for dev_id in &dev_ids {
@@ -96,7 +85,6 @@ impl DrmRuntime {
         let power = t.elapsed();
         let memory = self.primary_gpu_memory();
         info!(
-            input_ms = (input_done - started).as_millis() as u64,
             devices_ms = devices.as_millis() as u64,
             scan_ms = scan.as_millis() as u64,
             power_ms = power.as_millis() as u64,
@@ -125,20 +113,22 @@ impl DrmRuntime {
     }
 
     /// `poise_test_session pause|resume`: what a VT switch does, without one.
-    pub(super) fn test_session_switch(&mut self, state: &mut PoiseState, active: bool) {
+    pub(super) fn test_session_switch(&mut self, active: bool) {
         if !self.test_session_switches {
             warn!("poise_test_session needs LIBSEAT_BACKEND=noop; ignored");
             return;
         }
-        if let Some(host) = self.session.host() {
-            // The host plays the seat; it answers with `Pause` or `Activate`.
+        if let Some(host) = &self.host {
+            // The host plays the seat; it answers as the seat does.
             host.test_session(active);
             return;
         }
-        match (self.session_active, active) {
-            (true, false) => self.on_pause_session(state),
-            (false, true) => self.on_activate_session(state),
-            _ => {}
+        if self.devices.is_here() != active {
+            self.devices.pretend(if active {
+                Signal::Activate
+            } else {
+                Signal::Pause
+            });
         }
     }
 
