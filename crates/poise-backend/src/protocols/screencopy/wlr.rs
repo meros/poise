@@ -42,7 +42,7 @@ fn start_wlr_frame(
     local_region: Option<Rect>,
     data_init: &mut DataInit<'_, PoiseState>,
 ) {
-    let output_id = state.output_id_for_wl_output(output);
+    let output_id = state.clients.screen(output);
     let region = match (output_id, local_region) {
         (Some(id), Some(r)) => state
             .output_rect_for(id)

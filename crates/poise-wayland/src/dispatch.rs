@@ -32,9 +32,14 @@ pub mod wire {
     pub use wayland_protocols::xdg::activation::v1::server::{
         xdg_activation_token_v1, xdg_activation_v1,
     };
+    pub use wayland_protocols::xdg::xdg_output::zv1::server::{
+        zxdg_output_manager_v1, zxdg_output_v1,
+    };
+    pub use wayland_server::protocol::wl_output;
 
     pub use ext_idle_notification_v1::ExtIdleNotificationV1;
     pub use ext_idle_notifier_v1::ExtIdleNotifierV1;
+    pub use wl_output::WlOutput;
     pub use wp_content_type_manager_v1::WpContentTypeManagerV1;
     pub use wp_content_type_v1::WpContentTypeV1;
     pub use wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
@@ -47,12 +52,16 @@ pub mod wire {
     pub use xdg_activation_v1::XdgActivationV1;
     pub use zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
     pub use zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1;
+    pub use zxdg_output_manager_v1::ZxdgOutputManagerV1;
+    pub use zxdg_output_v1::ZxdgOutputV1;
 }
 
 /// The data of an object that needs none.
 pub type Plain = ();
 /// The data of an object that belongs to a surface. The surface may be gone before it.
 pub type OfSurface = poise_types::SurfaceId;
+/// The data of an object that belongs to a screen, and of its global. The screen may be gone before it.
+pub type OfScreen = poise_types::OutputId;
 
 /// Writes [`Host`] and [`delegate!`](crate::delegate) from one list. The first `$` is for the macro
 /// that it writes.
@@ -65,6 +74,7 @@ macro_rules! interfaces {
         /// A [`ClientHost`] that handles every interface of this crate. `delegate!` makes one.
         pub trait Host:
             ClientHost
+            + GlobalDispatch<wire::WlOutput, OfScreen>
             $(+ GlobalDispatch<wire::$global, Audience>)*
             $(+ Dispatch<wire::$object, $data>)*
         {
@@ -72,6 +82,7 @@ macro_rules! interfaces {
 
         impl<H> Host for H where
             H: ClientHost
+                + GlobalDispatch<wire::WlOutput, OfScreen>
                 $(+ GlobalDispatch<wire::$global, Audience>)*
                 $(+ Dispatch<wire::$object, $data>)*
         {
@@ -82,6 +93,10 @@ macro_rules! interfaces {
         #[macro_export]
         macro_rules! delegate {
             ($d host:ty) => {
+                // Each screen has a global of its own.
+                $crate::wayland_server::delegate_global_dispatch!($d host: [
+                    $crate::dispatch::wire::WlOutput: $crate::dispatch::OfScreen
+                ] => $crate::Clients<$d host>);
                 $($crate::wayland_server::delegate_global_dispatch!($d host: [
                     $crate::dispatch::wire::$global: $crate::dispatch::Audience
                 ] => $crate::Clients<$d host>);)*
@@ -103,10 +118,12 @@ interfaces! {
         WpSecurityContextManagerV1,
         XdgActivationV1,
         ZwpIdleInhibitManagerV1,
+        ZxdgOutputManagerV1,
     }
     objects {
         ExtIdleNotificationV1: Plain,
         ExtIdleNotifierV1: Plain,
+        WlOutput: OfScreen,
         WpContentTypeManagerV1: Plain,
         WpContentTypeV1: OfSurface,
         WpFractionalScaleManagerV1: Plain,
@@ -119,6 +136,8 @@ interfaces! {
         XdgActivationTokenV1: Plain,
         ZwpIdleInhibitManagerV1: Plain,
         ZwpIdleInhibitorV1: Plain,
+        ZxdgOutputManagerV1: Plain,
+        ZxdgOutputV1: OfScreen,
     }
 }
 

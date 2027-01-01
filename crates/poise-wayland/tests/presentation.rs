@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use fussy::client::{A, RawClient};
+use poise_types::OutputId;
 use poise_wayland::{Flip, Refresh, Shown};
-use smithay::output::{Output, PhysicalProperties, Subpixel};
 
 use crate::support::Desk;
 
@@ -16,16 +16,6 @@ const SHOWN: Shown = Shown {
     count: 7,
     flip: None,
 };
-
-fn screen() -> Output {
-    let of = PhysicalProperties {
-        size: (0, 0).into(),
-        subpixel: Subpixel::Unknown,
-        make: String::new(),
-        model: String::new(),
-    };
-    Output::new("screen".into(), of)
-}
 
 fn ask(app: &mut RawClient, surface: u32) -> u32 {
     let presentation = app.global("wp_presentation");
@@ -60,7 +50,7 @@ fn a_picture_is_told_of_once_when_it_was_committed() {
     desk.roundtrip(&mut app);
     assert_eq!(app.expect(presentation, "clock_id").word(0), 1);
     assert!(!desk.host.clients.waits_to_be_shown(id));
-    desk.host.clients.shown(id, &screen(), &SHOWN);
+    desk.host.clients.shown(id, OutputId(1), &SHOWN);
     desk.roundtrip(&mut app);
     assert_eq!(told(&app, one), (0, 0), "before the commit");
 
@@ -68,7 +58,7 @@ fn a_picture_is_told_of_once_when_it_was_committed() {
     desk.roundtrip(&mut app);
     assert!(desk.host.clients.waits_to_be_shown(id));
     for _ in 0..2 {
-        desk.host.clients.shown(id, &screen(), &SHOWN);
+        desk.host.clients.shown(id, OutputId(1), &SHOWN);
         assert!(!desk.host.clients.waits_to_be_shown(id));
         desk.roundtrip(&mut app);
         assert_eq!((told(&app, one), told(&app, other)), ((1, 0), (1, 0)));
@@ -133,7 +123,7 @@ fn what_is_told() {
         };
         desk.host
             .clients
-            .shown(desk.only_surface(), &screen(), &shown);
+            .shown(desk.only_surface(), OutputId(1), &shown);
         desk.roundtrip(&mut app);
         let event = app.expect(object, "presented");
         let words: Vec<_> = (0..7).map(|i| event.word(i)).collect();
@@ -173,7 +163,7 @@ fn a_surface_that_goes_was_never_shown() {
         desk.roundtrip(&mut app);
         assert_eq!(told(&app, object), (0, 1));
         assert!(!desk.host.clients.waits_to_be_shown(id));
-        desk.host.clients.shown(id, &screen(), &SHOWN);
+        desk.host.clients.shown(id, OutputId(1), &SHOWN);
         desk.roundtrip(&mut app);
         assert_eq!(told(&app, object), (0, 1));
         desk.crash(app);

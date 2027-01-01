@@ -167,14 +167,14 @@ impl PoiseState {
                 .outputs
                 .values()
                 .map(|o| {
-                    let rect = self.world.output(o.id).map(|w| w.rect);
+                    let rect = self.world.output(o.info.id).map(|w| w.rect);
                     json!({
-                        "id": o.id.0,
-                        "name": o.name,
-                        "physical_width": o.physical_size.0,
-                        "physical_height": o.physical_size.1,
-                        "refresh_mhz": o.refresh_mhz,
-                        "scale": o.scale,
+                        "id": o.info.id.0,
+                        "name": o.info.name,
+                        "physical_width": o.info.size.0,
+                        "physical_height": o.info.size.1,
+                        "refresh_mhz": o.info.refresh_mhz,
+                        "scale": o.info.scale,
                         "logical_rect": rect,
                     })
                 })
@@ -212,8 +212,8 @@ impl PoiseState {
                 .values()
                 .map(|o| {
                     json!({
-                        "id": o.id.0,
-                        "name": o.name,
+                        "id": o.info.id.0,
+                        "name": o.info.name,
                         "is_hdr": o.color_description.is_hdr(),
                         "is_wide_gamut": o.color_description.is_wide_gamut(),
                         "color_description": o.color_description,
@@ -273,8 +273,8 @@ impl PoiseState {
                 let ids: Vec<OutputId> = self
                     .outputs
                     .values()
-                    .filter(|o| *target == "*" || o.name == *target)
-                    .map(|o| o.id)
+                    .filter(|o| *target == "*" || o.info.name == *target)
+                    .map(|o| o.info.id)
                     .collect();
                 let desc = if enable {
                     ColorDescription::hdr10_bt2020_pq(peak, 203.0)
@@ -421,9 +421,10 @@ impl PoiseState {
                 && let Some(id) = self.primary_output_id
                 && let Some(out) = self.outputs.get(&id)
             {
-                let (pw, ph) = out.physical_size;
-                let refresh = out.refresh_mhz;
-                self.update_managed_output(id, pw, ph, refresh, (0, 0), scale);
+                let (pw, ph) = out.info.size;
+                let refresh = out.info.refresh_mhz;
+                let turned = out.info.transform;
+                self.update_managed_output(id, pw, ph, refresh, (0, 0), scale, turned);
                 self.sync_head_from_output(id, false);
                 let reply = json!([{ "success": true, "scale": scale }]).to_string();
                 return Some(reply);

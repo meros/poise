@@ -51,13 +51,9 @@ impl PoiseState {
         if !icon.is_alive() {
             return;
         }
-        if let Some(out) = self
-            .focused_output()
-            .or(self.primary_output_id)
-            .and_then(|id| self.outputs.get(&id))
-        {
-            let scale = f64::from(self.output_scale(out.id));
-            out.smithay_output.enter(&icon);
+        if let Some(output) = self.focused_output().or(self.primary_output_id) {
+            let scale = f64::from(self.output_scale(output));
+            self.show_on(&icon, Some(output));
             self.set_surface_preferred_scale(&icon, scale);
         }
         // Offsets given before the drag began do not count.

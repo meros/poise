@@ -346,7 +346,9 @@ impl PoiseState {
     /// The pointer that a client set, in the pixels of the output it is on.
     fn inspect_pointer_picture(&self) -> serde_json::Value {
         let scale = self.output_at(self.pointer_pos);
-        let scale = scale.and_then(|id| self.outputs.get(&id)).map(|o| o.scale);
+        let scale = scale
+            .and_then(|id| self.outputs.get(&id))
+            .map(|o| o.info.scale);
         let (scale, none) = (scale.unwrap_or(1.0), (0, 0));
         let drawn = self.cursor_descriptor(scale, none);
         if drawn.buffer.is_none() {
@@ -434,7 +436,7 @@ impl VirtualPointerHandler for PoiseState {
         output: Option<&WlOutput>,
     ) {
         let rect = output
-            .and_then(|o| self.output_id_for_wl_output(o))
+            .and_then(|o| self.clients.screen(o))
             .and_then(|id| self.output_rect_for(id))
             .or_else(|| self.total_output_bounds())
             .unwrap_or_else(|| self.output_rect());

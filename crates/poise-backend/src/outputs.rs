@@ -816,10 +816,8 @@ impl PoiseState {
             [&head.make, &head.model, &head.serial],
             plan.position,
             plan.scale as f32,
+            plan.transform,
         );
-        if plan.transform != OutputTransform::Normal {
-            self.set_output_transform(id, plan.transform);
-        }
         if let Some(h) = self.output_mgmt.heads.get_mut(&plan.name) {
             h.enabled = true;
             h.output_id = Some(id);
@@ -845,7 +843,6 @@ impl PoiseState {
         else {
             return;
         };
-        self.set_output_transform(id, plan.transform);
         self.update_managed_output(
             id,
             plan.mode.width,
@@ -853,6 +850,7 @@ impl PoiseState {
             plan.mode.refresh_mhz as i32,
             plan.position,
             plan.scale as f32,
+            plan.transform,
         );
         if let Some(h) = self.output_mgmt.heads.get_mut(&plan.name) {
             h.current_mode = Some(plan.mode);

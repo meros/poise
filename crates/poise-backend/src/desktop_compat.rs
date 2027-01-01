@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use poise_shell::{Event, Request};
 use poise_types::{OutputId, WindowId};
-use poise_wayland::{Flip, Refresh, Shown};
+use poise_wayland::{Clients, Flip, Refresh, Shown};
 use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
@@ -151,11 +151,7 @@ impl PoiseState {
         flip: Option<Flip>,
     ) {
         self.callbacks_may_have_changed();
-        let Some((output, refresh_mhz)) = self
-            .outputs
-            .get(&output_id)
-            .map(|o| (o.smithay_output.clone(), o.refresh_mhz))
-        else {
+        let Some(refresh_mhz) = self.outputs.get(&output_id).map(|o| o.info.refresh_mhz) else {
             return;
         };
         let vrr = self
@@ -190,7 +186,7 @@ impl PoiseState {
         for sid in visible {
             let object = self.clients.surfaces.object(sid);
             if object.is_some_and(Resource::is_alive) {
-                self.clients.shown(sid, &output, &shown);
+                self.clients.shown(sid, output_id, &shown);
             }
         }
     }
@@ -276,10 +272,7 @@ impl PoiseState {
             else {
                 continue;
             };
-            let output = plan
-                .output
-                .and_then(|oid| self.outputs.get(&oid))
-                .map(|o| o.smithay_output.clone());
+            let output = plan.output.filter(|id| self.outputs.contains_key(id));
             let info = ToplevelInfo {
                 title: meta.title.clone(),
                 app_id: meta.app_id.clone(),
@@ -299,9 +292,9 @@ impl PoiseState {
         }
         for (window, info, output) in snapshot {
             if ftm.info(window.raw()).is_some() {
-                ftm.update(window.raw(), info, output);
+                ftm.update(&self.clients, window.raw(), info, output);
             } else {
-                ftm.add::<Self>(&dh, window.raw(), info, output);
+                ftm.add(&dh, &self.clients, window.raw(), info, output);
             }
         }
     }
@@ -315,6 +308,12 @@ impl PoiseState {
 }
 
 impl WlrForeignToplevelHandler for PoiseState {
+    fn wlr_foreign_toplevels_and_clients(
+        &mut self,
+    ) -> (&mut WlrForeignToplevelState, &Clients<Self>) {
+        (&mut self.desktop_compat.wlr_foreign_toplevel, &self.clients)
+    }
+
     fn wlr_foreign_toplevel_state(&mut self) -> &mut WlrForeignToplevelState {
         &mut self.desktop_compat.wlr_foreign_toplevel
     }

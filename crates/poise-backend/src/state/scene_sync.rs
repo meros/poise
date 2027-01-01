@@ -121,7 +121,8 @@ impl PoiseState {
     pub(crate) fn sync_scene_with(&mut self, shell: &mut dyn Shell, dt_secs: f32) {
         self.scene_sync_pending = false;
         // Places and sizes rest within a share of a pixel of the densest output.
-        let densest = (self.outputs.values()).fold(1.0_f32, |m, o| m.max(o.scale.clamp(0.25, 8.0)));
+        let densest =
+            (self.outputs.values()).fold(1.0_f32, |m, o| m.max(o.info.scale.clamp(0.25, 8.0)));
         self.scene.set_rest_scale(f64::from(densest));
         // The one clock of all that moves goes on first: the look and the springs draw one moment.
         self.scene.begin(f64::from(dt_secs));

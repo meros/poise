@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use poise_math::{ColorDescription, RenderingIntent};
-use smithay::output::Output as SmithayOutput;
 use smithay::wayland::compositor::with_states;
 use wayland_protocols::wp::color_management::v1::server::wp_color_management_output_v1::{
     self as cm_output, WpColorManagementOutputV1,
@@ -71,6 +70,8 @@ pub trait ColorManagementHandler: Sized {
     fn color_management_state(&mut self) -> &mut ColorManagementState;
 
     /// Current colorimetric description of a Wayland output (`None` if output was removed).
+    /// Of the screen that an app means. `None`: it is gone.
+    fn output_name(&self, output: &WlOutput) -> Option<String>;
     fn output_color_description(&self, output_name: &str) -> Option<ColorDescription>;
 
     /// Compositor's preferred color description for `surface` (typically the active output's).
@@ -341,7 +342,7 @@ where
         match request {
             cm_manager::Request::Destroy => {}
             cm_manager::Request::GetOutput { id, output } => {
-                let output_name = SmithayOutput::from_resource(&output).map(|o| o.name());
+                let output_name = state.output_name(&output);
                 let cm_out = data_init.init(
                     id,
                     ColorOutputData {

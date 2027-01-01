@@ -1,32 +1,21 @@
 //! Outputs as the engine knows them: size, scale, transform, power and colours.
 
 use poise_math::{ColorDescription, Point, Rect};
-use poise_types::OutputId;
-use smithay::delegate_output;
-use smithay::output::{
-    Mode as OutputMode, Output as SmithayOutput, PhysicalProperties, Scale as OutputScale, Subpixel,
-};
+use poise_types::{OutputId, OutputTransform};
+use poise_wayland::ScreenInfo;
 use smithay::reexports::wayland_server::Resource;
-use smithay::reexports::wayland_server::backend::GlobalId;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::wayland::output::OutputHandler;
 
 use super::PoiseState;
 use crate::delegate_color_management;
 use crate::protocols::color_management::{ColorManagementHandler, ColorManagementState};
 
-/// Managed Wayland output paired with its `OutputId` and fractional scale state.
+/// A screen and its colours.
 pub struct ManagedOutput {
-    pub id: OutputId,
-    pub name: String,
-    pub smithay_output: SmithayOutput,
-    pub global_id: GlobalId,
-    pub physical_size: (u32, u32),
-    pub refresh_mhz: i32,
-    pub scale: f32,
-    pub transform: poise_types::OutputTransform,
-    /// Active colorimetric & HDR description advertised via `wp-color-management-v1`.
+    /// What the apps know of it. After a change: [`PoiseState::tell_screens`].
+    pub info: ScreenInfo,
+    /// What `wp-color-management-v1` says.
     pub color_description: ColorDescription,
 }
 
@@ -37,16 +26,16 @@ impl PoiseState {
             return;
         };
         let mode = poise_types::OutputModeInfo {
-            width: out.physical_size.0,
-            height: out.physical_size.1,
-            refresh_mhz: out.refresh_mhz.max(1_000) as u32,
+            width: out.info.size.0,
+            height: out.info.size.1,
+            refresh_mhz: out.info.refresh_mhz.max(1_000) as u32,
             preferred: true,
         };
         let position = self.world.output(output_id).map_or((0, 0), |o| {
             (o.rect.x.round() as i32, o.rect.y.round() as i32)
         });
         let head = crate::outputs::HeadInfo {
-            name: out.name.clone(),
+            name: out.info.name.clone(),
             make: "Poise".to_string(),
             model: "Virtual".to_string(),
             serial: String::new(),
@@ -55,8 +44,8 @@ impl PoiseState {
             current_mode: Some(mode),
             enabled: true,
             position,
-            transform: out.transform,
-            scale: f64::from(out.scale),
+            transform: out.info.transform,
+            scale: f64::from(out.info.scale),
             adaptive_sync: poise_types::AdaptiveSync::Off,
             vrr_active: false,
             auto_scale: 1.0,
@@ -140,32 +129,12 @@ impl PoiseState {
         [make, model, serial]: [&str; 3],
         logical_pos: (i32, i32),
         scale: f32,
+        transform: OutputTransform,
     ) -> OutputId {
         let scale = scale.clamp(0.25, 8.0);
-        let smithay_output = SmithayOutput::new(
-            name.to_string(),
-            PhysicalProperties {
-                size: physical_mm.into(),
-                subpixel: Subpixel::Unknown,
-                make: make.to_string(),
-                model: model.to_string(),
-            },
-        );
-        let mode = OutputMode {
-            size: (physical_w.max(1) as i32, physical_h.max(1) as i32).into(),
-            refresh: refresh_mhz.max(1_000),
-        };
-        smithay_output.change_current_state(
-            Some(mode),
-            None,
-            Some(OutputScale::Fractional(f64::from(scale))),
-            Some(logical_pos.into()),
-        );
-        smithay_output.set_preferred(mode);
-        let global_id = smithay_output.create_global::<Self>(&self.display_handle);
-
-        let logical_w = (physical_w.max(1) as f32) / scale;
-        let logical_h = (physical_h.max(1) as f32) / scale;
+        let (tw, th) = transform.transformed_size(physical_w.max(1), physical_h.max(1));
+        let logical_w = (tw as f32) / scale;
+        let logical_h = (th as f32) / scale;
         let output_rect = Rect::new(
             logical_pos.0 as f32,
             logical_pos.1 as f32,
@@ -190,24 +159,30 @@ impl PoiseState {
         self.outputs.insert(
             output_id,
             ManagedOutput {
-                id: output_id,
-                name: name.to_string(),
-                smithay_output,
-                global_id,
-                physical_size: (physical_w.max(1), physical_h.max(1)),
-                refresh_mhz: refresh_mhz.max(1_000),
-                scale,
-                transform: poise_types::OutputTransform::Normal,
+                info: ScreenInfo {
+                    id: output_id,
+                    name: name.to_string(),
+                    make: make.to_string(),
+                    model: model.to_string(),
+                    size_mm: physical_mm,
+                    size: (physical_w.max(1), physical_h.max(1)),
+                    refresh_mhz: refresh_mhz.max(1_000),
+                    place: logical_pos,
+                    scale,
+                    transform,
+                },
                 color_description: ColorDescription::srgb(),
             },
         );
+        self.tell_screens();
         self.deliver(&poise_shell::Event::OutputAdded { output: output_id });
         self.place_waiting_layer_surfaces(output_id);
         self.arrange_layer_surfaces();
         output_id
     }
 
-    /// Update an existing output's mode, position, and fractional scale atomically.
+    /// Change an output's mode, place, scale and how it is turned, all at once.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_managed_output(
         &mut self,
         output_id: OutputId,
@@ -216,27 +191,19 @@ impl PoiseState {
         refresh_mhz: i32,
         logical_pos: (i32, i32),
         scale: f32,
+        transform: OutputTransform,
     ) {
         let scale = scale.clamp(0.25, 8.0);
-        let mode = OutputMode {
-            size: (physical_w.max(1) as i32, physical_h.max(1) as i32).into(),
-            refresh: refresh_mhz.max(1_000),
-        };
-        let transform = self
-            .outputs
-            .get(&output_id)
-            .map_or(poise_types::OutputTransform::Normal, |o| o.transform);
+        let refresh_mhz = refresh_mhz.max(1_000);
         if let Some(out) = self.outputs.get_mut(&output_id) {
-            out.physical_size = (physical_w.max(1), physical_h.max(1));
-            out.refresh_mhz = refresh_mhz.max(1_000);
-            out.scale = scale;
-            out.smithay_output.change_current_state(
-                Some(mode),
-                None,
-                Some(OutputScale::Fractional(f64::from(scale))),
-                Some(logical_pos.into()),
-            );
+            let info = &mut out.info;
+            info.size = (physical_w.max(1), physical_h.max(1));
+            info.refresh_mhz = refresh_mhz;
+            info.scale = scale;
+            info.place = logical_pos;
+            info.transform = transform;
         }
+        self.tell_screens();
         let (tw, th) = transform.transformed_size(physical_w.max(1), physical_h.max(1));
         let logical_w = (tw as f32) / scale;
         let logical_h = (th as f32) / scale;
@@ -249,7 +216,7 @@ impl PoiseState {
         let under_pointer = self
             .output_rect_for(output_id)
             .filter(|_| self.screen_with_pointer() == Some(output_id));
-        self.world_output_changed(output_id, new_rect, scale, mode.refresh);
+        self.world_output_changed(output_id, new_rect, scale, refresh_mhz);
         match under_pointer {
             Some(was) => self.carry_pointer(output_id, was, new_rect),
             None => self.keep_pointer_on_screens(),
@@ -259,42 +226,12 @@ impl PoiseState {
         self.reconfigure_lock_surface(output_id, new_rect);
     }
 
-    /// Set an output's `wl_output.transform` (logical size follows on the next
-    /// `update_managed_output`).
-    pub fn set_output_transform(
-        &mut self,
-        output_id: OutputId,
-        transform: poise_types::OutputTransform,
-    ) {
-        if let Some(out) = self.outputs.get_mut(&output_id) {
-            if out.transform == transform {
-                return;
-            }
-            out.transform = transform;
-            out.smithay_output.change_current_state(
-                None,
-                Some(crate::outputs::to_smithay_transform(transform)),
-                None,
-                None,
-            );
-            let (pw, ph) = out.physical_size;
-            let refresh = out.refresh_mhz;
-            let scale = out.scale;
-            let pos = self.world.output(output_id).map_or((0, 0), |o| {
-                (o.rect.x.round() as i32, o.rect.y.round() as i32)
-            });
-            self.update_managed_output(output_id, pw, ph, refresh, pos, scale);
-        }
-    }
-
     /// Remove a hot-unplugged output, migrating its workspaces cleanly and destroying its Wayland global.
     pub fn remove_managed_output(&mut self, output_id: OutputId) {
         if let Some(managed) = self.outputs.remove(&output_id) {
-            self.color_management_state.remove_output(&managed.name);
-            self.display_handle.remove_global::<Self>(managed.global_id);
-            for surface in self.clients.surfaces.objects().filter(|s| s.is_alive()) {
-                managed.smithay_output.leave(surface);
-            }
+            self.color_management_state
+                .remove_output(&managed.info.name);
+            self.tell_screens();
         }
         if let Some(surfaces) = self.session_lock.surfaces_mut()
             && let Some(removed) = surfaces.remove(&output_id)
@@ -322,8 +259,8 @@ impl PoiseState {
     /// The drawn size in pixels of every output, which the wallpaper is sized for.
     pub fn wallpaper_output_sizes(&self) -> impl Iterator<Item = (u32, u32)> + Clone + '_ {
         self.outputs.values().map(|out| {
-            let (w, h) = out.physical_size;
-            if out.transform.swaps_axes() {
+            let (w, h) = out.info.size;
+            if out.info.transform.swaps_axes() {
                 (h, w)
             } else {
                 (w, h)
@@ -348,7 +285,7 @@ impl PoiseState {
     pub fn output_scale(&self, output_id: OutputId) -> f32 {
         self.outputs
             .get(&output_id)
-            .map_or(1.0, |o| o.scale.clamp(0.25, 8.0))
+            .map_or(1.0, |o| o.info.scale.clamp(0.25, 8.0))
     }
 
     #[must_use]
@@ -370,7 +307,7 @@ impl PoiseState {
                 return;
             }
             out.color_description = description;
-            out.name.clone()
+            out.info.name.clone()
         } else {
             return;
         };
@@ -389,8 +326,11 @@ impl PoiseState {
     pub fn resize_primary_output(&mut self, width: u32, height: u32) {
         if let Some(id) = self.primary_output_id {
             let scale = self.output_scale(id);
-            let refresh = self.outputs.get(&id).map_or(60_000, |o| o.refresh_mhz);
-            self.update_managed_output(id, width, height, refresh, (0, 0), scale);
+            let out = self.outputs.get(&id);
+            let (refresh, turned) = out.map_or((60_000, OutputTransform::Normal), |o| {
+                (o.info.refresh_mhz, o.info.transform)
+            });
+            self.update_managed_output(id, width, height, refresh, (0, 0), scale, turned);
             self.sync_head_from_output(id, true);
         }
     }
@@ -401,12 +341,12 @@ impl PoiseState {
             return;
         };
         let mode = poise_types::OutputModeInfo {
-            width: out.physical_size.0,
-            height: out.physical_size.1,
-            refresh_mhz: out.refresh_mhz.max(1_000) as u32,
+            width: out.info.size.0,
+            height: out.info.size.1,
+            refresh_mhz: out.info.refresh_mhz.max(1_000) as u32,
             preferred: true,
         };
-        let scale = f64::from(out.scale);
+        let scale = f64::from(out.info.scale);
         let pos = self.world.output(id).map_or((0, 0), |o| {
             (o.rect.x.round() as i32, o.rect.y.round() as i32)
         });
@@ -427,29 +367,27 @@ impl PoiseState {
         self.flush_output_heads();
     }
 
-    /// Resolve the `OutputId` corresponding to a client-provided `WlOutput` resource.
-    #[must_use]
-    pub fn output_id_for_wl_output(&self, wl_output: &WlOutput) -> Option<OutputId> {
-        let target = SmithayOutput::from_resource(wl_output)?;
-        self.outputs
-            .values()
-            .find(|o| o.smithay_output == target)
-            .map(|o| o.id)
+    /// The apps hear which screens there are now, and what each is like.
+    fn tell_screens(&mut self) {
+        let now = self.outputs.values().map(|o| o.info.clone()).collect();
+        self.clients.set_screens(now, self.now_ms());
     }
 }
 
-impl OutputHandler for PoiseState {}
-
-delegate_output!(PoiseState);
 impl ColorManagementHandler for PoiseState {
     fn color_management_state(&mut self) -> &mut ColorManagementState {
         &mut self.color_management_state
     }
 
+    fn output_name(&self, output: &WlOutput) -> Option<String> {
+        let screen = self.outputs.get(&self.clients.screen(output)?)?;
+        Some(screen.info.name.clone())
+    }
+
     fn output_color_description(&self, output_name: &str) -> Option<ColorDescription> {
         self.outputs
             .values()
-            .find(|o| o.name == output_name)
+            .find(|o| o.info.name == output_name)
             .map(|o| o.color_description.clone())
     }
 

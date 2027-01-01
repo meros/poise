@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use poise_types::SurfaceId;
+use poise_types::{OutputId, SurfaceId};
 use wayland_server::Resource;
 use wayland_server::backend::ObjectId;
 use wayland_server::protocol::wl_surface::WlSurface;
@@ -21,6 +21,8 @@ pub(crate) struct Kept {
     /// It has a `wp_content_type_v1`.
     pub(crate) content_type: bool,
     pub(crate) scale: Scale,
+    /// The screens that it is on.
+    pub(crate) screens: Vec<OutputId>,
 }
 
 /// The surfaces that have a number.
@@ -59,6 +61,15 @@ impl Surfaces {
     /// What is kept of `id`. `None`: the surface is gone.
     pub(crate) fn kept(&mut self, id: SurfaceId) -> Option<&mut Kept> {
         Some(&mut self.all.get_mut(&id)?.kept)
+    }
+
+    pub(crate) fn object_and_kept(&mut self, id: SurfaceId) -> Option<(&WlSurface, &mut Kept)> {
+        let surface = self.all.get_mut(&id)?;
+        Some((&surface.object, &mut surface.kept))
+    }
+
+    pub(crate) fn all_kept(&mut self) -> impl Iterator<Item = (&WlSurface, &mut Kept)> {
+        self.all.values_mut().map(|s| (&s.object, &mut s.kept))
     }
 
     /// The number of `surface`, if it has one.

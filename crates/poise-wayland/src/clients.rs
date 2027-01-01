@@ -8,6 +8,7 @@ use crate::activation::Activation;
 use crate::dispatch::{Host, announce, wire};
 use crate::idle_inhibit::Inhibitors;
 use crate::idle_notify::IdleNotify;
+use crate::screens::Screens;
 use crate::security_context::Sandboxes;
 use crate::{ClientEvent, Surfaces};
 
@@ -45,8 +46,10 @@ pub struct Clients<H> {
     pub(crate) idle_notify: IdleNotify,
     pub(crate) inhibitors: Inhibitors,
     pub(crate) sandboxes: Sandboxes,
+    pub(crate) screens: Screens,
     /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
     pub(crate) feedbacks: usize,
+    pub(crate) display: DisplayHandle,
     host: PhantomData<fn(&mut H)>,
 }
 
@@ -64,13 +67,16 @@ impl<H: Host> Clients<H> {
         announce::<wire::WpSecurityContextManagerV1, H>(display);
         announce::<wire::XdgActivationV1, H>(display);
         announce::<wire::ZwpIdleInhibitManagerV1, H>(display);
+        announce::<wire::ZxdgOutputManagerV1, H>(display);
         Self {
             surfaces: Surfaces::default(),
             activation: Activation::default(),
             idle_notify: IdleNotify::default(),
             inhibitors: Inhibitors::default(),
             sandboxes: Sandboxes::default(),
+            screens: Screens::default(),
             feedbacks: 0,
+            display: display.clone(),
             host: PhantomData,
         }
     }

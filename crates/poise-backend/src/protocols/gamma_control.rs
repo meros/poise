@@ -78,7 +78,7 @@ impl Dispatch<ZwlrGammaControlManagerV1, ()> for PoiseState {
         let manager_proto::Request::GetGammaControl { id, output } = request else {
             return;
         };
-        let target = state.output_id_for_wl_output(&output).and_then(|oid| {
+        let target = state.clients.screen(&output).and_then(|oid| {
             let size = state
                 .output_mgmt
                 .heads

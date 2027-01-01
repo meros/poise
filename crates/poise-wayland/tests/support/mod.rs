@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fussy::client::RawClient;
-use poise_types::SurfaceId;
-use poise_wayland::{ClientEvent, ClientHost, Clients};
+use poise_types::{OutputId, OutputTransform, SurfaceId};
+use poise_wayland::{ClientEvent, ClientHost, Clients, ScreenInfo};
 use smithay::wayland::compositor::{CompositorClientState, CompositorHandler, CompositorState};
 use wayland_server::backend::ClientData;
 use wayland_server::protocol::wl_seat::{self, WlSeat};
@@ -119,6 +119,22 @@ pub const fn orders() -> [[usize; 3]; 6] {
     ]
 }
 
+/// A screen of 1000 x 500 at the left.
+pub fn screen(id: u64) -> ScreenInfo {
+    ScreenInfo {
+        id: OutputId(id),
+        name: format!("S-{id}"),
+        make: "Make".into(),
+        model: "Model".into(),
+        size_mm: (300, 200),
+        size: (1000, 500),
+        refresh_mhz: 60_000,
+        place: (0, 0),
+        scale: 1.0,
+        transform: OutputTransform::Normal,
+    }
+}
+
 /// A server with its host. Everything happens when a test asks for it.
 pub struct Desk {
     display: Display<TestHost>,
@@ -161,6 +177,11 @@ impl Desk {
         let mut app = RawClient::on(theirs);
         self.roundtrip(&mut app);
         app
+    }
+
+    /// These are the screens now.
+    pub fn screens(&mut self, now: &[ScreenInfo]) {
+        self.host.clients.set_screens(now.to_vec(), self.host.now);
     }
 
     /// The server reads what has arrived, and sends its answers.

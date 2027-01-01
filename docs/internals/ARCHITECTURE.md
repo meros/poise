@@ -247,7 +247,7 @@ switching on a virtual screen.
 
 - **Wayland, in `poise-wayland`.** Protocols move there one after the other
   ([#265](https://github.com/meros/poise/issues/265)). There are `xdg-activation`, content type,
-  fractional scale, idle inhibit, idle notify, presentation time and security context.
+  fractional scale, idle inhibit, idle notify, presentation time, security context and the screens (`wl_output`, `xdg-output`).
 
   ```text
   app ── request ──► Clients ── ClientEvent ──► the host (PoiseState, or the one of the tests)
