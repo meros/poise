@@ -33,11 +33,7 @@ winit = { workspace = true }
 
 [dev-dependencies]
 drm-ffi = { workspace = true }
-# The backend's own tests run the i3 shell.
-poise-config = { workspace = true }
 poise-kms = { workspace = true, features = ["fake"] }
-poise-shell-i3 = { workspace = true, features = ["ai"] }
-poise-wm = { workspace = true, features = ["test-support"] }
 rustix = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
