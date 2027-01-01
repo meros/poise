@@ -196,7 +196,10 @@ impl ShellI3 {
                 ..
             } => {
                 let real = *from_device && *button == 0x110;
-                if *pressed && self.press_shortcut_question(*at, real, eng.now_ms(), fx) {
+                if *pressed
+                    && !self.on_approval_prompt(*at)
+                    && self.press_shortcut_question(*at, real, eng.now_ms(), fx)
+                {
                     return Handled::Yes;
                 }
                 self.pointer_button_event(eng, *button, *pressed, *at, *modifiers, fx)

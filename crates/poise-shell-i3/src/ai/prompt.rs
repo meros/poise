@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use poise_ai::ApprovalRequest;
 use poise_config::InputAction;
-use poise_math::{Mat4, Rect, Srgba};
+use poise_math::{Mat4, Point, Rect, Srgba};
 use poise_scene::{
     PartNode, SceneNodeId, SceneNodeKind, SceneOverride, TextMeasure, part_line, part_surface,
 };
@@ -167,6 +167,13 @@ impl ShellI3 {
         prompt
             .filter(|p| p.output == output)
             .map(|p| p.rect.bottom())
+    }
+
+    /// Whether `at` is on the prompt, which takes the pointer from what is below it. A press there does
+    /// nothing: only a key answers.
+    pub(crate) fn on_approval_prompt(&self, at: Point) -> bool {
+        let prompt = self.ai.prompts.shown.as_ref();
+        prompt.is_some_and(|p| p.rect.contains(at))
     }
 
     /// What draws the prompt.

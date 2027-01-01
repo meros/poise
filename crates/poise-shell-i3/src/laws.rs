@@ -21,6 +21,7 @@ use crate::ShellI3;
 use crate::hold::{Owner, Why};
 use crate::overview::Target;
 
+mod cards;
 mod front;
 mod mouse_bindings;
 mod reduced_motion;

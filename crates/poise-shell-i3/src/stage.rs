@@ -455,6 +455,12 @@ impl Stage {
         }
     }
 
+    /// The pointer is on something that lies above all this. What is marked stays marked.
+    /// Returns whether that looks different.
+    pub fn pointer_left(&mut self) -> bool {
+        (self.overview.as_mut()).is_some_and(|overview| overview.pointer_left())
+    }
+
     /// A button went down while this is not the desktop. The left one on a window waits for what
     /// the pointer does. Anywhere else it closes this, and goes to the workspace there.
     pub fn press(&mut self, scene: &SceneGraph, at: Point, button: u32, wm: &WmState) -> Pressed {

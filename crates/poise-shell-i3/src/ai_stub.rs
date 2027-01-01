@@ -98,6 +98,10 @@ impl ShellI3 {
         None
     }
 
+    pub(crate) fn on_approval_prompt(&self, _at: poise_math::Point) -> bool {
+        false
+    }
+
     pub(crate) fn approval_prompt_nodes(&self) -> Vec<SceneOverride> {
         Vec::new()
     }

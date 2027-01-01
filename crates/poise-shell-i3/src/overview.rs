@@ -1299,6 +1299,11 @@ impl OverviewMode {
         }
     }
 
+    /// The pointer is on nothing of the overview. Returns whether it was on a word.
+    pub(crate) fn pointer_left(&mut self) -> bool {
+        self.pointed.take().is_some()
+    }
+
     /// It takes every key while it is up.
     pub(crate) fn key_pressed(
         &mut self,

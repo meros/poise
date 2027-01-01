@@ -26,6 +26,13 @@ fn output_at(eng: &dyn Engine, at: Point) -> Option<OutputId> {
 }
 
 impl ShellI3 {
+    /// Whether `at` is on what is drawn above all else and is not in the scene. From the top: an
+    /// agent's request, an app's question, the notice about the config. A press asks them in this
+    /// order too.
+    pub(crate) fn on_card(&self, at: Point) -> bool {
+        self.on_approval_prompt(at) || self.on_shortcut_question(at) || self.on_config_notice(at)
+    }
+
     pub(crate) fn pointer_motion_event(
         &mut self,
         eng: &mut dyn Engine,
@@ -50,29 +57,32 @@ impl ShellI3 {
             return Handled::Yes;
         }
         // It hits the scene as last drawn: the engine settles it first while something moves.
-        let outcome =
-            (self.route_input(&InputEvent::PointerMotion { pos: at }, eng.scene())).outcome;
-        if outcome == ModeOutcome::Consumed {
-            fx.push(Effect::Redraw);
-        }
+        // What an app drags, a selection for example, goes on below a card.
+        let on_card = !matches!(self.owner, Owner::ClientGrab) && self.on_card(at);
+        let for_client = if on_card {
+            if self.stage.pointer_left() {
+                fx.push(Effect::Redraw);
+            }
+            false
+        } else {
+            let motion = InputEvent::PointerMotion { pos: at };
+            let outcome = self.route_input(&motion, eng.scene()).outcome;
+            if outcome == ModeOutcome::Consumed {
+                fx.push(Effect::Redraw);
+            }
+            matches!(outcome, ModeOutcome::ForwardToClient { .. })
+        };
         if self.pointer_motion(eng.scene(), at) {
             fx.push(Effect::Redraw);
         }
-        // The shell's menu and its notice take the pointer from the window below them.
-        let on_notice = self.pointer_over_menu(eng.scene(), at)
-            || self.on_config_notice(at)
-            || self.on_shortcut_question(at);
-        // Also a pin, and it is left before what is below says how the cursor looks.
-        if self.hover_pin(eng.scene(), at, fx) || on_notice {
+        // The shell's menu takes the pointer from the window below it. Also a pin, and it is left
+        // before what is below says how the cursor looks.
+        let on_menu = self.pointer_over_menu(eng.scene(), at);
+        if self.hover_pin(eng.scene(), at, fx) || on_menu || !for_client {
             self.leave_seam(fx);
             self.point_at_edge(eng, None, fx);
             return Handled::Yes;
         }
-        let ModeOutcome::ForwardToClient { .. } = outcome else {
-            self.leave_seam(fx);
-            self.point_at_edge(eng, None, fx);
-            return Handled::Yes;
-        };
         if self.hover_seam(eng, at, fx) {
             self.edge_cursor_at(eng.scene(), None);
             return Handled::Yes;
@@ -231,6 +241,9 @@ impl ShellI3 {
         modifiers: Modifiers,
         fx: &mut Effects,
     ) -> bool {
+        if self.on_approval_prompt(at) {
+            return true;
+        }
         if self.press_config_notice(at) {
             fx.push(Effect::Redraw);
             return true;
@@ -418,8 +431,7 @@ impl ShellI3 {
     ) -> Handled {
         self.ai.record_human_input(eng.now_ms());
         self.no_tap();
-        if self.on_config_notice(at)
-            || self.on_shortcut_question(at)
+        if self.on_card(at)
             || self.pointer_over_menu(eng.scene(), at)
             || self.is_on_pin(eng.scene(), at)
         {
