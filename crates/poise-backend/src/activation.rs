@@ -15,14 +15,10 @@
 use std::collections::{HashMap, VecDeque};
 
 use poise_shell::{Event, Place, Request};
-use smithay::delegate_xdg_activation;
+use poise_types::SurfaceId;
+use poise_wayland::{ClientId, Serial, ShellEvent, Token};
 use smithay::reexports::wayland_server::Resource;
-use smithay::reexports::wayland_server::backend::{ClientId, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{SERIAL_COUNTER, Serial};
-use smithay::wayland::xdg_activation::{
-    XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
-};
 
 use crate::state::PoiseState;
 
@@ -43,7 +39,7 @@ struct Act {
     at_ms: u64,
 }
 
-/// What Poise knows about a token, in its `user_data`.
+/// What Poise knows about a token.
 #[derive(Debug)]
 struct Origin {
     by_user: bool,
@@ -55,25 +51,23 @@ struct Origin {
 #[derive(Debug)]
 struct Start {
     pid: i32,
-    token: XdgActivationToken,
+    token: Token,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Activation {
     acts: VecDeque<Act>,
+    /// The tokens that are good for something. A word that is not here is no token.
+    tokens: HashMap<Token, Origin>,
     starts: Vec<Start>,
     /// Tokens that came for a surface that is not a window yet.
-    early: HashMap<ObjectId, XdgActivationToken>,
+    early: HashMap<SurfaceId, Token>,
 }
 
 impl Activation {
-    pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
-        self.early.remove(key);
+    pub(crate) fn forget_surface(&mut self, surface: SurfaceId) {
+        self.early.remove(&surface);
     }
-}
-
-fn before(a: Serial, b: Serial) -> bool {
-    matches!(a.partial_cmp(&b), Some(std::cmp::Ordering::Less))
 }
 
 /// The parent of a process, from the line in `/proc/<pid>/stat`. The name in it, in parentheses,
@@ -89,8 +83,15 @@ pub(crate) fn parent_of(pid: i32) -> Option<i32> {
 
 impl PoiseState {
     /// The user pressed something on `surface`, which heard of it with `serial`.
-    pub(crate) fn user_acted_on(&mut self, surface: Option<&WlSurface>, serial: Serial) {
-        let Some(client) = surface.and_then(Resource::client) else {
+    pub(crate) fn user_acted_on(
+        &mut self,
+        surface: Option<&WlSurface>,
+        serial: smithay::utils::Serial,
+    ) {
+        let (Some(client), Some(serial)) = (
+            surface.and_then(Resource::client),
+            Serial::new(serial.into()),
+        ) else {
             return;
         };
         let now = self.now_ms();
@@ -119,10 +120,10 @@ impl PoiseState {
         let Some(first) = first else {
             return false;
         };
-        if before(SERIAL_COUNTER.next_serial(), serial) {
+        if Serial::next().is_before(serial) {
             return false;
         }
-        if !before(serial, first.serial) {
+        if !serial.is_before(first.serial) {
             return true;
         }
         let Some(keyboard) = self.seat.get_keyboard() else {
@@ -132,7 +133,7 @@ impl PoiseState {
             .current_focus()
             .and_then(|s| s.client())
             .is_some_and(|c| c.id() == *client);
-        has_it && keyboard.last_enter() == Some(serial)
+        has_it && keyboard.last_enter().map(u32::from) == Some(serial.raw())
     }
 
     /// Where a new window would open now.
@@ -140,58 +141,52 @@ impl PoiseState {
         self.with_shell(|shell, _| shell.place())
     }
 
-    fn origin<'a>(&self, data: &'a XdgActivationTokenData) -> Option<(&'a Origin, u64)> {
-        let origin = data.user_data.get::<Origin>()?;
+    /// What is known about `token`, and how many milliseconds ago it was made.
+    fn origin(&self, token: &Token) -> Option<(&Origin, u64)> {
+        let origin = self.activation.tokens.get(token)?;
         Some((origin, self.now_ms().saturating_sub(origin.at_ms)))
     }
 
-    fn drop_old_tokens(&mut self) {
+    /// `token` is good from now on. Those that are too old go.
+    fn keep_token(&mut self, token: Token, by_user: bool, place: Option<Place>) {
         let now = self.now_ms();
-        self.xdg_activation_state.retain_tokens(|_, data| {
-            let origin = data.user_data.get::<Origin>();
-            origin.is_some_and(|o| now.saturating_sub(o.at_ms) <= START_MS)
-        });
-        let tokens = &self.xdg_activation_state;
-        self.activation
-            .starts
-            .retain(|s| tokens.data_for_token(&s.token).is_some());
+        let Activation { tokens, starts, .. } = &mut self.activation;
+        tokens.retain(|_, origin| now.saturating_sub(origin.at_ms) <= START_MS);
+        starts.retain(|s| tokens.contains_key(&s.token));
+        let origin = Origin {
+            by_user,
+            at_ms: now,
+            place,
+        };
+        tokens.insert(token, origin);
     }
 
     /// A token for an app that Poise starts, whose windows open at `place`.
-    pub(crate) fn start_token(&mut self, place: Option<Place>) -> XdgActivationToken {
-        self.drop_old_tokens();
-        let origin = Origin {
-            by_user: true,
-            at_ms: self.now_ms(),
-            place,
-        };
-        let data = XdgActivationTokenData::default();
-        data.user_data.insert_if_missing_threadsafe(|| origin);
-        let (token, _) = self.xdg_activation_state.create_external_token(data);
-        token.clone()
+    pub(crate) fn start_token(&mut self, place: Option<Place>) -> Token {
+        let token = Token::random();
+        self.keep_token(token.clone(), true, place);
+        token
     }
 
     /// The app that got `token` runs as `pid`.
-    pub(crate) fn app_started(&mut self, pid: u32, token: XdgActivationToken) {
+    pub(crate) fn app_started(&mut self, pid: u32, token: Token) {
         if let Ok(pid) = i32::try_from(pid) {
             self.activation.starts.push(Start { pid, token });
         }
     }
 
     /// The window of `surface` opens with `token`, as if its app had handed it over.
-    pub(crate) fn token_for_window(&mut self, surface: &WlSurface, token: XdgActivationToken) {
-        self.activation.early.insert(surface.id(), token);
+    pub(crate) fn token_for_window(&mut self, surface: &WlSurface, token: Token) {
+        let surface = self.clients.surfaces.name(surface);
+        self.activation.early.insert(surface, token);
     }
 
     /// The token of the app that opens a window: the one it handed over, else that of the
     /// process that Poise started.
-    fn token_of(&self, surface: &WlSurface, pid: Option<i32>) -> Option<XdgActivationToken> {
-        let known = |t: &&XdgActivationToken| {
-            let data = self.xdg_activation_state.data_for_token(t);
-            data.and_then(|d| self.origin(d))
-                .is_some_and(|(_, age)| age <= START_MS)
-        };
-        let early = self.activation.early.get(&surface.id());
+    fn token_of(&self, surface: &WlSurface, pid: Option<i32>) -> Option<Token> {
+        let known = |t: &&Token| self.origin(t).is_some_and(|(_, age)| age <= START_MS);
+        let id = self.clients.surfaces.id(surface);
+        let early = id.and_then(|id| self.activation.early.get(&id));
         if let Some(token) = early.filter(known) {
             return Some(token.clone());
         }
@@ -219,12 +214,11 @@ impl PoiseState {
         take: bool,
     ) -> Option<Place> {
         let token = self.token_of(surface, pid);
-        let place = token.as_ref().and_then(|t| {
-            let data = self.xdg_activation_state.data_for_token(t)?;
-            self.origin(data)?.0.place.clone()
-        });
+        let place = (token.as_ref()).and_then(|t| self.origin(t)?.0.place.clone());
         if take {
-            self.activation.forget_surface(&surface.id());
+            if let Some(id) = self.clients.surfaces.id(surface) {
+                self.activation.forget_surface(id);
+            }
             if let Some(token) = token {
                 self.use_up(&token);
             }
@@ -232,46 +226,38 @@ impl PoiseState {
         place
     }
 
-    fn use_up(&mut self, token: &XdgActivationToken) {
-        self.xdg_activation_state.remove_token(token);
+    fn use_up(&mut self, token: &Token) {
+        self.activation.tokens.remove(token);
         self.activation.starts.retain(|s| s.token != *token);
     }
-}
 
-impl XdgActivationHandler for PoiseState {
-    fn activation_state(&mut self) -> &mut XdgActivationState {
-        &mut self.xdg_activation_state
+    pub(crate) fn shell_event(&mut self, event: ShellEvent) {
+        match event {
+            ShellEvent::TokenMade {
+                token,
+                client,
+                serial,
+            } => {
+                let by_user = serial.is_some_and(|s| self.user_stands_behind(&client, s));
+                let place = self.place_now();
+                self.keep_token(token, by_user, place);
+            }
+            ShellEvent::Activate { surface, token } => self.activate(surface, token),
+        }
     }
 
-    fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
-        self.drop_old_tokens();
-        let by_user = match (&data.client_id, &data.serial) {
-            (Some(client), Some((serial, _))) => self.user_stands_behind(client, *serial),
-            _ => false,
-        };
-        let origin = Origin {
-            by_user,
-            at_ms: self.now_ms(),
-            place: self.place_now(),
-        };
-        data.user_data.insert_if_missing_threadsafe(|| origin);
-        true
-    }
-
-    fn request_activation(
-        &mut self,
-        token: XdgActivationToken,
-        token_data: XdgActivationTokenData,
-        surface: WlSurface,
-    ) {
-        let Some(&window) = self.surface_to_window.get(&surface.id()) else {
-            // It says where the window opens. A new window gets the focus there by itself.
-            self.activation.early.insert(surface.id(), token);
+    fn activate(&mut self, surface: SurfaceId, token: Token) {
+        let Some((origin, age)) = self.origin(&token) else {
             return;
         };
-        let by_user = self
-            .origin(&token_data)
-            .is_some_and(|(origin, age)| origin.by_user && age <= USER_ACT_MS);
+        let by_user = origin.by_user && age <= USER_ACT_MS;
+        let object = self.clients.surfaces.object(surface);
+        let window = object.and_then(|s| self.surface_to_window.get(&s.id()));
+        let Some(&window) = window else {
+            // It says where the window opens. A new window gets the focus there by itself.
+            self.activation.early.insert(surface, token);
+            return;
+        };
         self.use_up(&token);
         self.deliver(&Event::Request {
             window,
@@ -279,8 +265,6 @@ impl XdgActivationHandler for PoiseState {
         });
     }
 }
-
-delegate_xdg_activation!(PoiseState);
 
 #[cfg(test)]
 mod tests {
@@ -297,12 +281,5 @@ mod tests {
             parent_of(me),
             i32::try_from(std::os::unix::process::parent_id()).ok()
         );
-    }
-
-    #[test]
-    fn serials_wrap_around() {
-        assert!(before(Serial::from(1), Serial::from(2)));
-        assert!(!before(Serial::from(2), Serial::from(2)));
-        assert!(before(Serial::from(u32::MAX - 1), Serial::from(3)));
     }
 }

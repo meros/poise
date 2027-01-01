@@ -1,0 +1,6 @@
+//! The protocols of this crate with real apps on real sockets, and no Poise around them. An app
+//! and the server share one thread, so nothing here waits for a time.
+
+mod activation;
+mod support;
+mod surfaces;

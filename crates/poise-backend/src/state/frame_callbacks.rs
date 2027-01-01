@@ -92,7 +92,7 @@ impl PoiseState {
         (self.filmed.borrow_mut().may_draw).retain(|w| self.pace_output(*w) != Some(output_id));
         let waited = self.resizes_waiting_for_callback();
         for sid in surfaces {
-            let Some(wl_surf) = self.surface_id_to_wl.get(&sid) else {
+            let Some(wl_surf) = self.clients.surfaces.object(sid) else {
                 continue;
             };
             if !wl_surf.is_alive() {
@@ -204,7 +204,7 @@ impl PoiseState {
     pub fn has_frame_callbacks_waiting(&self, output_id: OutputId) -> bool {
         self.drawing_surfaces_on_output(output_id)
             .into_iter()
-            .filter_map(|sid| self.surface_id_to_wl.get(&sid))
+            .filter_map(|sid| self.clients.surfaces.object(sid))
             .filter(|wl_surf| wl_surf.is_alive())
             .any(|wl_surf| {
                 with_states(wl_surf, |states| {
@@ -240,7 +240,7 @@ impl PoiseState {
     }
 
     fn scan_pending_frame_callbacks(&self) -> bool {
-        self.surface_id_to_wl.values().any(|wl_surf| {
+        self.clients.surfaces.objects().any(|wl_surf| {
             if !wl_surf.is_alive() {
                 return false;
             }

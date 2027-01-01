@@ -1,0 +1,50 @@
+//! Speaks Wayland with the apps: every protocol object and its state.
+//!
+//! ```text
+//!   app ── request ──► Clients ── ClientEvent ──► host (Poise, or the host of the tests)
+//!   app ◄── event ──── Clients ◄── command ────── host
+//! ```
+//!
+//! [`Clients`] is all of it, [`ClientHost`] is who has one, and [`ClientEvent`] is what the host
+//! hears. The crate knows nothing of windows on screen, of the shell or of drawing.
+//!
+//! # The rules
+//!
+//! 1. **An event is sent where the request is read,** after the borrow of [`Clients`] has ended. So
+//!    the host sees the requests of an app in their order, and each finds what the one before it
+//!    did. The object that a request makes is there before the event.
+//! 2. **A command never sends an event to the host.** What the host has to know of it is what the
+//!    command returns. So no handler runs inside another by surprise. A command may be called
+//!    while an event is handled: that is how a question of an app is answered.
+//! 3. **Values are owned and plain.** A surface is a [`SurfaceId`](poise_types::SurfaceId). No
+//!    protocol object leaves the crate. What still does is marked "until #292" or "until #290".
+//! 4. **There is no clock and no loop here.** The host hands the time in, and asks for what is due.
+//! 5. **State that changes is in [`Clients`],** as plain fields: Wayland is read on one thread. The
+//!    data of an object holds only what stays the same as long as it lives.
+//! 6. **An end is told once,** whether the app destroyed the object or is gone itself.
+//! 7. **The half of a protocol that is not Wayland** (a table, a state machine) is a file of its
+//!    own that names no protocol object, with its tests in it.
+//!
+//! # To add a protocol
+//!
+//! A file with an [`Interface`](dispatch::Interface) for each kind of object, its state as a field
+//! of [`Clients`], its events in [`event`], and a line for each interface in the list of
+//! [`dispatch`]. The host calls [`delegate!`] once and needs no other change for it.
+
+mod activation;
+mod clients;
+#[doc(hidden)]
+pub mod dispatch;
+pub mod event;
+mod serial;
+mod surfaces;
+
+pub use activation::Token;
+pub use clients::{ClientHost, Clients};
+pub use event::{ClientEvent, ShellEvent};
+pub use serial::Serial;
+pub use surfaces::Surfaces;
+pub use wayland_server::backend::ClientId;
+
+#[doc(hidden)]
+pub use wayland_server;

@@ -24,7 +24,6 @@ use std::time::Duration;
 use poise_scene::SurfaceSet;
 use poise_types::WindowId;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
-use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::shell::xdg::ToplevelSurface;
 
 use crate::state::PoiseState;
@@ -116,17 +115,17 @@ impl PoiseState {
 
         let mut back = Vec::new();
         for (&window, toplevel) in &self.window_toplevels {
-            let Some(sid) = self.surface_to_id.get(&toplevel.wl_surface().id()) else {
+            let Some(sid) = self.clients.surfaces.id(toplevel.wl_surface()) else {
                 continue;
             };
-            if seen.contains(sid) {
+            if seen.contains(&sid) {
                 self.suspension.hidden.remove(&window);
                 if self.suspension.told.remove(&window) {
                     back.push(window);
                 }
             } else if !self.suspension.told.contains(&window)
                 // One that has not drawn yet is not hidden, it is slow.
-                && self.scene.surfaces.get(*sid).is_some_and(|s| s.live_buffer.is_some())
+                && self.scene.surfaces.get(sid).is_some_and(|s| s.live_buffer.is_some())
             {
                 self.suspension.hidden.entry(window).or_insert(now);
             }

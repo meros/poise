@@ -173,8 +173,8 @@ impl PoiseState {
                 let sid = self
                     .pending_toplevels
                     .get(key)
-                    .and_then(|t| self.surface_to_id.get(&t.wl_surface().id()));
-                let surface = sid.and_then(|sid| self.scene.surfaces.get(*sid));
+                    .and_then(|t| self.clients.surfaces.id(t.wl_surface()));
+                let surface = sid.and_then(|sid| self.scene.surfaces.get(sid));
                 surface.is_some_and(|s| s.live_buffer.is_some())
             });
             if ready && let Some(surface) = kept.surface.take() {

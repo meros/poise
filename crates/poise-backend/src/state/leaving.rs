@@ -81,8 +81,9 @@ impl PoiseState {
             return;
         };
         let window = self
-            .surface_id_to_wl
-            .get(&sub.parent_surface)
+            .clients
+            .surfaces
+            .object(sub.parent_surface)
             .and_then(|wl| self.surface_to_window.get(&wl.id()))
             .copied();
         if let Some(window) = window
@@ -207,9 +208,9 @@ impl PoiseState {
     /// size, shows.
     pub(super) fn shown_buffers(&self) -> HashSet<u64> {
         let mut shown = HashSet::new();
-        let leaving = self.leaving.iter().map(|l| &l.surface);
-        let fading = self.window_views.pictures();
-        for &sid in self.surface_to_id.values().chain(leaving).chain(fading) {
+        let leaving = self.leaving.iter().map(|l| l.surface);
+        let fading = self.window_views.pictures().copied();
+        for sid in self.clients.surfaces.ids().chain(leaving).chain(fading) {
             if let Some(src) = self.scene.surfaces.get(sid) {
                 shown.extend(src.live_buffer.map(|b| b.id));
                 shown.extend(src.frozen_snapshot.map(|b| b.id));

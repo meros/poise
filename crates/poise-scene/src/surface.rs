@@ -555,9 +555,9 @@ fn cut(rect: Rect, hole: Rect) -> Vec<Rect> {
 }
 
 /// Central registry of all `SurfaceSource`s for zero-copy multi-instancing (`CloneNode`).
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct SurfaceStore {
-    next_id: u64,
+    next_own: u64,
     generation: u64,
     sources: BTreeMap<SurfaceId, SurfaceSource>,
     /// The generation at which each surface last changed: the scene reuses what it resolved of a
@@ -565,11 +565,21 @@ pub struct SurfaceStore {
     revs: HashMap<SurfaceId, u64, std::hash::BuildHasherDefault<crate::fingerprint::Fingerprint>>,
 }
 
+/// The first number of the scene's own pictures. Those of the apps' surfaces start at 1 and are given
+/// out by who knows the apps, so the two never meet.
+const FIRST_OWN: u64 = 1 << 48;
+
+impl Default for SurfaceStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SurfaceStore {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            next_id: 1,
+            next_own: FIRST_OWN,
             generation: 0,
             sources: BTreeMap::new(),
             revs: HashMap::default(),
@@ -594,16 +604,17 @@ impl SurfaceStore {
         self.revs.get(&id).copied().unwrap_or(0)
     }
 
+    /// A picture of the scene itself, that no app has.
     pub fn create_surface(&mut self) -> SurfaceId {
-        let id = SurfaceId(self.next_id);
-        self.next_id += 1;
+        let id = SurfaceId(self.next_own);
+        self.next_own += 1;
         self.sources.insert(id, SurfaceSource::new(id));
         self.bump(id);
         id
     }
 
+    /// The surface `id` of an app. Nothing happens when it is here already.
     pub fn insert_with_id(&mut self, id: SurfaceId) {
-        self.next_id = self.next_id.max(id.0.saturating_add(1));
         if let std::collections::btree_map::Entry::Vacant(slot) = self.sources.entry(id) {
             slot.insert(SurfaceSource::new(id));
             self.bump(id);
@@ -615,8 +626,8 @@ impl SurfaceStore {
     pub fn copy_picture(&mut self, id: SurfaceId) -> Option<SurfaceId> {
         let mut picture = self.sources.get(&id)?.clone();
         picture.effective_buffer(false)?;
-        let copy = SurfaceId(self.next_id);
-        self.next_id += 1;
+        let copy = SurfaceId(self.next_own);
+        self.next_own += 1;
         picture.id = copy;
         self.sources.insert(copy, picture);
         self.bump(copy);

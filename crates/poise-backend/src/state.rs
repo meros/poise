@@ -16,7 +16,8 @@ use poise_render::RgbaFrame;
 use poise_render::gles::ImportedTexture;
 use poise_scene::SceneGraph;
 use poise_shell::{Focus, Shell};
-use poise_types::{OutputId, SurfaceId, Wallpaper, WindowId};
+use poise_types::{OutputId, Wallpaper, WindowId};
+use poise_wayland::Clients;
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatState};
@@ -44,7 +45,6 @@ use smithay::wayland::shm::ShmState;
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
 use smithay::wayland::tablet_manager::TabletManagerState;
 use smithay::wayland::viewporter::ViewporterState;
-use smithay::wayland::xdg_activation::XdgActivationState;
 use tracing::{debug, info, warn};
 
 use crate::desktop_compat::DesktopCompatState;
@@ -94,11 +94,6 @@ pub(crate) use screen_input::ScreenInput;
 pub use screen_input::{ScreenDevice, ScreenInputKind};
 pub use selection::RestoredSource;
 pub use surfaces::TrackedSubsurface;
-
-/// What Poise holds for an app that does not read, before it closes the connection. As much as
-/// `poise-host` holds (`poise_host::app::MAX_BACKLOG`), which reads for the apps when it is there.
-/// The library's 4 KiB had Poise close apps that were busy for a moment.
-const UNREAD_BYTES: usize = 16 * 1024 * 1024;
 
 /// Per-client Wayland state attached to each connected Wayland client.
 #[derive(Default)]
@@ -205,7 +200,8 @@ pub struct PoiseState {
     pub fractional_scale_state: FractionalScaleManagerState,
     pub viewporter_state: ViewporterState,
     pub cursor_shape_state: CursorShapeManagerState,
-    pub xdg_activation_state: XdgActivationState,
+    /// Every protocol that `poise-wayland` speaks, and the numbers of the surfaces.
+    pub clients: Clients<Self>,
     pub idle_notifier_state: IdleNotifierState<Self>,
     pub idle_inhibit_state: IdleInhibitManagerState,
     pub idle_inhibitors: HashSet<ObjectId>,
@@ -387,8 +383,6 @@ pub struct PoiseState {
     /// The windows that are filmed: what lets them draw at full speed out of sight.
     pub(crate) filmed: std::cell::RefCell<frame_callbacks::Filmed>,
     pub surface_to_window: HashMap<ObjectId, WindowId>,
-    pub surface_to_id: HashMap<ObjectId, SurfaceId>,
-    pub surface_id_to_wl: poise_scene::SurfaceMap<WlSurface>,
     pub layer_surfaces: HashMap<ObjectId, TrackedLayerSurface>,
     pub subsurfaces: poise_scene::SurfaceMap<TrackedSubsurface>,
     /// The list `sync_subsurface_rects` reuses for the nodes it moves.
@@ -491,10 +485,6 @@ impl PoiseState {
         mut shell: Box<dyn Shell>,
         wayland_display_name: String,
     ) -> Self {
-        // For every app that connects from here on.
-        display_handle
-            .backend_handle()
-            .set_default_max_buffer_size(UNREAD_BYTES);
         let config = shell.engine_config().clone();
         let settle_hold_ms = config.settle_hold_ms.unwrap_or(crate::transaction::HOLD_MS);
         let compositor_state = CompositorState::new::<Self>(&display_handle);
@@ -517,7 +507,7 @@ impl PoiseState {
         let viewporter_state = ViewporterState::new::<Self>(&display_handle);
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&display_handle);
         TabletManagerState::new::<Self>(&display_handle);
-        let xdg_activation_state = XdgActivationState::new::<Self>(&display_handle);
+        let clients = Clients::new(&display_handle);
         let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
         let fd_watch = crate::engine::LoopWatch::shared(loop_handle.clone());
         let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&display_handle);
@@ -594,7 +584,7 @@ impl PoiseState {
             fractional_scale_state,
             viewporter_state,
             cursor_shape_state,
-            xdg_activation_state,
+            clients,
             idle_notifier_state,
             idle_inhibit_state,
             idle_inhibitors: HashSet::new(),
@@ -692,8 +682,6 @@ impl PoiseState {
             own_sizes: crate::own_size::OwnSizes::default(),
             filmed: std::cell::RefCell::default(),
             surface_to_window: HashMap::new(),
-            surface_to_id: HashMap::new(),
-            surface_id_to_wl: Default::default(),
             layer_surfaces: HashMap::new(),
             subsurfaces: Default::default(),
             subsurface_updates: Vec::new(),

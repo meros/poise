@@ -94,7 +94,7 @@ impl PoiseState {
 
         // Active client cursor surface is visible on any output intersecting the cursor.
         if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
-            && let Some(&csid) = self.surface_to_id.get(&cursor_wl.id())
+            && let Some(csid) = self.clients.surfaces.id(cursor_wl)
         {
             let cursor_rect = Rect::new(
                 self.pointer_pos.x - 64.0,
@@ -119,7 +119,8 @@ impl PoiseState {
                 CursorImageStatus::Surface(s) => Some(s.id()),
                 _ => None,
             };
-            for (obj_id, &sid) in &self.surface_to_id {
+            for (sid, surface) in self.clients.surfaces.iter() {
+                let obj_id = &surface.id();
                 let assigned = self.surface_to_window.contains_key(obj_id)
                     || self.layer_surfaces.contains_key(obj_id)
                     || self.subsurfaces.contains_key(&sid)
@@ -158,7 +159,6 @@ impl PoiseState {
         self.pending_toplevels.remove(key);
         self.forget_ready_window(key);
         self.toplevel_policy.forget_surface(key);
-        self.activation.forget_surface(key);
         self.forget_dnd_icon_surface(key);
         self.forget_hidden_cursor(key);
         self.forget_x11_pointer(key);
@@ -174,11 +174,11 @@ impl PoiseState {
             self.cursor_dirty = true;
         }
 
-        if let Some(&sid) = self.surface_to_id.get(key) {
+        if let Some(sid) = self.clients.surfaces.id_of(key) {
             self.keep_picture_of_part(sid);
         }
-        if let Some(sid) = self.surface_to_id.remove(key) {
-            self.surface_id_to_wl.remove(&sid);
+        if let Some(sid) = self.clients.surfaces.forget(key) {
+            self.activation.forget_surface(sid);
             self.surface_latest_buffer.remove(&sid);
             self.surface_damage_commits.remove(&sid);
             self.forget_views(sid);
@@ -209,7 +209,7 @@ impl PoiseState {
     #[must_use]
     pub fn window_surface_id(&self, window: WindowId) -> Option<SurfaceId> {
         let toplevel = self.window_toplevels.get(&window)?;
-        self.surface_to_id.get(&toplevel.wl_surface().id()).copied()
+        self.clients.surfaces.id(toplevel.wl_surface())
     }
 
     pub(crate) fn set_surface_preferred_scale(surface: &WlSurface, scale: f64) {
@@ -323,7 +323,7 @@ impl PoiseState {
     }
 
     pub(crate) fn update_all_surface_scales(&self) {
-        for surface in self.surface_id_to_wl.values().filter(|s| s.is_alive()) {
+        for surface in self.clients.surfaces.objects().filter(|s| s.is_alive()) {
             self.update_surface_output(surface);
         }
     }
@@ -353,16 +353,10 @@ impl PoiseState {
         (surfaces, (content.w, content.h))
     }
 
-    /// Ensure `wl_surface` has an assigned `SurfaceId` in `SceneGraph::surfaces`.
+    /// The number of `surface`, which the scene then knows as well.
     pub(crate) fn ensure_surface_id(&mut self, surface: &WlSurface) -> SurfaceId {
-        let key = surface.id();
-        if let Some(&sid) = self.surface_to_id.get(&key) {
-            self.surface_id_to_wl.insert(sid, surface.clone());
-            return sid;
-        }
-        let sid = self.scene.surfaces.create_surface();
-        self.surface_to_id.insert(key, sid);
-        self.surface_id_to_wl.insert(sid, surface.clone());
+        let sid = self.clients.surfaces.name(surface);
+        self.scene.surfaces.insert_with_id(sid);
         sid
     }
 

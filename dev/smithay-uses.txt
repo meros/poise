@@ -56,7 +56,6 @@ poise-backend: wayland::tablet_manager
 poise-backend: wayland::text_input
 poise-backend: wayland::viewporter
 poise-backend: wayland::virtual_keyboard
-poise-backend: wayland::xdg_activation
 poise-bench: input::keyboard
 poise-harness: input::keyboard
 poise-harness: reexports::drm
@@ -67,3 +66,5 @@ poise-render: backend::egl::native
 poise-render: backend::renderer
 poise-render: backend::renderer::gles
 poise-render: utils
+poise-wayland: utils
+poise-wayland: wayland::compositor

@@ -123,17 +123,17 @@ impl PoiseState {
         self.vulkan_textures.clear();
         self.gles_textures.clear();
         self.pending_shm_uploads.clear();
-        for (object, &surface_id) in &self.surface_to_id {
+        for (surface_id, surface) in self.clients.surfaces.iter() {
             let Some(&buffer_id) = self.surface_latest_buffer.get(&surface_id) else {
                 continue;
             };
             if self.committed_buffers.contains_key(&buffer_id) {
                 continue;
             }
-            let Ok(surface) = WlSurface::from_id(&self.display_handle, object.clone()) else {
+            if !surface.is_alive() {
                 continue;
-            };
-            let Some(buffer) = surface_buffer(&surface) else {
+            }
+            let Some(buffer) = surface_buffer(surface) else {
                 continue;
             };
             let live = self
@@ -242,7 +242,7 @@ impl PoiseState {
         }
         // The change was called back, or the window is held: it is the client's picture again.
         let current = |id: u64| {
-            self.surface_to_id.values().any(|&sid| {
+            self.clients.surfaces.ids().any(|sid| {
                 self.scene.surfaces.get(sid).is_some_and(|s| {
                     [s.live_buffer, s.frozen_snapshot]
                         .into_iter()
@@ -331,7 +331,7 @@ impl PoiseState {
             }
             // Lazily decode live `wl_shm` buffers on demand so normal SHM commits avoid 33 MB
             // per-frame CPU snapshot clones.
-            if let Some(wl_surf) = self.surface_id_to_wl.get(&sid)
+            if let Some(wl_surf) = self.clients.surfaces.object(sid)
                 && let Some(frame) = decode_surface_shm_rgba(wl_surf, live.turn)
             {
                 return Ok((frame, false));
@@ -341,7 +341,7 @@ impl PoiseState {
             if let Some(frame) = self.cpu_buffer_snapshots.get(&frozen.id) {
                 return Ok((frame.clone(), true));
             }
-            if let Some(wl_surf) = self.surface_id_to_wl.get(&sid)
+            if let Some(wl_surf) = self.clients.surfaces.object(sid)
                 && let Some(frame) = decode_surface_shm_rgba(wl_surf, frozen.turn)
             {
                 return Ok((frame, true));
@@ -688,7 +688,7 @@ impl PoiseState {
         // Cursor surfaces are handled on the hardware cursor plane (or cursor fallback), never via
         // full desktop damage.
         if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
-            && self.surface_to_id.get(&cursor_wl.id()) == Some(&surface_id)
+            && self.clients.surfaces.id(cursor_wl) == Some(surface_id)
         {
             return;
         }
@@ -746,7 +746,7 @@ impl PoiseState {
         if self.hidden_by_lock(surface_id) {
             return;
         }
-        let Some(wl_surf) = self.surface_id_to_wl.get(&surface_id) else {
+        let Some(wl_surf) = self.clients.surfaces.object(surface_id) else {
             self.scene.damage.mark_full();
             return;
         };

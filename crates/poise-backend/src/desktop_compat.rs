@@ -154,8 +154,9 @@ impl PoiseState {
     /// `PresentationHint::Async` request.
     #[must_use]
     pub fn surface_allows_tearing(&self, sid: poise_types::SurfaceId) -> bool {
-        self.surface_id_to_wl
-            .get(&sid)
+        self.clients
+            .surfaces
+            .object(sid)
             .is_some_and(|wl| wl.is_alive() && wl_surface_allows_tearing(wl))
     }
 
@@ -201,7 +202,7 @@ impl PoiseState {
         let mut visible = self.visible_surfaces_on_output(output_id);
         self.leave_views_to_their_pace(output_id, &mut visible);
         for sid in visible {
-            let Some(wl_surf) = self.surface_id_to_wl.get(&sid) else {
+            let Some(wl_surf) = self.clients.surfaces.object(sid) else {
                 continue;
             };
             if !wl_surf.is_alive() {

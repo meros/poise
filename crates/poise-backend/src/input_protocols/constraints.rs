@@ -123,7 +123,7 @@ impl PoiseState {
     fn pointer_focus_geometry(&self) -> Option<(WlSurface, Rect, Point)> {
         let focus = self.seat.get_pointer()?.current_focus()?;
         let hit = poise_input::hit_test(&self.scene, self.pointer_pos)?;
-        let hit_surface = self.surface_id_to_wl.get(&hit.surface_id)?;
+        let hit_surface = self.clients.surfaces.object(hit.surface_id)?;
         if *hit_surface != focus {
             return None;
         }

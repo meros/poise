@@ -372,7 +372,7 @@ impl PoiseState {
             self.sync_scene(0.0);
         }
         let hit = poise_input::hit_test(&self.scene, at)?;
-        let surface = self.surface_id_to_wl.get(&hit.surface_id)?.clone();
+        let surface = self.clients.surfaces.object(hit.surface_id)?.clone();
         if !surface.is_alive() {
             return None;
         }

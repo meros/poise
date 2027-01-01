@@ -1706,6 +1706,7 @@ dependencies = [
  "poise-shell-i3",
  "poise-smithay",
  "poise-types",
+ "poise-wayland",
  "poise-wire",
  "poise-wm",
  "rustix 1.1.6",
@@ -2103,6 +2104,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+]
+
+[[package]]
+name = "poise-wayland"
+version = "0.10.0"
+dependencies = [
+ "fussy",
+ "poise-smithay",
+ "poise-types",
+ "rand",
+ "wayland-backend",
+ "wayland-protocols",
+ "wayland-server",
 ]
 
 [[package]]

@@ -1,0 +1,29 @@
+[package]
+name = "poise-wayland"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+autotests = false
+description = "Speaks Wayland with the apps: every protocol object and its state, without a compositor around it"
+
+[lints]
+workspace = true
+
+[dependencies]
+poise-types = { workspace = true }
+# Surfaces and the seat, until #290 and #292.
+smithay = { workspace = true }
+rand = { workspace = true }
+wayland-backend = { workspace = true }
+wayland-protocols = { workspace = true }
+wayland-server = { workspace = true }
+
+[dev-dependencies]
+# Its client speaks by name, and can say what no library would.
+fussy = { workspace = true }
+
+# One program for all test files, as in poise-harness.
+[[test]]
+name = "wayland"
+path = "tests/main.rs"

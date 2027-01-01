@@ -118,10 +118,13 @@ The looks are `edge`, the default, and `retro`. `poise_look` changes between the
 Two dependency rules keep the contracts real. `dev/check-crate-deps.py` checks them in `just check` and
 `nix flake check`:
 
-1. The engine's crates (`poise-math`, `poise-types`, `poise-buffer`, `poise-kms`, `poise-scene`,
-   `poise-shell`, `poise-input`, `poise-render`, `poise-backend`, `poise-wire`, `poise-host`) depend on no
-   workspace crate outside this list.
+1. The engine's crates (`poise-math`, `poise-types`, `poise-buffer`, `poise-kms`, `poise-wayland`,
+   `poise-scene`, `poise-shell`, `poise-input`, `poise-render`, `poise-backend`, `poise-wire`,
+   `poise-host`) depend on no workspace crate outside this list.
 2. A window manager and a look never reach each other, not even through a third crate.
+
+[`poise-wayland`](ARCHITECTURE.md#protocols-and-sockets), which speaks with the apps, reaches none of the
+crates for the scene, the shell, the input, the picture and the screens.
 
 [`fussy`](FUSSY.md), which tests Poise from outside, may use `poise-wire` alone.
 

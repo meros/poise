@@ -287,7 +287,7 @@ impl PoiseState {
     /// Where the views of `sid` go; `None` while it shows nothing itself, or may show no windows
     /// (a lock surface).
     fn view_host(&self, sid: SurfaceId) -> Option<Host> {
-        let key = self.surface_id_to_wl.get(&sid)?.id();
+        let key = self.clients.surfaces.object(sid)?.id();
         let node = if let Some(layer) = self.layer_surfaces.get(&key) {
             Some(layer.scene_node)
         } else if let Some(&window) = self.surface_to_window.get(&key) {

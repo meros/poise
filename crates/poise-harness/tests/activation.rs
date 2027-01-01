@@ -317,6 +317,85 @@ fn a_token_brings_one_window_forward_once() {
     assert_eq!(desk.focused(), "chat");
 }
 
+/// Commit makes the token. Its object can only be destroyed then.
+#[test]
+fn a_token_object_makes_one_token() {
+    let desk = Desk::start();
+    for request in ["set_serial", "set_app_id", "set_surface", "commit"] {
+        let mut app = desk.starting();
+        let manager = app.c.global("xdg_activation_v1");
+        let seat = app.c.global("wl_seat");
+        let surface = app.c.surface();
+        let token = app.c.call(manager, "get_activation_token", vec![]);
+        app.c.call(token, "commit", vec![]);
+        app.c.expect(token, "done");
+        let args = match request {
+            "set_serial" => vec![A::U(1), A::O(seat)],
+            "set_app_id" => vec![A::S("app")],
+            "set_surface" => vec![A::O(surface)],
+            _ => vec![],
+        };
+        app.c.call(token, request, args);
+        assert!(!app.c.try_roundtrip(), "{request}");
+        let error = app.c.error.clone().unwrap_or_default();
+        assert!(error.contains("xdg_activation_token_v1"), "{error}");
+        assert!(error.contains("already"), "{error}");
+    }
+}
+
+/// The word is what counts, not the object, the manager or the app that it came from.
+#[test]
+fn a_token_outlives_what_made_it() {
+    let desk = Desk::start();
+    for gone in ["object", "manager", "app"] {
+        let mut browser = desk.app("browser");
+        let mut chat = desk.app("chat");
+        desk.run(&format!("poise_key {KEY_A} 1"));
+        desk.run(&format!("poise_key {KEY_A} 0"));
+        let serial = chat.c.expect(chat.keyboard, "key").word(0);
+        let manager = chat.c.global("xdg_activation_v1");
+        let seat = chat.c.global("wl_seat");
+        let token = chat.c.call(manager, "get_activation_token", vec![]);
+        chat.c
+            .call(token, "set_serial", vec![A::U(serial), A::O(seat)]);
+        if gone == "manager" {
+            chat.c.call(manager, "destroy", vec![]);
+        }
+        chat.c.call(token, "commit", vec![]);
+        let word = chat.c.expect(token, "done").text(0);
+        if gone == "object" {
+            chat.c.call(token, "destroy", vec![]);
+            chat.c.roundtrip();
+        }
+        let _other = (gone == "app").then(|| {
+            let other = desk.app("other");
+            drop(chat);
+            wait::wait_for("the app to go", || {
+                find_app(&desk.0.get_tree(), "chat").is_none()
+            });
+            other
+        });
+        browser.activate(&word);
+        assert_eq!(desk.focused(), "browser", "{gone}");
+    }
+}
+
+#[test]
+fn a_word_that_is_no_token_does_nothing() {
+    let desk = Desk::start();
+    let (_chat, mut browser) = chat_and_browser(&desk);
+    desk.run("[app_id=\"^chat$\"] focus");
+    // Destroyed before its commit: there never was one.
+    let manager = browser.c.global("xdg_activation_v1");
+    let token = browser.c.call(manager, "get_activation_token", vec![]);
+    browser.c.call(token, "destroy", vec![]);
+    for word in ["", "made up", &"x".repeat(3000)] {
+        browser.activate(word);
+        assert_eq!(desk.focused(), "chat");
+        assert!(!desk.urgent("browser"));
+    }
+}
+
 /// `smart`: focus on a workspace that shows, else urgent. `focus`: go there. `urgent` and `none`:
 /// never. An app that asks by itself is urgent, but for `none`.
 #[test]

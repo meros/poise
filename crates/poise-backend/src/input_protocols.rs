@@ -374,7 +374,7 @@ impl PoiseState {
             .seat
             .get_pointer()
             .and_then(|p| p.current_focus())
-            .and_then(|s| self.surface_to_id.get(&s.id()).copied())
+            .and_then(|s| self.clients.surfaces.id(&s))
             .map(|sid| sid.0);
         let mut ime_popup_rects: Vec<_> = self
             .input_protocols

@@ -6,9 +6,9 @@ nextest := "LP_NUM_THREADS=0 cargo nextest run"
 default:
     @just --list
 
-# Tests of the crates without Smithay
+# Tests of the crates that need no whole Poise
 test-core:
-    {{nextest}} -p poise-math -p poise-types -p poise-buffer -p poise-kms -p poise-scene -p poise-shell -p poise-desktop -p poise-wm -p poise-look-edge -p poise-look-retro -p poise-input -p poise-ipc -p poise-config -p poise-ai -p poise-presence
+    {{nextest}} -p poise-math -p poise-types -p poise-buffer -p poise-kms -p poise-wayland -p poise-scene -p poise-shell -p poise-desktop -p poise-wm -p poise-look-edge -p poise-look-retro -p poise-input -p poise-ipc -p poise-config -p poise-ai -p poise-presence
 
 # The render graph, and the golden pictures on Mesa's software drivers
 test-render:
