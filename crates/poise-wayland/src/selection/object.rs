@@ -101,7 +101,7 @@ impl Device {
             ($kind:ident, $device:ident, $interface:ty) => {{
                 let client = $device.client()?;
                 let version = $device.version();
-                let offer = client.create_resource::<$interface, _, H>(display, version, data);
+                let offer = H::create::<$interface>(&client, display, version, data);
                 let offer = offer.ok()?;
                 $device.data_offer(&offer);
                 for mime in types {

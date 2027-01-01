@@ -95,7 +95,7 @@ impl Colors {
         new: &mut DataInit<'_, H>,
     ) -> (wire::WpImageDescriptionV1, ImageId) {
         let id = ImageId(self.next());
-        (new.init(object, id), id)
+        (H::init(new, object, id), id)
     }
 
     /// `object` is ready. The app takes two with the same `identity` for the same.
@@ -169,8 +169,8 @@ impl Interface for wire::WpColorManagerV1 {
         let colors = &mut clients.colors;
         match request {
             Request::GetOutput { id, output } => {
-                let screen = *output.data::<OfScreen>().expect("made here");
-                let object = new.init(id, screen);
+                let screen = *output.own_data().expect("made here");
+                let object = H::init(new, id, screen);
                 if let Some(screen) = colors.screens.get_mut(&screen) {
                     screen.objects.push(object);
                 }
@@ -182,19 +182,19 @@ impl Interface for wire::WpColorManagerV1 {
                     manager.post_error(Error::SurfaceExists, wrong);
                     return None;
                 }
-                new.init(id, surface);
+                H::init(new, id, surface);
             }
             Request::GetSurfaceFeedback { id, surface } => {
                 let surface = clients.surfaces.name(&surface);
-                colors.feedbacks.push(new.init(id, surface));
+                colors.feedbacks.push(H::init(new, id, surface));
             }
             Request::CreateIccCreator { obj } => {
-                new.init(obj, ());
+                H::init(new, obj, ());
                 let wrong = "descriptions from ICC files are not offered";
                 manager.post_error(Error::UnsupportedFeature, wrong);
             }
             Request::CreateParametricCreator { obj } => {
-                let object = new.init(obj, ());
+                let object = H::init(new, obj, ());
                 colors.params.insert(object.id(), Params::default());
             }
             Request::CreateWindowsScrgb { image_description } => {
@@ -284,7 +284,7 @@ impl Interface for wire::WpColorManagementSurfaceV1 {
                 image_description,
                 render_intent,
             } => {
-                let image = image_description.data::<ImageId>();
+                let image = image_description.own_data();
                 let Some(image) = image.and_then(|id| colors.images.get(id)) else {
                     object.post_error(Error::ImageDescription, "the description is not ready");
                     return None;
@@ -462,7 +462,7 @@ impl Interface for wire::WpImageDescriptionV1 {
     ) -> Option<ClientEvent> {
         use wire::wp_image_description_v1::{Error, Request};
         if let Request::GetInformation { information } = request {
-            let info = new.init(information, ());
+            let info = H::init(new, information, ());
             let colors = &mut call.clients.colors;
             match colors.images.get(call.data) {
                 None => call

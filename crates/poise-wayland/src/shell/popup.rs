@@ -113,7 +113,7 @@ impl<H> Clients<H> {
     /// The panel `parent` says that `popup` is its own. Returns which menu that is, unless it has a
     /// parent already, which it then keeps.
     pub(super) fn adopt(&mut self, popup: &wire::XdgPopup, parent: SurfaceId) -> Option<SurfaceId> {
-        let surface = *popup.data::<OfSurface>()?;
+        let surface = *popup.own_data()?;
         let popup = self.surfaces.popup_mut(surface)?;
         if popup.parent.is_some() {
             return None;

@@ -128,7 +128,7 @@ impl Interface for wire::WpColorRepresentationManagerV1 {
                 );
                 return None;
             }
-            kept.representation.object = Some(new.init(id, surface));
+            kept.representation.object = Some(H::init(new, id, surface));
         }
         None
     }

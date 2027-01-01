@@ -151,7 +151,7 @@ impl Interface for wire::ZwlrLayerShellV1 {
             ..LayerWish::default()
         };
         kept.layer = Some(Layer {
-            object: new.init(id, surface),
+            object: H::init(new, id, surface),
             wish,
             sizes: Configures::default(),
             ready: false,

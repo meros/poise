@@ -28,7 +28,7 @@ impl Interface for wire::WpTearingControlManagerV1 {
                 );
                 return None;
             }
-            new.init(id, surface);
+            H::init(new, id, surface);
         }
         None
     }

@@ -218,7 +218,8 @@ impl Manager {
         let known = self.heads.contains_key(&now.name);
         let before = before.filter(|_| known);
         if !known {
-            let Ok(object) = client.create_resource::<wire::ZwlrOutputHeadV1, _, H>(
+            let Ok(object) = H::create::<wire::ZwlrOutputHeadV1>(
+                &client,
                 display,
                 self.object.version(),
                 HeadName(now.name.clone()),
@@ -310,9 +311,7 @@ fn introduce_mode<H: Host>(
         head: name.to_owned(),
         mode,
     };
-    let object = client
-        .create_resource::<wire::ZwlrOutputModeV1, _, H>(display, head.version(), data)
-        .ok()?;
+    let object = H::create::<wire::ZwlrOutputModeV1>(client, display, head.version(), data).ok()?;
     head.mode(&object);
     object.size(mode.width as i32, mode.height as i32);
     if mode.refresh_mhz > 0 {
@@ -360,7 +359,7 @@ impl Interface for wire::ZwlrOutputManagerV1 {
                     used: false,
                     heads: Vec::new(),
                 };
-                all.drafts.insert(new.init(id, ()).id(), draft);
+                all.drafts.insert(H::init(new, id, ()).id(), draft);
             }
             Request::Stop => {
                 all.managers.retain(|m| m.object != *call.object);
@@ -441,7 +440,7 @@ impl Interface for wire::ZwlrOutputConfigurationV1 {
             }
             _ => return None,
         };
-        let name = &head.data::<HeadName>().expect("made here").0;
+        let name = &head.own_data().expect("made here").0;
         if draft.heads.iter().any(|(n, _)| n == name) {
             let wrong = format!("the layout says twice what {name} is to be");
             call.object.post_error(Error::AlreadyConfiguredHead, wrong);
@@ -452,7 +451,7 @@ impl Interface for wire::ZwlrOutputConfigurationV1 {
                 layout: call.object.id(),
                 head: name.clone(),
             };
-            new.init(id, data);
+            H::init(new, id, data);
             HeadWish::default()
         });
         draft.heads.push((name.clone(), wish));
@@ -484,7 +483,7 @@ impl Interface for wire::ZwlrOutputConfigurationHeadV1 {
         let wish = wish.1.as_mut()?;
         let said = match request {
             Request::SetMode { mode } => {
-                let of = mode.data::<HeadMode>().expect("made here");
+                let of = mode.own_data().expect("made here");
                 (of.head == *head)
                     .then(|| {
                         let refresh_mhz = Some(of.mode.refresh_mhz);

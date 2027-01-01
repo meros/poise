@@ -40,7 +40,7 @@ impl Interface for wire::ZwpIdleInhibitManagerV1 {
         let Request::CreateInhibitor { id, surface } = request else {
             return None;
         };
-        let inhibitor = new.init(id, ());
+        let inhibitor = H::init(new, id, ());
         let surface = call.clients.surfaces.name(&surface);
         let all = &mut call.clients.inhibitors.all;
         all.insert(inhibitor.id(), surface);

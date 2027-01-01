@@ -1,7 +1,7 @@
 //! `ext_data_control_v1`, and `zwlr_data_control_v1`, which it was made from: clipboard managers. They
 //! read and copy without the keyboard, so no app in a sandbox gets one.
 
-use wayland_server::{DataInit, Resource};
+use wayland_server::DataInit;
 
 use super::board::Board;
 use super::choice::Actions;
@@ -37,11 +37,11 @@ macro_rules! data_control {
                     Request::CreateDataSource { id } => {
                         let selections = &mut call.clients.selections;
                         let source = selections.next_source();
-                        let object = SourceObject::$kind(new.init(id, source));
+                        let object = SourceObject::$kind(H::init(new, id, source));
                         selections.add_source(source, object, Actions::NONE);
                     }
                     Request::GetDataDevice { id, .. } => {
-                        let device = new.init(id, ());
+                        let device = H::init(new, id, ());
                         call.clients.add_device(Device::$kind(device));
                     }
                     _ => {}
@@ -89,7 +89,7 @@ macro_rules! data_control {
                     Request::SetPrimarySelection { source } => (Board::Primary, source),
                     _ => return None,
                 };
-                let source = source.and_then(|s| s.data::<SourceId>().copied());
+                let source = source.and_then(|s| s.own_data().copied());
                 call.clients.put(board, source);
                 None
             }

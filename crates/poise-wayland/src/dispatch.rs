@@ -1,11 +1,11 @@
 //! Which protocol objects there are, and the one way from the Wayland library to each of them.
 //!
 //! The library asks that the host itself handle every interface. [`delegate!`](crate::delegate)
-//! writes that for the host, and the two `impl`s at the end of this file are where all requests
-//! arrive. Only here is an event handed to the host.
+//! writes that for the host, once for all of them, and hands what comes to the functions at the end of this
+//! file. Only here is an event handed to the host.
 
-use wayland_server::backend::{ClientId, GlobalId};
-use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
+use wayland_server::backend::{GlobalId, InvalidId};
+use wayland_server::{Client, DataInit, DisplayHandle, New, Resource};
 
 use crate::{ClientEvent, ClientHost, Clients};
 
@@ -223,206 +223,132 @@ pub type Plain = ();
 pub type OfSurface = poise_types::SurfaceId;
 /// The data of an object that belongs to a screen, and of its global. The screen may be gone before it.
 pub type OfScreen = poise_types::OutputId;
-/// The data of an object that its app gave a screen, or none.
-pub type MaybeScreen = Option<OfScreen>;
 /// The data of an object that belongs to a window. The window may be gone before it.
 pub type OfWindow = poise_types::WindowId;
-pub use crate::capture::{CaptureId, CaptureSource, OfSession};
-pub use crate::color_management::ImageId;
-pub use crate::lock::LockId;
-/// The data of an `xdg_surface`.
+
+/// What the Wayland library keeps with an object: its [`Interface::Data`].
+///
+/// The library asks for a type of this crate. With one for all, the two `impl`s that hand on its calls are
+/// written once, and no list of the objects is needed. In the release after 0.31 they are of this type and
+/// not of the host: then they move from [`delegate!`](crate::delegate) to here, and so does what is in [`Host`].
 #[derive(Debug)]
-pub struct OfXdgSurface {
-    /// It may be gone before it.
-    pub(crate) surface: poise_types::SurfaceId,
-    /// What made it, which hears of most mistakes.
-    pub(crate) shell: wire::XdgWmBase,
+pub struct Of<I: Interface>(pub I::Data);
+
+/// A [`ClientHost`] that handles every interface of this crate. [`delegate!`](crate::delegate) makes one.
+///
+/// What is in it needs to know that the host handles *every* interface, which only its own crate knows.
+pub trait Host: ClientHost {
+    /// Make the object that an app asks for with `id`. Each has to be made, or the library panics.
+    fn init<I: Interface>(new: &mut DataInit<'_, Self>, id: New<I>, data: I::Data) -> I;
+
+    /// Make an object that the app did not ask for. An error: the app is gone.
+    fn create<I: Interface>(
+        client: &Client,
+        display: &DisplayHandle,
+        version: u32,
+        data: I::Data,
+    ) -> Result<I, InvalidId>;
+
+    fn announce<I: Global>(display: &DisplayHandle) -> GlobalId;
+
+    /// Each screen has a global of its own.
+    fn announce_screen(display: &DisplayHandle, version: u32, screen: OfScreen) -> GlobalId;
 }
-pub use crate::output_management::{HeadMode, HeadName, LayoutHead};
-pub use crate::selection::{OfferOf, SourceId};
-pub use crate::window_view::OfView;
-pub use poise_types::{ShortcutId, ShortcutSession};
 
-/// Writes [`Host`] and [`delegate!`](crate::delegate) from one list. The first `$` is for the macro
-/// that it writes.
-macro_rules! interfaces {
-    (
-        $d:tt
-        globals { $($global:ident,)* }
-        objects { $($object:ident: $data:ident,)* }
-    ) => {
-        /// A [`ClientHost`] that handles every interface of this crate. `delegate!` makes one.
-        pub trait Host:
-            ClientHost
-            + GlobalDispatch<wire::WlOutput, OfScreen>
-            $(+ GlobalDispatch<wire::$global, Audience>)*
-            $(+ Dispatch<wire::$object, $data>)*
-        {
-        }
-
-        impl<H> Host for H where
-            H: ClientHost
-                + GlobalDispatch<wire::WlOutput, OfScreen>
-                $(+ GlobalDispatch<wire::$global, Audience>)*
-                $(+ Dispatch<wire::$object, $data>)*
-        {
-        }
-
-        /// Hands the requests of all protocols of this crate to the [`Clients`](crate::Clients) of
-        /// a [`ClientHost`](crate::ClientHost).
-        #[macro_export]
-        macro_rules! delegate {
-            ($d host:ty) => {
-                // Each screen has a global of its own.
-                $crate::wayland_server::delegate_global_dispatch!($d host: [
-                    $crate::dispatch::wire::WlOutput: $crate::dispatch::OfScreen
-                ] => $crate::Clients<$d host>);
-                $($crate::wayland_server::delegate_global_dispatch!($d host: [
-                    $crate::dispatch::wire::$global: $crate::dispatch::Audience
-                ] => $crate::Clients<$d host>);)*
-                $($crate::wayland_server::delegate_dispatch!($d host: [
-                    $crate::dispatch::wire::$object: $crate::dispatch::$data
-                ] => $crate::Clients<$d host>);)*
+/// Hands the requests of all protocols of this crate to the [`Clients`](crate::Clients) of a
+/// [`ClientHost`](crate::ClientHost).
+#[macro_export]
+macro_rules! delegate {
+    ($host:ty) => {
+        const _: () = {
+            use $crate::dispatch::{
+                self, Audience, Global, Interface, Of, OfScreen, wire::WlOutput,
             };
-        }
-    };
-}
+            use $crate::wayland_server::backend::{ClientId, GlobalId, InvalidId};
+            use $crate::wayland_server::{
+                Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New,
+            };
 
-interfaces! {
-    $
-    globals {
-        ExtBackgroundEffectManagerV1,
-        ExtDataControlManagerV1,
-        ExtForeignToplevelImageCaptureSourceManagerV1,
-        ExtForeignToplevelListV1,
-        ExtIdleNotifierV1,
-        ExtImageCopyCaptureManagerV1,
-        ExtOutputImageCaptureSourceManagerV1,
-        ExtSessionLockManagerV1,
-        PoiseGlobalShortcutsManagerV1,
-        PoiseWindowViewManagerV1,
-        WlDataDeviceManager,
-        WlrfxBackgroundEffectShapeManagerV1,
-        WpAlphaModifierV1,
-        WpColorManagerV1,
-        WpColorRepresentationManagerV1,
-        WpContentTypeManagerV1,
-        WpFractionalScaleManagerV1,
-        WpPresentation,
-        WpSecurityContextManagerV1,
-        WpTearingControlManagerV1,
-        XdgActivationV1,
-        XdgToplevelDragManagerV1,
-        XdgWmBase,
-        XdgWmDialogV1,
-        ZwlrDataControlManagerV1,
-        ZwlrForeignToplevelManagerV1,
-        ZwlrGammaControlManagerV1,
-        ZwlrLayerShellV1,
-        ZwlrOutputManagerV1,
-        ZwlrScreencopyManagerV1,
-        ZwlrVirtualPointerManagerV1,
-        ZwpIdleInhibitManagerV1,
-        ZwpPrimarySelectionDeviceManagerV1,
-        ZxdgDecorationManagerV1,
-        ZxdgOutputManagerV1,
-    }
-    objects {
-        ExtBackgroundEffectManagerV1: Plain,
-        ExtBackgroundEffectSurfaceV1: OfSurface,
-        ExtDataControlDeviceV1: Plain,
-        ExtDataControlManagerV1: Plain,
-        ExtDataControlOfferV1: OfferOf,
-        ExtDataControlSourceV1: SourceId,
-        ExtForeignToplevelHandleV1: OfWindow,
-        ExtForeignToplevelImageCaptureSourceManagerV1: Plain,
-        ExtForeignToplevelListV1: Plain,
-        ExtIdleNotificationV1: Plain,
-        ExtIdleNotifierV1: Plain,
-        ExtImageCaptureSourceV1: CaptureSource,
-        ExtImageCopyCaptureCursorSessionV1: Plain,
-        ExtImageCopyCaptureFrameV1: OfSession,
-        ExtImageCopyCaptureManagerV1: Plain,
-        ExtImageCopyCaptureSessionV1: CaptureId,
-        ExtOutputImageCaptureSourceManagerV1: Plain,
-        ExtSessionLockManagerV1: Plain,
-        ExtSessionLockSurfaceV1: OfSurface,
-        ExtSessionLockV1: LockId,
-        PoiseGlobalShortcutsManagerV1: Plain,
-        PoiseGlobalShortcutsSessionV1: ShortcutSession,
-        PoiseGlobalShortcutV1: ShortcutId,
-        PoiseWindowViewManagerV1: Plain,
-        PoiseWindowViewV1: OfView,
-        WlDataDevice: Plain,
-        WlDataDeviceManager: Plain,
-        WlDataOffer: OfferOf,
-        WlDataSource: SourceId,
-        WlOutput: OfScreen,
-        WlrfxBackgroundEffectShapeManagerV1: Plain,
-        WlrfxBackgroundEffectShapeV1: OfSurface,
-        WpAlphaModifierSurfaceV1: OfSurface,
-        WpAlphaModifierV1: Plain,
-        WpColorManagementOutputV1: OfScreen,
-        WpColorManagementSurfaceFeedbackV1: OfSurface,
-        WpColorManagementSurfaceV1: OfSurface,
-        WpColorManagerV1: Plain,
-        WpColorRepresentationManagerV1: Plain,
-        WpColorRepresentationSurfaceV1: OfSurface,
-        WpContentTypeManagerV1: Plain,
-        WpContentTypeV1: OfSurface,
-        WpFractionalScaleManagerV1: Plain,
-        WpFractionalScaleV1: OfSurface,
-        WpImageDescriptionCreatorIccV1: Plain,
-        WpImageDescriptionCreatorParamsV1: Plain,
-        WpImageDescriptionInfoV1: Plain,
-        WpImageDescriptionV1: ImageId,
-        WpPresentation: Plain,
-        WpPresentationFeedback: Plain,
-        WpSecurityContextManagerV1: Plain,
-        WpSecurityContextV1: Plain,
-        WpTearingControlManagerV1: Plain,
-        WpTearingControlV1: OfSurface,
-        XdgActivationTokenV1: Plain,
-        XdgActivationV1: Plain,
-        XdgDialogV1: OfSurface,
-        XdgPopup: OfSurface,
-        XdgPositioner: Plain,
-        XdgSurface: OfXdgSurface,
-        XdgToplevel: OfSurface,
-        XdgToplevelDragManagerV1: Plain,
-        XdgToplevelDragV1: SourceId,
-        XdgWmBase: Plain,
-        XdgWmDialogV1: Plain,
-        ZwlrDataControlDeviceV1: Plain,
-        ZwlrDataControlManagerV1: Plain,
-        ZwlrDataControlOfferV1: OfferOf,
-        ZwlrDataControlSourceV1: SourceId,
-        ZwlrForeignToplevelHandleV1: OfWindow,
-        ZwlrForeignToplevelManagerV1: Plain,
-        ZwlrGammaControlManagerV1: Plain,
-        ZwlrGammaControlV1: OfScreen,
-        ZwlrLayerShellV1: Plain,
-        ZwlrLayerSurfaceV1: OfSurface,
-        ZwlrOutputConfigurationHeadV1: LayoutHead,
-        ZwlrOutputConfigurationV1: Plain,
-        ZwlrOutputHeadV1: HeadName,
-        ZwlrOutputManagerV1: Plain,
-        ZwlrOutputModeV1: HeadMode,
-        ZwlrScreencopyFrameV1: CaptureId,
-        ZwlrScreencopyManagerV1: Plain,
-        ZwlrVirtualPointerManagerV1: Plain,
-        ZwlrVirtualPointerV1: MaybeScreen,
-        ZwpIdleInhibitManagerV1: Plain,
-        ZwpIdleInhibitorV1: Plain,
-        ZwpPrimarySelectionDeviceManagerV1: Plain,
-        ZwpPrimarySelectionDeviceV1: Plain,
-        ZwpPrimarySelectionOfferV1: OfferOf,
-        ZwpPrimarySelectionSourceV1: SourceId,
-        ZxdgDecorationManagerV1: Plain,
-        ZxdgOutputManagerV1: Plain,
-        ZxdgOutputV1: OfScreen,
-        ZxdgToplevelDecorationV1: OfSurface,
-    }
+            impl<I: Interface> Dispatch<I, Of<I>> for $host {
+                fn request(
+                    host: &mut Self,
+                    client: &Client,
+                    object: &I,
+                    request: I::Request,
+                    data: &Of<I>,
+                    _: &DisplayHandle,
+                    new: &mut DataInit<'_, Self>,
+                ) {
+                    dispatch::request(host, client, object, request, data, new);
+                }
+
+                fn destroyed(host: &mut Self, _: ClientId, object: &I, data: &Of<I>) {
+                    dispatch::gone(host, object, data);
+                }
+            }
+
+            impl<I: Global> GlobalDispatch<I, Audience> for $host {
+                fn bind(
+                    host: &mut Self,
+                    _: &DisplayHandle,
+                    _: &Client,
+                    object: New<I>,
+                    _: &Audience,
+                    new: &mut DataInit<'_, Self>,
+                ) {
+                    dispatch::bind(host, object, new);
+                }
+
+                fn can_view(client: Client, audience: &Audience) -> bool {
+                    audience.has::<Self>(&client)
+                }
+            }
+
+            impl GlobalDispatch<WlOutput, Of<WlOutput>> for $host {
+                fn bind(
+                    host: &mut Self,
+                    _: &DisplayHandle,
+                    client: &Client,
+                    object: New<WlOutput>,
+                    screen: &Of<WlOutput>,
+                    new: &mut DataInit<'_, Self>,
+                ) {
+                    dispatch::bind_screen(host, client, object, screen, new);
+                }
+            }
+
+            impl dispatch::Host for $host {
+                fn init<I: Interface>(
+                    new: &mut DataInit<'_, Self>,
+                    id: New<I>,
+                    data: I::Data,
+                ) -> I {
+                    new.init(id, Of::<I>(data))
+                }
+
+                fn create<I: Interface>(
+                    client: &Client,
+                    display: &DisplayHandle,
+                    version: u32,
+                    data: I::Data,
+                ) -> Result<I, InvalidId> {
+                    client.create_resource::<I, Of<I>, Self>(display, version, Of(data))
+                }
+
+                fn announce<I: Global>(display: &DisplayHandle) -> GlobalId {
+                    display.create_global::<Self, I, Audience>(I::VERSION, I::AUDIENCE)
+                }
+
+                fn announce_screen(
+                    display: &DisplayHandle,
+                    version: u32,
+                    screen: OfScreen,
+                ) -> GlobalId {
+                    display.create_global::<Self, WlOutput, Of<WlOutput>>(version, Of(screen))
+                }
+            }
+        };
+    };
 }
 
 /// One kind of protocol object: what its requests do.
@@ -439,6 +365,11 @@ pub trait Interface: Resource + 'static {
         request: Self::Request,
         new: &mut DataInit<'_, H>,
     ) -> Option<ClientEvent>;
+
+    /// Its data. `None`: an object of an app that is gone, or one that this crate did not make.
+    fn own_data(&self) -> Option<&Self::Data> {
+        Some(&self.data::<Of<Self>>()?.0)
+    }
 
     /// The object is gone: destroyed, or its app is. Called once for each.
     fn gone<H: Host>(
@@ -479,69 +410,63 @@ pub enum Audience {
     Trusted,
 }
 
-/// Announces the globals.
-pub(crate) fn announce<I: Global, H>(display: &DisplayHandle) -> GlobalId
-where
-    H: GlobalDispatch<I, Audience> + 'static,
-{
-    display.create_global::<H, I, Audience>(I::VERSION, I::AUDIENCE)
-}
-
-impl<I, H> GlobalDispatch<I, Audience, H> for Clients<H>
-where
-    I: Global,
-    H: Host + GlobalDispatch<I, Audience> + Dispatch<I, Plain>,
-{
-    fn bind(
-        host: &mut H,
-        _: &DisplayHandle,
-        _: &Client,
-        object: New<I>,
-        _: &Audience,
-        new: &mut DataInit<'_, H>,
-    ) {
-        let object = new.init(object, ());
-        I::bound(host.clients(), &object);
-    }
-
-    fn can_view(client: Client, audience: &Audience) -> bool {
-        match audience {
-            Audience::All => true,
-            Audience::Trusted => H::trusts(&client),
+impl Audience {
+    /// Whether `client` is among them.
+    pub fn has<H: ClientHost>(self, client: &Client) -> bool {
+        match self {
+            Self::All => true,
+            Self::Trusted => H::trusts(client),
         }
     }
 }
 
-impl<I, H> Dispatch<I, I::Data, H> for Clients<H>
-where
-    I: Interface,
-    H: Host + Dispatch<I, I::Data>,
-{
-    fn request(
-        host: &mut H,
-        client: &Client,
-        object: &I,
-        request: I::Request,
-        data: &I::Data,
-        _: &DisplayHandle,
-        new: &mut DataInit<'_, H>,
-    ) {
-        let now_ms = host.now_ms();
-        let call = Call {
-            clients: host.clients(),
-            now_ms,
-            client,
-            object,
-            data,
-        };
-        if let Some(event) = I::request(call, request, new) {
-            host.client_event(event);
-        }
+/// Where every request arrives.
+#[inline]
+pub fn request<I: Interface, H: Host>(
+    host: &mut H,
+    client: &Client,
+    object: &I,
+    request: I::Request,
+    data: &Of<I>,
+    new: &mut DataInit<'_, H>,
+) {
+    let now_ms = host.now_ms();
+    let call = Call {
+        clients: host.clients(),
+        now_ms,
+        client,
+        object,
+        data: &data.0,
+    };
+    if let Some(event) = I::request(call, request, new) {
+        host.client_event(event);
     }
+}
 
-    fn destroyed(host: &mut H, _: ClientId, object: &I, data: &I::Data) {
-        if let Some(event) = I::gone(host.clients(), object, data) {
-            host.client_event(event);
-        }
+/// Where every end of an object arrives.
+#[inline]
+pub fn gone<I: Interface, H: Host>(host: &mut H, object: &I, data: &Of<I>) {
+    if let Some(event) = I::gone(host.clients(), object, &data.0) {
+        host.client_event(event);
     }
+}
+
+/// An app has a global now.
+#[inline]
+pub fn bind<I: Global, H: Host>(host: &mut H, object: New<I>, new: &mut DataInit<'_, H>) {
+    let object = H::init(new, object, ());
+    I::bound(host.clients(), &object);
+}
+
+/// The same for that of a screen.
+#[inline]
+pub fn bind_screen<H: Host>(
+    host: &mut H,
+    client: &Client,
+    object: New<wire::WlOutput>,
+    screen: &Of<wire::WlOutput>,
+    new: &mut DataInit<'_, H>,
+) {
+    let object = H::init(new, object, screen.0);
+    host.clients().bound_screen(client, object, screen.0);
 }

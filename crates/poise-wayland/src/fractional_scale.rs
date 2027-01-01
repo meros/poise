@@ -53,7 +53,7 @@ impl Interface for wire::WpFractionalScaleManagerV1 {
             );
             return None;
         }
-        let object = new.init(id, surface);
+        let object = H::init(new, id, surface);
         if let Some(steps) = kept.scale.steps {
             object.preferred_scale(steps);
         }

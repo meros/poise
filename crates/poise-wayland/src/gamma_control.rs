@@ -79,8 +79,8 @@ impl Interface for wire::ZwlrGammaControlManagerV1 {
             return None;
         };
         let clients = call.clients;
-        let screen = *output.data::<OfScreen>().expect("made here");
-        let object = new.init(id, screen);
+        let screen = *output.own_data().expect("made here");
+        let object = H::init(new, id, screen);
         let head = clients.output_management.of_screen(screen);
         let size = head.map_or(0, |h| h.gamma_size);
         if size == 0 || clients.has_gamma_control(screen) {

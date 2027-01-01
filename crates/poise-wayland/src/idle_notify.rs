@@ -64,7 +64,7 @@ impl Interface for wire::ExtIdleNotifierV1 {
             Request::GetInputIdleNotification { id, timeout, .. } => (id, timeout, true),
             _ => return None,
         };
-        let who = new.init(id, ());
+        let who = H::init(new, id, ());
         let waits = &mut call.clients.idle_notify.waits;
         waits.add(who, timeout.into(), hands_only, call.now_ms);
         None

@@ -3,11 +3,9 @@
 
 use poise_types::input::ScrollSource;
 use wayland_server::protocol::wl_pointer::{Axis, AxisSource, ButtonState};
-use wayland_server::{DataInit, Resource, WEnum};
+use wayland_server::{DataInit, WEnum};
 
-use crate::dispatch::{
-    Audience, Call, Global, Host, Interface, MaybeScreen, OfScreen, Plain, wire,
-};
+use crate::dispatch::{Audience, Call, Global, Host, Interface, OfScreen, Plain, wire};
 use crate::{ClientEvent, Clients, InputEvent};
 
 /// What an app scrolled at once.
@@ -99,11 +97,11 @@ impl Interface for wire::ZwlrVirtualPointerManagerV1 {
         use wire::zwlr_virtual_pointer_manager_v1::Request;
         match request {
             Request::CreateVirtualPointer { id, .. } => {
-                new.init(id, None);
+                H::init(new, id, None);
             }
             Request::CreateVirtualPointerWithOutput { id, output, .. } => {
-                let of = |o: wire::WlOutput| *o.data::<OfScreen>().expect("made here");
-                new.init(id, output.map(of));
+                let of = |o: wire::WlOutput| *o.own_data().expect("made here");
+                H::init(new, id, output.map(of));
             }
             _ => {}
         }
@@ -112,7 +110,8 @@ impl Interface for wire::ZwlrVirtualPointerManagerV1 {
 }
 
 impl Interface for wire::ZwlrVirtualPointerV1 {
-    type Data = MaybeScreen;
+    /// The screen that its app gave it, or none.
+    type Data = Option<OfScreen>;
 
     fn request<H: Host>(
         call: Call<'_, Self, H>,
@@ -185,7 +184,7 @@ impl Interface for wire::ZwlrVirtualPointerV1 {
     fn gone<H: Host>(
         clients: &mut Clients<H>,
         pointer: &Self,
-        _: &MaybeScreen,
+        _: &Option<OfScreen>,
     ) -> Option<ClientEvent> {
         clients.virtual_pointers.take(pointer);
         None

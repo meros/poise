@@ -89,7 +89,7 @@ impl Interface for wire::PoiseWindowViewManagerV1 {
             };
             surfaces.say(surface, |said| said.views.push(view));
             let view = views.last;
-            new.init(id, OfView { view, surface });
+            H::init(new, id, OfView { view, surface });
         }
         None
     }

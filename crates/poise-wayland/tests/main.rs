@@ -6,6 +6,7 @@ mod capture;
 mod color_management;
 mod color_representation;
 mod content_type;
+mod cost;
 mod drag;
 mod effects;
 mod fractional_scale;

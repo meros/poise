@@ -31,7 +31,7 @@ impl Interface for wire::WlrfxBackgroundEffectShapeManagerV1 {
                 );
                 return None;
             }
-            new.init(id, surface);
+            H::init(new, id, surface);
         }
         None
     }

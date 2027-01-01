@@ -114,7 +114,7 @@ impl Interface for wire::PoiseGlobalShortcutsManagerV1 {
             let all = &mut call.clients.shortcuts;
             let session = ShortcutSession(all.next());
             let made = Session {
-                object: new.init(id, session),
+                object: H::init(new, id, session),
                 app: app_id,
                 stage: Stage::Listing(Vec::new()),
             };
@@ -167,7 +167,7 @@ impl Interface for wire::PoiseGlobalShortcutsSessionV1 {
                     description,
                     trigger,
                 });
-                all.shortcuts.insert(shortcut, new.init(id, shortcut));
+                all.shortcuts.insert(shortcut, H::init(new, id, shortcut));
                 None
             }
             Request::Bind => {

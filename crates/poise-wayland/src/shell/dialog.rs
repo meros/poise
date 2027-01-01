@@ -22,14 +22,14 @@ impl Interface for wire::XdgWmDialogV1 {
         let Request::GetXdgDialog { id, toplevel } = request else {
             return None;
         };
-        let surface = *toplevel.data::<OfSurface>()?;
+        let surface = *toplevel.own_data()?;
         let toplevel = call.clients.surfaces.toplevel_mut(surface);
         if toplevel.as_ref().is_some_and(|t| t.dialog.is_some()) {
             call.object
                 .post_error(Error::AlreadyUsed, "the window is a dialog already");
             return None;
         }
-        let dialog = new.init(id, surface);
+        let dialog = H::init(new, id, surface);
         toplevel?.dialog = Some(dialog);
         None
     }
