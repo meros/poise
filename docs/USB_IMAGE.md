@@ -106,12 +106,12 @@ After either program, Windows may say that a drive has to be formatted before yo
 ### In Linux
 
 ```sh
-lsblk                                  # which one is the stick? here: sdX
-sudo umount /dev/sdX*
-sudo dd bs=4M conv=fsync oflag=direct status=progress if=poise-usb-<commit>.img of=/dev/sdX
+dev/usb-image/write-stick.sh                                     # the sticks, with their names and sizes
+sudo dev/usb-image/write-stick.sh poise-usb-<commit>.img <name> <size>
 ```
 
-`/dev/sdX` is the whole stick, without a digit at the end. **The wrong name erases that disk.**
+The name and the size are on the second line of what the first command prints. The script writes only to a
+removable USB disk that is not in use by this system, and then reads the stick back.
 
 ## 3. Start from the stick
 
@@ -233,6 +233,7 @@ Everything is in `dev/usb-image/`:
 | `steps.py`, `actions.py` | The things to try, and what the buttons do |
 | `checklist.py`, `report.py` | The window, and the report |
 | `live-console.sh` | The menu on a text console |
+| `write-stick.sh` | Writes an image to a stick, in Linux |
 | `test.py` | Tests of what needs no computer to start. `just check` runs them |
 | `try-in-qemu.py` | Starts an image in a virtual machine and goes through all of it. Needs KVM |
 
