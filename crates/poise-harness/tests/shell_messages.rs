@@ -1043,9 +1043,11 @@ fn a_lock_from_first_to_last() {
     s.draw(surface, 1280, 720);
     s.step("ack, and the first picture");
     run(&comp, "output * scale 2");
+    s.app.expect(role, "configure");
     let second = s.serial(role);
     s.step("scale 2");
     run(&comp, "output * scale 1");
+    s.app.expect(role, "configure");
     s.step("scale 1, and nothing was acked");
     s.ack(role, second);
     s.draw(surface, 640, 360);
