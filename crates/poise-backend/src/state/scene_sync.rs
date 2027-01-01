@@ -5,11 +5,10 @@ use std::sync::atomic::Ordering;
 use poise_math::Rect;
 use poise_shell::{Edges, Focus, Shell, WindowPlan, WindowStates};
 use poise_types::{OutputId, Wallpaper, WindowId};
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
-use smithay::utils::{Serial, Size as SmithaySize};
+use poise_wayland::Serial;
 
 use super::PoiseState;
-use super::toplevels::{plan_size, set_layout_states, set_state};
+use super::toplevels::{plan_size, set_layout_states};
 use crate::desktop_compat::monotonic_now;
 
 /// New sizes for a window that come sooner after one another than this are a run of them.
@@ -212,11 +211,9 @@ impl PoiseState {
     /// Tell the scene which windows have not drawn the size they were asked for, each with its
     /// subsurfaces.
     fn sync_lags(&mut self) {
-        for (&window, toplevel) in &self.window_toplevels {
-            if let Some(sid) = self.clients.surfaces.id(toplevel.wl_surface()) {
-                let lags = self.transactions.lags(window);
-                self.scene.surfaces.set_lags(sid, lags);
-            }
+        for (&window, &surface) in &self.window_toplevels {
+            let lags = self.transactions.lags(window);
+            self.scene.surfaces.set_lags(surface, lags);
         }
         for sub in self.subsurfaces.values() {
             let parent = self.scene.surfaces.get(sub.parent_surface);
@@ -230,11 +227,7 @@ impl PoiseState {
     fn draw_desktop(&mut self, shell: &mut dyn Shell, now: u64) {
         self.sync_world_seat();
         let toplevels = &self.window_toplevels;
-        let surface_ids = &self.clients.surfaces;
-        let surfaces = |w| {
-            let toplevel = toplevels.get(&w)?;
-            surface_ids.id(toplevel.wl_surface())
-        };
+        let surfaces = |w| toplevels.get(&w).copied();
         let frame = poise_shell::Frame {
             world: &self.world,
             held: self.transactions.held(),
@@ -293,7 +286,7 @@ impl PoiseState {
         let mut resizes = Vec::new();
         let mut told = false;
         for (&window, wp) in &plan.windows {
-            let Some(toplevel) = self.window_toplevels.get(&window) else {
+            let Some(&surface) = self.window_toplevels.get(&window) else {
                 continue;
             };
             let known = self.configure_serials.insert(window, wp.serial);
@@ -312,34 +305,32 @@ impl PoiseState {
             // to answer. In a configure of its own, so that no transaction waits for this alone.
             if known.is_some()
                 && (shows || wp.serial != last)
-                && self.suspension.let_draw(window, toplevel, now)
+                && (self.suspension).let_draw(window, (&mut self.xdg, surface), now)
             {
-                toplevel.send_pending_configure();
+                self.xdg.tell_toplevel(surface);
                 told = true;
             }
             if wp.serial == last {
                 continue;
             }
             told = true;
-            let size = Some(SmithaySize::from(plan_size(wp)));
+            let size = plan_size(wp);
+            let planned = self.xdg.planned(surface).and_then(|state| state.size);
+            let resized = planned != Some(size);
             // The app chose this size: it has it already, so nothing waits for its answer.
-            if toplevel.with_pending_state(|state| state.size != size)
-                && self.own_sizes.has_already(window, plan_size(wp))
-            {
-                let _ = Self::configure_toplevel(toplevel, plan_size(wp), &wp.states);
+            if resized && self.own_sizes.has_already(window, size) {
+                let _ = Self::configure_toplevel(&mut self.xdg, surface, size, &wp.states);
                 continue;
             }
-            if let Some(sid) = self.clients.surfaces.id(toplevel.wl_surface()) {
-                self.scene.surfaces.freeze_current_frame(sid);
-            }
-            if !wp.live && toplevel.with_pending_state(|state| state.size != size) {
+            self.scene.surfaces.freeze_current_frame(surface);
+            if !wp.live && resized {
                 may_draw.push(window);
             }
-            let resized = toplevel.with_pending_state(|state| state.size != size);
-            if let Some(serial) = Self::configure_toplevel(toplevel, plan_size(wp), &wp.states) {
+            if let Some(serial) = Self::configure_toplevel(&mut self.xdg, surface, size, &wp.states)
+            {
                 if resized {
                     if wp.live && known.is_some() {
-                        resizes.push((window, serial, plan_size(wp)));
+                        resizes.push((window, serial, size));
                     }
                     self.transactions.send_size(window, serial);
                 } else {
@@ -350,18 +341,17 @@ impl PoiseState {
         // Whatever made the change (a key, IPC, a config reload, undo, another window becoming
         // fullscreen), a window whose state or content size changed is told.
         let mut sent = Vec::new();
-        for (&window, toplevel) in &self.window_toplevels {
+        for (&window, &surface) in &self.window_toplevels {
             // The first configure has the state and content size in it.
-            if !toplevel.is_initial_configure_sent() {
+            if !self.xdg.toplevel_started(surface) {
                 continue;
             }
             let wp = plan.windows.get(&window);
             // A drag that resizes the window says so; that alone is no layout change, so it
             // goes out of the transaction.
             let resizing = wp.is_some_and(|p| p.states.resizing);
-            let resizing_changed = toplevel.with_pending_state(|state| {
-                set_state(state, xdg_toplevel::State::Resizing, resizing)
-            });
+            let resizing_changed =
+                (self.xdg).plan_toplevel(surface, |state| state.resizing = resizing);
             let states = wp.map_or(
                 WindowStates {
                     tiled: Edges::ALL,
@@ -369,41 +359,35 @@ impl PoiseState {
                 },
                 |p| p.states,
             );
-            let content_size = wp.map(|p| SmithaySize::from(plan_size(p)));
+            let size = wp.map(plan_size);
             let mut resized = false;
-            let changed = toplevel.with_pending_state(|state| {
-                let mut changed = set_layout_states(state, &states);
-                if let Some(sz) = content_size
-                    && state.size != Some(sz)
-                {
-                    state.size = Some(sz);
-                    changed = true;
-                    resized = true;
-                    if wp.is_some_and(|p| !p.live) {
-                        may_draw.push(window);
-                    }
-                }
-                changed
+            let changed = self.xdg.plan_toplevel(surface, |state| {
+                set_layout_states(state, &states);
+                resized = size.is_some() && state.size != size;
+                state.size = size.or(state.size);
             });
+            if resized && wp.is_some_and(|p| !p.live) {
+                may_draw.push(window);
+            }
             told |= changed;
             if changed {
-                if self.suspension.let_draw(window, toplevel, now) {
+                if (self.suspension).let_draw(window, (&mut self.xdg, surface), now) {
                     may_draw.push(window);
                 }
-                let serial = toplevel.send_configure();
+                let Some(serial) = self.xdg.configure_toplevel(surface) else {
+                    continue;
+                };
                 if resized && let Some(wp) = wp.filter(|p| p.live) {
                     resizes.push((window, serial, plan_size(wp)));
                 }
-                sent.push((window, serial, resized));
+                sent.push((window, surface, serial, resized));
             } else if resizing_changed {
-                toplevel.send_pending_configure();
+                self.xdg.tell_toplevel(surface);
             }
         }
         let focus = plan.focus;
-        for (window, serial, resized) in sent {
-            if let Some(sid) = self.window_surface_id(window) {
-                self.scene.surfaces.freeze_current_frame(sid);
-            }
+        for (window, surface, serial, resized) in sent {
+            self.scene.surfaces.freeze_current_frame(surface);
             if resized {
                 self.transactions.send_size(window, serial);
             } else {

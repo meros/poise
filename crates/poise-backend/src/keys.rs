@@ -657,10 +657,10 @@ impl PoiseState {
             return (serde_json::Value::Null, serde_json::Value::Null);
         };
         let focus = keyboard.current_focus().map_or(serde_json::Value::Null, |surface| {
-            let key = surface.id();
-            if let Some(window) = self.surface_to_window.get(&key) {
+            let id = self.clients.surfaces.id(&surface);
+            if let Some(window) = self.window_of(&surface) {
                 json!({ "kind": "window", "window": window.raw(), "alive": surface.is_alive() })
-            } else if let Some(layer) = self.layer_surfaces.get(&key) {
+            } else if let Some(layer) = self.layer_of(&surface) {
                 json!({
                     "kind": "layer",
                     "namespace": layer.namespace,
@@ -675,7 +675,7 @@ impl PoiseState {
                 .is_some_and(|m| m.values().any(|e| e.lock_surface.wl_surface() == &surface))
             {
                 json!({ "kind": "lock", "alive": surface.is_alive() })
-            } else if let Some(popup) = self.popups.popups.get(&key) {
+            } else if let Some(popup) = id.and_then(|id| self.popups.popups.get(&id)) {
                 let window = popup.window.map(poise_types::WindowId::raw);
                 json!({ "kind": "popup", "window": window, "alive": surface.is_alive() })
             } else {

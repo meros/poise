@@ -14,9 +14,7 @@ use std::sync::Mutex;
 use poise_scene::{Covers, SurfaceSet};
 use poise_types::{Privacy, SurfaceId, WindowId};
 use poise_wayland::CaptureSource;
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Resource};
-use smithay::wayland::compositor::get_parent;
 
 use crate::state::{PoiseClientState, PoiseState};
 
@@ -222,22 +220,21 @@ impl PoiseState {
         if private.is_empty() {
             return;
         }
-        for popup in self.popups.popups.values() {
+        for (&surface, popup) in &self.popups.popups {
             if popup.window.is_some_and(|w| private.contains(&w)) {
-                self.cover(popup.surface_id, covers);
+                self.cover(surface, covers);
             }
         }
         for popup in self.input_protocols.ime_popups.values() {
-            let window = self.root_of(popup.surface.wl_surface());
-            let window = self.surface_to_window.get(&window.id());
-            if window.is_some_and(|w| private.contains(w)) {
+            let window = self.window_of(&self.root_surface(popup.surface.wl_surface()));
+            if window.is_some_and(|w| private.contains(&w)) {
                 self.collect_surface_with_subsurfaces(popup.surface_id, &mut covers.left_out);
             }
         }
         if let Some((icon, owner)) = self.dnd_icon.as_ref().and_then(|i| i.owner()) {
             let from_private = private.iter().any(|w| {
-                let toplevel = self.window_toplevels.get(w);
-                toplevel.and_then(|t| t.wl_surface().client()) == Some(owner.clone())
+                let object = self.window_object(*w);
+                object.and_then(Resource::client) == Some(owner.clone())
             });
             if from_private {
                 self.collect_surface_with_subsurfaces(icon, &mut covers.left_out);
@@ -263,10 +260,10 @@ impl PoiseState {
             if !menus_out {
                 continue;
             }
-            let root = &layer.surface;
-            for popup in self.popups.popups.values() {
-                if popup.window.is_none() && self.root_of(popup.surface.wl_surface()) == *root {
-                    self.collect_surface_with_subsurfaces(popup.surface_id, &mut covers.left_out);
+            for (&surface, popup) in &self.popups.popups {
+                let root = self.root_of_popup(surface);
+                if popup.window.is_none() && root == Some(layer.surface_id) {
+                    self.collect_surface_with_subsurfaces(surface, &mut covers.left_out);
                 }
             }
         }
@@ -283,23 +280,6 @@ impl PoiseState {
             || pid_of(client)
                 .and_then(|pid| self.privacy.pictured.get(&pid))
                 .is_some_and(|had| private.iter().any(|w| had.contains(w)))
-    }
-
-    /// The surface at the bottom of a chain of subsurfaces and popups.
-    fn root_of(&self, surface: &WlSurface) -> WlSurface {
-        let mut root = surface.clone();
-        // The bound is for clients that make popups each other's parent.
-        for _ in 0..64 {
-            let key = root.id();
-            let Some(parent) = get_parent(&root)
-                .or_else(|| self.popups.parent_of(&key))
-                .or_else(|| self.ime_popup_parent_of(&key))
-            else {
-                break;
-            };
-            root = parent;
-        }
-        root
     }
 }
 

@@ -7,7 +7,6 @@ use poise_types::{LayerKeyboardInteractivity, LayerPlane};
 use smithay::delegate_cursor_shape;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatHandler, SeatState};
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
@@ -74,25 +73,16 @@ impl PoiseState {
             _ => None,
         };
 
-        for (&win, toplevel) in &self.window_toplevels {
+        for (&win, &surface) in &self.window_toplevels {
             let active = focused_window == Some(win);
-            toplevel.with_pending_state(|state| {
-                if active {
-                    state.states.set(xdg_toplevel::State::Activated);
-                } else {
-                    state.states.unset(xdg_toplevel::State::Activated);
-                }
-            });
-            if toplevel.is_initial_configure_sent() {
-                toplevel.send_pending_configure();
+            (self.xdg).plan_toplevel(surface, |state| state.activated = active);
+            if self.xdg.toplevel_started(surface) {
+                self.xdg.tell_toplevel(surface);
             }
         }
 
-        let target_surface = layer_target.or_else(|| {
-            focused_window
-                .and_then(|w| self.window_toplevels.get(&w))
-                .map(|t| t.wl_surface().clone())
-        });
+        let target_surface =
+            layer_target.or_else(|| focused_window.and_then(|w| self.window_object(w)).cloned());
         let target_surface = target_surface.map(|s| self.keys_go_to(s));
 
         let serial = SERIAL_COUNTER.next_serial();

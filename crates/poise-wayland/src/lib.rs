@@ -78,8 +78,8 @@ pub use color_management::ImageId;
 pub use color_representation::{BufferChange, Coding};
 pub use content_type::ContentType;
 pub use event::{
-    CaptureEvent, ClientEvent, Handed, InputEvent, LayerEvent, SandboxEvent, ScreenEvent,
-    ShellEvent, SurfaceEvent,
+    CaptureEvent, ClientEvent, Handed, InputEvent, LayerEvent, PopupEvent, SandboxEvent,
+    ScreenEvent, ShellEvent, SurfaceEvent, ToplevelEvent,
 };
 pub use globals::globals;
 pub use output_management::{Head, HeadState, HeadWish, LayoutId, LayoutResult, ModeWish};
@@ -89,7 +89,10 @@ pub use said::Said;
 pub use screens::ScreenInfo;
 pub use security_context::Sandbox;
 pub use serial::Serial;
-pub use shell::{Adjust, LayerWish, Place, Positioner, Side};
+pub use shell::{
+    Adjust, Answers, LayerWish, Place, Positioner, Side, Sides, TitleBar, TitleBarWish,
+    ToplevelAct, ToplevelState, ToplevelWish,
+};
 pub use surfaces::Surfaces;
 pub use virtual_pointer::{Scroll, ScrollAxis, ScrollSource};
 pub use wayland_server::backend::ClientId;

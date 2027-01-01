@@ -10,7 +10,6 @@ use poise_types::{
 use poise_wayland::{LayerEvent, LayerWish};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup;
 use smithay::reexports::wayland_server::Resource;
-use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::PoiseState;
@@ -48,16 +47,16 @@ impl PoiseState {
                 continue;
             };
 
-            let mut entries: Vec<(ObjectId, u64)> = self
+            let mut entries: Vec<(SurfaceId, u64)> = self
                 .layer_surfaces
                 .iter()
                 .filter(|(_, v)| v.output_id.unwrap_or(fallback_output) == output_id)
-                .map(|(k, v)| (k.clone(), v.id))
+                .map(|(k, v)| (*k, v.id))
                 .collect();
             entries.sort_by_key(|&(_, id)| id);
 
             let mut specs = Vec::with_capacity(entries.len());
-            let mut key_by_id: HashMap<u64, ObjectId> = HashMap::new();
+            let mut key_by_id: HashMap<u64, SurfaceId> = HashMap::new();
             let mut cfg_by_id: HashMap<u64, LayerWish> = HashMap::new();
 
             for (key, id) in &entries {
@@ -88,7 +87,7 @@ impl PoiseState {
                     }
                 }
 
-                key_by_id.insert(*id, key.clone());
+                key_by_id.insert(*id, *key);
                 cfg_by_id.insert(*id, cfg);
                 specs.push(LayerSpec {
                     id: *id,
@@ -156,17 +155,17 @@ impl PoiseState {
     /// `output` is gone, and its layer surfaces with it, as in sway: their clients hear `closed`
     /// and make new ones where they want them. The caller arranges the layers again.
     pub(super) fn close_layer_surfaces_of(&mut self, output: OutputId) {
-        let mut gone: Vec<(u64, ObjectId)> = self
+        let mut gone: Vec<(u64, SurfaceId)> = self
             .layer_surfaces
             .iter()
             .filter(|(_, l)| l.output_id == Some(output))
-            .map(|(key, l)| (l.id, key.clone()))
+            .map(|(key, l)| (l.id, *key))
             .collect();
         gone.sort_by_key(|&(id, _)| id);
         for (_, key) in gone {
-            self.dismiss_popups_of_layer(&key);
-            if let Some(layer) = self.take_layer_surface(&key) {
-                self.clients.close_layer(layer.surface_id);
+            self.dismiss_popups_of_layer(key);
+            if self.take_layer_surface(key) {
+                self.clients.close_layer(key);
             }
         }
     }
@@ -186,10 +185,13 @@ impl PoiseState {
         }
     }
 
-    /// Forget a layer surface: its place in the scene, the keyboard focus, its content.
-    fn take_layer_surface(&mut self, key: &ObjectId) -> Option<TrackedLayerSurface> {
-        let entry = self.layer_surfaces.remove(key)?;
-        if self.focused_layer_surface.as_ref() == Some(key) {
+    /// Forget a layer surface: its place in the scene, the keyboard focus, its content. Returns
+    /// whether it was there.
+    fn take_layer_surface(&mut self, surface: SurfaceId) -> bool {
+        let Some(entry) = self.layer_surfaces.remove(&surface) else {
+            return false;
+        };
+        if self.focused_layer_surface == Some(surface) {
             self.focused_layer_surface = None;
         }
         self.scene.remove_node(entry.scene_node);
@@ -197,8 +199,8 @@ impl PoiseState {
             id: entry.id,
             namespace: entry.namespace.clone(),
         });
-        self.forget_content(key);
-        Some(entry)
+        self.forget_content(&entry.surface.id());
+        true
     }
 
     /// The output where something fullscreen can take the place of `layer`, as a bar: it is
@@ -256,8 +258,8 @@ impl PoiseState {
     /// outside of any layer surface). A click on its popup is one on the layer surface.
     pub(super) fn layer_focus_on_press(&mut self) {
         let hit_layer_key = poise_input::hit_test(&self.scene, self.pointer_pos).and_then(|hit| {
-            if let Some(root) = self.root_of_popup_drawn_as(hit.surface_id) {
-                return Some(root.id()).filter(|key| self.layer_surfaces.contains_key(key));
+            if let Some(root) = self.root_of_popup(hit.surface_id) {
+                return Some(root).filter(|root| self.layer_surfaces.contains_key(root));
             }
             self.layer_surfaces.iter().find_map(|(key, l)| {
                 let is_direct = l.surface_id == hit.surface_id;
@@ -265,7 +267,7 @@ impl PoiseState {
                     .subsurfaces
                     .get(&hit.surface_id)
                     .is_some_and(|sub| sub.parent_surface == l.surface_id);
-                (is_direct || is_child).then(|| key.clone())
+                (is_direct || is_child).then_some(*key)
             })
         });
         if let Some(layer_key) = hit_layer_key {
@@ -341,7 +343,7 @@ impl PoiseState {
 
         let layer_ns = namespace.clone();
         self.layer_surfaces.insert(
-            wl_surface.id(),
+            sid,
             TrackedLayerSurface {
                 id,
                 surface: wl_surface,
@@ -365,24 +367,19 @@ impl PoiseState {
     }
 
     /// The app gave a popup to one of its panels.
-    fn layer_popup(&mut self, parent: SurfaceId, popup: &XdgPopup) {
-        if let Some(parent) = self.clients.surfaces.object(parent).cloned()
-            && let Some(popup) = self.xdg_shell_state.get_popup(popup)
+    fn layer_popup(&mut self, panel: SurfaceId, popup: &XdgPopup) {
+        if let Some(parent) = self.clients.surfaces.object(panel).cloned()
+            && let Some(popup) = self.xdg.give_parent(popup, &parent)
         {
-            self.adopt_layer_popup(parent, &popup);
+            self.adopt_layer_popup(panel, popup);
         }
     }
 
     fn layer_closed(&mut self, surface: SurfaceId) {
-        // The surface itself may be gone.
-        let mut all = self.layer_surfaces.iter();
-        let found = all.find(|(_, l)| l.surface_id == surface);
-        let Some(key) = found.map(|(key, _)| key.clone()) else {
-            // It went with its screen.
-            return;
-        };
-        self.take_layer_surface(&key);
-        self.arrange_layer_surfaces();
-        self.sync_scene(0.0);
+        // Otherwise it went with its screen.
+        if self.take_layer_surface(surface) {
+            self.arrange_layer_surfaces();
+            self.sync_scene(0.0);
+        }
     }
 }
