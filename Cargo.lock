@@ -1804,6 +1804,7 @@ dependencies = [
 name = "poise-devices"
 version = "0.10.0"
 dependencies = [
+ "drm",
  "input",
  "libc",
  "libseat",

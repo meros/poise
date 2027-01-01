@@ -1,7 +1,7 @@
 //! The session, and the devices that it gives out: keyboards, mice, touchpads, touchscreens, pens and
 //! switches as plain events, and the graphics cards.
 //!
-//! - [`session`]: who has the seat, and how a device file is opened
+//! - [`session`]: who has the seat and the screens, and how a device file is opened
 //! - [`devices`]: whether the session is here, and what its input devices say. The one place that
 //!   knows what a console switch does to them
 //! - [`opener`]: every open and close of an input device, and which were lost
@@ -12,6 +12,7 @@
 pub mod cards;
 pub mod devices;
 pub mod libinput;
+mod master;
 pub mod opener;
 pub mod recording;
 pub mod session;

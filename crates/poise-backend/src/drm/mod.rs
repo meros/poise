@@ -591,10 +591,10 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     if safety::shutdown_requested() {
         info!(
             signal = safety::shutdown_signal(),
-            "shutdown requested; releasing DRM master and libseat session"
+            "shutdown requested; giving back the cards and the session"
         );
     } else {
-        info!("compositor exiting; releasing DRM master and libseat session");
+        info!("compositor exiting; giving back the cards and the session");
     }
     poise.stop_systemd_session();
     // Explicit teardown order: remove loop sources and clear KMS surfaces/GPUs first (while we
@@ -619,9 +619,8 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         if rt.host.is_some() {
-            // The host keeps the cards open for the next Poise. Dropping them would give DRM master
-            // back on the shared file, which breaks the next Poise. Leave the screen as it is, as
-            // a crash would; the kernel frees what was this process's own.
+            // The host keeps the cards open for the next Poise. Leave the screen as it is, as a crash
+            // would; the kernel frees what was this process's own.
             std::mem::forget(std::mem::take(&mut rt.gpus));
         }
         rt.gpus.clear();

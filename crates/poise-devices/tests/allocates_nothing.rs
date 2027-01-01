@@ -95,7 +95,7 @@ fn a_moving_mouse_asks_for_no_memory() {
     let mut moves = 0;
     for _ in 0..1000 {
         devices.readable();
-        while let Some(news) = devices.next(now, || true) {
+        while let Some(news) = devices.next(now, std::iter::empty()) {
             assert!(matches!(news, News::Input(_)));
             moves += 1;
         }

@@ -9,6 +9,8 @@ use std::rc::Rc;
 
 use tracing::warn;
 
+use crate::master;
+
 /// What the seat says of the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
@@ -37,6 +39,21 @@ pub trait Session {
 
     /// The answer to [`Signal::Pause`]: no device is in use any more.
     fn let_go(&mut self);
+
+    /// Takes the DRM master lock of a card that was opened here. logind and seatd take and give it
+    /// themselves, and then the kernel refuses us: what counts is [`Self::has_card`].
+    fn take_card(&mut self, card: BorrowedFd<'_>) -> io::Result<()> {
+        master::take(card)
+    }
+
+    fn give_card(&mut self, card: BorrowedFd<'_>) -> io::Result<()> {
+        master::give(card)
+    }
+
+    /// Whether the card takes what we show.
+    fn has_card(&self, card: BorrowedFd<'_>) -> bool {
+        master::has(card)
+    }
 }
 
 /// The reader of the devices opens and closes them in the middle of its own work.

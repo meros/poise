@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use calloop::{LoopHandle, RegistrationToken};
-use smithay::reexports::drm::Device as _;
 use tracing::{debug, info, warn};
 
 use poise_devices::Signal;
@@ -20,7 +19,7 @@ use crate::state::PoiseState;
 
 impl DrmRuntime {
     pub(super) fn on_pause_session(&mut self, state: &mut PoiseState) {
-        info!("the session went away (another console or sleep); dropping DRM master");
+        info!("the session went away (another console or sleep)");
         self.session_pauses += 1;
         // The first frame on return is the lock.
         state.cut_lock_fade("the session is paused");
@@ -28,11 +27,6 @@ impl DrmRuntime {
         state.hold_input();
         self.paused_at = Some(Instant::now());
         self.emergency.reset();
-        for gpu in self.gpus.values_mut().filter(|g| g.file.took_master()) {
-            if let Err(err) = gpu.file.release_master_lock() {
-                warn!("giving the screens to the next session failed: {err}");
-            }
-        }
         self.release_gpu_memory(state);
         if let Some((restore, _)) = &mut self.gpu_restore {
             restore.leave();
@@ -44,7 +38,7 @@ impl DrmRuntime {
             .paused_at
             .take()
             .map(|t| t.elapsed().as_millis() as u64);
-        info!(?paused_for_ms, "the session is back; regaining DRM master");
+        info!(?paused_for_ms, "the session is back");
         self.emergency.reset();
         let started = Instant::now();
         self.springs.restart(crate::desktop_compat::monotonic_now());
@@ -53,14 +47,6 @@ impl DrmRuntime {
         for dev_id in &dev_ids {
             let t = Instant::now();
             if let Some(gpu) = self.gpus.get_mut(dev_id) {
-                // No retry here: in a login session logind takes the card back, once, and does not
-                // say when that fails. The kernel refuses Poise (EACCES); only releasing and taking the
-                // device anew could help.
-                if gpu.file.took_master()
-                    && let Err(err) = gpu.file.acquire_master_lock()
-                {
-                    warn!(?dev_id, "failed to reactivate DRM device: {err}");
-                }
                 // The other session may have left anything there.
                 for &crtc in gpu.outputs.keys() {
                     gpu.card.give_up(crtc);

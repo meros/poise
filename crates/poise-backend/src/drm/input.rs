@@ -1,6 +1,7 @@
 //! What the seat and its input devices say, for the state. Keys may also end the session or switch
 //! the VT, and a device that came gets its settings.
 
+use std::os::fd::AsFd;
 use std::time::Instant;
 
 use poise_devices::News;
@@ -17,8 +18,8 @@ impl DrmRuntime {
     pub(super) fn take_device_news(&mut self, state: &mut PoiseState) {
         loop {
             let gpus = &self.gpus;
-            let ours = || gpus.values().all(|gpu| gpu.file.is_master());
-            match self.devices.next(Instant::now(), ours) {
+            let cards = gpus.values().map(|gpu| gpu.file.as_fd());
+            match self.devices.next(Instant::now(), cards) {
                 Some(News::Input(event)) => self.take_input(state, &event),
                 Some(News::Away) => self.on_pause_session(state),
                 Some(News::Back) => self.on_activate_session(state),

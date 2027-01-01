@@ -15,6 +15,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::os::fd::BorrowedFd;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -179,15 +180,20 @@ impl Devices {
         self.reader.set_lights(lights);
     }
 
-    /// What happened, one at a time until there is none. `cards_ours`: whether every card takes what we
-    /// show.
-    pub fn next(&mut self, now: Instant, cards_ours: impl Fn() -> bool) -> Option<News> {
+    /// What happened, one at a time until there is none. `cards`: those that are open. They are given
+    /// to the next session before [`News::Away`] is told, and taken before [`News::Back`] is.
+    pub fn next<'a>(
+        &mut self,
+        now: Instant,
+        cards: impl Iterator<Item = BorrowedFd<'a>> + Clone,
+    ) -> Option<News> {
         if std::mem::take(&mut self.owes_answer) {
             self.session.borrow_mut().let_go();
         }
         loop {
             if let Some(news) = self.next.pop_front() {
                 self.told_here = news == News::Back;
+                self.hand_over(cards);
                 return Some(news);
             }
             if let Some(event) = self.reader.next() {
@@ -208,7 +214,7 @@ impl Devices {
                 self.reader.dispatch();
                 continue;
             }
-            if self.look(now, &cards_ours) {
+            if self.look(now, &cards) {
                 continue;
             }
             return None;
@@ -243,6 +249,25 @@ impl Devices {
         }
     }
 
+    /// Gives the cards to the next session, or takes them.
+    fn hand_over<'a>(&self, cards: impl Iterator<Item = BorrowedFd<'a>>) {
+        let mut session = self.session.borrow_mut();
+        for card in cards {
+            if !self.told_here {
+                // Refused when the seat has done so itself.
+                if let Err(err) = session.give_card(card) {
+                    debug!("the seat gives the card away itself: {err}");
+                }
+            } else if let Err(err) = session.take_card(card)
+                && !session.has_card(card)
+            {
+                // Not tried again: the seat gives it back once, and does not say when that fails. The
+                // kernel refuses Poise (EACCES); only opening the card anew could help.
+                warn!("the card does not take what is shown: {err}");
+            }
+        }
+    }
+
     fn leave(&mut self) {
         self.here = false;
         self.look = None;
@@ -267,7 +292,11 @@ impl Devices {
 
     /// Looks for devices that were lost although the session is here, when it is time to. True when it
     /// did something about them.
-    fn look(&mut self, now: Instant, cards_ours: &impl Fn() -> bool) -> bool {
+    fn look<'a>(
+        &mut self,
+        now: Instant,
+        cards: &(impl Iterator<Item = BorrowedFd<'a>> + Clone),
+    ) -> bool {
         if !self.here || !(self.blind || self.opener.borrow().has_lost()) {
             self.look = None;
             return false;
@@ -299,7 +328,9 @@ impl Devices {
         }
         // logind does one thing at a time: its answer comes after all of a switch that has begun. So
         // the cards are asked again after it.
-        if !cards_ours() || !self.opener.borrow_mut().gives(&node) || !cards_ours() {
+        let session = &self.session;
+        let ours = || cards.clone().all(|card| session.borrow().has_card(card));
+        if !ours() || !self.opener.borrow_mut().gives(&node) || !ours() {
             debug!(%device, ?loss, "the session does not have it: away");
             return false;
         }

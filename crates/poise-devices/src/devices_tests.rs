@@ -1,9 +1,9 @@
 //! Every order in which a session can go and come back, against a seat that behaves as logind does.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -24,6 +24,8 @@ struct World {
     front: bool,
     /// The card takes what we show.
     card: bool,
+    /// The seat leaves the card's lock to us. logind and seatd do not.
+    lock_is_ours: bool,
     /// What the seat said last was that the session is away.
     told_away: bool,
     /// The other ends of what is open.
@@ -126,6 +128,28 @@ impl Session for Logind {
         let mut world = self.0.borrow_mut();
         world.unanswered -= 1;
         world.answered_in_use |= world.in_use;
+    }
+
+    fn take_card(&mut self, _: BorrowedFd<'_>) -> io::Result<()> {
+        let mut world = self.0.borrow_mut();
+        if !world.lock_is_ours || !world.front {
+            return Err(io::Error::from_raw_os_error(libc::EACCES));
+        }
+        world.card = true;
+        Ok(())
+    }
+
+    fn give_card(&mut self, _: BorrowedFd<'_>) -> io::Result<()> {
+        let mut world = self.0.borrow_mut();
+        if !world.lock_is_ours {
+            return Err(io::Error::from_raw_os_error(libc::EACCES));
+        }
+        world.card = false;
+        Ok(())
+    }
+
+    fn has_card(&self, _: BorrowedFd<'_>) -> bool {
+        self.0.borrow().card
     }
 }
 
@@ -306,8 +330,10 @@ impl User {
     fn turn(&mut self) {
         self.devices.readable();
         loop {
-            let card = Cell::new(self.world.borrow().card);
-            let Some(news) = self.devices.next(self.now, || card.get()) else {
+            // Any open file is a card here: there is one, and the world knows whose it is.
+            let card = io::stdin();
+            let cards = std::iter::once(card.as_fd());
+            let Some(news) = self.devices.next(self.now, cards) else {
                 break;
             };
             match news {
@@ -415,6 +441,23 @@ fn an_ordinary_switch() {
     assert!(!user.here);
     user.settle();
     assert_eq!(user.away, 1);
+}
+
+/// A seat for tests does not touch the card's lock. The next session finds it free, and we have it
+/// again by the time we draw.
+#[test]
+fn a_seat_that_leaves_the_lock_of_the_card_to_us() {
+    let mut user = User::new(&NODES);
+    user.world.borrow_mut().lock_is_ours = true;
+    user.world.borrow_mut().front = false;
+    user.world.borrow_mut().word();
+    user.turn();
+    assert!(!user.here && !user.world.borrow().card);
+    user.world.borrow_mut().front = true;
+    user.world.borrow_mut().word();
+    user.turn();
+    assert!(user.here && user.world.borrow().card);
+    user.works();
 }
 
 /// 31 December: the console was ours again before logind looked, so it said nothing.
