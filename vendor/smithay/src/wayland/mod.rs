@@ -26,8 +26,7 @@
 //!
 //! Then, the [`seat`] module contains logic related to input handling. These helpers are used
 //! to forward input (such as pointer action or keystrokes) to clients, and manage the input
-//! focus of clients. Tightly coupled with it is the [`selection`] module, which handles
-//! cross-client interactions such as accessing the clipboard, or drag'n'drop actions.
+//! focus of clients.
 //!
 //! The [`shm`] module provides the necessary logic for client to provide buffers defining the
 //! contents of their windows using shared memory. This is the main mechanism used by clients
@@ -58,7 +57,6 @@ pub mod pointer_constraints;
 pub mod pointer_gestures;
 pub mod relative_pointer;
 pub mod seat;
-pub mod selection;
 pub mod shm;
 pub mod single_pixel_buffer;
 pub mod tablet_manager;
