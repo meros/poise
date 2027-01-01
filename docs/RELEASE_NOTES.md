@@ -19,6 +19,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **The screen stays on as long as anything asks for it:** When two parts of an app kept the screen on for the same
+  window and one of them stopped, the screen could turn off although the other still asked. Now it waits for both.
 - **A busy app is no longer closed when much happens at once:** Without `poise-host`, as when you try Poise in a
   window, an app that stood still for a moment under a fast mouse could lose its connection, and with it all its
   windows. Now Poise keeps what the app has not read yet.

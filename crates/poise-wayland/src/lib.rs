@@ -21,7 +21,8 @@
 //! 4. **There is no clock and no loop here.** The host has both: it tells the time, asks when something
 //!    is due next, and then asks for that.
 //! 5. **State that changes is in [`Clients`],** as plain fields: Wayland is read on one thread. The
-//!    data of an object holds only what stays the same as long as it lives.
+//!    data of an object holds only what stays the same as long as it lives. What belongs to a surface
+//!    is in its record in `surfaces.rs`, and goes with the surface.
 //! 6. **An end is told once,** whether the app destroyed the object or is gone itself.
 //! 7. **The half of a protocol that is not Wayland** (a table, a state machine) is a file of its
 //!    own that names no protocol object, with its tests in it.
@@ -30,7 +31,8 @@
 //!
 //! A file with an [`Interface`](dispatch::Interface) for each kind of object, its state as a field
 //! of [`Clients`], its events in [`event`], and a line for each interface in the list of
-//! [`dispatch`]. The host calls [`delegate!`] once and needs no other change for it.
+//! [`dispatch`]. A [`Global`](dispatch::Global) says who may see it (`AUDIENCE`) and what an app hears
+//! when it binds (`bound`). The host calls [`delegate!`] once and needs no other change for it.
 
 mod activation;
 mod clients;

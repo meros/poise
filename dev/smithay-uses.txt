@@ -60,5 +60,6 @@ poise-render: backend::egl::native
 poise-render: backend::renderer
 poise-render: backend::renderer::gles
 poise-render: utils
+poise-wayland: output
 poise-wayland: utils
 poise-wayland: wayland::compositor

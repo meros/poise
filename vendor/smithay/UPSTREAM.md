@@ -182,7 +182,8 @@ it needs of them it uses from there:
 - `crates/poise-buffer`: all of `backend::allocator` (formats, dmabufs, GBM, the swapchain) and the open
   card (`DrmDeviceFd`, now `CardFile`). What waits for a dmabuf's fences is in `wayland::dmabuf::blocker`.
 - `crates/poise-kms`: all of `backend::drm`. Upstream's fixes to that file tree need no answer here any more.
-- `crates/poise-wayland`: `wayland::xdg_activation`.
+- `crates/poise-wayland`: `xdg_activation`, `content_type`, `fractional_scale`, `idle_inhibit`, `idle_notify`,
+  `presentation` and `security_context` of `wayland`.
 
 Changed here, and not upstream: a format that can only be read is not among those to draw into, also not
 with the layout that the driver chooses (`backend/egl/display.rs`).

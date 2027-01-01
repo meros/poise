@@ -242,7 +242,8 @@ switching on a virtual screen.
 ## Protocols and sockets
 
 - **Wayland, in `poise-wayland`.** Protocols move there one after the other
-  ([#281](https://github.com/meros/poise/issues/281)); `xdg-activation` is the first.
+  ([#265](https://github.com/meros/poise/issues/265)). There are `xdg-activation`, content type,
+  fractional scale, idle inhibit, idle notify, presentation time and security context.
 
   ```text
   app ── request ──► Clients ── ClientEvent ──► the host (PoiseState, or the one of the tests)
