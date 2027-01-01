@@ -21,8 +21,7 @@ use smithay::wayland::viewporter::ViewportCachedState;
 use smithay::{delegate_compositor, delegate_viewporter};
 use wayland_server::Resource;
 
-use super::toplevels::take_acked;
-use super::{PoiseClientState, PoiseState};
+use super::{PoiseClientState, PoiseState, TrackedLayerSurface};
 use crate::desktop_compat::monotonic_now;
 use crate::protocols::alpha_modifier::commit_surface_alpha;
 use crate::protocols::background_effect::committed_blur_region;
@@ -119,10 +118,10 @@ impl PoiseState {
             };
             for (sid, surface) in self.clients.surfaces.iter() {
                 let obj_id = &surface.id();
-                let assigned = self.surface_to_window.contains_key(obj_id)
-                    || self.layer_surfaces.contains_key(obj_id)
+                let assigned = self.surface_to_window.contains_key(&sid)
+                    || self.layer_surfaces.contains_key(&sid)
                     || self.subsurfaces.contains_key(&sid)
-                    || self.popups.scene_node_for(obj_id).is_some()
+                    || self.popups.scene_node_for(sid).is_some()
                     || self.ime_popup_scene_node_for(obj_id).is_some()
                     || lock_sids.contains(&sid)
                     || cursor_key.as_ref() == Some(obj_id)
@@ -154,6 +153,7 @@ impl PoiseState {
     /// A `wl_surface` is gone, and all that there was of it.
     pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
         self.forget_content(key);
+        self.toplevel_drag.detach(key);
         self.clients.surfaces.forget(key);
     }
 
@@ -161,14 +161,17 @@ impl PoiseState {
     /// It keeps its number, and with it what other protocols know of it, as it can come back: GTK
     /// opens a menu again on the surface that it had.
     pub(crate) fn forget_content(&mut self, key: &ObjectId) {
-        self.pending_toplevels.remove(key);
-        self.forget_ready_window(key);
-        self.toplevel_policy.forget_surface(key);
+        let surface = self.clients.surfaces.id_of(key);
+        if let Some(surface) = surface {
+            self.pending_toplevels.remove(&surface);
+            self.forget_ready_window(surface);
+            self.toplevel_policy.forget_surface(surface);
+        }
         self.forget_dnd_icon_surface(key);
         self.forget_hidden_cursor(key);
         self.forget_x11_pointer(key);
         // A client that quits can take the surface down before its toplevel.
-        if let Some(&window) = self.surface_to_window.get(key) {
+        if let Some(&window) = surface.and_then(|s| self.surface_to_window.get(&s)) {
             self.keep_last_picture(window);
         }
 
@@ -179,7 +182,7 @@ impl PoiseState {
             self.cursor_dirty = true;
         }
 
-        if let Some(sid) = self.clients.surfaces.id_of(key) {
+        if let Some(sid) = surface {
             self.keep_picture_of_part(sid);
             self.activation.forget_surface(sid);
             self.surface_latest_buffer.remove(&sid);
@@ -211,8 +214,25 @@ impl PoiseState {
     /// occluded, minimized, or on an inactive workspace.
     #[must_use]
     pub fn window_surface_id(&self, window: WindowId) -> Option<SurfaceId> {
-        let toplevel = self.window_toplevels.get(&window)?;
-        self.clients.surfaces.id(toplevel.wl_surface())
+        self.window_toplevels.get(&window).copied()
+    }
+
+    /// The same as an object of Wayland. `None` also when the app has destroyed it.
+    pub(crate) fn window_object(&self, window: WindowId) -> Option<&WlSurface> {
+        self.clients
+            .surfaces
+            .object(self.window_surface_id(window)?)
+    }
+
+    /// The window that `surface` is, without those that it belongs to.
+    pub(crate) fn window_of(&self, surface: &WlSurface) -> Option<WindowId> {
+        let surface = self.clients.surfaces.id(surface)?;
+        self.surface_to_window.get(&surface).copied()
+    }
+
+    /// The panel that `surface` is.
+    pub(crate) fn layer_of(&self, surface: &WlSurface) -> Option<&TrackedLayerSurface> {
+        self.layer_surfaces.get(&self.clients.surfaces.id(surface)?)
     }
 
     pub(crate) fn set_surface_preferred_scale(&mut self, surface: &WlSurface, scale: f64) {
@@ -232,14 +252,13 @@ impl PoiseState {
     }
 
     /// The surface that `surface` hangs from: the parent of a subsurface or popup, and so on up.
-    fn root_surface(&self, surface: &WlSurface) -> WlSurface {
+    pub(crate) fn root_surface(&self, surface: &WlSurface) -> WlSurface {
         let mut root = surface.clone();
         // The bound is for clients that make popups each other's parent.
         for _ in 0..64 {
-            let key = root.id();
             let Some(parent) = get_parent(&root)
-                .or_else(|| self.popups.parent_of(&key))
-                .or_else(|| self.ime_popup_parent_of(&key))
+                .or_else(|| self.popup_parent(&root))
+                .or_else(|| self.ime_popup_parent_of(&root.id()))
             else {
                 break;
             };
@@ -252,8 +271,7 @@ impl PoiseState {
     /// unmapped again.
     fn in_unmapped_toplevel(&self, surface: &WlSurface) -> bool {
         let root = self.root_surface(surface);
-        !self.surface_to_window.contains_key(&root.id())
-            && get_role(&root) == Some(XDG_TOPLEVEL_ROLE)
+        self.window_of(&root).is_none() && get_role(&root) == Some(XDG_TOPLEVEL_ROLE)
     }
 
     /// The output that `surface` belongs to, also while it is hidden or on its way there:
@@ -261,9 +279,9 @@ impl PoiseState {
     /// `None` without a role or an output.
     fn surface_output(&self, surface: &WlSurface) -> Option<(OutputId, f32)> {
         let root = self.root_surface(surface);
-        let key = root.id();
+        let id = self.clients.surfaces.id(&root);
         let mut shown = 1.0;
-        let output = if let Some(&window) = self.surface_to_window.get(&key) {
+        let output = if let Some(window) = self.window_of(&root) {
             let plan = self.window_plan(window);
             // xwayland-satellite has one scale for all X11 apps.
             if let Some(p) = plan.filter(|p| {
@@ -272,16 +290,15 @@ impl PoiseState {
                 shown = p.shown_scale.min(MAX_SHOWN_SCALE);
             }
             plan.and_then(|p| p.output)
-        } else if let Some(layer) = self.layer_surfaces.get(&key) {
+        } else if let Some(layer) = self.layer_of(&root) {
             layer.output_id.or(self.primary_output_id)
-        } else if let Some(id) = self
-            .toplevel_policy
-            .opens_on(&key)
+        } else if let Some(id) = id
+            .and_then(|id| self.toplevel_policy.opens_on(id))
             .filter(|id| self.outputs.contains_key(id))
         {
             // Not mapped yet. (During its commit it is not in `pending_toplevels`.)
             Some(id)
-        } else if self.pending_toplevels.contains_key(&key) {
+        } else if id.is_some_and(|id| self.pending_toplevels.contains(&id)) {
             self.focused_output().or(self.primary_output_id)
         } else if [
             Some(&self.cursor_status),
@@ -374,7 +391,7 @@ impl PoiseState {
     fn note_new_picture(&self, surface: &WlSurface) {
         let mut times = self.resize_times.borrow_mut();
         if !times.is_idle()
-            && let Some(&window) = self.surface_to_window.get(&surface.id())
+            && let Some(window) = self.window_of(surface)
             && with_states(surface, |states| {
                 let mut attrs = states.cached_state.get::<SurfaceAttributes>();
                 matches!(attrs.pending().buffer, Some(BufferAssignment::NewBuffer(_)))
@@ -563,11 +580,11 @@ impl CompositorHandler for PoiseState {
         let scene_gen = self.scene.generation();
         let surfaces_gen = self.scene.surfaces.generation();
         // Before the attributes: a client that unmaps its window may reset its viewport with it.
-        if buffer_removed && let Some(&window) = self.surface_to_window.get(&surface.id()) {
+        if buffer_removed && let Some(window) = self.window_of(surface) {
             self.keep_last_picture(window);
         }
-        let old_picture = (new_size.flatten())
-            .and_then(|size| self.picture_before_resize(surface, sid, (size.w, size.h)));
+        let old_picture =
+            (new_size.flatten()).and_then(|size| self.picture_before_resize(sid, (size.w, size.h)));
         self.sync_surface_attributes(surface, sid);
         let mut world_changed = self.scene.surfaces.generation() != surfaces_gen || buffer_removed;
         let had_buffer = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
@@ -616,7 +633,7 @@ impl CompositorHandler for PoiseState {
             self.sync_ime_popup_rects();
             world_changed = true;
         }
-        if self.popups.scene_node_for(&surface.id()).is_some() {
+        if self.popups.scene_node_for(sid).is_some() {
             world_changed = true;
         }
         self.dnd_icon_committed(surface);
@@ -638,8 +655,8 @@ impl CompositorHandler for PoiseState {
         // that never moved anything. After a live switch a window the last Poise had comes back
         // on its initial commit: its place is in the layout already.
         let mut just_materialized = false;
-        if let Some(toplevel) = self.pending_toplevels.remove(&surface.id()) {
-            let initial = !toplevel.is_initial_configure_sent();
+        if self.pending_toplevels.remove(&sid) {
+            let initial = !self.xdg.toplevel_started(sid);
             let returned = if initial {
                 self.take_returning_window(surface)
             } else {
@@ -647,43 +664,42 @@ impl CompositorHandler for PoiseState {
             };
             let drawn = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
             if returned.is_some() || (drawn.is_some() && !self.stays_ready(surface)) {
-                self.open_toplevel(surface, toplevel, sid, returned);
+                self.open_toplevel(surface, sid, returned);
                 world_changed = true;
                 just_materialized = true;
             } else {
                 if initial {
-                    self.configure_unmapped_toplevel(surface, &toplevel, sid);
+                    self.configure_unmapped_toplevel(surface, sid);
                 }
-                self.pending_toplevels.insert(surface.id(), toplevel);
+                self.pending_toplevels.insert(sid);
             }
-        } else if buffer_removed && let Some(&window_id) = self.surface_to_window.get(&surface.id())
-        {
+        } else if buffer_removed && let Some(&window_id) = self.surface_to_window.get(&sid) {
             // A null buffer unmaps the window: it leaves the layout, and starts over as a toplevel
             // that has not mapped, with the initial commit and configure again.
-            if let Some(toplevel) = self.unmap_toplevel(window_id, surface) {
-                toplevel.reset_initial_configure_sent();
-                self.pending_toplevels.insert(surface.id(), toplevel);
-            }
+            self.unmap_toplevel(window_id);
+            self.xdg.restart_toplevel(sid);
+            self.pending_toplevels.insert(sid);
             world_changed = true;
         }
 
         // If this surface is a managed xdg_toplevel, handle initial configure, title/app_id rules,
         // visual-change dirty notifications, and foreign-toplevel-list updates.
-        if let Some(&window_id) = self.surface_to_window.get(&surface.id()) {
+        if let Some(&window_id) = self.surface_to_window.get(&sid) {
             let geometry_gen = self.scene.surfaces.generation();
-            self.scene
-                .surfaces
-                .set_window_geometry(sid, crate::popups::window_geometry(surface));
+            let geometry = self.xdg.window_geometry(sid).map(crate::popups::to_rect);
+            self.scene.surfaces.set_window_geometry(sid, geometry);
             world_changed |= self.scene.surfaces.generation() != geometry_gen;
             let size_before = self.committed_size(window_id);
             if !just_materialized {
-                world_changed |= self.toplevel_committed(window_id, surface, sid);
+                world_changed |= self.toplevel_committed(window_id, sid);
             }
             self.note_commit(window_id, size_before, new_buffer);
             // A commit after an ack answers the transaction that waits for it; the
             // last answer lets the settle phase apply the layout after this dispatch.
             let lagged = self.transactions.lags(window_id);
-            world_changed |= self.transactions.commit(window_id, take_acked(surface));
+            // What it answered before it was a window is nothing to wait for.
+            let answered = self.xdg.take_answered(sid).filter(|_| !just_materialized);
+            world_changed |= self.transactions.commit(window_id, answered);
             world_changed |= self.transactions.lags(window_id) != lagged;
             self.let_draw_its_size(window_id);
             if self
@@ -712,7 +728,7 @@ impl CompositorHandler for PoiseState {
 
         // A panel that only draws a new frame (a clock ticking) keeps its place: no arrange.
         let state_changed = self.clients.layer_committed(sid);
-        if let Some(layer_entry) = self.layer_surfaces.get_mut(&surface.id()) {
+        if let Some(layer_entry) = self.layer_surfaces.get_mut(&sid) {
             let has_buf = self
                 .scene
                 .surfaces

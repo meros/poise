@@ -109,7 +109,8 @@ impl PoiseState {
             let popup = tracked.surface.clone();
 
             let parent_info = popup.get_parent().map(|parent| {
-                self.popup_parent_transform_info(&parent.surface)
+                (self.clients.surfaces.id(&parent.surface))
+                    .and_then(|parent| self.popup_parent_transform_info(parent))
                     .unwrap_or_else(|| {
                         let loc = parent.location;
                         (
@@ -271,23 +272,19 @@ impl InputMethodHandler for PoiseState {
     }
 
     fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
-        let rect = if let Some((origin, ..)) = self.popup_parent_transform_info(parent) {
+        let rect = if let Some((origin, ..)) = (self.clients.surfaces.id(parent))
+            .and_then(|parent| self.popup_parent_transform_info(parent))
+        {
             let size = self
-                .surface_to_window
-                .get(&parent.id())
-                .and_then(|w| self.window_plan(*w))
+                .window_of(parent)
+                .and_then(|w| self.window_plan(w))
                 .map(|p| (p.frame.w, p.frame.h))
-                .or_else(|| {
-                    self.layer_surfaces
-                        .get(&parent.id())
-                        .map(|l| (l.rect.w, l.rect.h))
-                })
+                .or_else(|| self.layer_of(parent).map(|l| (l.rect.w, l.rect.h)))
                 .unwrap_or((0.0, 0.0));
             Rect::new(origin.x, origin.y, size.0, size.1)
         } else {
-            self.surface_to_window
-                .get(&parent.id())
-                .and_then(|w| self.window_plan(*w))
+            self.window_of(parent)
+                .and_then(|w| self.window_plan(w))
                 .map(|p| p.frame)
                 .unwrap_or_default()
         };

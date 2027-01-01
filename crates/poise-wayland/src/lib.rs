@@ -61,15 +61,18 @@ pub use capture::{
 pub use clients::{ClientHost, Clients};
 pub use content_type::ContentType;
 pub use event::{
-    CaptureEvent, ClientEvent, Handed, LayerEvent, SandboxEvent, ScreenEvent, ShellEvent,
-    SurfaceEvent,
+    CaptureEvent, ClientEvent, Handed, LayerEvent, PopupEvent, SandboxEvent, ScreenEvent,
+    ShellEvent, SurfaceEvent, ToplevelEvent,
 };
 pub use output_management::{Head, HeadState, HeadWish, LayoutId, LayoutResult, ModeWish};
 pub use presentation::{Flip, Refresh, Shown};
 pub use screens::ScreenInfo;
 pub use security_context::Sandbox;
 pub use serial::Serial;
-pub use shell::{Adjust, LayerWish, Place, Positioner, Side};
+pub use shell::{
+    Adjust, Answers, LayerWish, Place, Positioner, Side, Sides, TitleBar, TitleBarWish,
+    ToplevelAct, ToplevelState, ToplevelWish,
+};
 pub use surfaces::Surfaces;
 pub use wayland_server::backend::ClientId;
 

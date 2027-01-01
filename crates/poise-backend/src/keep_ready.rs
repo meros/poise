@@ -9,8 +9,7 @@
 //! A window belongs to a command by its process, so the program must open its window itself, not
 //! ask one that runs already to do it.
 
-use smithay::reexports::wayland_server::Resource;
-use smithay::reexports::wayland_server::backend::ObjectId;
+use poise_types::SurfaceId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use tracing::{info, warn};
 
@@ -34,7 +33,7 @@ struct Kept {
     started_at: u64,
     pid: Option<i32>,
     /// Its window, once that has something to show.
-    surface: Option<ObjectId>,
+    surface: Option<SurfaceId>,
 }
 
 #[derive(Debug, Default)]
@@ -43,7 +42,7 @@ pub(crate) struct KeepReady {
     on: bool,
     kept: Vec<Kept>,
     /// Windows whose command ran, and where they open.
-    opening: Vec<(ObjectId, Option<poise_shell::Place>)>,
+    opening: Vec<(SurfaceId, Option<poise_shell::Place>)>,
 }
 
 impl KeepReady {
@@ -106,9 +105,9 @@ impl PoiseState {
             self.keep_ready.kept.push(kept);
         }
         for gone in old {
-            let window = gone.surface.and_then(|s| self.pending_toplevels.get(&s));
+            let window = (gone.surface).filter(|s| self.pending_toplevels.contains(s));
             match (window, gone.pid) {
-                (Some(toplevel), _) => toplevel.send_close(),
+                (Some(surface), _) => self.xdg.close_toplevel(surface),
                 (None, Some(pid)) if runs(pid) => end(pid),
                 _ => {}
             }
@@ -169,13 +168,10 @@ impl PoiseState {
             if kept.command != command {
                 continue;
             }
-            let ready = kept.surface.as_ref().is_some_and(|key| {
-                let sid = self
-                    .pending_toplevels
-                    .get(key)
-                    .and_then(|t| self.clients.surfaces.id(t.wl_surface()));
-                let surface = sid.and_then(|sid| self.scene.surfaces.get(sid));
-                surface.is_some_and(|s| s.live_buffer.is_some())
+            let ready = kept.surface.is_some_and(|surface| {
+                let content = self.scene.surfaces.get(surface);
+                self.pending_toplevels.contains(&surface)
+                    && content.is_some_and(|s| s.live_buffer.is_some())
             });
             if ready && let Some(surface) = kept.surface.take() {
                 info!(command, "opening the window that is ready");
@@ -195,17 +191,19 @@ impl PoiseState {
 
     /// Open the windows whose command ran, where it ran.
     pub(crate) fn open_ready_windows(&mut self) {
-        for (key, place) in std::mem::take(&mut self.keep_ready.opening) {
-            let Some(toplevel) = self.pending_toplevels.remove(&key) else {
+        for (sid, place) in std::mem::take(&mut self.keep_ready.opening) {
+            if !self.pending_toplevels.remove(&sid) {
+                continue;
+            }
+            let Some(surface) = self.clients.surfaces.object(sid).cloned() else {
                 continue;
             };
-            let surface = toplevel.wl_surface().clone();
-            let sid = self.ensure_surface_id(&surface);
+            self.ensure_surface_id(&surface);
             let token = self.start_token(place);
             self.token_for_window(&surface, token);
-            self.open_toplevel(&surface, toplevel, sid, None);
+            self.open_toplevel(&surface, sid, None);
             // It drew long ago, for another size, and may wait to draw what came since.
-            if let Some(&window) = self.surface_to_window.get(&key) {
+            if let Some(&window) = self.surface_to_window.get(&sid) {
                 self.let_draw_now(window);
             }
         }
@@ -217,9 +215,9 @@ impl PoiseState {
         if self.keep_ready.kept.is_empty() {
             return false;
         }
-        let key = surface.id();
+        let key = self.clients.surfaces.name(surface);
         let mut kept = self.keep_ready.kept.iter();
-        if kept.any(|k| k.surface.as_ref() == Some(&key)) {
+        if kept.any(|k| k.surface == Some(key)) {
             return true;
         }
         let mut pid = self.client_pid(surface);
@@ -238,11 +236,11 @@ impl PoiseState {
         false
     }
 
-    /// The toplevel of `key` is gone. When it was one that is ready, another one starts.
-    pub(crate) fn forget_ready_window(&mut self, key: &ObjectId) {
+    /// The window `surface` is gone. When it was one that is ready, another one starts.
+    pub(crate) fn forget_ready_window(&mut self, surface: SurfaceId) {
         let now = self.now_ms();
         let mut kept = self.keep_ready.kept.iter_mut();
-        let Some(kept) = kept.find(|k| k.surface.as_ref() == Some(key)) else {
+        let Some(kept) = kept.find(|k| k.surface == Some(surface)) else {
             return;
         };
         kept.surface = None;

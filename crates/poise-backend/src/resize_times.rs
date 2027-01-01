@@ -8,8 +8,8 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use poise_types::{OutputId, WindowId};
+use poise_wayland::Serial;
 use serde_json::{Value, json};
-use smithay::utils::Serial;
 
 /// How many finished lines are kept.
 const KEPT: usize = 16;
@@ -170,7 +170,7 @@ impl ResizeTimes {
     }
 
     pub(crate) fn acked(&mut self, window: WindowId, serial: Serial, now: Duration) {
-        if let Some(c) = self.of(window).filter(|c| serial >= c.serial) {
+        if let Some(c) = self.of(window).filter(|c| !serial.is_before(c.serial)) {
             c.acked.get_or_insert(now);
         }
     }
@@ -288,7 +288,13 @@ mod tests {
         let mut t = ResizeTimes::default();
         t.input(Some(at(0)));
         let asked = t.asked(at(1));
-        t.told(W, OUT, Serial::from(5), ((100, 100), (200, 100)), asked);
+        t.told(
+            W,
+            OUT,
+            Serial::new(5).unwrap(),
+            ((100, 100), (200, 100)),
+            asked,
+        );
         t.flushed(asked, at(2), |_| waits);
         t
     }
@@ -297,7 +303,7 @@ mod tests {
     fn the_steps_add_up_to_the_whole() {
         let mut t = told(true);
         t.callback(W, at(12));
-        t.acked(W, 5.into(), at(13));
+        t.acked(W, Serial::new(5).unwrap(), at(13));
         t.came(W, at(20));
         t.ready(W, (200, 100), at(23));
         t.submitted(OUT, (at(30), at(31)), |_| false);
@@ -317,7 +323,7 @@ mod tests {
         let mut t = told(false);
         t.came(W, at(5));
         t.ready(W, (100, 100), at(5));
-        t.acked(W, 5.into(), at(6));
+        t.acked(W, Serial::new(5).unwrap(), at(6));
         t.came(W, at(7));
         t.ready(W, (100, 100), at(7));
         t.submitted(OUT, (at(8), at(9)), |_| false);
@@ -335,7 +341,7 @@ mod tests {
     #[test]
     fn a_frame_that_shows_the_old_picture_does_not_count() {
         let mut t = told(false);
-        t.acked(W, 5.into(), at(3));
+        t.acked(W, Serial::new(5).unwrap(), at(3));
         t.came(W, at(4));
         t.ready(W, (200, 100), at(4));
         // Held for a neighbour, begun too early, and on another screen.
@@ -352,11 +358,23 @@ mod tests {
     #[test]
     fn a_newer_size_replaces_the_change_and_few_are_kept() {
         let mut t = told(false);
-        t.told(W, OUT, 6.into(), ((100, 100), (300, 100)), at(4));
+        t.told(
+            W,
+            OUT,
+            Serial::new(6).unwrap(),
+            ((100, 100), (300, 100)),
+            at(4),
+        );
         assert_eq!(t.open.len(), 1);
         for n in 0..40 {
-            t.told(W, OUT, 7.into(), ((100, 100), (300, 100)), at(n));
-            t.acked(W, 7.into(), at(n));
+            t.told(
+                W,
+                OUT,
+                Serial::new(7).unwrap(),
+                ((100, 100), (300, 100)),
+                at(n),
+            );
+            t.acked(W, Serial::new(7).unwrap(), at(n));
             t.ready(W, (300, 100), at(n));
             t.submitted(None, (at(n), at(n)), |_| false);
             t.shown(None, at(n + 40 - n / 2));

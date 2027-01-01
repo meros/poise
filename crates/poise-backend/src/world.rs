@@ -6,51 +6,22 @@
 
 use poise_math::Rect;
 use poise_shell::{
-    Decoration, DecorationWish, DeviceKind, Effects, Event, InputDevice, OutputInfo,
-    Shell, WindowCommit, WindowInfo, WindowStates, X11Properties,
+    Decoration, DecorationWish, DeviceKind, Effects, Event, InputDevice, OutputInfo, Shell,
+    WindowCommit, WindowInfo, WindowStates, X11Properties,
 };
 use poise_types::{OutputId, SurfaceId, WindowId};
+use poise_wayland::{TitleBar, ToplevelWish};
 use smithay::backend::input::{Device, DeviceCapability};
-use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::wayland::compositor::with_states;
-use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData};
 
-use crate::own_size::Asked;
+use tracing::debug;
+
 use crate::state::PoiseState;
 
-/// What a toplevel's client has said about it so far.
-struct ClientSays {
-    title: Option<String>,
-    app_id: Option<String>,
-    initial_configure_sent: bool,
-    min_size: (i32, i32),
-    max_size: (i32, i32),
-    /// Of its window geometry, when it sets one.
-    size: Option<(i32, i32)>,
-}
-
-fn client_says(surface: &WlSurface) -> ClientSays {
-    with_states(surface, |states| {
-        let (title, app_id, initial_configure_sent) = states
-            .data_map
-            .get::<XdgToplevelSurfaceData>()
-            .and_then(|d| d.lock().ok())
-            .map_or((None, None, true), |g| {
-                (g.title.clone(), g.app_id.clone(), g.initial_configure_sent)
-            });
-        let mut cached = states.cached_state.get::<SurfaceCachedState>();
-        let current = cached.current();
-        ClientSays {
-            title,
-            app_id,
-            initial_configure_sent,
-            min_size: (current.min_size.w, current.min_size.h),
-            max_size: (current.max_size.w, current.max_size.h),
-            size: current.geometry.map(|g| (g.size.w, g.size.h)),
-        }
-    })
+/// Of its window geometry, when it sets one.
+fn said_size(says: &ToplevelWish) -> Option<(i32, i32)> {
+    says.geometry.map(|g| (g.w, g.h))
 }
 
 impl PoiseState {
@@ -94,7 +65,7 @@ impl PoiseState {
         self.world
             .set_layer_focus(self.focused_layer_surface.is_some());
         let keys_to = self.input_protocols.keyboard_focus.as_ref();
-        let layer_keys = keys_to.is_some_and(|s| self.layer_surfaces.contains_key(&s.id()));
+        let layer_keys = keys_to.is_some_and(|s| self.layer_of(s).is_some());
         self.world.set_layer_keys(layer_keys);
         let grabbed = self.seat.get_pointer().is_some_and(|p| p.is_grabbed())
             || self.active_pointer_constraint().is_some();
@@ -119,28 +90,23 @@ impl PoiseState {
 
     /// What `World` will know of a toplevel when it maps. The decoration wish is read, not taken,
     /// when `take` is false.
-    fn toplevel_info(
-        &mut self,
-        surface: &WlSurface,
-        toplevel: &ToplevelSurface,
-        sid: SurfaceId,
-        take: bool,
-    ) -> WindowInfo {
-        let says = client_says(surface);
+    fn toplevel_info(&mut self, surface: &WlSurface, sid: SurfaceId, take: bool) -> WindowInfo {
+        let says = self.toplevel_wish(sid).unwrap_or_default();
+        let said_size = said_size(&says);
         let title = says.title.unwrap_or_else(|| "Untitled".to_string());
         let app_id = says.app_id.unwrap_or_else(|| "unknown".to_string());
         let pid = self.client_pid(surface);
-        let parent = toplevel
-            .parent()
-            .and_then(|p| self.surface_to_window.get(&p.id()).copied());
+        let parent = says.parent;
+        let has_parent = parent.is_some();
+        let parent = parent.and_then(|p| self.surface_to_window.get(&p).copied());
         let x11 = self.is_xwayland_surface(surface).then(|| X11Properties {
             class: app_id.clone(),
         });
         let drawn = self.drawn_size(sid);
         let decoration = if take {
-            self.toplevel_policy.take_decoration_wish(&surface.id())
+            self.toplevel_policy.take_decoration_wish(sid)
         } else {
-            self.toplevel_policy.decoration_wish(&surface.id())
+            self.toplevel_policy.decoration_wish(sid)
         };
         let started_at = self.started_at(surface, pid, take);
         WindowInfo {
@@ -149,13 +115,13 @@ impl PoiseState {
             x11,
             pid,
             parent,
-            has_parent: toplevel.parent().is_some(),
+            has_parent,
             modal: false,
             min_size: says.min_size,
             max_size: says.max_size,
             decoration,
             urgent: false,
-            size: says.size.or(drawn).unwrap_or_default(),
+            size: said_size.or(drawn).unwrap_or_default(),
             has_content: drawn.is_some(),
             started_at,
             carried: self.app_drag_holds(surface),
@@ -165,14 +131,9 @@ impl PoiseState {
     /// The initial configure of a toplevel that has not mapped: the content size and the states
     /// it will have when it maps, as the shell works them out on a copy of `World`
     /// (`Shell::preview_open`).
-    pub(crate) fn configure_unmapped_toplevel(
-        &mut self,
-        surface: &WlSurface,
-        toplevel: &ToplevelSurface,
-        sid: SurfaceId,
-    ) {
-        let info = self.toplevel_info(surface, toplevel, sid, false);
-        let asked = self.toplevel_policy.asked_early(&surface.id());
+    pub(crate) fn configure_unmapped_toplevel(&mut self, surface: &WlSurface, sid: SurfaceId) {
+        let info = self.toplevel_info(surface, sid, false);
+        let asked = self.toplevel_policy.asked_early(sid);
         self.sync_world_seat();
         let mut world = self.world.clone();
         let window = world.open_window(info);
@@ -181,12 +142,11 @@ impl PoiseState {
         // The scale of where it opens, ahead of the size, also for its subsurfaces: its first
         // buffer is right for both.
         let opens_on = preview.as_ref().and_then(|p| p.output);
-        self.toplevel_policy.set_opens_on(surface.id(), opens_on);
+        self.toplevel_policy.set_opens_on(sid, opens_on);
         self.update_all_surface_scales();
-        match preview {
-            Some(preview) => Self::configure_toplevel(toplevel, preview.size, &preview.states),
-            None => Self::configure_toplevel(toplevel, (0, 0), &WindowStates::default()),
-        };
+        let (size, states) =
+            preview.map_or(((0, 0), WindowStates::default()), |p| (p.size, p.states));
+        Self::configure_toplevel(&mut self.xdg, sid, size, &states);
     }
 
     /// A toplevel maps (its first commit with a buffer), or after a live switch makes its initial
@@ -195,11 +155,10 @@ impl PoiseState {
     pub(crate) fn open_toplevel(
         &mut self,
         surface: &WlSurface,
-        toplevel: ToplevelSurface,
         sid: SurfaceId,
         returned: Option<WindowId>,
     ) {
-        let info = self.toplevel_info(surface, &toplevel, sid, true);
+        let info = self.toplevel_info(surface, sid, true);
         let (title, app_id) = (info.title.clone(), info.app_id.clone());
         let carried = info.carried;
         // The window and the configures its arrival sends the others form one transaction: it
@@ -213,7 +172,7 @@ impl PoiseState {
             }
             None => self.world.open_window(info),
         };
-        let asked = self.toplevel_policy.take_asked_early(&surface.id());
+        let asked = self.toplevel_policy.take_asked_early(sid);
         let asked = if returned.is_none() {
             asked
         } else {
@@ -224,13 +183,12 @@ impl PoiseState {
         self.clients
             .list_window(window_id, identifier, &title, &app_id);
 
-        self.surface_to_window.insert(surface.id(), window_id);
-        self.window_toplevels.insert(window_id, toplevel);
-        self.toplevel_policy.set_opens_on(surface.id(), None);
+        self.surface_to_window.insert(sid, window_id);
+        self.window_toplevels.insert(window_id, sid);
+        self.toplevel_policy.set_opens_on(sid, None);
         if returned.is_some() {
-            self.toplevel_policy.forget_surface(&surface.id());
-            self.suspension
-                .returned(window_id, &self.window_toplevels[&window_id]);
+            self.toplevel_policy.forget_surface(sid);
+            self.suspension.returned(window_id, &mut self.xdg, sid);
         }
         self.transactions.join(window_id);
         self.call_shell(|shell, me, fx| {
@@ -260,11 +218,7 @@ impl PoiseState {
             self.refresh_keyboard_focus();
         }
 
-        if self
-            .window_toplevels
-            .get(&window_id)
-            .is_some_and(|t| !t.is_initial_configure_sent())
-        {
+        if !self.xdg.toplevel_started(sid) {
             self.configure_from_plan(window_id);
         }
         self.transactions.finish(self.now_ms());
@@ -274,13 +228,9 @@ impl PoiseState {
     /// A later commit of a window: what changed in `World` goes to the shell, and the foreign
     /// toplevel handles hear of a new title or app id. True when anything changed that the
     /// look or the clients see, for step 7a's `world_changed`.
-    pub(crate) fn toplevel_committed(
-        &mut self,
-        window_id: WindowId,
-        surface: &WlSurface,
-        sid: SurfaceId,
-    ) -> bool {
-        let says = client_says(surface);
+    pub(crate) fn toplevel_committed(&mut self, window_id: WindowId, sid: SurfaceId) -> bool {
+        let says = self.toplevel_wish(sid).unwrap_or_default();
+        let said_size = said_size(&says);
         let mut world_changed =
             self.clients
                 .name_window(window_id, says.title.as_deref(), says.app_id.as_deref());
@@ -293,11 +243,11 @@ impl PoiseState {
                 app_id: says.app_id,
                 min_size: says.min_size,
                 max_size: says.max_size,
-                size: says.size.or(drawn).unwrap_or_default(),
+                size: said_size.or(drawn).unwrap_or_default(),
                 has_content: drawn.is_some(),
             },
         );
-        if let Some(asked) = Asked::of(surface) {
+        if let Some(asked) = self.xdg.answers(sid) {
             let (size, now) = (self.committed_size(window_id), self.now_ms());
             changes.resized_itself = (self.own_sizes).drew(window_id, asked, before, size, now);
         }
@@ -308,7 +258,8 @@ impl PoiseState {
                 changes,
             });
         }
-        if !says.initial_configure_sent && self.window_plan(window_id).map(|p| p.frame).is_some() {
+        if !self.xdg.toplevel_started(sid) && self.window_plan(window_id).map(|p| p.frame).is_some()
+        {
             self.configure_from_plan(window_id);
             world_changed = true;
         }
@@ -316,11 +267,10 @@ impl PoiseState {
     }
 
     /// `xdg_toplevel.set_parent` after the window opened.
-    pub(crate) fn toplevel_parent_changed(&mut self, window: WindowId, toplevel: &ToplevelSurface) {
-        let parent = toplevel
-            .parent()
-            .and_then(|p| self.surface_to_window.get(&p.id()).copied());
-        let has_parent = toplevel.parent().is_some();
+    pub(crate) fn toplevel_parent_changed(&mut self, window: WindowId, surface: SurfaceId) {
+        let parent = self.toplevel_wish(surface).and_then(|says| says.parent);
+        let has_parent = parent.is_some();
+        let parent = parent.and_then(|p| self.surface_to_window.get(&p).copied());
         let mut changes = self.world.update_window(window, |w| {
             w.parent = parent;
             w.has_parent = has_parent;
@@ -330,25 +280,32 @@ impl PoiseState {
         self.deliver(&Event::WindowChanged { window, changes });
     }
 
+    /// `xdg_dialog_v1.set_modal` and `unset_modal` after the window opened.
+    pub(crate) fn toplevel_modal_changed(&mut self, window: WindowId, modal: bool) {
+        debug!(%window, modal, "xdg_dialog modal changed");
+        let changes = self.world.update_window(window, |w| w.modal = modal);
+        if changes.any() {
+            self.deliver(&Event::WindowChanged { window, changes });
+        }
+    }
+
     /// A window unmaps or its toplevel is destroyed: it leaves the layout, `World` and the
     /// foreign toplevel lists. The surface stays, and so does its toplevel, which is returned.
-    pub(crate) fn unmap_toplevel(
-        &mut self,
-        window: WindowId,
-        surface: &WlSurface,
-    ) -> Option<ToplevelSurface> {
+    pub(crate) fn unmap_toplevel(&mut self, window: WindowId) -> Option<SurfaceId> {
         self.keep_last_picture(window);
-        self.surface_to_window.remove(&surface.id());
-        self.toplevel_drag.detach(&surface.id());
-        self.transactions.forget(window);
-        let toplevel = self.window_toplevels.remove(&window);
-        if let Some(toplevel) = &toplevel {
-            crate::suspend::set_suspended(toplevel, false);
+        let surface = self.window_toplevels.remove(&window);
+        if let Some(surface) = surface {
+            self.surface_to_window.remove(&surface);
+            if let Some(object) = self.clients.surfaces.object(surface) {
+                self.toplevel_drag.detach(&object.id());
+            }
+            crate::suspend::set_suspended(&mut self.xdg, surface, false);
         }
+        self.transactions.forget(window);
         self.clients.unlist_window(window);
         self.remove_wlr_foreign_toplevel(window);
         self.close_toplevel(window);
-        toplevel
+        surface
     }
 
     /// The window is gone from `World`; the shell gets its last state.
@@ -362,20 +319,19 @@ impl PoiseState {
         });
     }
 
-    /// `toplevel` asked for a decoration: note it, and answer. The configure goes out here: the
-    /// shell hears of it after.
-    pub(crate) fn decoration_asked(&mut self, toplevel: &ToplevelSurface, wish: DecorationWish) {
-        let mode = match wish.answer() {
-            Decoration::Client => DecorationMode::ClientSide,
-            Decoration::Server => DecorationMode::ServerSide,
-        };
-        toplevel.with_pending_state(|state| state.decoration_mode = Some(mode));
-        if toplevel.is_initial_configure_sent() {
-            toplevel.send_pending_configure();
+    /// The window `surface` asked for a decoration: note it, and answer. The configure goes out
+    /// here: the shell hears of it after.
+    pub(crate) fn decoration_asked(&mut self, surface: SurfaceId, wish: DecorationWish) {
+        let title_bar = Some(match wish.answer() {
+            Decoration::Client => TitleBar::App,
+            Decoration::Server => TitleBar::Host,
+        });
+        (self.xdg).plan_toplevel(surface, |state| state.title_bar = title_bar);
+        if self.xdg.toplevel_started(surface) {
+            self.xdg.tell_toplevel(surface);
         }
-        let key = toplevel.wl_surface().id();
-        let Some(&window) = self.surface_to_window.get(&key) else {
-            self.toplevel_policy.wish_decoration(key, wish);
+        let Some(&window) = self.surface_to_window.get(&surface) else {
+            self.toplevel_policy.wish_decoration(surface, wish);
             return;
         };
         let changes = self.world.update_window(window, |w| w.decoration = wish);

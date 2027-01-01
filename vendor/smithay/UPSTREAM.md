@@ -141,7 +141,7 @@ one, and a workflow writes them into [#314](https://github.com/meros/poise/issue
 
 | Upstream | Decision | Why |
 | --- | --- | --- |
-| `2e9df7cc`, `641d2ad0` | replaced | A picture that the graphics card still draws does not answer a size that the app took later. Poise keeps what was acked with the picture itself (`state/toplevels.rs`, `explicit_sync.rs`) |
+| `2e9df7cc`, `641d2ad0` | replaced | A picture that the graphics card still draws does not answer a size that the app took later. Poise keeps what was acked with the picture itself (`shell_copy.rs`, `explicit_sync.rs`) |
 | `d1da9512`, `9479cd6c` | taken | Memory of the graphics card was lost when a picture could not be read in or out. Only read |
 | `4fbcc925` | taken | A linear picture is handed to the driver as linear. Only read |
 | `08bb2aea`, `e76b1eec` | replaced | Poise uploads what apps draw itself (`gles/device/uploads.rs`): another size or format gets a new texture |
