@@ -12,6 +12,7 @@ mod gamma_control;
 mod global_shortcuts;
 mod idle_inhibit;
 mod idle_notify;
+mod layer_shell;
 mod output_management;
 mod presentation;
 mod said;

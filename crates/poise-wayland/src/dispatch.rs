@@ -78,6 +78,9 @@ pub mod wire {
     pub use wayland_protocols_wlr::gamma_control::v1::server::{
         zwlr_gamma_control_manager_v1, zwlr_gamma_control_v1,
     };
+    pub use wayland_protocols_wlr::layer_shell::v1::server::{
+        zwlr_layer_shell_v1, zwlr_layer_surface_v1,
+    };
     pub use wayland_protocols_wlr::output_management::v1::server::{
         zwlr_output_configuration_head_v1, zwlr_output_configuration_v1, zwlr_output_head_v1,
         zwlr_output_manager_v1, zwlr_output_mode_v1,
@@ -139,6 +142,8 @@ pub mod wire {
     pub use zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
     pub use zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1;
     pub use zwlr_gamma_control_v1::ZwlrGammaControlV1;
+    pub use zwlr_layer_shell_v1::ZwlrLayerShellV1;
+    pub use zwlr_layer_surface_v1::ZwlrLayerSurfaceV1;
     pub use zwlr_output_configuration_head_v1::ZwlrOutputConfigurationHeadV1;
     pub use zwlr_output_configuration_v1::ZwlrOutputConfigurationV1;
     pub use zwlr_output_head_v1::ZwlrOutputHeadV1;
@@ -238,6 +243,7 @@ interfaces! {
         XdgActivationV1,
         ZwlrForeignToplevelManagerV1,
         ZwlrGammaControlManagerV1,
+        ZwlrLayerShellV1,
         ZwlrOutputManagerV1,
         ZwlrScreencopyManagerV1,
         ZwlrVirtualPointerManagerV1,
@@ -294,6 +300,8 @@ interfaces! {
         ZwlrForeignToplevelManagerV1: Plain,
         ZwlrGammaControlManagerV1: Plain,
         ZwlrGammaControlV1: OfScreen,
+        ZwlrLayerShellV1: Plain,
+        ZwlrLayerSurfaceV1: OfSurface,
         ZwlrOutputConfigurationHeadV1: LayoutHead,
         ZwlrOutputConfigurationV1: Plain,
         ZwlrOutputHeadV1: HeadName,

@@ -204,7 +204,7 @@ impl PoiseState {
             .map(|s| s.lock_surface.wl_surface())
             .find(|s| s.is_alive())
             .cloned();
-        self.forget_surface(&surface.id());
+        self.forget_content(&surface.id());
         let focus_lost = self
             .seat
             .get_keyboard()

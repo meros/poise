@@ -150,6 +150,7 @@ fn an_app_in_a_sandbox_misses_just_these() {
         "wp_security_context_manager_v1",
         "zwlr_foreign_toplevel_manager_v1",
         "zwlr_gamma_control_manager_v1",
+        "zwlr_layer_shell_v1",
         "zwlr_output_manager_v1",
         "zwlr_screencopy_manager_v1",
         "zwlr_virtual_pointer_manager_v1",

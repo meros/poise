@@ -1715,7 +1715,6 @@ dependencies = [
  "tempfile",
  "tracing",
  "wayland-protocols",
- "wayland-protocols-wlr",
  "wayland-server",
 ]
 

@@ -3,7 +3,8 @@
 use std::os::fd::{AsRawFd as _, OwnedFd};
 
 use poise_math::Rect;
-use poise_types::{AskedShortcut, OutputId, ShortcutSession, SurfaceId, WindowId};
+use poise_types::{AskedShortcut, LayerPlane, OutputId, ShortcutSession, SurfaceId, WindowId};
+use wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup;
 use wayland_server::Client;
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
@@ -18,6 +19,7 @@ pub enum ClientEvent {
     Surface(SurfaceEvent),
     Shell(ShellEvent),
     Input(InputEvent),
+    Layer(LayerEvent),
     Sandbox(SandboxEvent),
     Screen(ScreenEvent),
     Capture(CaptureEvent),
@@ -106,6 +108,35 @@ pub enum InputEvent {
 impl From<InputEvent> for ClientEvent {
     fn from(event: InputEvent) -> Self {
         Self::Input(event)
+    }
+}
+
+/// Of panels: bars, wallpapers, launchers, notifications.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LayerEvent {
+    /// `surface` is a panel now. Its place follows from
+    /// [`Clients::layer_wish`](crate::Clients::layer_wish), and the answer is
+    /// [`Clients::resize_layer`](crate::Clients::resize_layer).
+    Opened {
+        surface: SurfaceId,
+        /// The one that it named, if that is still there.
+        screen: Option<OutputId>,
+        layer: LayerPlane,
+        namespace: String,
+    },
+    /// `popup` belongs to the panel `parent`.
+    Popup {
+        parent: SurfaceId,
+        /// Until popups come here too (#285).
+        popup: XdgPopup,
+    },
+    /// `surface` is no panel any more, or is gone.
+    Closed { surface: SurfaceId },
+}
+
+impl From<LayerEvent> for ClientEvent {
+    fn from(event: LayerEvent) -> Self {
+        Self::Layer(event)
     }
 }
 

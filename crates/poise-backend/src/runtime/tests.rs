@@ -918,7 +918,7 @@ fn forget_surface_purges_surface_maps_and_pending_uploads() {
     assert!(state.scene.surfaces.get(sid).is_some());
     assert_eq!(state.pending_shm_uploads.len(), 1);
 
-    smithay::wayland::compositor::CompositorHandler::destroyed(&mut state, &surface);
+    state.forget_surface(&key);
 
     assert_eq!(state.clients.surfaces.id_of(&key), None);
     assert_eq!(state.clients.surfaces.object(sid), None);

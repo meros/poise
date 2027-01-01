@@ -98,6 +98,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::XdgActivationV1, H>(display);
         announce::<wire::ZwlrForeignToplevelManagerV1, H>(display);
         announce::<wire::ZwlrGammaControlManagerV1, H>(display);
+        announce::<wire::ZwlrLayerShellV1, H>(display);
         announce::<wire::ZwlrOutputManagerV1, H>(display);
         announce::<wire::ZwlrScreencopyManagerV1, H>(display);
         announce::<wire::ZwlrVirtualPointerManagerV1, H>(display);

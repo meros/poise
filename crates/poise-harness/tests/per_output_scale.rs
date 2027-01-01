@@ -278,3 +278,53 @@ fn a_cursor_and_a_drag_icon_hear_their_scale_at_once() {
     app.roundtrip();
     assert_eq!(scales(&app, icon_scale), [PANEL]);
 }
+
+/// As GTK does with a menu that it hides and shows again: the surface and its scale object stay, and
+/// the role is new.
+#[test]
+fn a_menu_and_a_panel_that_come_back_hear_a_new_scale() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut app = RawClient::connect(&comp.wayland_socket);
+    let window = app.window("app");
+    app.draw(window.surface, 300, 200, 0xff20_40c0);
+    let (menu, panel) = (app.surface(), app.surface());
+    let objects = [scale_object(&mut app, menu), scale_object(&mut app, panel)];
+    let wm_base = app.global("xdg_wm_base");
+    let xdg = app.call(wm_base, "get_xdg_surface", vec![A::O(menu)]);
+    let layer_shell = app.global("zwlr_layer_shell_v1");
+
+    let show = |app: &mut RawClient| {
+        let rules = app.call(wm_base, "create_positioner", vec![]);
+        app.call(rules, "set_size", vec![A::I(50), A::I(50)]);
+        let rect = vec![A::I(0), A::I(0), A::I(10), A::I(10)];
+        app.call(rules, "set_anchor_rect", rect);
+        let popup = app.call(xdg, "get_popup", vec![A::O(window.xdg), A::O(rules)]);
+        let args = vec![A::O(panel), A::O(0), A::U(2), A::S("panel")];
+        let layer = app.call(layer_shell, "get_layer_surface", args);
+        app.call(layer, "set_size", vec![A::U(50), A::U(50)]);
+        app.call(menu, "commit", vec![]);
+        app.call(panel, "commit", vec![]);
+        app.expect(popup, "configure");
+        app.expect(layer, "configure");
+        app.draw(menu, 50, 50, 0xff00_ff00);
+        app.draw(panel, 50, 50, 0xff00_ffff);
+        app.roundtrip();
+        [popup, layer]
+    };
+    for role in show(&mut app) {
+        app.call(role, "destroy", vec![]);
+    }
+    for surface in [menu, panel] {
+        app.call(surface, "attach", vec![A::O(0), A::I(0), A::I(0)]);
+        app.call(surface, "commit", vec![]);
+    }
+    show(&mut app);
+    for object in objects {
+        assert_eq!(scales(&app, object), [120], "nothing new yet");
+    }
+    run(&comp, "output HEADLESS-1 scale 2");
+    for object in objects {
+        let told = app.wait(move |app| scales(app, object) == [120, 240]);
+        assert!(told, "told {:?}", scales(&app, object));
+    }
+}

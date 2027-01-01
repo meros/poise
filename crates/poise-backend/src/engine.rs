@@ -70,7 +70,7 @@ impl Engine for PoiseState {
         self.layer_surfaces
             .values()
             .map(|l| {
-                let cfg = l.layer_surface.current_config();
+                let cfg = self.clients.layer_wish(l.surface_id).unwrap_or_default();
                 LayerSurfaceInfo {
                     id: l.id,
                     namespace: l.namespace.clone(),
