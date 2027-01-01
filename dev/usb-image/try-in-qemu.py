@@ -105,15 +105,17 @@ class Machine:
         self.said = self.said[found.end() :]
         return found
 
-    def shell(self):
-        # On a computer that is very busy, QEMU's firmware can give up on the stick before it answers.
-        for _ in range(3):
-            if self.wait_for(r"Type a digit|No bootable option", 900)[0] == "Type a digit":
-                break
+    def started(self, pattern, seconds):
+        """Waits for `pattern`. On a busy computer QEMU's firmware can give up on the stick before it answers."""
+        for _ in range(4):
+            if "No bootable" not in self.wait_for(rf"{pattern}|No bootable option", seconds)[0]:
+                return
             say("the firmware did not find the stick: once more")
             self.ask("system_reset")
-        else:
-            raise SystemExit(f"{self.name}: the firmware does not start the stick")
+        raise SystemExit(f"{self.name}: the firmware does not start the stick")
+
+    def shell(self):
+        self.started("Type a digit", 900)
         self.tty.sendall(b"4\n")
         self.wait_for(r"come back", 20)
         time.sleep(2)
@@ -274,7 +276,7 @@ def first_start(machine):
 
 def other_start(machine, entry, build, check):
     # The menu draws itself some seconds after this, and a key before that is lost.
-    machine.wait_for(r"Loading graphical boot menu", 120)
+    machine.started("Loading graphical boot menu", 300)
     time.sleep(6)
     machine.keys(*["down"] * entry)
     machine.picture("menu")
