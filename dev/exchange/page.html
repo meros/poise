@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>page</title>
+<style>
+  body { margin: 0; display: flex; height: 100vh }
+  div { flex: 1 }
+</style>
+<div id="here" draggable="true">drag me</div>
+<div id="there">drop here</div>
+<script>
+  // What it got is the title.
+  const name = location.hash.slice(1);
+  document.title = name;
+  const put = (to) => to.setData("text/plain", `from ${name}`);
+  here.ondragstart = (e) => { put(e.dataTransfer); e.dataTransfer.effectAllowed = "copyMove"; };
+  there.ondragover = (e) => e.preventDefault();
+  there.ondrop = (e) => { e.preventDefault(); document.title = `${name} dropped: ${e.dataTransfer.getData("text/plain")}`; };
+  document.oncopy = (e) => { put(e.clipboardData); e.preventDefault(); };
+  document.onpaste = (e) => { document.title = `${name} pasted: ${e.clipboardData.getData("text/plain")}`; };
+</script>

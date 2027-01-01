@@ -106,7 +106,7 @@ impl X11Client {
         self.conn.setup().roots[self.screen].root
     }
 
-    fn atom(&self, name: &str) -> u32 {
+    pub(crate) fn atom(&self, name: &str) -> u32 {
         self.conn
             .intern_atom(false, name.as_bytes())
             .unwrap()
@@ -305,7 +305,7 @@ impl X11Client {
     }
 
     /// Wait until the X server reports keyboard focus entering `win`.
-    fn wait_focus_in(&self, win: Window, timeout: Duration) -> bool {
+    pub(crate) fn wait_focus_in(&self, win: Window, timeout: Duration) -> bool {
         let mut patience = patience(timeout);
         while !patience.exhausted() {
             while let Some(ev) = self.conn.poll_for_event().unwrap() {

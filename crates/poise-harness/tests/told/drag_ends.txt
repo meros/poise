@@ -1,0 +1,113 @@
+# the app that it goes to ends
+a drag begins
+    left: pointer.leave
+it is over the right app
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: offer 1.source_actions copy
+    right: device.enter at 356,354 offer 1
+it is taken
+    left: source.target "text/plain"
+    left: source.action copy
+    right: offer 1.action copy
+the app under the pointer ends
+    left: keyboard.enter
+    left: device.selection nothing
+the button goes up
+    left: source.dnd_drop_performed
+
+# the app that it comes from ends after the drop
+a drag begins
+    left: pointer.leave
+it is over the right app
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: offer 1.source_actions copy
+    right: device.enter at 356,354 offer 1
+it is taken
+    left: source.target "text/plain"
+    left: source.action copy
+    right: offer 1.action copy
+the button goes up
+    left: source.dnd_drop_performed
+    right: device.drop
+    right: device.leave
+    right: pointer.enter
+the app that it comes from ends, and it is read
+
+# its app calls it off
+a drag begins
+    left: pointer.leave
+it is over the right app
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: offer 1.source_actions copy
+    right: device.enter at 356,354 offer 1
+its app calls it off
+    right: device.leave
+    right: pointer.enter
+the button goes up
+
+# without a source
+a drag begins that only its own app knows of
+    left: pointer.leave
+it moves over its own app
+    left: device.enter at 304,354 nothing
+it is over the right app
+    left: keyboard.leave
+    left: device.leave
+    right: keyboard.enter
+    right: device.selection nothing
+it goes back
+    left: keyboard.enter
+    left: device.selection nothing
+    left: device.enter at 294,354 nothing
+    right: keyboard.leave
+the button goes up
+    left: device.leave
+    left: pointer.enter
+
+# too late
+the button goes up
+a drag is asked for when the button is up again
+the pointer goes to the right app
+    left: keyboard.leave
+    left: pointer.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: pointer.enter
+
+# the screen locks
+a drag begins
+    left: pointer.leave
+it is over the right app
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: offer 1.source_actions copy
+    right: device.enter at 356,354 offer 1
+it is taken
+    left: source.target "text/plain"
+    left: source.action copy
+    right: offer 1.action copy
+the screen locks
+    left: source.cancelled
+    right: keyboard.leave
+    right: device.leave
+the button goes up
+

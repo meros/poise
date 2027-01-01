@@ -1,0 +1,73 @@
+a drag begins
+    left: pointer.leave
+it moves over its own app
+    left: device.data_offer offer 1
+    left: offer 1.offer "text/plain"
+    left: offer 1.offer "text/html"
+    left: offer 1.source_actions copy move
+    left: device.enter at 304,354 offer 1
+and on
+    left: device.motion 314,354
+it is over the right app
+    left: keyboard.leave
+    left: device.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: offer 1.source_actions copy move
+    right: device.enter at 356,354 offer 1
+the right app takes a type
+    left: source.target "text/html"
+it takes a type that there is not
+    left: source.target ""
+it takes another, and wants to move it
+    left: source.target "text/plain"
+    left: source.action move
+    right: offer 1.action move
+it says so again
+it can copy or ask, and would ask
+    left: source.action copy
+    right: offer 1.action copy
+it looks at what it is
+    left: source.send "text/plain"
+the pointer moves
+    right: device.motion 366,354
+it goes back
+    left: keyboard.enter
+    left: device.selection nothing
+    left: device.data_offer offer 2
+    left: offer 2.offer "text/plain"
+    left: offer 2.offer "text/html"
+    left: offer 2.source_actions copy move
+    left: device.enter at 294,354 offer 2
+    right: keyboard.leave
+    right: device.leave
+the right app still asks for the old offer
+    left: source.action move
+    right: offer 1.action move
+it is over the right app
+    left: keyboard.leave
+    left: device.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 2
+    right: offer 2.offer "text/plain"
+    right: offer 2.offer "text/html"
+    right: offer 2.source_actions copy move
+    right: device.enter at 356,354 offer 2
+it is taken, to be moved
+    left: source.target "text/plain"
+    left: source.action move
+    right: offer 2.action move
+the button goes up
+    left: source.dnd_drop_performed
+    right: device.drop
+    right: device.leave
+    right: pointer.enter
+the right app reads it, and a type that there is not
+    left: source.send "text/plain"
+it is done
+    left: source.dnd_finished
+the pointer moves

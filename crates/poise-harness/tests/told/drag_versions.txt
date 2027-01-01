@@ -1,0 +1,64 @@
+# from version 3 to 2
+a drag begins
+    left: pointer.leave
+it is over the right app
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: device.enter at 356,354 offer 1
+it is taken
+    left: source.target "text/plain"
+the button goes up
+    left: source.dnd_drop_performed
+    right: device.drop
+    right: device.leave
+    right: pointer.enter
+it is read, and done
+    left: source.send "text/plain"
+    left: source.dnd_finished
+
+# from version 2 to 3
+a drag begins
+    left: pointer.leave
+it is over the right app
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: offer 1.source_actions copy
+    right: device.enter at 356,354 offer 1
+it is taken
+    left: source.target "text/plain"
+    right: offer 1.action copy
+the button goes up
+    right: device.drop
+    right: device.leave
+    right: pointer.enter
+it is read, and done
+    left: source.send "text/plain"
+
+# from version 1 to 1
+a drag begins
+    left: pointer.leave
+it is over the right app
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: device.enter at 356,354 offer 1
+it is taken
+    left: source.target "text/plain"
+the button goes up
+    right: device.drop
+    right: device.leave
+    right: pointer.enter
+it is read, and done
+    left: source.send "text/plain"
+

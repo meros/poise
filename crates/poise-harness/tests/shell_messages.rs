@@ -137,7 +137,7 @@ impl Script {
 }
 
 #[track_caller]
-fn compare(list: &str, text: &str) {
+pub(crate) fn compare(list: &str, text: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/told/{list}.txt"));
     if std::env::var_os("POISE_UPDATE_GOLDENS").is_some() {
         std::fs::write(&path, text).unwrap();
