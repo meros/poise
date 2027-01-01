@@ -7,5 +7,6 @@ mod fractional_scale;
 mod idle_inhibit;
 mod idle_notify;
 mod presentation;
+mod security_context;
 mod support;
 mod surfaces;

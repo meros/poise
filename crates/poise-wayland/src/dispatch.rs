@@ -26,6 +26,9 @@ pub mod wire {
     pub use wayland_protocols::wp::presentation_time::server::{
         wp_presentation, wp_presentation_feedback,
     };
+    pub use wayland_protocols::wp::security_context::v1::server::{
+        wp_security_context_manager_v1, wp_security_context_v1,
+    };
     pub use wayland_protocols::xdg::activation::v1::server::{
         xdg_activation_token_v1, xdg_activation_v1,
     };
@@ -38,6 +41,8 @@ pub mod wire {
     pub use wp_fractional_scale_v1::WpFractionalScaleV1;
     pub use wp_presentation::WpPresentation;
     pub use wp_presentation_feedback::WpPresentationFeedback;
+    pub use wp_security_context_manager_v1::WpSecurityContextManagerV1;
+    pub use wp_security_context_v1::WpSecurityContextV1;
     pub use xdg_activation_token_v1::XdgActivationTokenV1;
     pub use xdg_activation_v1::XdgActivationV1;
     pub use zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
@@ -95,6 +100,7 @@ interfaces! {
         WpContentTypeManagerV1,
         WpFractionalScaleManagerV1,
         WpPresentation,
+        WpSecurityContextManagerV1,
         XdgActivationV1,
         ZwpIdleInhibitManagerV1,
     }
@@ -107,6 +113,8 @@ interfaces! {
         WpFractionalScaleV1: OfSurface,
         WpPresentation: Plain,
         WpPresentationFeedback: Plain,
+        WpSecurityContextManagerV1: Plain,
+        WpSecurityContextV1: Plain,
         XdgActivationV1: Plain,
         XdgActivationTokenV1: Plain,
         ZwpIdleInhibitManagerV1: Plain,

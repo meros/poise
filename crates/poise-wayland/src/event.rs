@@ -1,14 +1,17 @@
 //! What the host hears of the apps. An enum for each area, all of them in [`ClientEvent`].
 
+use std::os::fd::{AsRawFd as _, OwnedFd};
+
 use poise_types::SurfaceId;
 
-use crate::{ClientId, Serial, Token};
+use crate::{ClientId, Sandbox, Serial, Token};
 
 /// Something an app did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ClientEvent {
     Surface(SurfaceEvent),
     Shell(ShellEvent),
+    Sandbox(SandboxEvent),
 }
 
 /// Of surfaces, whatever they are.
@@ -49,3 +52,35 @@ impl From<ShellEvent> for ClientEvent {
         Self::Shell(event)
     }
 }
+
+/// Of apps that connect in a way of their own.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SandboxEvent {
+    /// Who connects to `listener` from now on is in `sandbox`. It is over when `end` can be read or is
+    /// closed at the other side.
+    Opened {
+        listener: Handed,
+        end: Handed,
+        sandbox: Sandbox,
+    },
+}
+
+impl From<SandboxEvent> for ClientEvent {
+    fn from(event: SandboxEvent) -> Self {
+        Self::Sandbox(event)
+    }
+}
+
+/// A file that an app handed over. Nobody looked at it: it can be of any kind.
+///
+/// Two are equal when they are the same open file of this process.
+#[derive(Debug)]
+pub struct Handed(pub OwnedFd);
+
+impl PartialEq for Handed {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_raw_fd() == other.0.as_raw_fd()
+    }
+}
+
+impl Eq for Handed {}

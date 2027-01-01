@@ -15,6 +15,7 @@ poise-types = { workspace = true }
 # Surfaces and the seat, until #290 and #292.
 smithay = { workspace = true }
 rand = { workspace = true }
+rustix = { workspace = true, features = ["net"] }
 wayland-backend = { workspace = true }
 wayland-protocols = { workspace = true }
 wayland-server = { workspace = true }
@@ -22,6 +23,7 @@ wayland-server = { workspace = true }
 [dev-dependencies]
 # Its client speaks by name, and can say what no library would.
 fussy = { workspace = true }
+tempfile = { workspace = true }
 
 # One program for all test files, as in poise-harness.
 [[test]]

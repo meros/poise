@@ -2114,6 +2114,8 @@ dependencies = [
  "poise-smithay",
  "poise-types",
  "rand",
+ "rustix 1.1.6",
+ "tempfile",
  "wayland-backend",
  "wayland-protocols",
  "wayland-server",

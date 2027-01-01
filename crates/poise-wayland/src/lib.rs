@@ -42,14 +42,16 @@ mod fractional_scale;
 mod idle_inhibit;
 mod idle_notify;
 mod presentation;
+mod security_context;
 mod serial;
 mod surfaces;
 
 pub use activation::Token;
 pub use clients::{ClientHost, Clients};
 pub use content_type::ContentType;
-pub use event::{ClientEvent, ShellEvent, SurfaceEvent};
+pub use event::{ClientEvent, Handed, SandboxEvent, ShellEvent, SurfaceEvent};
 pub use presentation::{Flip, Refresh, Shown};
+pub use security_context::Sandbox;
 pub use serial::Serial;
 pub use surfaces::Surfaces;
 pub use wayland_server::backend::ClientId;

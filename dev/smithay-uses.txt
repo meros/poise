@@ -35,7 +35,6 @@ poise-backend: wayland::pointer_constraints
 poise-backend: wayland::pointer_gestures
 poise-backend: wayland::relative_pointer
 poise-backend: wayland::seat
-poise-backend: wayland::security_context
 poise-backend: wayland::selection
 poise-backend: wayland::selection::data_device
 poise-backend: wayland::selection::ext_data_control

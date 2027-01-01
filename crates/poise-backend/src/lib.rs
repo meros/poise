@@ -35,6 +35,7 @@ mod resize_times;
 pub mod runtime;
 mod runtime_settings;
 pub mod safety;
+mod sandbox;
 pub mod seat_requests;
 pub mod selection_focus;
 pub mod session_env;

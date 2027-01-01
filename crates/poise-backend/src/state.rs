@@ -97,7 +97,7 @@ pub use surfaces::TrackedSubsurface;
 pub struct PoiseClientState {
     pub compositor_state: CompositorClientState,
     /// Set for clients that connected through a `wp_security_context_v1` listener (Flatpak).
-    pub security_context: Option<smithay::wayland::security_context::SecurityContext>,
+    pub sandbox: Option<poise_wayland::Sandbox>,
     /// Set for clients that `poise-host` handed over.
     pub host: Option<poise_host::control::ClientInfo>,
     /// The process that connected, when it did so without `poise-host` in between.
@@ -121,7 +121,7 @@ impl PoiseClientState {
     fn log_name(&self) -> String {
         let pid = self.host.as_ref().map(|h| h.pid).or(self.pid);
         let sandboxed = self
-            .security_context
+            .sandbox
             .as_ref()
             .and_then(|c| c.app_id.clone())
             .or_else(|| self.host.as_ref()?.sandbox.as_ref()?.app_id.clone());

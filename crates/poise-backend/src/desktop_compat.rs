@@ -4,12 +4,12 @@
 //! - `wp_tearing_control_v1` (games, mpv)
 //! - `zwlr_data_control_v1` + `ext_data_control_v1` (wl-clipboard `--watch`, cliphist, clipman)
 //! - `xdg_wm_dialog_v1`
-//! - `wp_security_context_v1` (Flatpak): sandboxed clients cannot see privileged globals.
+//!
+//! And which apps see all of Poise: [`is_unsandboxed`].
 //!
 //! Kept out of `state.rs` so the main compositor state only carries one extra field.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 use poise_shell::{Event, Request};
@@ -18,9 +18,6 @@ use poise_wayland::{Flip, Refresh, Shown};
 use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
-use smithay::wayland::security_context::{
-    SecurityContext, SecurityContextHandler, SecurityContextListenerSource, SecurityContextState,
-};
 use smithay::wayland::selection::ext_data_control::{
     DataControlHandler as ExtDataControlHandler, DataControlState as ExtDataControlState,
 };
@@ -30,11 +27,8 @@ use smithay::wayland::selection::wlr_data_control::{
 };
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use smithay::wayland::shell::xdg::dialog::{XdgDialogHandler, XdgDialogState};
-use smithay::{
-    delegate_data_control, delegate_ext_data_control, delegate_security_context,
-    delegate_xdg_dialog,
-};
-use tracing::{debug, info, warn};
+use smithay::{delegate_data_control, delegate_ext_data_control, delegate_xdg_dialog};
+use tracing::{debug, warn};
 
 use crate::protocols::foreign_toplevel_management::{
     ToplevelInfo, WlrForeignToplevelHandler, WlrForeignToplevelState,
@@ -80,7 +74,6 @@ pub struct DesktopCompatState {
     pub tearing_control: TearingControlState,
     pub wlr_data_control: WlrDataControlState,
     pub ext_data_control: ExtDataControlState,
-    pub security_context: SecurityContextState,
     pub xdg_dialog: XdgDialogState,
     pub wlr_foreign_toplevel: WlrForeignToplevelState,
     presentation_seq_by_output: HashMap<OutputId, u64>,
@@ -93,7 +86,7 @@ pub struct DesktopCompatState {
 pub fn is_unsandboxed(client: &Client) -> bool {
     client.get_data::<PoiseClientState>().is_none_or(|data| {
         let host = data.host.as_ref();
-        data.security_context.is_none() && host.is_none_or(|h| h.sandbox.is_none())
+        data.sandbox.is_none() && host.is_none_or(|h| h.sandbox.is_none())
     })
 }
 
@@ -113,7 +106,6 @@ impl DesktopCompatState {
                 Some(primary_selection),
                 is_unsandboxed,
             ),
-            security_context: SecurityContextState::new::<PoiseState, _>(dh, is_unsandboxed),
             xdg_dialog: XdgDialogState::new::<PoiseState>(dh),
             wlr_foreign_toplevel: WlrForeignToplevelState::new::<PoiseState, _>(dh, is_unsandboxed),
             presentation_seq_by_output: HashMap::new(),
@@ -395,30 +387,6 @@ impl ExtDataControlHandler for PoiseState {
     }
 }
 
-impl SecurityContextHandler for PoiseState {
-    fn context_created(&mut self, source: SecurityContextListenerSource, context: SecurityContext) {
-        info!(
-            sandbox = ?context.sandbox_engine,
-            app_id = ?context.app_id,
-            "wp_security_context_v1 listener created"
-        );
-        let result =
-            self.loop_handle
-                .insert_source(source, move |stream, (), state: &mut PoiseState| {
-                    let data = PoiseClientState {
-                        security_context: Some(context.clone()),
-                        ..PoiseClientState::connected_on(&stream)
-                    };
-                    if let Err(err) = state.display_handle.insert_client(stream, Arc::new(data)) {
-                        warn!("failed to insert sandboxed client: {err}");
-                    }
-                });
-        if let Err(err) = result {
-            warn!("failed to register security context listener: {err}");
-        }
-    }
-}
-
 impl XdgDialogHandler for PoiseState {
     fn modal_changed(&mut self, toplevel: ToplevelSurface, is_modal: bool) {
         let Some(&window) = self.surface_to_window.get(&toplevel.wl_surface().id()) else {
@@ -435,7 +403,6 @@ impl XdgDialogHandler for PoiseState {
 delegate_tearing_control!(PoiseState);
 delegate_data_control!(PoiseState);
 delegate_ext_data_control!(PoiseState);
-delegate_security_context!(PoiseState);
 delegate_xdg_dialog!(PoiseState);
 delegate_wlr_foreign_toplevel!(PoiseState);
 

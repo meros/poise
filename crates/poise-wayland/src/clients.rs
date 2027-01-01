@@ -8,6 +8,7 @@ use crate::activation::Activation;
 use crate::dispatch::{Host, announce, wire};
 use crate::idle_inhibit::Inhibitors;
 use crate::idle_notify::IdleNotify;
+use crate::security_context::Sandboxes;
 use crate::{ClientEvent, Surfaces};
 
 /// What Poise holds for an app that does not read, before it closes the connection. As much as
@@ -43,6 +44,7 @@ pub struct Clients<H> {
     pub(crate) activation: Activation,
     pub(crate) idle_notify: IdleNotify,
     pub(crate) inhibitors: Inhibitors,
+    pub(crate) sandboxes: Sandboxes,
     host: PhantomData<fn(&mut H)>,
 }
 
@@ -57,6 +59,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::WpContentTypeManagerV1, H>(display);
         announce::<wire::WpFractionalScaleManagerV1, H>(display);
         announce::<wire::WpPresentation, H>(display);
+        announce::<wire::WpSecurityContextManagerV1, H>(display);
         announce::<wire::XdgActivationV1, H>(display);
         announce::<wire::ZwpIdleInhibitManagerV1, H>(display);
         Self {
@@ -64,6 +67,7 @@ impl<H: Host> Clients<H> {
             activation: Activation::default(),
             idle_notify: IdleNotify::default(),
             inhibitors: Inhibitors::default(),
+            sandboxes: Sandboxes::default(),
             host: PhantomData,
         }
     }
