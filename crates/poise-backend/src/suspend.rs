@@ -113,6 +113,8 @@ impl PoiseState {
 
         let mut back = Vec::new();
         for (&window, &sid) in &self.window_toplevels {
+            let parts = || self.surfaces_of_window(sid);
+            (self.frame_waits.borrow_mut()).sight(window, seen.contains(&sid), parts, now);
             if seen.contains(&sid) {
                 self.suspension.hidden.remove(&window);
                 if self.suspension.told.remove(&window) {

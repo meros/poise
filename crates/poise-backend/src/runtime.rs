@@ -323,6 +323,7 @@ impl SharedRuntime {
         consider(&mut earliest, state.next_key_repeat_deadline());
         consider(&mut earliest, state.next_pointer_hide());
         consider(&mut earliest, state.next_suspend());
+        consider(&mut earliest, state.next_long_wait());
         consider(&mut earliest, state.next_idle());
         consider(&mut earliest, state.next_keep_ready());
         // A new window settling: wake each frame until it commits or its timeout passes.
@@ -394,6 +395,7 @@ impl SharedRuntime {
             state.tick_key_repeat();
             state.tick_pointer_hide();
             state.tick_suspend();
+            state.tell_long_waits();
             state.tick_idle();
             state.tick_keep_ready();
 

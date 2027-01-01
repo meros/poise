@@ -1,12 +1,15 @@
 //! Which clients wait for a frame callback, and answering them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
-use poise_types::{OutputId, WindowId};
+use poise_types::{OutputId, SurfaceId, WindowId};
+use serde_json::{Value, json};
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::compositor::{
     SurfaceAttributes, TraversalAction, with_states, with_surface_tree_downward,
 };
+use tracing::warn;
 
 use super::PoiseState;
 use crate::desktop_compat::monotonic_now;
@@ -97,12 +100,14 @@ impl PoiseState {
             if !wl_surf.is_alive() {
                 continue;
             }
-            with_states(wl_surf, |states| {
+            let answered = with_states(wl_surf, |states| {
                 let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-                for cb in attrs.current().frame_callbacks.drain(..) {
-                    cb.done(time_ms);
-                }
+                let waiting = attrs.current().frame_callbacks.drain(..);
+                waiting.map(|cb| cb.done(time_ms)).count() > 0
             });
+            if answered {
+                self.frame_waits.borrow_mut().answered(sid, self.now_ms());
+            }
         }
         for window in waited {
             if !self.window_waits_for_callback(window) {
@@ -166,11 +171,14 @@ impl PoiseState {
             &root,
             (),
             |_, _, ()| TraversalAction::DoChildren(()),
-            |_, states, ()| {
+            |surface, states, ()| {
                 let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-                for cb in attrs.current().frame_callbacks.drain(..) {
-                    cb.done(time_ms);
+                let waiting = attrs.current().frame_callbacks.drain(..);
+                if waiting.map(|cb| cb.done(time_ms)).count() > 0 {
                     answered.set(true);
+                    if let Some(sid) = self.clients.surfaces.id(surface) {
+                        self.frame_waits.borrow_mut().answered(sid, now);
+                    }
                 }
             },
             |_, _, ()| true,
@@ -235,6 +243,74 @@ impl PoiseState {
     /// Something that can add or answer frame callbacks or presentation feedback happened.
     pub(crate) fn callbacks_may_have_changed(&self) {
         self.pending_callbacks_kept.set(None);
+    }
+
+    /// `root` and its subsurfaces.
+    pub(crate) fn surfaces_of_window(&self, root: SurfaceId) -> Vec<SurfaceId> {
+        let mut parts = poise_scene::SurfaceSet::default();
+        self.collect_surface_with_subsurfaces(root, &mut parts);
+        parts.into_iter().collect()
+    }
+
+    /// In how long a surface has waited to draw for too long. `None` when none waits.
+    pub(crate) fn next_long_wait(&self) -> Option<Duration> {
+        let due = self.frame_waits.borrow().next_due(self.now_ms());
+        due.map(Duration::from_millis)
+    }
+
+    /// Say which windows in sight stand still, and what they wait for.
+    pub(crate) fn tell_long_waits(&self) {
+        let now = self.now_ms();
+        loop {
+            let Some(stuck) = self.frame_waits.borrow_mut().take_due(now) else {
+                return;
+            };
+            let mut root = stuck.surface;
+            while let Some(part) = self.subsurfaces.get(&root) {
+                root = part.parent_surface;
+            }
+            let Some(&window) = self.surface_to_window.get(&root) else {
+                continue;
+            };
+            let Some(waited_ms) = self.frame_waits.borrow().stands_still(window, stuck, now) else {
+                continue;
+            };
+            warn!(
+                %window,
+                app = self.world.window(window).map(|w| w.app_id.as_str()),
+                waited_ms,
+                waits = %self.frame_wait_json(window, root, now),
+                "a window in sight stands still: it waits for {}",
+                stuck.waits_for.name()
+            );
+        }
+    }
+
+    /// What each window waits for, for the dump.
+    pub(crate) fn frame_waits_json(&self) -> Value {
+        let now = self.now_ms();
+        let windows: BTreeMap<_, _> = self.window_toplevels.iter().collect();
+        let windows = windows.into_iter();
+        windows
+            .map(|(&window, &root)| self.frame_wait_json(window, root, now))
+            .collect()
+    }
+
+    fn frame_wait_json(&self, window: WindowId, root: SurfaceId, now: u64) -> Value {
+        let parts = self.surfaces_of_window(root);
+        let mut says = self.frame_waits.borrow().json(window, &parts, now);
+        let buffers = self.committed_buffers.values();
+        let kept = buffers.filter(|b| parts.contains(&b.surface_id)).count();
+        says["app"] = json!(self.world.window(window).map(|w| &w.app_id));
+        says["told_suspended"] = json!(self.clients.planned(root).map(|state| state.suspended));
+        says["buffers_kept"] = json!(kept);
+        says["sizes_answered"] = json!(self.clients.answers(root).map(|a| a.all));
+        says["output"] = json!(
+            self.window_plan(window)
+                .and_then(|p| p.output)
+                .map(|o| o.raw())
+        );
+        says
     }
 
     fn scan_pending_frame_callbacks(&self) -> bool {

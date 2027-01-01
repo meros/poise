@@ -97,6 +97,7 @@ impl EngineCommands<'_> {
             "idle_inhibit": state.idle_inhibit_json(),
             "host_is_told": state.host_is_told(),
             "suspended": state.suspension.told(),
+            "frame_waits": state.frame_waits_json(),
             "resizes": state.resize_times.borrow().json(),
             "keys_to_shell": state.keys.to_shell,
             "locked_bindings_matched": state.keys.locked_bindings,

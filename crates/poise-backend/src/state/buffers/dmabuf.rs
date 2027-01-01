@@ -212,7 +212,11 @@ impl PoiseState {
         let Some(client) = surface.client() else {
             return;
         };
+        let sid = self.clients.surfaces.name(surface);
+        let now = self.now_ms();
+        let hold = self.frame_waits.borrow_mut().hold(sid, now);
         let inserted = self.loop_handle.insert_source(source, move |(), _, state| {
+            state.frame_waits.borrow_mut().let_go(sid, hold);
             let dh = state.display_handle.clone();
             state
                 .client_compositor_state(&client)
@@ -224,7 +228,10 @@ impl PoiseState {
                 debug!(surface = ?surface.id(), "commit waits for the client's GPU work");
                 add_blocker(surface, blocker);
             }
-            Err(err) => warn!("cannot watch a client's GPU work: {err}"),
+            Err(err) => {
+                self.frame_waits.borrow_mut().let_go(sid, hold);
+                warn!("cannot watch a client's GPU work: {err}");
+            }
         }
     }
 

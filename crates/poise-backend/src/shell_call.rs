@@ -196,6 +196,7 @@ impl PoiseState {
         self.own_sizes.forget(window);
         self.filmed.borrow_mut().forget(window);
         self.suspension.forget(window);
+        self.frame_waits.borrow_mut().close(window);
     }
 
     /// What waited for the shell to be back: pointer warps (on DRM they wait for the frame) and

@@ -13,6 +13,7 @@ pub mod dnd_icon;
 pub mod driver_env;
 pub mod drm;
 pub mod engine;
+mod frame_waits;
 pub mod headless;
 pub mod host;
 pub mod idle_inhibit;
