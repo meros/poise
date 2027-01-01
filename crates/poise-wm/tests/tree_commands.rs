@@ -934,6 +934,30 @@ fn scratchpad_cycles_and_keeps_whole_containers() {
     assert!(empty.error("[title=a] scratchpad show").contains("empty"));
 }
 
+/// It follows a new size of the screen once: not again when it comes to another workspace.
+#[test]
+fn what_the_scratchpad_shows_follows_a_new_screen_size_once() {
+    let mut desk = Desk::new(1);
+    desk.run("open a; move scratchpad; scratchpad show; move position 650 300");
+    let output = desk.wm.find_output_by_name("O0").unwrap();
+    let old = desk.wm.outputs[&output].rect;
+    let center = desk.rect("a").center();
+    let new = Rect::new(0.0, 0.0, old.w * 2.0, old.h * 2.0);
+    desk.wm.resize_output(output, new);
+    let there = desk.rect("a");
+    assert_eq!(there.center(), Point::new(center.x * 2.0, center.y * 2.0));
+    desk.run("workspace 2; [title=a] scratchpad show");
+    assert_eq!(desk.rect("a"), there);
+}
+
+#[test]
+fn what_the_scratchpad_shows_comes_back_from_another_screen() {
+    let mut desk = Desk::build("open a; move scratchpad; scratchpad show; move position 650 300");
+    let here = desk.rect("a");
+    desk.run("move container to workspace 2; focus output O0; [title=a] scratchpad show");
+    assert_eq!(desk.rect("a"), here);
+}
+
 #[test]
 fn marks_are_unique_and_toggle() {
     let mut desk = Desk::build("open a; mark x; mark --add y; open b");

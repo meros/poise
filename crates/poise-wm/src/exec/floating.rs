@@ -697,7 +697,8 @@ impl WmState {
             .map(|(_, id)| id)
     }
 
-    /// Keep the relative position of a floating container that goes from area `old` to `new`.
+    /// Keep the relative position of a floating container that goes from area `old` to `new`. It is
+    /// on its new workspace already.
     pub(crate) fn carry_over(&mut self, id: NodeId, old: Rect, new: Rect) {
         let Some(c) = self.containers.get_mut(&id) else {
             return;
@@ -715,6 +716,8 @@ impl WmState {
             )
         };
         let ws = c.workspace;
+        // Or the scratchpad would carry it over once more.
+        self.remember_area(id);
         self.mark_dirty(ws);
     }
 
