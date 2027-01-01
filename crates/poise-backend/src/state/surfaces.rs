@@ -149,8 +149,9 @@ impl PoiseState {
         }
     }
 
-    /// Clean up all compositor state, scene nodes, surface entries, pending uploads, and GPU/RAM
-    /// resources owned by a destroyed `wl_surface` (subsurfaces, cursors, popups, bare surfaces).
+    /// Clean up all compositor state, scene nodes, pending uploads, and GPU/RAM resources of a
+    /// `wl_surface` that is destroyed, or has lost its role and may get another. Its number, and what
+    /// its app said of it, stay as long as it lives.
     pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
         self.pending_toplevels.remove(key);
         self.forget_ready_window(key);
@@ -172,8 +173,6 @@ impl PoiseState {
 
         if let Some(sid) = self.clients.surfaces.id_of(key) {
             self.keep_picture_of_part(sid);
-        }
-        if let Some(sid) = self.clients.surfaces.forget(key) {
             self.activation.forget_surface(sid);
             self.surface_latest_buffer.remove(&sid);
             self.surface_damage_commits.remove(&sid);
@@ -501,6 +500,7 @@ impl CompositorHandler for PoiseState {
         self.forget_lock_surface(surface);
         self.forget_ime_popup_surface(surface);
         self.forget_surface(&surface.id());
+        self.clients.surfaces.forget(&surface.id());
     }
 
     fn commit(&mut self, surface: &WlSurface) {

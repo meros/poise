@@ -255,8 +255,9 @@ switching on a virtual screen.
 - **Wayland, in `poise-wayland`.** Protocols move there one after the other
   ([#265](https://github.com/meros/poise/issues/265)). There are `xdg-activation`, content type,
   fractional scale, idle inhibit, idle notify, presentation time, security context, the screens (`wl_output`,
-  `xdg-output`, output management, gamma control), capture (`wlr-screencopy`, `ext-image-copy-capture`) and the
-  list of windows (`ext-foreign-toplevel-list`).
+  `xdg-output`, output management, gamma control), capture (`wlr-screencopy`, `ext-image-copy-capture`), the
+  list of windows (`ext-foreign-toplevel-list`), colours (colour management, colour representation), the alpha
+  modifier and tearing control.
 
   ```text
   app ── request ──► Clients ── ClientEvent ──► the host (PoiseState, or the one of the tests)
@@ -266,7 +267,8 @@ switching on a virtual screen.
   `Clients` has every protocol object and its state. The host (`ClientHost`) hears what an app did as a
   plain value, in the order of the requests, and answers with commands. A command sends no event to the
   host: it returns what the host has to know. So no handler runs inside another. A surface is a
-  `SurfaceId` everywhere, which is never used again. The crate has no clock and no loop. The rules, and how
+  `SurfaceId` everywhere, which is never used again. What an app says of a surface, such as its colours, is
+  one value (`Said`) that counts from the surface's commit on. The crate has no clock and no loop. The rules, and how
   to add a protocol, are at the top of `poise-wayland/src/lib.rs`. Its tests speak as an app with a
   `Clients` and a host that writes down what it hears; each takes a few milliseconds and starts no Poise.
 - **Wayland, the rest.** The adapters are in `poise-backend/src/protocols/` and `poise-backend/src/state/`. A
