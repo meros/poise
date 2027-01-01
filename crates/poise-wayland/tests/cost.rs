@@ -5,6 +5,10 @@ use std::cell::Cell;
 
 use fussy::client::{A, RawClient};
 
+use poise_types::input::PenAxes;
+use poise_wayland::{PenId, PenPart, TabletId};
+
+use crate::pens;
 use crate::support::{Desk, screen};
 
 struct Counting;
@@ -97,4 +101,41 @@ fn a_request_takes_no_more_memory_than_its_objects() {
         (name, count, limit)
     });
     assert!(counts.iter().all(|(_, n, limit)| n <= limit), "{counts:#?}");
+}
+
+/// A pen speaks a few hundred times in a second.
+#[test]
+fn a_pen_takes_no_memory() {
+    let mut desk = Desk::new();
+    desk.host
+        .clients
+        .add_tablet(TabletId(1), &pens::tablet("tablet"));
+    let mut app = pens::App::new(&mut desk);
+    let pen = PenId {
+        tablet: TabletId(1),
+        tool: pens::tool(7),
+    };
+    let axes = PenAxes {
+        pressure: Some(0.5),
+        distance: Some(0.1),
+        tilt: Some((1.0, 2.0)),
+        rotation: Some(3.0),
+        ..PenAxes::default()
+    };
+    let mut asked = 0;
+    for round in 0..108 {
+        let before = COUNT.get();
+        for (down, x) in [(true, 1.0), (false, 2.0)] {
+            let clients = &mut desk.host.clients;
+            assert!(clients.takes_pen(pen, app.id));
+            assert!(clients.move_pen(pen, app.id, (x, 1.0), &axes, round));
+            clients.press_pen(pen, PenPart::Tip, down, round);
+            clients.press_pen(pen, PenPart::Button(0x14b), down, round);
+        }
+        if round >= 8 {
+            asked += COUNT.get() - before;
+        }
+        desk.roundtrip(&mut app.c);
+    }
+    assert_eq!(asked, 0);
 }

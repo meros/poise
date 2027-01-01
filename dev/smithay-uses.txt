@@ -8,13 +8,11 @@ poise-backend: input::pointer
 poise-backend: reexports::calloop
 poise-backend: reexports::drm
 poise-backend: reexports::rustix
-poise-backend: reexports::wayland_protocols
 poise-backend: reexports::wayland_protocols_misc
 poise-backend: reexports::wayland_server
 poise-backend: utils
 poise-backend: wayland::buffer
 poise-backend: wayland::compositor
-poise-backend: wayland::cursor_shape
 poise-backend: wayland::dmabuf
 poise-backend: wayland::drm_syncobj
 poise-backend: wayland::input_method
@@ -25,7 +23,6 @@ poise-backend: wayland::relative_pointer
 poise-backend: wayland::seat
 poise-backend: wayland::shm
 poise-backend: wayland::single_pixel_buffer
-poise-backend: wayland::tablet_manager
 poise-backend: wayland::text_input
 poise-backend: wayland::viewporter
 poise-backend: wayland::virtual_keyboard

@@ -1,10 +1,6 @@
-//! What the seat says of keys, buttons, scrolling and pens.
+//! What the seat says of keys, buttons and scrolling.
 
 pub use xkbcommon::xkb::Keycode;
-
-mod tablet;
-
-pub use tablet::{TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
 
 #[cfg(feature = "wayland_frontend")]
 use wayland_server::protocol::wl_pointer;

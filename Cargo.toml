@@ -114,6 +114,7 @@ unicode-script = "0.5"
 # asked for.
 ash = { version = "0.38", default-features = false, features = ["loaded", "std", "debug"] }
 calloop = "0.14"
+cursor-icon = "1.2"
 wayland-server = "0.31"
 # The window of a nested Poise, and GL in it.
 winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "rwh_06"] }

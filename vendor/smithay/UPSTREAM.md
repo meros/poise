@@ -64,7 +64,7 @@ one, and a workflow writes them into [#314](https://github.com/meros/poise/issue
 | Upstream | Decision | Why |
 | --- | --- | --- |
 | `76118ad7` | replaced | `poise-devices` reads the devices, and knows keyboards, touchpads and the lid at the start and after sleep, and not from the first key on |
-| `e2358a6d`, `9428a670` | taken | Pressure 0 before the tip is up, for Wine and MyPaint. `poise-host` does the same when Poise is replaced |
+| `e2358a6d`, `9428a670` | taken | Pressure 0 before the tip is up, for Wine and MyPaint. `poise-host` does the same when Poise is replaced. Now in `poise-wayland` |
 | `b5b5573c` | taken | An app that asks for a pointer while it is over it hears so at once (without upstream's `unwrap`). Poise's own way is gone |
 | `1e49953d` | replaced | Poise decides which app has the pen (`state/pen.rs`), and an app that asks late has it from the next movement on |
 | `82a92e98` | replaced | `wl_touch` is Poise's own (`state/touch.rs`) |
@@ -181,7 +181,8 @@ it needs of them it uses from there:
   card (`DrmDeviceFd`, now `CardFile`). What waits for a dmabuf's fences is in `wayland::dmabuf::blocker`.
 - `crates/poise-kms`: all of `backend::drm`. Upstream's fixes to that file tree need no answer here any more.
 - `crates/poise-wayland`: `xdg_activation`, `content_type`, `fractional_scale`, `idle_inhibit`, `idle_notify`,
-  `presentation`, `security_context` and `session_lock` of `wayland`; `output`, both what a screen is and its protocols;
+  `presentation`, `security_context`, `session_lock`, `cursor_shape` and `tablet_manager` of `wayland`; `output`, both
+  what a screen is and its protocols;
   `shell`: xdg-shell, who draws the title bar, and dialogs.
 - `crates/poise-render/src/gles/egl` and `gles/device`: all of `backend::egl` and `backend::renderer::gles`, and
   the traits of `backend::renderer`. What tells a buffer's size and kind, and `renderer::utils`, stay for now

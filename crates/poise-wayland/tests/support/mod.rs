@@ -361,11 +361,13 @@ impl Desk {
     /// Nothing is kept of any app: all state is as at the start, for every protocol.
     #[track_caller]
     pub fn is_as_new(&self) {
-        let state = |clients: &Clients<TestHost>| {
-            let all = format!("{clients:#?}");
-            let kept = all.lines().filter(|l| !l.trim().starts_with("last:"));
-            kept.collect::<Vec<_>>().join("\n")
-        };
-        assert_eq!(state(&self.host.clients), state(&Self::new().host.clients));
+        assert_eq!(self.state(), Self::new().state());
+    }
+
+    /// All that is kept, but for the numbers that only rise.
+    pub fn state(&self) -> String {
+        let all = format!("{:#?}", self.host.clients);
+        let kept = all.lines().filter(|l| !l.trim().starts_with("last:"));
+        kept.collect::<Vec<_>>().join("\n")
     }
 }
