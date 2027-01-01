@@ -7,6 +7,7 @@ pub mod effect;
 pub mod font;
 pub mod glass;
 pub mod id;
+pub mod input;
 pub mod layer;
 pub mod look;
 pub mod output;

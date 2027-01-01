@@ -21,12 +21,12 @@ mod inhibitor;
 
 use std::collections::{HashMap, HashSet};
 
-use poise_input::GestureKind;
 use poise_math::Point;
 use poise_shell::config::InputConfig;
-use poise_wayland::{InputEvent, Scroll, ScrollSource};
+use poise_types::input::{GestureKind, GesturePhase};
+use poise_wayland::{InputEvent, Scroll};
 use serde_json::json;
-use smithay::backend::input::{Axis, AxisSource};
+use smithay::backend::input::Axis;
 use smithay::input::pointer::{AxisFrame, CursorImageStatus};
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -51,7 +51,9 @@ use wayland_server::Resource;
 
 use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
 
+use crate::input_devices::axis_source;
 use crate::state::PoiseState;
+use crate::take_input::key_state;
 
 pub use constraints::{ActiveConstraint, ConstraintKind};
 pub use gestures::GestureOwner;
@@ -130,12 +132,7 @@ impl InputProtocolState {
 /// A scroll of an app as the seat takes it.
 fn axis_frame(scroll: Scroll) -> AxisFrame {
     let mut frame = AxisFrame::new(scroll.time_ms);
-    frame.source = scroll.source.map(|source| match source {
-        ScrollSource::Wheel => AxisSource::Wheel,
-        ScrollSource::Finger => AxisSource::Finger,
-        ScrollSource::Continuous => AxisSource::Continuous,
-        ScrollSource::WheelTilt => AxisSource::WheelTilt,
-    });
+    frame.source = scroll.source.map(axis_source);
     let axes = [
         (Axis::Horizontal, scroll.horizontal),
         (Axis::Vertical, scroll.vertical),
@@ -284,13 +281,8 @@ impl PoiseState {
                 Some(ok())
             }
             "poise_key" if nums.len() == 2 => {
-                let state = if nums[1] != 0.0 {
-                    smithay::backend::input::KeyState::Pressed
-                } else {
-                    smithay::backend::input::KeyState::Released
-                };
                 // evdev code -> XKB keycode (+8).
-                self.command_key((nums[0] as u32 + 8).into(), state, t);
+                self.command_key((nums[0] as u32 + 8).into(), key_state(nums[1] != 0.0), t);
                 Some(ok())
             }
             "poise_button" if nums.len() == 2 => {
@@ -326,61 +318,40 @@ impl PoiseState {
                     n.get(1).copied().unwrap_or(0.0),
                     n.get(2).copied().unwrap_or(0.0),
                 );
-                match kind {
-                    "swipe" => {
-                        self.gesture_swipe_begin(fingers, t);
-                        self.gesture_swipe_update(dx, dy, t);
-                        self.gesture_swipe_end(false, t);
-                    }
-                    "pinch" => {
-                        let scale = n.get(3).copied().unwrap_or(1.0);
-                        let rot = n.get(4).copied().unwrap_or(0.0);
-                        self.gesture_pinch_begin(fingers, t);
-                        self.gesture_pinch_update(dx, dy, scale, rot, t);
-                        self.gesture_pinch_end(false, t);
-                    }
-                    "hold" => {
-                        self.gesture_hold_begin(fingers, t);
-                        self.gesture_hold_end(false, t);
-                    }
-                    _ => return None,
+                let scale = n.get(3).copied().unwrap_or(1.0);
+                let rotation = n.get(4).copied().unwrap_or(0.0);
+                let kind = gesture_kind(kind)?;
+                self.gesture_phase(kind, GesturePhase::Begin { fingers }, t);
+                if kind != GestureKind::Hold {
+                    self.gesture_phase(kind, gesture_update(dx, dy, scale, rotation), t);
                 }
+                self.gesture_phase(kind, GesturePhase::End { cancelled: false }, t);
                 Some(ok())
             }
             // One phase at a time, so a test can move the fingers between frames:
             // `poise_gesture_begin swipe|pinch|hold <fingers>`, `poise_gesture_update <dx> <dy>
             // [scale] [rotation]`, `poise_gesture_end [cancel]`.
             "poise_gesture_begin" => {
-                let kind = tokens.next()?;
+                let kind = gesture_kind(tokens.next()?)?;
                 let fingers = tokens.next()?.parse::<u32>().ok()?;
-                match kind {
-                    "swipe" => self.gesture_swipe_begin(fingers, t),
-                    "pinch" => self.gesture_pinch_begin(fingers, t),
-                    "hold" => self.gesture_hold_begin(fingers, t),
-                    _ => return None,
-                }
+                self.gesture_phase(kind, GesturePhase::Begin { fingers }, t);
                 Some(ok())
             }
             "poise_gesture_update" if nums.len() >= 2 => {
-                match self.input_protocols.gesture.as_ref().map(|(k, _)| *k) {
-                    Some(GestureKind::Pinch) => self.gesture_pinch_update(
-                        nums[0],
-                        nums[1],
-                        nums.get(2).copied().unwrap_or(1.0),
-                        nums.get(3).copied().unwrap_or(0.0),
-                        t,
-                    ),
-                    _ => self.gesture_swipe_update(nums[0], nums[1], t),
-                }
+                let more = |i: usize, default| nums.get(i).copied().unwrap_or(default);
+                let update = gesture_update(nums[0], nums[1], more(2, 1.0), more(3, 0.0));
+                let kind = match self.input_protocols.gesture {
+                    Some((GestureKind::Pinch, _)) => GestureKind::Pinch,
+                    _ => GestureKind::Swipe,
+                };
+                self.gesture_phase(kind, update, t);
                 Some(ok())
             }
             "poise_gesture_end" => {
                 let cancelled = tokens.next() == Some("cancel");
-                match self.input_protocols.gesture.as_ref().map(|(k, _)| *k) {
-                    Some(GestureKind::Pinch) => self.gesture_pinch_end(cancelled, t),
-                    Some(GestureKind::Hold) => self.gesture_hold_end(cancelled, t),
-                    _ => self.gesture_swipe_end(cancelled, t),
-                }
+                let kind = self.input_protocols.gesture.as_ref();
+                let kind = kind.map_or(GestureKind::Swipe, |(kind, _)| *kind);
+                self.gesture_phase(kind, GesturePhase::End { cancelled }, t);
                 Some(ok())
             }
             "poise_inspect_input" => {
@@ -467,6 +438,23 @@ impl PoiseState {
     }
 }
 
+fn gesture_kind(name: &str) -> Option<GestureKind> {
+    Some(match name {
+        "swipe" => GestureKind::Swipe,
+        "pinch" => GestureKind::Pinch,
+        "hold" => GestureKind::Hold,
+        _ => return None,
+    })
+}
+
+fn gesture_update(dx: f64, dy: f64, scale: f64, rotation: f64) -> GesturePhase {
+    GesturePhase::Update {
+        delta: Point::new(dx as f32, dy as f32),
+        scale,
+        rotation,
+    }
+}
+
 // -------------------------------------------------------------------------------------------
 // Smithay handler impls + delegates.
 // -------------------------------------------------------------------------------------------
@@ -487,7 +475,9 @@ delegate_pointer_gestures!(PoiseState);
 
 #[cfg(test)]
 mod tests {
+    use poise_types::input::ScrollSource;
     use poise_wayland::ScrollAxis;
+    use smithay::backend::input::AxisSource;
 
     use super::*;
 

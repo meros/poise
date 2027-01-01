@@ -94,7 +94,7 @@ pub use shell::{
     ToplevelAct, ToplevelState, ToplevelWish,
 };
 pub use surfaces::Surfaces;
-pub use virtual_pointer::{Scroll, ScrollAxis, ScrollSource};
+pub use virtual_pointer::{Scroll, ScrollAxis};
 pub use wayland_server::backend::ClientId;
 pub use window_control::{ShownWindow, WindowWish};
 pub use window_view::WindowView;

@@ -8,7 +8,11 @@ use std::time::Duration;
 
 use poise_input::Modifiers;
 use poise_math::{Point, Rect};
-use poise_shell::input_settings::DeviceArea;
+use poise_shell::input_settings::{DeviceArea, device_identifier};
+use poise_types::input::{
+    Device, DeviceId, DeviceType, Input, InputEvent, Pen as PenInput, PenAction, PenAxes, PenKind,
+    PenTool, Scroll, ScrollBy, ScrollSource, Touch,
+};
 use poise_types::{OutputId, OutputTransform};
 use smithay::input::pointer::CursorImageStatus;
 use smithay::reexports::wayland_server::backend::ClientId;
@@ -24,52 +28,15 @@ use super::touch::Finger;
 
 pub(super) const BTN_LEFT: u32 = 0x110;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScreenInputKind {
-    Touch,
-    Pen,
-}
-
 /// A touchscreen, or a tablet or screen that pens work on.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ScreenDevice {
-    pub kind: ScreenInputKind,
-    pub name: String,
-    pub vendor: u32,
-    pub product: u32,
-    /// Part of the computer, not plugged in.
-    pub builtin: bool,
-    /// Its width and height in millimetres, when it tells.
-    pub size_mm: Option<(f64, f64)>,
-}
-
-impl ScreenDevice {
-    /// Sway's identifier, as `input` settings name the device.
-    #[must_use]
-    pub fn identifier(&self) -> String {
-        poise_shell::input_settings::device_identifier(self.vendor, self.product, &self.name)
-    }
-
-    /// Whether the device at `sys_path` (in `/sys/devices`) is part of the computer. Sway tells
-    /// them apart the same way.
-    #[must_use]
-    pub fn is_builtin(sys_path: &std::path::Path) -> bool {
-        !sys_path.to_string_lossy().contains("/usb")
-    }
-
-    /// The `type:` of sway's `input` selectors.
-    const fn input_type(&self) -> &'static str {
-        match self.kind {
-            ScreenInputKind::Touch => "touch",
-            ScreenInputKind::Pen => "tablet_tool",
-        }
-    }
-}
-
 struct Known {
+    /// Names it in fingers and pens.
     id: u32,
-    device: ScreenDevice,
+    /// [`DeviceType::Touch`] or [`DeviceType::TabletTool`].
+    ty: DeviceType,
+    device: Device,
     identifier: String,
+    sources: Vec<DeviceId>,
     /// The mapping without a screen that the log has: what was looked for, and among what.
     logged: Option<String>,
 }
@@ -181,41 +148,65 @@ fn is_builtin_panel(name: &str) -> bool {
 }
 
 impl PoiseState {
-    /// A touchscreen or pen device is there. The number names it in events. A device that comes
-    /// back gets its old number.
-    pub fn screen_device_added(&mut self, device: ScreenDevice) -> u32 {
-        let identifier = device.identifier();
-        if let Some(known) = self
-            .screen_input
-            .devices
-            .iter()
-            .find(|d| d.identifier == identifier && d.device.kind == device.kind)
-        {
-            return known.id;
+    /// Notes what of `device` belongs to a screen: fingers on it, and pens.
+    pub(crate) fn screen_device_added(&mut self, source: DeviceId, device: &Device) {
+        for ty in [DeviceType::Touch, DeviceType::TabletTool] {
+            if device.types.contains(&ty) {
+                self.screen_part_added(source, ty, device);
+            }
+        }
+    }
+
+    fn screen_part_added(&mut self, source: DeviceId, ty: DeviceType, device: &Device) {
+        let identifier = device_identifier(device.vendor, device.product, &device.name);
+        let mut known = self.screen_input.devices.iter_mut();
+        // Two of the same model are one here.
+        if let Some(known) = known.find(|d| d.identifier == identifier && d.ty == ty) {
+            known.sources.push(source);
+            return;
         }
         let id = self.screen_input.next_id;
         self.screen_input.next_id += 1;
-        info!(device = %identifier, kind = ?device.kind, "touchscreen or pen added");
-        match device.kind {
-            ScreenInputKind::Touch => self.expect_touchscreen(),
-            ScreenInputKind::Pen => self.announce_tablet(&device),
+        info!(device = %identifier, kind = ty.name(), "touchscreen or pen added");
+        if ty == DeviceType::Touch {
+            self.expect_touchscreen();
+        } else {
+            self.announce_tablet(device);
         }
         self.screen_input.devices.push(Known {
             id,
-            device,
+            ty,
+            device: device.clone(),
             identifier,
+            sources: vec![source],
             logged: None,
         });
-        id
     }
 
-    pub fn screen_device_removed(&mut self, id: u32) {
-        self.let_go_of_device(Some(id));
-        self.screen_input.pens.retain(|p| p.device != id);
-        self.screen_input.devices.retain(|d| d.id != id);
+    pub(crate) fn screen_device_removed(&mut self, source: DeviceId) {
+        let mut gone = Vec::new();
+        for known in &mut self.screen_input.devices {
+            let before = known.sources.len();
+            known.sources.retain(|s| *s != source);
+            if known.sources.is_empty() && before > 0 {
+                gone.push(known.id);
+            }
+        }
+        for id in gone {
+            self.let_go_of_device(Some(id));
+            self.screen_input.pens.retain(|p| p.device != id);
+            self.screen_input.devices.retain(|d| d.id != id);
+        }
         // The seat keeps the touch capability, as the apps keep the tablets: GTK 4 (4.24.1) crashes
         // when it goes while a touch event is still queued, and a console switch, sleep or an
         // unplugged screen takes the device away while a finger may be down.
+    }
+
+    /// The number of the touchscreen, or of what pens work on, that `source` is.
+    pub(crate) fn screen_device_of(&self, source: DeviceId, ty: DeviceType) -> Option<u32> {
+        let mut all = self.screen_input.devices.iter();
+        all.find(|d| d.ty == ty && d.sources.contains(&source))
+            .map(|d| d.id)
     }
 
     /// Apps may use touch from the start: the last Poise had a touchscreen.
@@ -226,15 +217,9 @@ impl PoiseState {
         }
     }
 
-    pub(super) fn screen_device(&self, id: u32) -> Option<&ScreenDevice> {
+    pub(super) fn screen_device(&self, id: u32) -> Option<&Device> {
         let known = self.screen_input.devices.iter().find(|d| d.id == id)?;
         Some(&known.device)
-    }
-
-    pub(super) fn screen_device_named(&self, kind: ScreenInputKind, name: &str) -> Option<u32> {
-        let mut all = self.screen_input.devices.iter();
-        all.find(|d| d.device.kind == kind && d.identifier == name)
-            .map(|d| d.id)
     }
 
     /// End everything fingers and pens hold: the session locks, goes away, or comes back.
@@ -252,9 +237,9 @@ impl PoiseState {
         }
     }
 
-    /// The place of `(x, y)` on a device, each from 0 to 1. The settings are looked at each time,
+    /// The place of `(x, y)` on a device. The settings are looked at each time,
     /// so a replugged screen, a moved one or a reload need nothing more.
-    pub(super) fn place_of(&mut self, id: u32, x: f64, y: f64) -> Place {
+    pub(super) fn place_of(&mut self, id: u32, (x, y): (f64, f64)) -> Place {
         let Some(i) = self.screen_input.devices.iter().position(|d| d.id == id) else {
             return Place::Nowhere;
         };
@@ -262,7 +247,7 @@ impl PoiseState {
         let set = self
             .input_protocols
             .applied_input
-            .places_of(&known.identifier, known.device.input_type());
+            .places_of(&known.identifier, known.ty.name());
         let (x, y) = match &set.map_from_region {
             Some(area) => within(area, known.device.size_mm, x, y),
             None => (x, y),
@@ -584,7 +569,8 @@ impl PoiseState {
     /// - `poise_test_device add|remove <sway's type> <vendor:product:name>`
     /// - `poise_test_device_key <vendor:product:name> <evdev code> <0|1>`
     /// - `poise_test_device_button <vendor:product:name> <evdev code> <0|1>`
-    /// - `poise_test_device_scroll <vendor:product:name> <pixels>`: by a touchpad's fingers
+    /// - `poise_test_device_scroll <vendor:product:name> <pixels> [continuous|<120ths>]`: down, by a
+    ///   touchpad's fingers, a trackpoint or a wheel
     /// - `poise_test_touch <device> down|motion <slot> <x> <y>`, `up|cancel <slot>`, `frame`
     /// - `poise_test_pen <device> <pen|eraser|mouse> in|move|down|up|out <x> <y> [<pressure>
     ///   <tilt x> <tilt y>]`, or `press|release <x> <y> <button>`
@@ -592,108 +578,165 @@ impl PoiseState {
     /// Places go from 0 to 1.
     pub(crate) fn screen_input_test_command(&mut self, cmd: &str) -> Option<bool> {
         let words: Vec<&str> = cmd.split_whitespace().collect();
-        let time = self.now_ms() as u32;
-        match *words.first()? {
-            "poise_test_screen_device" => Some(self.test_screen_device(&words[1..]).is_some()),
-            "poise_test_device" => Some(self.test_device(&words[1..]).is_some()),
-            "poise_test_device_key" => Some(self.test_device_key(&words[1..], time).is_some()),
-            "poise_test_device_button" => {
-                Some(self.test_device_button(&words[1..], time).is_some())
+        let (command, words) = words.split_first()?;
+        let input = match *command {
+            "poise_test_screen_device" | "poise_test_device" => {
+                return Some(self.test_device(words).is_some());
             }
-            "poise_test_device_scroll" => {
-                Some(self.test_device_scroll(&words[1..], time).is_some())
-            }
-            "poise_test_touch" => Some(self.test_touch(&words[1..], time).is_some()),
-            "poise_test_pen" => Some(self.test_pen(&words[1..], time).is_some()),
-            _ => None,
-        }
+            "poise_test_device_key" => test_key(words),
+            "poise_test_device_button" => test_button(words),
+            "poise_test_device_scroll" => test_scroll(words),
+            "poise_test_touch" => test_touch(words),
+            "poise_test_pen" => test_pen(words),
+            _ => return None,
+        };
+        let device = words.first().and_then(|id| self.input_devices.named(id));
+        Some(
+            device
+                .zip(input)
+                .map(|(d, i)| self.test_input(d, i))
+                .is_some(),
+        )
+    }
+
+    fn test_input(&mut self, device: DeviceId, input: Input) {
+        let time = Duration::from_millis(self.now_ms());
+        self.take_input(&InputEvent {
+            device,
+            time,
+            input,
+        });
     }
 
     fn test_device(&mut self, words: &[&str]) -> Option<()> {
-        let [what, ty, identifier] = words else {
+        let [what, ty, identifier, rest @ ..] = words else {
             return None;
         };
         if *what == "remove" {
             let id = self.input_devices.named(identifier)?;
-            self.input_device_removed(id);
+            self.test_input(id, Input::Removed);
             return Some(());
         }
-        let types = poise_shell::input_settings::INPUT_TYPES;
-        let ty = types.into_iter().find(|t| t == ty)?;
+        let name = if *ty == "pen" { "tablet_tool" } else { ty };
+        let ty = DeviceType::ALL.into_iter().find(|t| t.name() == name)?;
         let mut parts = identifier.splitn(3, ':');
-        self.input_device_added(crate::input_devices::NewDevice {
+        let device = Device {
             vendor: parts.next()?.parse().ok()?,
             product: parts.next()?.parse().ok()?,
             name: parts.next()?.to_owned(),
             types: vec![ty],
-            hardware: false,
-        });
-        Some(())
-    }
-
-    fn test_device_key(&mut self, words: &[&str], time: u32) -> Option<()> {
-        use smithay::backend::input::KeyState;
-        let [identifier, code, down] = words else {
-            return None;
-        };
-        let id = self.input_devices.named(identifier)?;
-        let code: u32 = code.parse().ok()?;
-        let state = if *down == "1" {
-            self.typed_on(id);
-            KeyState::Pressed
-        } else {
-            KeyState::Released
-        };
-        self.forward_key((code + 8).into(), state, time);
-        Some(())
-    }
-
-    fn test_device_button(&mut self, words: &[&str], time: u32) -> Option<()> {
-        let [identifier, button, down] = words else {
-            return None;
-        };
-        self.input_devices.named(identifier)?;
-        self.physical_button(button.parse().ok()?, *down == "1", time);
-        Some(())
-    }
-
-    fn test_device_scroll(&mut self, words: &[&str], time: u32) -> Option<()> {
-        use smithay::backend::input::{Axis, AxisSource};
-        let [identifier, pixels] = words else {
-            return None;
-        };
-        let id = self.input_devices.named(identifier)?;
-        let mut axis = crate::input_devices::Scroll::new(time, AxisSource::Finger);
-        axis.add(Axis::Vertical, Some(pixels.parse().ok()?), None);
-        self.scroll_by(id, axis);
-        Some(())
-    }
-
-    fn test_screen_device(&mut self, words: &[&str]) -> Option<()> {
-        let [what, kind, id, rest @ ..] = words else {
-            return None;
-        };
-        let kind = match *kind {
-            "touch" => ScreenInputKind::Touch,
-            "pen" => ScreenInputKind::Pen,
-            _ => return None,
-        };
-        if *what == "remove" {
-            let id = self.screen_device_named(kind, id)?;
-            self.screen_device_removed(id);
-            return Some(());
-        }
-        let mut parts = id.splitn(3, ':');
-        self.screen_device_added(ScreenDevice {
-            kind,
-            vendor: parts.next()?.parse().ok()?,
-            product: parts.next()?.parse().ok()?,
-            name: parts.next()?.to_string(),
             builtin: rest.contains(&"builtin"),
             size_mm: Some((200.0, 100.0)),
-        });
+            configurable: false,
+        };
+        self.test_input(DeviceId::unique(), Input::Added(Box::new(device)));
         Some(())
     }
+}
+
+fn test_key(words: &[&str]) -> Option<Input> {
+    let [_, code, down] = words else { return None };
+    Some(Input::Key {
+        code: code.parse().ok()?,
+        pressed: *down == "1",
+    })
+}
+
+fn test_button(words: &[&str]) -> Option<Input> {
+    let [_, code, down] = words else { return None };
+    Some(Input::Button {
+        code: code.parse().ok()?,
+        pressed: *down == "1",
+    })
+}
+
+fn test_scroll(words: &[&str]) -> Option<Input> {
+    let [_, pixels, by @ ..] = words else {
+        return None;
+    };
+    let (source, v120) = match by {
+        [] => (ScrollSource::Finger, None),
+        ["continuous"] => (ScrollSource::Continuous, None),
+        [v120] => (ScrollSource::Wheel, Some(v120.parse().ok()?)),
+        _ => return None,
+    };
+    Some(Input::Scroll(Scroll {
+        source,
+        horizontal: None,
+        vertical: Some(ScrollBy {
+            distance: pixels.parse().ok()?,
+            v120,
+        }),
+    }))
+}
+
+fn test_touch(words: &[&str]) -> Option<Input> {
+    let [_, what, rest @ ..] = words else {
+        return None;
+    };
+    if *what == "frame" {
+        return Some(Input::Touch(Touch::Frame));
+    }
+    let slot = rest.first()?.parse().ok()?;
+    let at = || Some((rest.get(1)?.parse().ok()?, rest.get(2)?.parse().ok()?));
+    Some(Input::Touch(match *what {
+        "down" => Touch::Down { slot, at: at()? },
+        "motion" => Touch::Motion { slot, at: at()? },
+        "up" => Touch::Up { slot },
+        "cancel" => Touch::Cancel { slot },
+        _ => return None,
+    }))
+}
+
+fn test_pen(words: &[&str]) -> Option<Input> {
+    let [_, tool, what, x, y, rest @ ..] = words else {
+        return None;
+    };
+    let number = |i: usize| rest.get(i)?.parse::<f64>().ok();
+    let button = |pressed| {
+        let code = number(0)? as u32;
+        Some(PenAction::Button { code, pressed })
+    };
+    let action = match *what {
+        "in" => PenAction::Near,
+        "out" => PenAction::Away,
+        "move" => PenAction::Move,
+        "down" => PenAction::TipDown,
+        "up" => PenAction::TipUp,
+        "press" => button(true)?,
+        "release" => button(false)?,
+        _ => return None,
+    };
+    let axes = match action {
+        PenAction::Button { .. } => PenAxes::default(),
+        _ => PenAxes {
+            pressure: number(0),
+            tilt: number(1).zip(number(2)),
+            ..PenAxes::default()
+        },
+    };
+    Some(Input::Pen(PenInput {
+        tool: PenTool {
+            kind: match *tool {
+                "pen" => PenKind::Pen,
+                "eraser" => PenKind::Eraser,
+                "mouse" => PenKind::Mouse,
+                _ => return None,
+            },
+            serial: 7,
+            wacom_id: 0,
+            pressure: true,
+            distance: false,
+            tilt: true,
+            rotation: false,
+            slider: false,
+            wheel: false,
+        },
+        action,
+        at: (x.parse().ok()?, y.parse().ok()?),
+        by: (0.0, 0.0),
+        axes,
+    }))
 }
 
 /// Whether `client` is the one `resource` belongs to.
@@ -750,30 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn a_device_on_usb_is_not_builtin() {
-        let builtin = |path: &str| ScreenDevice::is_builtin(path.as_ref());
-        assert!(builtin(
-            "/sys/devices/pci0000:00/0000:00:10.0/0018:056A:53E1.0001/input/input6/event6"
-        ));
-        assert!(!builtin(
-            "/sys/devices/pci0000:00/0000:00:14.0/usb3/3-1/3-1:1.0/0003:0001:0002.0004/input/input20/event20"
-        ));
-    }
-
-    #[test]
     fn identifiers_are_sways() {
-        let identifier = |vendor, product, name: &str| {
-            let name = name.into();
-            ScreenDevice {
-                kind: ScreenInputKind::Touch,
-                name,
-                vendor,
-                product,
-                builtin: true,
-                size_mm: None,
-            }
-            .identifier()
-        };
         // Devices of real sway configs.
         for (vendor, product, name, want) in [
             (1, 2, " Some Touch\u{7}Panel ", "1:2:Some_Touch_Panel"),
@@ -790,7 +810,7 @@ mod tests {
                 "9589:29696:Weida_Hi-Tech_CoolTouch___System",
             ),
         ] {
-            assert_eq!(identifier(vendor, product, name), want);
+            assert_eq!(device_identifier(vendor, product, name), want);
         }
     }
 }

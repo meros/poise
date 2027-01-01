@@ -1,6 +1,7 @@
 //! `zwlr_virtual_pointer_v1`: an app moves the pointer, such as one that shares the screen (wayvnc)
 //! or a script (wlrctl).
 
+use poise_types::input::ScrollSource;
 use wayland_server::protocol::wl_pointer::{Axis, AxisSource, ButtonState};
 use wayland_server::{DataInit, Resource, WEnum};
 
@@ -29,23 +30,12 @@ pub struct ScrollAxis {
     pub stopped: bool,
 }
 
-/// What it scrolls with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScrollSource {
-    Wheel,
-    Finger,
-    Continuous,
-    WheelTilt,
-}
-
-impl From<WEnum<AxisSource>> for ScrollSource {
-    fn from(source: WEnum<AxisSource>) -> Self {
-        match source {
-            WEnum::Value(AxisSource::Finger) => Self::Finger,
-            WEnum::Value(AxisSource::Continuous) => Self::Continuous,
-            WEnum::Value(AxisSource::WheelTilt) => Self::WheelTilt,
-            _ => Self::Wheel,
-        }
+fn source_of(source: WEnum<AxisSource>) -> ScrollSource {
+    match source {
+        WEnum::Value(AxisSource::Finger) => ScrollSource::Finger,
+        WEnum::Value(AxisSource::Continuous) => ScrollSource::Continuous,
+        WEnum::Value(AxisSource::WheelTilt) => ScrollSource::WheelTilt,
+        _ => ScrollSource::Wheel,
     }
 }
 
@@ -168,7 +158,7 @@ impl Interface for wire::ZwlrVirtualPointerV1 {
                 return None;
             }
             Request::AxisSource { axis_source } => {
-                pointers.scroll(call.object, 0).source = Some(axis_source.into());
+                pointers.scroll(call.object, 0).source = Some(source_of(axis_source));
                 return None;
             }
             Request::AxisStop { time, axis } => {

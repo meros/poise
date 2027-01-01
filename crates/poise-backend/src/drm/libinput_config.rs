@@ -8,22 +8,23 @@ use input::{
 use poise_shell::DeviceSettings;
 use poise_shell::config::AccelProfile;
 use poise_shell::input_settings::{ButtonMap, ClickMethod, DragLock, ScrollMethod, SendEvents};
+use poise_types::input::DeviceType;
 use tracing::debug;
 
 /// Sway's types of a device. One that is a keyboard and a mouse is two devices for sway.
-pub fn types_of(device: &Device) -> Vec<&'static str> {
+pub fn types_of(device: &Device) -> Vec<DeviceType> {
     let pointer = if device.config_tap_finger_count() > 0 {
-        "touchpad"
+        DeviceType::Touchpad
     } else {
-        "pointer"
+        DeviceType::Pointer
     };
     [
-        (DeviceCapability::Keyboard, "keyboard"),
+        (DeviceCapability::Keyboard, DeviceType::Keyboard),
         (DeviceCapability::Pointer, pointer),
-        (DeviceCapability::Touch, "touch"),
-        (DeviceCapability::TabletTool, "tablet_tool"),
-        (DeviceCapability::TabletPad, "tablet_pad"),
-        (DeviceCapability::Switch, "switch"),
+        (DeviceCapability::Touch, DeviceType::Touch),
+        (DeviceCapability::TabletTool, DeviceType::TabletTool),
+        (DeviceCapability::TabletPad, DeviceType::TabletPad),
+        (DeviceCapability::Switch, DeviceType::Switch),
     ]
     .into_iter()
     .filter(|(capability, _)| device.has_capability(*capability))

@@ -12,12 +12,13 @@ use poise_render::{
     CursorPlanePlan, DrawOp, PassKind, RenderGraph, RendererPreference, RgbaFrame,
     VulkanDevicePreference,
 };
+use poise_types::input::{DeviceType, Input, InputEvent, Scroll, ScrollBy, ScrollSource};
 use smithay::backend::input::{
-    AbsolutePositionEvent, Axis, AxisSource, Event as InputBackendEvent,
-    InputEvent as SmithayInput, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event as _, InputEvent as WindowInput,
+    KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
 };
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
-use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend};
+use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend, WinitInput};
 use smithay::reexports::winit::dpi::LogicalSize;
 use smithay::reexports::winit::window::Window as WinitWindow;
 use smithay::utils::Rectangle;
@@ -335,52 +336,26 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
             WinitEvent::Redraw => {
                 state.scene.damage.mark_full();
             }
-            WinitEvent::Input(input) => match input {
-                SmithayInput::Keyboard { event } => {
-                    state.forward_key(event.key_code(), event.state(), event.time_msec());
-                }
-                SmithayInput::PointerMotionAbsolute { event } => {
+            WinitEvent::Input(event) => {
+                let Some((ty, time, input)) = translate(event) else {
+                    return;
+                };
+                let Some(device) = state.virtual_input_device(ty) else {
+                    return;
+                };
+                // The window is one output, also when Poise has more.
+                if let Input::MotionAbsolute { at } = input {
                     let out = state.output_rect();
-                    let x = event.x_transformed(out.w as i32) as f32;
-                    let y = event.y_transformed(out.h as i32) as f32;
-                    state.forward_pointer_motion(Point::new(x, y), event.time_msec());
+                    let at = Point::new(out.w * at.0 as f32, out.h * at.1 as f32);
+                    state.forward_pointer_motion(at, time.as_millis() as u32);
+                    return;
                 }
-                SmithayInput::PointerButton { event } => {
-                    state.physical_button(
-                        event.button_code(),
-                        event.state() == smithay::backend::input::ButtonState::Pressed,
-                        event.time_msec(),
-                    );
-                }
-                SmithayInput::PointerAxis { event } => {
-                    let source = event.source();
-                    let h = event
-                        .amount(Axis::Horizontal)
-                        .or_else(|| {
-                            event
-                                .amount_v120(Axis::Horizontal)
-                                .map(|v| v / 120.0 * 15.0)
-                        })
-                        .unwrap_or(0.0);
-                    let v = event
-                        .amount(Axis::Vertical)
-                        .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v / 120.0 * 15.0))
-                        .unwrap_or(0.0);
-                    let device = if source == AxisSource::Finger {
-                        "touchpad"
-                    } else {
-                        "pointer"
-                    };
-                    let scale = state.virtual_scroll_factor(device);
-                    state.forward_pointer_axis_simple(
-                        h * scale,
-                        v * scale,
-                        source,
-                        event.time_msec(),
-                    );
-                }
-                _ => {}
-            },
+                state.take_input(&InputEvent {
+                    device,
+                    time,
+                    input,
+                });
+            }
             _ => {}
         })?;
 
@@ -416,6 +391,51 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         force_render: true,
     };
     runtime.run(&mut state, &mut hooks)
+}
+
+/// What the window's events are, and what they come from. `None` for touch, which the window does not
+/// have yet.
+fn translate(event: WindowInput<WinitInput>) -> Option<(DeviceType, Duration, Input)> {
+    let (ty, us, input) = match event {
+        WindowInput::Keyboard { event } => {
+            let key = Input::Key {
+                code: event.key_code().raw().saturating_sub(8),
+                pressed: event.state() == KeyState::Pressed,
+            };
+            (DeviceType::Keyboard, event.time(), key)
+        }
+        WindowInput::PointerMotionAbsolute { event } => {
+            let at = (event.x_transformed(1), event.y_transformed(1));
+            let motion = Input::MotionAbsolute { at };
+            (DeviceType::Pointer, event.time(), motion)
+        }
+        WindowInput::PointerButton { event } => {
+            let button = Input::Button {
+                code: event.button_code(),
+                pressed: event.state() == ButtonState::Pressed,
+            };
+            (DeviceType::Pointer, event.time(), button)
+        }
+        WindowInput::PointerAxis { event } => {
+            let along = |axis| {
+                let v120 = event.amount_v120(axis);
+                let distance = event.amount(axis).or(v120.map(|v| v / 120.0 * 15.0))?;
+                Some(ScrollBy { distance, v120 })
+            };
+            let scroll = Input::Scroll(Scroll {
+                source: if event.source() == AxisSource::Wheel {
+                    ScrollSource::Wheel
+                } else {
+                    ScrollSource::Continuous
+                },
+                horizontal: along(Axis::Horizontal),
+                vertical: along(Axis::Vertical),
+            });
+            (DeviceType::Pointer, event.time(), scroll)
+        }
+        _ => return None,
+    };
+    Some((ty, Duration::from_micros(us), input))
 }
 
 struct OffscreenHooks {

@@ -2,7 +2,8 @@
 
 use fussy::client::{A, RawClient};
 use poise_types::OutputId;
-use poise_wayland::{ClientEvent, InputEvent, Scroll, ScrollAxis, ScrollSource};
+use poise_types::input::ScrollSource;
+use poise_wayland::{ClientEvent, InputEvent, Scroll, ScrollAxis};
 
 use crate::support::{Desk, orders, screen};
 

@@ -15,6 +15,7 @@ use poise_input::{KeyReading, Modifiers, keycode_key};
 use poise_shell::{Effects, Event, Handled, Inhibitor, KeyId, KeyReadings, KeySource};
 use emergency::EmergencyChord;
 use serde_json::json;
+use poise_types::input::DeviceId;
 use smithay::backend::input::{KeyState, Keycode};
 use smithay::input::keyboard::{FilterResult, Keysym, xkb};
 use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_v1::{
@@ -31,6 +32,7 @@ use tracing::{debug, warn};
 
 use crate::desktop_compat::monotonic_now;
 use crate::state::PoiseState;
+use crate::take_input::key_state;
 
 /// What the backend has to do after a key event from a real keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,17 +205,20 @@ impl PoiseState {
         self.keys.from_command = false;
     }
 
-    /// A key event from a real keyboard. The emergency exit comes before everything else, so it
-    /// also works while input is held.
+    /// A key event from a real keyboard, by the kernel's code. The emergency exit comes before
+    /// everything else, so it also works while input is held.
     pub fn physical_key(
         &mut self,
         emergency: &mut EmergencyChord,
-        keycode: Keycode,
-        state: KeyState,
+        keyboard: DeviceId,
+        code: u32,
+        pressed: bool,
         time_msec: u32,
     ) -> PhysicalKey {
-        let evdev = keycode.raw().saturating_sub(8);
-        if emergency.feed(evdev, state == KeyState::Pressed) {
+        if pressed {
+            self.typed_on(keyboard);
+        }
+        if emergency.feed(code, pressed) {
             if !self.is_session_locked() {
                 return PhysicalKey::EmergencyExit;
             }
@@ -227,7 +232,7 @@ impl PoiseState {
         let ago = Duration::from_millis((now.as_millis() as u32).wrapping_sub(time_msec).into());
         let at = (ago < Duration::from_secs(1)).then(|| now.saturating_sub(ago));
         self.resize_times.borrow_mut().input(at);
-        self.forward_key(keycode, state, time_msec);
+        self.forward_key((code + 8).into(), key_state(pressed), time_msec);
         self.resize_times.borrow_mut().input(None);
         self.pending_vt_switch
             .take()
