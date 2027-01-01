@@ -57,8 +57,8 @@ use smithay::reexports::wayland_server::protocol::{
     wl_seat::WlSeat, wl_shm::WlShm, wl_subcompositor::WlSubcompositor,
 };
 
-use crate::protocols::global_shortcuts::generated::poise_global_shortcuts_manager_v1::PoiseGlobalShortcutsManagerV1;
 use crate::protocols::window_view::generated::poise_window_view_manager_v1::PoiseWindowViewManagerV1;
+use poise_wayland::dispatch::wire::poise_global_shortcuts_manager_v1::PoiseGlobalShortcutsManagerV1;
 use poise_wayland::dispatch::wire::wlrfx_background_effect_shape_manager_v1::WlrfxBackgroundEffectShapeManagerV1;
 
 /// The interface of every global, at the newest version that the protocol crates know.

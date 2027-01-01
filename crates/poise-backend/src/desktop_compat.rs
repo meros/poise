@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use poise_shell::{Event, Request};
-use poise_types::{OutputId, SurfaceId, WindowId};
+use poise_types::{AskedShortcut, OutputId, ShortcutNews, ShortcutSession, SurfaceId, WindowId};
 use poise_wayland::{Flip, Refresh, Shown, ShownWindow, WindowWish};
 use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
@@ -248,6 +248,27 @@ impl PoiseState {
                 screen: plan.output.filter(|id| self.outputs.contains_key(id)),
             };
             self.clients.show_in_bars(window, now);
+        }
+    }
+
+    /// An app asks for shortcuts that work without focus. The shell has the keys and decides.
+    pub(crate) fn ask_for_shortcuts(
+        &mut self,
+        session: ShortcutSession,
+        app: String,
+        shortcuts: Vec<AskedShortcut>,
+    ) {
+        let event = Event::ShortcutsAsked {
+            session,
+            app,
+            shortcuts,
+        };
+        let handled = self.call_shell(|shell, me, fx| shell.event(me, &event, fx));
+        if !handled.is_handled() {
+            // A shell without shortcuts for apps.
+            let now_ms = self.now_ms();
+            let closed = ShortcutNews::Closed(session);
+            self.clients.tell_shortcuts(closed, now_ms);
         }
     }
 

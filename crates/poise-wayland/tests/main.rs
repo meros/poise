@@ -9,6 +9,7 @@ mod content_type;
 mod effects;
 mod fractional_scale;
 mod gamma_control;
+mod global_shortcuts;
 mod idle_inhibit;
 mod idle_notify;
 mod output_management;

@@ -49,6 +49,7 @@ mod effect_shape;
 pub mod event;
 mod fractional_scale;
 mod gamma_control;
+mod global_shortcuts;
 mod idle_inhibit;
 mod idle_notify;
 mod output_management;

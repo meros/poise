@@ -14,6 +14,10 @@ pub mod wire {
     pub use crate::own::effect_shape::{
         wlrfx_background_effect_shape_manager_v1, wlrfx_background_effect_shape_v1,
     };
+    pub use crate::own::global_shortcuts::{
+        poise_global_shortcut_v1, poise_global_shortcuts_manager_v1,
+        poise_global_shortcuts_session_v1,
+    };
     pub use wayland_protocols::ext::background_effect::v1::server::{
         ext_background_effect_manager_v1, ext_background_effect_surface_v1,
     };
@@ -95,6 +99,9 @@ pub mod wire {
     pub use ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1;
     pub use ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1;
     pub use ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
+    pub use poise_global_shortcut_v1::PoiseGlobalShortcutV1;
+    pub use poise_global_shortcuts_manager_v1::PoiseGlobalShortcutsManagerV1;
+    pub use poise_global_shortcuts_session_v1::PoiseGlobalShortcutsSessionV1;
     pub use wl_output::WlOutput;
     pub use wlrfx_background_effect_shape_manager_v1::WlrfxBackgroundEffectShapeManagerV1;
     pub use wlrfx_background_effect_shape_v1::WlrfxBackgroundEffectShapeV1;
@@ -150,6 +157,7 @@ pub type OfWindow = poise_types::WindowId;
 pub use crate::capture::{CaptureId, CaptureSource, OfSession};
 pub use crate::color_management::ImageId;
 pub use crate::output_management::{HeadMode, HeadName, LayoutHead};
+pub use poise_types::{ShortcutId, ShortcutSession};
 
 /// Writes [`Host`] and [`delegate!`](crate::delegate) from one list. The first `$` is for the macro
 /// that it writes.
@@ -205,6 +213,7 @@ interfaces! {
         ExtIdleNotifierV1,
         ExtImageCopyCaptureManagerV1,
         ExtOutputImageCaptureSourceManagerV1,
+        PoiseGlobalShortcutsManagerV1,
         WlrfxBackgroundEffectShapeManagerV1,
         WpAlphaModifierV1,
         WpColorManagerV1,
@@ -236,6 +245,9 @@ interfaces! {
         ExtImageCopyCaptureManagerV1: Plain,
         ExtImageCopyCaptureSessionV1: CaptureId,
         ExtOutputImageCaptureSourceManagerV1: Plain,
+        PoiseGlobalShortcutV1: ShortcutId,
+        PoiseGlobalShortcutsManagerV1: Plain,
+        PoiseGlobalShortcutsSessionV1: ShortcutSession,
         WlOutput: OfScreen,
         WlrfxBackgroundEffectShapeManagerV1: Plain,
         WlrfxBackgroundEffectShapeV1: OfSurface,

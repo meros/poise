@@ -14,6 +14,7 @@ pub mod part_style;
 pub mod pointer;
 pub mod privacy;
 pub mod setting;
+pub mod shortcuts;
 pub mod text;
 pub mod title_bar;
 pub mod wallpaper;
@@ -42,6 +43,7 @@ pub use setting::{
     BadValue, Border, CornerShape, EdgeAnimation, EdgeSettings, MotionKind, MotionTime, NextWindow,
     PinCorner, PinSize, Setting, ShadowsUnder, TabStyle, Tone, number,
 };
+pub use shortcuts::{AskedShortcut, ShortcutId, ShortcutNews, ShortcutSession, ShortcutState};
 pub use text::{FontFamily, TextFont, TextMeasure, TextRender};
 pub use title_bar::{TitleAlign, TitleBars, TitleClass, TitleColors};
 pub use wallpaper::Wallpaper;

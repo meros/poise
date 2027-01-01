@@ -1,6 +1,5 @@
 //! The Wayland protocols that Smithay does not have, one file for each.
 
-pub mod global_shortcuts;
 pub mod layer_shell;
 pub mod tables;
 pub mod toplevel_drag;

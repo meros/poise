@@ -3,7 +3,7 @@
 use std::os::fd::{AsRawFd as _, OwnedFd};
 
 use poise_math::Rect;
-use poise_types::{OutputId, SurfaceId, WindowId};
+use poise_types::{AskedShortcut, OutputId, ShortcutSession, SurfaceId, WindowId};
 use wayland_server::Client;
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
@@ -58,6 +58,17 @@ pub enum ShellEvent {
     Activate { surface: SurfaceId, token: Token },
     /// A task bar asks something of `window`, which is one that it was shown.
     WindowWished { window: WindowId, wish: WindowWish },
+    /// An app asks for shortcuts that work without focus. `app` is its app id, as the portal knows it;
+    /// it can be empty. The answer is [`Clients::tell_shortcuts`](crate::Clients::tell_shortcuts),
+    /// now or later.
+    ShortcutsAsked {
+        session: ShortcutSession,
+        app: String,
+        shortcuts: Vec<AskedShortcut>,
+    },
+    /// The app gave the shortcuts of `session` back, or is gone. Only for one that was asked for and
+    /// that is not closed.
+    ShortcutsGone { session: ShortcutSession },
 }
 
 impl From<ShellEvent> for ClientEvent {

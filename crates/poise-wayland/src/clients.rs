@@ -9,6 +9,7 @@ use crate::capture::Captures;
 use crate::color_management::Colors;
 use crate::dispatch::{Host, announce, wire};
 use crate::gamma_control::Gammas;
+use crate::global_shortcuts::Shortcuts;
 use crate::idle_inhibit::Inhibitors;
 use crate::idle_notify::IdleNotify;
 use crate::output_management::OutputManagement;
@@ -57,6 +58,7 @@ pub struct Clients<H> {
     pub(crate) gammas: Gammas,
     pub(crate) captures: Captures,
     pub(crate) colors: Colors,
+    pub(crate) shortcuts: Shortcuts,
     pub(crate) window_control: WindowControl,
     pub(crate) window_list: WindowList,
     /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
@@ -78,6 +80,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::ExtIdleNotifierV1, H>(display);
         announce::<wire::ExtImageCopyCaptureManagerV1, H>(display);
         announce::<wire::ExtOutputImageCaptureSourceManagerV1, H>(display);
+        announce::<wire::PoiseGlobalShortcutsManagerV1, H>(display);
         announce::<wire::WlrfxBackgroundEffectShapeManagerV1, H>(display);
         announce::<wire::WpAlphaModifierV1, H>(display);
         announce::<wire::WpColorManagerV1, H>(display);
@@ -105,6 +108,7 @@ impl<H: Host> Clients<H> {
             gammas: Gammas::default(),
             captures: Captures::default(),
             colors: Colors::default(),
+            shortcuts: Shortcuts::default(),
             window_control: WindowControl::default(),
             window_list: WindowList::default(),
             feedbacks: 0,
