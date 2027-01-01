@@ -2,7 +2,7 @@
 //!
 //! [`super::scanout`] draws one frame and shows it; here is what decides that it is time.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use poise_kms::{End, Outcome};
 use poise_math::{Point, Rect};
@@ -13,6 +13,7 @@ use super::connectors::mode_info;
 use super::gpus::drawing;
 use super::{DARK_FRAME_INTERVAL, DrmRuntime, health, scanout, stall_watch};
 use crate::capture::record_damage;
+use crate::clock;
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::drm::turns::{Mine, Other};
@@ -87,7 +88,7 @@ impl DrmRuntime {
         }
         // The kernel's time of the refresh, and what clients are told of it.
         let has_hw_clock = kernel_flip.is_some();
-        let timestamp = kernel_flip.unwrap_or_else(crate::desktop_compat::monotonic_now);
+        let timestamp = kernel_flip.unwrap_or_else(clock::monotonic_now);
         let hw_seq = sequence.map(u64::from);
         let info = self
             .gpus
@@ -143,7 +144,7 @@ impl DrmRuntime {
         {
             return;
         }
-        let started = held.then(crate::desktop_compat::monotonic_now);
+        let started = held.then(clock::monotonic_now);
         // The look's own effects too: what a pass between two refreshes made of them is
         // older than this frame.
         if self.devices.is_here() && (animating || state.plan.dragging || state.look_animating()) {
@@ -218,13 +219,13 @@ impl DrmRuntime {
         let wait = p.late_draw.wait(health::refresh_period(mode_refresh_mhz(
             &p.show.screen.mode,
         )));
-        let since = crate::desktop_compat::monotonic_now().saturating_sub(flip);
+        let since = clock::monotonic_now().saturating_sub(flip);
         let left = wait.saturating_sub(since);
         if left.is_zero() {
             return false;
         }
         p.turns.go();
-        p.draw_at = Some(Instant::now() + left);
+        p.draw_at = Some(clock::now() + left);
         true
     }
 
@@ -260,7 +261,7 @@ impl DrmRuntime {
         if others.is_empty() || p.vrr.active() || p.vblank_pending() {
             return false;
         }
-        let now = crate::desktop_compat::monotonic_now();
+        let now = clock::monotonic_now();
         let period = health::refresh_period(mode_refresh_mhz(&p.show.screen.mode));
         let mine = Mine {
             now,
@@ -276,7 +277,7 @@ impl DrmRuntime {
             return false;
         };
         p.last_refresh = Some(flip);
-        p.draw_at = Some(Instant::now() + until.saturating_sub(now));
+        p.draw_at = Some(clock::now() + until.saturating_sub(now));
         true
     }
 
@@ -287,7 +288,7 @@ impl DrmRuntime {
         };
         for p in gpu.outputs.values_mut() {
             if p.draw_at.is_some() && p.turns.gives_way() {
-                p.draw_at = Some(Instant::now());
+                p.draw_at = Some(clock::now());
             }
         }
     }
@@ -298,7 +299,7 @@ impl DrmRuntime {
         if self.presenters().all(|p| p.draw_at.is_none()) {
             return due;
         }
-        let now = Instant::now();
+        let now = clock::now();
         for (&dev, gpu) in &mut self.gpus {
             for (&crtc, p) in &mut gpu.outputs {
                 if p.draw_at.is_some_and(|at| at <= now) {
@@ -332,7 +333,7 @@ impl DrmRuntime {
             return;
         }
         let period = health::refresh_period(mode_refresh_mhz(&p.show.screen.mode));
-        let took = crate::desktop_compat::monotonic_now().saturating_sub(read);
+        let took = clock::monotonic_now().saturating_sub(read);
         p.late_draw.drew(took);
         // Only right after a refresh is it known when the next one is.
         if let Some(refresh) = p.last_refresh.take() {
@@ -481,7 +482,7 @@ impl DrmRuntime {
         if !state.frame_callbacks_waiting {
             return;
         }
-        let now = Instant::now();
+        let now = clock::now();
         let time_ms = state.now_ms() as u32;
         let mut owed = false;
         for p in self.presenters_mut() {
@@ -523,7 +524,7 @@ impl DrmRuntime {
         }
         refresh_before(
             flip,
-            crate::desktop_compat::monotonic_now() + mode_vblank(&p.show.screen.mode),
+            clock::monotonic_now() + mode_vblank(&p.show.screen.mode),
             health::refresh_period(mode_refresh_mhz(&p.show.screen.mode)),
         )
     }
@@ -547,8 +548,7 @@ impl DrmRuntime {
         {
             return 0.0;
         }
-        self.springs
-            .to_now(crate::desktop_compat::monotonic_now(), frame)
+        self.springs.to_now(clock::monotonic_now(), frame)
     }
 
     /// One frame of the fastest output, for a tick that no one output's vblank drove.
@@ -623,7 +623,7 @@ impl DrmRuntime {
             .get_or_insert_with(stall_watch::StallWatch::start);
         let watched = watch.as_ref().map(stall_watch::StallWatch::frame);
         let _ = poise_render::take_driver_time();
-        let started = Instant::now();
+        let started = clock::now();
         let used = stall::ThreadUse::now();
         let screen = drawing(&mut gpu.vulkan, &mut gpu.gles);
         let fails = !was_lit && self.dark_release.released() && self.test_light_failures > 0;
@@ -696,7 +696,7 @@ impl DrmRuntime {
             self.render_single_output(state, dev_id, crtc);
             return;
         }
-        let elapsed = started.elapsed();
+        let elapsed = clock::since(started);
         drop(watched);
         presenter.stats.record_frame_time(elapsed);
         if matches!(result, Ok(scanout::PresentOutcome::Composited { .. })) {
@@ -710,7 +710,8 @@ impl DrmRuntime {
             (presenter.evenness).drew(self.springs.shows().filter(|_| moves));
         }
         let (last_log, unlogged) = &mut presenter.slow_frames;
-        if elapsed >= SLOW_FRAME && last_log.is_some_and(|t| t.elapsed() < SLOW_FRAME_LOG_INTERVAL)
+        if elapsed >= SLOW_FRAME
+            && last_log.is_some_and(|t| clock::since(t) < SLOW_FRAME_LOG_INTERVAL)
         {
             *unlogged += 1;
         } else if elapsed >= SLOW_FRAME {
@@ -718,7 +719,7 @@ impl DrmRuntime {
             let used = used.since();
             let driver = poise_render::take_driver_time();
             let (slowest_call, slowest) = driver.slowest.unwrap_or_default();
-            *last_log = Some(Instant::now());
+            *last_log = Some(clock::now());
             warn!(
                 output = %presenter.name,
                 total_ms = elapsed.as_millis() as u64,
@@ -811,7 +812,7 @@ impl DrmRuntime {
             Ok(scanout::PresentOutcome::DirectScanout { .. }
                 | scanout::PresentOutcome::Composited { .. })
         ) {
-            let now = crate::desktop_compat::monotonic_now();
+            let now = clock::monotonic_now();
             state.note_frame(Some(presenter.output_id), now.saturating_sub(elapsed));
         }
         match result {
@@ -824,7 +825,7 @@ impl DrmRuntime {
             Ok(scanout::PresentOutcome::CursorOnly | scanout::PresentOutcome::WaitingVBlank) => {}
             Err(err) if err.is_busy() => {
                 let period = health::refresh_period(mode_refresh_mhz(&presenter.show.screen.mode));
-                let log = presenter.stats.held_busy(Instant::now(), period);
+                let log = presenter.stats.held_busy(clock::now(), period);
                 let (name, total) = (presenter.name.clone(), presenter.stats.busy_commits);
                 if log {
                     // Which other CRTCs on the device still had a flip in flight: a commit
@@ -872,7 +873,7 @@ impl DrmRuntime {
     /// Flip watchdog: a page flip whose VBlank never arrived (GPU hang/reset, lost event after
     /// resume) would otherwise freeze that output forever. Reset it and log.
     pub(super) fn recover_lost_flips(&mut self) {
-        let now = Instant::now();
+        let now = clock::now();
         for gpu in self.gpus.values_mut() {
             for presenter in gpu.outputs.values_mut() {
                 if presenter.recover_if_flip_lost(&mut gpu.card, now) {

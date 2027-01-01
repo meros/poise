@@ -9,7 +9,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use calloop::generic::Generic;
 use calloop::{Interest, Mode as PollMode, PostAction, RegistrationToken};
@@ -28,6 +28,7 @@ use super::connectors::ConnectorMeta;
 use super::takeover;
 use super::{DrmRuntime, card_retry};
 use crate::auto_renderer::Guard;
+use crate::clock;
 use crate::drm::card_retry::Tried;
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::quirks::{CardQuirks, driver_of, is_software_gl};
@@ -457,7 +458,7 @@ impl DrmRuntime {
         let Some(gpu) = self.gpus.get_mut(&dev_id) else {
             return;
         };
-        let started = Instant::now();
+        let started = clock::now();
         let why = gpu
             .vulkan
             .take()
@@ -480,7 +481,7 @@ impl DrmRuntime {
             presenter.renderer_changed();
         }
         warn!(
-            took_ms = started.elapsed().as_millis() as u64,
+            took_ms = clock::since(started).as_millis() as u64,
             vulkan = self
                 .gpus
                 .get(&dev_id)

@@ -7,7 +7,7 @@ use poise_wayland::{
 };
 
 use super::PoiseState;
-use crate::desktop_compat::monotonic_now;
+use crate::clock::monotonic_now;
 
 impl PoiseState {
     /// The initial configure of a window that mapped before it was sent one: what the plan says.

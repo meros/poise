@@ -1,7 +1,5 @@
 //! What a screen is set to: its mode, its rotation, its colours, and the format of its buffers.
 
-use std::time::Instant;
-
 use poise_kms::{Card, Gamma, Refusal, Signal};
 use poise_math::ColorDescription;
 use poise_types::OutputTransform;
@@ -9,7 +7,8 @@ use smithay::reexports::drm::control::Mode;
 use tracing::warn;
 
 use super::{KmsOutputPresenter, NightRamp, PresentOutcome};
-use crate::desktop_compat::monotonic_now;
+use crate::clock;
+use crate::clock::monotonic_now;
 use crate::drm::hdr::signal;
 use crate::drm::health::FrameError;
 
@@ -60,7 +59,7 @@ impl KmsOutputPresenter {
             Err(_) => return Ok(None),
         }
         self.stats
-            .record_cursor_only_submit(Instant::now(), monotonic_now());
+            .record_cursor_only_submit(clock::now(), monotonic_now());
         Ok(Some(PresentOutcome::CursorOnly))
     }
 

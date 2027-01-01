@@ -14,6 +14,7 @@ use poise_render::{
 use tracing::{info, warn};
 
 use crate::capture::{fail_all_captures, service_captures};
+use crate::clock;
 use crate::host::Pretend;
 use crate::renderer::{AnyScene, start_offscreen};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
@@ -165,7 +166,7 @@ impl BackendLoopHooks for HeadlessHooks {
         if !self.has_pending_work(state) {
             return;
         }
-        let elapsed = self.last_tick.elapsed();
+        let elapsed = clock::since(self.last_tick);
         // Recording draws as soon as there is damage; GLES draws at most once per refresh, as
         // DRM does, so that frames per step match the screen.
         let damage_now = state.scene.damage.is_dirty() && !self.render_gles;
@@ -179,7 +180,7 @@ impl BackendLoopHooks for HeadlessHooks {
             && state.captures.waiting_count() == 0
             && !state.is_session_locked();
         self.force_tick = false;
-        self.last_tick = Instant::now();
+        self.last_tick = clock::now();
         if only_callbacks {
             // Nothing to draw: answer the frame callbacks at the frame rate, without a pass over
             // the scene.
@@ -210,7 +211,7 @@ impl BackendLoopHooks for HeadlessHooks {
         let out_rect = state.output_rect();
         let dmg = state.scene.damage.take_clipped(out_rect);
         if !dmg.is_empty() || state.is_session_locked() {
-            let frame_start = Instant::now();
+            let frame_start = clock::now();
             let graph = self.graph.compile(
                 &state.scene,
                 out_rect,
@@ -238,10 +239,12 @@ impl BackendLoopHooks for HeadlessHooks {
                 }
                 Err(_) => graph.direct_scanout,
             };
-            let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+            let frame_us = clock::since(frame_start)
+                .as_micros()
+                .min(u128::from(u64::MAX)) as u64;
             state.note_shown_frame(frame_start);
             state.record_frame(frame_us, direct_scanout);
-            let whole = self.last_tick.elapsed().as_micros() as u64;
+            let whole = clock::since(self.last_tick).as_micros() as u64;
             crate::counters::LONGEST_FRAME_US.fetch_max(whole, Ordering::Relaxed);
             crate::counters::GRAPH_PATCHES.store(self.graph.patches(), Ordering::Relaxed);
             state.confirm_session_lock(shown);
@@ -252,7 +255,7 @@ impl BackendLoopHooks for HeadlessHooks {
 
     fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
         let work_wakeup = if self.has_pending_work(state) {
-            Some(HEADLESS_FRAME_INTERVAL.saturating_sub(self.last_tick.elapsed()))
+            Some(HEADLESS_FRAME_INTERVAL.saturating_sub(clock::since(self.last_tick)))
         } else {
             None
         };
@@ -420,7 +423,7 @@ where
         offscreen,
         // Nothing reads the recorded frames here: keep none, so a long session stays flat.
         renderer: RecordingBackend::with_history_limit(0),
-        last_tick: Instant::now() - HEADLESS_FRAME_INTERVAL,
+        last_tick: clock::now() - HEADLESS_FRAME_INTERVAL,
         springs_ran: false,
         manual_clock: cfg.manual_clock,
         stop_flag: cfg.stop_flag,

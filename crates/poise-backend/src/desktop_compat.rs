@@ -16,6 +16,7 @@ use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::Resource;
 use tracing::warn;
 
+use crate::clock;
 use crate::state::{PoiseClientState, PoiseState};
 
 /// Shell run at bare-metal shutdown: stop `targets` and drop the session variables.
@@ -62,18 +63,6 @@ pub fn is_unsandboxed(client: &Client) -> bool {
         let host = data.host.as_ref();
         data.sandbox.is_none() && host.is_none_or(|h| h.sandbox.is_none())
     })
-}
-
-pub(crate) fn monotonic_now() -> Duration {
-    let mut ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `ts` is a valid, writable timespec and CLOCK_MONOTONIC is always available on Linux.
-    unsafe {
-        libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut ts);
-    }
-    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
 }
 
 impl PoiseState {
@@ -136,7 +125,7 @@ impl PoiseState {
     /// Mark committed `wp_presentation_feedback`s across all outputs as presented using the
     /// monotonic clock (used by headless/nested/offscreen backends without kernel VBlank events).
     pub fn send_presentation_feedback(&mut self) {
-        let now = monotonic_now();
+        let now = clock::monotonic_now();
         // Nothing reaches a screen that is off.
         let output_ids: Vec<OutputId> = (self.outputs.keys().copied())
             .filter(|id| !self.output_off(*id))

@@ -5,7 +5,7 @@
 use poise_shell::{Effect, Effects, PointerWarp, Shell};
 use tracing::info;
 
-use crate::desktop_compat::monotonic_now;
+use crate::clock::monotonic_now;
 use crate::state::PoiseState;
 
 impl PoiseState {

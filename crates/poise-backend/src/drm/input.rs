@@ -2,13 +2,13 @@
 //! the VT, and a device that came gets its settings.
 
 use std::os::fd::AsFd;
-use std::time::Instant;
 
 use poise_devices::News;
 use poise_types::input::{DeviceId, Input, InputEvent};
 use tracing::{debug, error, info, warn};
 
 use super::DrmRuntime;
+use crate::clock;
 use crate::keys::PhysicalKey;
 use crate::safety;
 use crate::state::PoiseState;
@@ -19,7 +19,7 @@ impl DrmRuntime {
         loop {
             let gpus = &self.gpus;
             let cards = gpus.values().map(|gpu| gpu.file.as_fd());
-            match self.devices.next(Instant::now(), cards) {
+            match self.devices.next(clock::now(), cards) {
                 Some(News::Input(event)) => self.take_input(state, &event),
                 Some(News::Away) => self.on_pause_session(state),
                 Some(News::Back) => self.on_activate_session(state),

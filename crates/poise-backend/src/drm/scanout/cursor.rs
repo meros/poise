@@ -1,7 +1,5 @@
 //! The pointer: on a plane of its own where the hardware has one, else drawn into the frame.
 
-use std::time::Instant;
-
 use poise_kms::{Card, Refusal};
 use poise_math::{Rect, SdrPlaneEncoder};
 use poise_render::CursorDescriptor;
@@ -10,7 +8,8 @@ use smithay::input::pointer::{CursorIcon, CursorImageStatus};
 use tracing::trace;
 
 use super::{KmsOutputPresenter, PresentOutcome};
-use crate::desktop_compat::monotonic_now;
+use crate::clock;
+use crate::clock::monotonic_now;
 use crate::drm::health::FrameError;
 use crate::renderer::AnyScene;
 use crate::state::PoiseState;
@@ -103,7 +102,7 @@ impl KmsOutputPresenter {
             Err(_) => return Ok(None),
         }
         self.stats
-            .record_cursor_only_submit(Instant::now(), monotonic_now());
+            .record_cursor_only_submit(clock::now(), monotonic_now());
         self.cursor_dirty = false;
         trace!(
             output = %self.name,

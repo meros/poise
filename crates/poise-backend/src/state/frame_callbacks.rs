@@ -12,7 +12,7 @@ use smithay::wayland::compositor::{
 use tracing::warn;
 
 use super::PoiseState;
-use crate::desktop_compat::monotonic_now;
+use crate::clock::monotonic_now;
 use crate::frame_waits::WaitsFor;
 
 /// A window is filmed when its new pictures are at most this far apart.

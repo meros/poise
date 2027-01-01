@@ -9,7 +9,7 @@ use poise_wayland::Serial;
 
 use super::PoiseState;
 use super::toplevels::{plan_size, set_layout_states};
-use crate::desktop_compat::monotonic_now;
+use crate::clock::monotonic_now;
 
 /// New sizes for a window that come sooner after one another than this are a run of them.
 const SIZES_APART_MS: u64 = 100;

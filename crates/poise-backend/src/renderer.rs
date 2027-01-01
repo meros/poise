@@ -27,6 +27,7 @@ use smithay::utils::Rectangle;
 use smithay::wayland::shm::with_buffer_contents;
 use tracing::{info, warn};
 
+use crate::clock;
 use crate::memory_pressure::memory_pressure;
 use crate::nested::{collect_graph_buffer_ids, collect_graph_buffers};
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
@@ -127,7 +128,7 @@ impl<R> Scene<R> {
             replaceable: false,
             failed: None,
             until_lost: None,
-            looked_for_unshown: Instant::now(),
+            looked_for_unshown: clock::now(),
             renderer,
         }
     }
@@ -233,9 +234,9 @@ impl<R: Renderer + ?Sized> Scene<R> {
             else {
                 continue;
             };
-            let started = Instant::now();
+            let started = clock::now();
             let imported = self.renderer.import(id, &dmabuf, coding, opaque);
-            let took = started.elapsed();
+            let took = clock::since(started);
             if slowest.is_none_or(|(_, longest)| took > longest) {
                 slowest = Some((id, took));
             }
@@ -265,10 +266,10 @@ impl<R: Renderer + ?Sized> Scene<R> {
 
     /// Lets go of buffers that no frame has shown for a while, but those of `graph`.
     fn forget_unshown(&mut self, state: &mut PoiseState, graph: &RenderGraph) {
-        if self.looked_for_unshown.elapsed() < LOOK_FOR_UNSHOWN {
+        if clock::since(self.looked_for_unshown) < LOOK_FOR_UNSHOWN {
             return;
         }
-        self.looked_for_unshown = Instant::now();
+        self.looked_for_unshown = clock::now();
         let mut keep = Vec::new();
         collect_graph_buffer_ids(graph, &mut keep);
         let after = match TEST_UNSHOWN_KEPT_MS.load(Ordering::Relaxed) {

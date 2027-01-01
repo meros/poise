@@ -21,7 +21,7 @@ use smithay::{delegate_compositor, delegate_viewporter};
 use wayland_server::Resource;
 
 use super::{PoiseClientState, PoiseState, TrackedLayerSurface};
-use crate::desktop_compat::monotonic_now;
+use crate::clock::monotonic_now;
 
 pub(crate) use subsurfaces::SubsurfaceUpdate;
 pub use subsurfaces::TrackedSubsurface;

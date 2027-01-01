@@ -9,6 +9,7 @@ use smithay::input::pointer::{CursorImageStatus, MotionEvent};
 use smithay::utils::SERIAL_COUNTER;
 use tracing::warn;
 
+use crate::clock;
 use crate::state::PoiseState;
 
 /// How long an output that cannot present (failing flips) may hold back `locked`. Lock screens
@@ -97,7 +98,7 @@ impl PoiseState {
             return;
         };
         if !shown {
-            if since.elapsed() < LOCK_CONFIRM_TIMEOUT {
+            if clock::since(since) < LOCK_CONFIRM_TIMEOUT {
                 return;
             }
             warn!("an output did not present the lock screen in time; confirming the lock anyway");

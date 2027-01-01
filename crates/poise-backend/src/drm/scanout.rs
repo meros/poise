@@ -40,7 +40,8 @@ use poise_types::{AdaptiveSync, OutputId, OutputTransform};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use tracing::{debug, info, trace};
 
-use crate::desktop_compat::monotonic_now;
+use crate::clock;
+use crate::clock::monotonic_now;
 use crate::drm::drawing::Drawing;
 use crate::drm::evenness::{Evenness, Shown};
 use crate::drm::hdr::ScreenHdr;
@@ -276,7 +277,7 @@ impl KmsOutputPresenter {
             power,
             ramp: NightRamp::None,
             awake_since: None,
-            frame_done_at: Instant::now(),
+            frame_done_at: clock::now(),
             turns: Turns::default(),
             stats: OutputStats::default(),
             frame_steps: FrameSteps::default(),
@@ -342,7 +343,7 @@ impl KmsOutputPresenter {
     /// Whether this output has pending primary-plane or cursor-plane work to present.
     #[must_use]
     pub fn needs_work(&self) -> bool {
-        let now = Instant::now();
+        let now = clock::now();
         self.draw_at.is_none()
             && (self.has_changes()
                 || self.show.screen.gamma_due()
@@ -421,19 +422,19 @@ impl KmsOutputPresenter {
     /// miss is judged by when the screen changed, not by when the event loop got to the event.
     pub fn on_vblank(&mut self, commit: CommitId, kernel_flip: Option<Duration>) -> Option<bool> {
         let shown = self.show.shown(commit)?;
-        self.frame_done_at = Instant::now();
+        self.frame_done_at = clock::now();
         let gpu_done = shown.ready.and_then(|f| f.signaled_at());
         let sdr_showed = self.hdr.sdr_first_shows();
         if self.hdr.frame_shown() {
             info!(
                 output = %self.name,
-                since_wake_ms = self.awake_since.take().map(|t| t.elapsed().as_millis() as u64),
+                since_wake_ms = self.awake_since.take().map(|t| clock::since(t).as_millis() as u64),
                 "first HDR frame on the screen"
             );
         } else if !sdr_showed && self.hdr.sdr_first_shows() {
             info!(
                 output = %self.name,
-                since_wake_ms = self.awake_since.map(|t| t.elapsed().as_millis() as u64),
+                since_wake_ms = self.awake_since.map(|t| clock::since(t).as_millis() as u64),
                 "SDR picture on the screen after the sleep; HDR follows"
             );
         }
@@ -457,7 +458,7 @@ impl KmsOutputPresenter {
             });
         }
         if self.stats.record_vblank(
-            Instant::now(),
+            clock::now(),
             kernel_flip,
             gpu_done,
             (!self.vrr.active()).then(|| mode_vblank(&self.show.screen.mode)),
@@ -519,7 +520,7 @@ impl KmsOutputPresenter {
         self.pending_damage.mark_full();
         self.needs_redraw = true;
         let sdr_first = self.hdr.after_sleep(direct);
-        self.awake_since = sdr_first.then(Instant::now);
+        self.awake_since = sdr_first.then(clock::now);
         sdr_first
     }
 
@@ -550,7 +551,7 @@ impl KmsOutputPresenter {
         scene: &mut AnyScene,
     ) -> Result<PresentOutcome, FrameError> {
         self.frame_steps = FrameSteps::default();
-        if !self.power.may_render(Instant::now()) {
+        if !self.power.may_render(clock::now()) {
             return Ok(PresentOutcome::WaitingVBlank);
         }
         if self.vblank_pending() {
@@ -561,7 +562,7 @@ impl KmsOutputPresenter {
             // With a mode, `Card` tells the kernel that the link counts as good again, and the driver
             // trains it anew.
             self.show.screen.set_mode_again();
-            self.link.mode_set(Instant::now());
+            self.link.mode_set(clock::now());
         }
         let direct = state.output_mgmt.hdr_switch == HdrSwitch::Direct;
         if let Some(colours) = self.sync_color(card, direct) {
@@ -571,7 +572,7 @@ impl KmsOutputPresenter {
         let Some(output_rect) = state.output_rect_for(self.output_id) else {
             return Ok(PresentOutcome::WaitingVBlank);
         };
-        let began = Instant::now();
+        let began = clock::now();
 
         // ── Fast Path 0: Hardware Cursor-Plane-Only Update (zero GLES3 work) ──
         if !self.needs_redraw && !self.pending_damage.is_dirty() && self.cursor_dirty {
@@ -605,9 +606,9 @@ impl KmsOutputPresenter {
             state.set_vrr_active(self.output_id, self.vrr.active());
         }
 
-        let planning = Instant::now();
+        let planning = clock::now();
         let mut plan = self.plan_frame(card, state, output_rect, vrr_changed);
-        self.frame_steps.plan = planning.elapsed();
+        self.frame_steps.plan = clock::since(planning);
         let sent = self.carry_out(card, state, scene, &mut plan, began);
         if covered && matches!(sent, Ok(PresentOutcome::Composited { .. })) {
             self.stats
@@ -819,23 +820,23 @@ impl KmsOutputPresenter {
         slot: &Slot<CardBuffer>,
         graph: &RenderGraph,
     ) -> Result<(Dmabuf, Option<Fence>), String> {
-        let started = Instant::now();
+        let started = clock::now();
         self.frame_steps.slowest_import = scene.import_and_time(state, graph);
         let sampled = collect_graph_buffers(graph, state);
-        let imported = Instant::now();
+        let imported = clock::now();
         self.frame_steps.import += imported - started;
 
         if let CursorPlanePlan::SoftwareComposite { .. } = graph.kms_plan.cursor {
             self.give_themed_pointer(state, scene);
         }
-        let cursor_done = Instant::now();
+        let cursor_done = clock::now();
         self.frame_steps.cursor += cursor_done - imported;
         // A new picture is decoded off this thread; this only uploads one that is ready.
         scene.ensure_wallpaper(state, false);
-        self.frame_steps.wallpaper += cursor_done.elapsed();
+        self.frame_steps.wallpaper += clock::since(cursor_done);
 
         let drawn = self.draw.draw(scene, slot, graph, clear_color(state))?;
-        self.frame_steps.draw += imported.elapsed();
+        self.frame_steps.draw += clock::since(imported);
         self.frame_steps.gl = drawn.times;
         self.stats.missing_textures += drawn.missing_textures as u64;
         state.retain_buffers_until_fence(sampled, drawn.done.as_ref());
@@ -849,11 +850,11 @@ impl KmsOutputPresenter {
         card: &mut Card,
         frame: &NewFrame<FrameBuffer>,
     ) -> Result<Sent, FrameError> {
-        let started = Instant::now();
+        let started = clock::now();
         let sets_mode = self.show.screen.sets_mode(card);
         let link_was = self.link_before_switch(card);
         let sent = self.show.show(card, frame);
-        self.frame_steps.show += started.elapsed();
+        self.frame_steps.show += clock::since(started);
         if sent.is_err() && self.power.lit() && !card.is_lit(self.show.screen.crtc) {
             self.went_dark();
         }
@@ -884,14 +885,14 @@ impl KmsOutputPresenter {
         self.show.keep(sent, frame);
         self.power.committed();
         self.stats
-            .record_submit(Instant::now(), monotonic_now(), direct);
+            .record_submit(clock::now(), monotonic_now(), direct);
         let (steps, times) = (&self.frame_steps, &mut self.stats.steps);
         times.plan.add(steps.plan);
         if !direct {
             times.draw.add(steps.import + steps.draw);
         }
         times.show.add(steps.show);
-        self.vrr.content_submitted(Instant::now());
+        self.vrr.content_submitted(clock::now());
         self.needs_redraw = false;
         self.cursor_dirty = false;
         if direct {

@@ -7,6 +7,7 @@ mod app_drag;
 pub mod auto_renderer;
 pub mod capture;
 mod clients;
+pub mod clock;
 pub mod counters;
 pub mod desktop_compat;
 pub mod dnd_icon;

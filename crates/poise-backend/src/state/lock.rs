@@ -6,6 +6,7 @@
 //!
 //! [`Clients::is_locked`]: poise_wayland::Clients::is_locked
 
+use crate::clock;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -36,7 +37,7 @@ impl LockScreens {
     pub(super) fn new() -> Self {
         Self {
             surfaces: BTreeMap::new(),
-            since: Instant::now(),
+            since: clock::now(),
         }
     }
 
@@ -101,7 +102,7 @@ impl PoiseState {
         } else {
             warn!("session lock: another lock client takes over");
         }
-        self.lock_screens.since = Instant::now();
+        self.lock_screens.since = clock::now();
         // Only from the desktop: after a lock client that died nothing may show through.
         self.start_lock_fade(was_open);
         self.cancel_app_drag();

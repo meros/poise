@@ -18,7 +18,7 @@
 //!
 //! `pings` keeps the questions. This file asks them and tells what came of it.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use calloop::RegistrationToken;
 use calloop::timer::{TimeoutAction, Timer};
@@ -33,6 +33,7 @@ mod pings;
 
 use pings::{Ping, Pings};
 
+use crate::clock;
 use crate::state::PoiseState;
 
 /// How long a client may take to answer a ping before it counts as not responding.
@@ -87,7 +88,7 @@ impl PoiseState {
         let alarm = alarm
             .map_err(|err| warn!("xdg ping: cannot schedule the timeout: {err}"))
             .ok();
-        let sent = Instant::now();
+        let sent = clock::now();
         self.xdg_ping.sent(
             id,
             Ping {
@@ -117,7 +118,7 @@ impl PoiseState {
 
     /// The client `id` answered.
     pub(crate) fn xdg_client_pong(&mut self, id: &ClientId) {
-        let Some(answer) = self.xdg_ping.answered(id, Instant::now()) else {
+        let Some(answer) = self.xdg_ping.answered(id, clock::now()) else {
             return;
         };
         if let Some(alarm) = answer.alarm {
@@ -149,7 +150,7 @@ impl PoiseState {
                 window = ping.window.raw(),
                 app_id = %self.ping_app_ids(id).join(","),
                 reason = reason.as_str(),
-                waited_ms = ping.sent.elapsed().as_millis() as u64,
+                waited_ms = clock::since(ping.sent).as_millis() as u64,
                 "client not responding"
             );
         }
@@ -189,7 +190,7 @@ impl PoiseState {
                 json!({
                     "windows": self.ping_windows(id).iter().map(|w| w.raw()).collect::<Vec<_>>(),
                     "app_ids": self.ping_app_ids(id),
-                    "silent_ms": since.elapsed().as_millis() as u64,
+                    "silent_ms": clock::since(since).as_millis() as u64,
                 })
             })
             .collect();
