@@ -8,7 +8,9 @@ use std::time::Duration;
 use fussy::client::RawClient;
 use poise_math::ColorDescription;
 use poise_types::{OutputId, OutputModeInfo, OutputTransform, SurfaceId};
-use poise_wayland::{ClientEvent, ClientHost, Clients, Head, HeadState, NewPicture, ScreenInfo};
+use poise_wayland::{
+    ClientEvent, ClientHost, Clients, Head, HeadState, NewPicture, Offer, ScreenInfo,
+};
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
     add_pre_commit_hook, with_states,
@@ -244,12 +246,24 @@ pub struct Desk {
 
 impl Desk {
     pub fn new() -> Self {
+        let desk = Self::offering(Offer::ALL);
+        desk.seat();
+        desk
+    }
+
+    /// Apps have a seat to name from now on.
+    pub fn seat(&self) {
+        let handle = self.display.handle();
+        handle.create_global::<TestHost, WlSeat, ()>(5, ());
+    }
+
+    /// A server with `offers`, pictures in memory and no seat.
+    pub fn offering(offers: &[Offer]) -> Self {
         let display = Display::new().expect("display");
         let handle = display.handle();
-        handle.create_global::<TestHost, WlSeat, ()>(5, ());
         handle.create_global::<TestHost, WlShm, ()>(1, ());
         let host = TestHost {
-            clients: Clients::new(&handle),
+            clients: Clients::new(&handle, offers),
             heard: Vec::new(),
             now: 0,
             new_wishes: Vec::new(),

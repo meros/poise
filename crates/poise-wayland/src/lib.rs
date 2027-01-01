@@ -35,12 +35,15 @@
 //!
 //! # To add a protocol
 //!
-//! A file with the names of its objects (`mod wire`), an [`Interface`](dispatch::Interface) for each kind of
-//! them, its state as a field of [`Clients`], and its events in [`event`]. The data of an object is any type
-//! of the file: [`Of`](dispatch::Of) wraps it. Each [`Global`](dispatch::Global) is announced in
-//! [`Clients::new`], and says who may see it (`AUDIENCE`) and what an app hears when it binds (`bound`). If
-//! each screen means something to it, [`Clients::set_screens`] says so. The host calls [`delegate!`] once and
-//! needs no other change for it.
+//! - Its file: the names of its objects (`mod wire`), an [`Interface`](dispatch::Interface) for each kind of
+//!   them, and its state. The data of an object is any type of the file: [`Of`](dispatch::Of) wraps it. A
+//!   [`Global`](dispatch::Global) says who may see it (`AUDIENCE`) and what an app hears when it binds
+//!   (`bound`).
+//! - Its line in the list of `protocols.rs`. From there come its field in [`Clients`], its [`Offer`], and what
+//!   `poise-host` lets through.
+//! - Its events in [`event`].
+//!
+//! The host calls [`delegate!`] once, names what it [offers](Offer), and needs no other change for it.
 
 mod activation;
 mod alpha_modifier;
@@ -59,13 +62,13 @@ pub mod event;
 mod fractional_scale;
 mod gamma_control;
 mod global_shortcuts;
-mod globals;
 mod idle_inhibit;
 mod idle_notify;
 mod lock;
 mod output_management;
 mod own;
 mod presentation;
+mod protocols;
 mod region;
 mod said;
 mod screens;
@@ -96,10 +99,10 @@ pub use event::{
     LayerEvent, LockEvent, PopupEvent, SandboxEvent, ScreenEvent, ShellEvent, SurfaceEvent,
     ToplevelEvent,
 };
-pub use globals::globals;
 pub use lock::NewPicture;
 pub use output_management::{Head, HeadState, HeadWish, LayoutId, LayoutResult, ModeWish};
 pub use presentation::{Flip, Refresh, Shown};
+pub use protocols::{Offer, globals};
 pub use region::region_steps;
 pub use said::Said;
 pub use screens::ScreenInfo;

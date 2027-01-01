@@ -15,8 +15,9 @@ use wayland_server::backend::ObjectId;
 use wayland_server::{DataInit, New, Resource, WEnum};
 
 use crate::dispatch::{Call, Global, Host, Interface, OfScreen, OfSurface, Plain};
+use crate::protocols::ForEachScreen;
 use crate::surfaces::Only;
-use crate::{ClientEvent, Clients, SurfaceEvent};
+use crate::{ClientEvent, Clients, ScreenInfo, SurfaceEvent};
 
 use params::Params;
 use wire::wp_image_description_v1::Cause;
@@ -74,35 +75,6 @@ impl Colors {
         self.last
     }
 
-    pub(crate) fn add_screen(&mut self, screen: OutputId) {
-        let identity = self.next();
-        let objects = Vec::new();
-        let new = OfOneScreen { identity, objects };
-        self.screens.insert(screen, new);
-    }
-
-    pub(crate) fn remove_screen(&mut self, screen: OutputId) {
-        self.screens.remove(&screen);
-    }
-
-    /// The colours of `screen` are others now.
-    pub(crate) fn screen_changed(&mut self, screen: OutputId) {
-        let identity = self.next();
-        if let Some(screen) = self.screens.get_mut(&screen) {
-            screen.identity = identity;
-            for object in &screen.objects {
-                object.image_description_changed();
-            }
-        }
-        for feedback in &self.feedbacks {
-            if feedback.version() >= 2 {
-                feedback.preferred_changed2((identity >> 32) as u32, identity as u32);
-            } else {
-                feedback.preferred_changed((identity as u32).max(1));
-            }
-        }
-    }
-
     fn make<H: Host>(
         &mut self,
         object: New<wire::WpImageDescriptionV1>,
@@ -125,6 +97,39 @@ impl Colors {
         } else {
             object.ready((identity as u32).max(1));
         }
+    }
+}
+
+impl ForEachScreen for Colors {
+    fn screen_came(&mut self, screen: OutputId) {
+        let identity = self.next();
+        let objects = Vec::new();
+        let new = OfOneScreen { identity, objects };
+        self.screens.insert(screen, new);
+    }
+
+    fn screen_changed(&mut self, now: &ScreenInfo, old: &ScreenInfo) {
+        if now.colors == old.colors {
+            return;
+        }
+        let identity = self.next();
+        if let Some(screen) = self.screens.get_mut(&now.id) {
+            screen.identity = identity;
+            for object in &screen.objects {
+                object.image_description_changed();
+            }
+        }
+        for feedback in &self.feedbacks {
+            if feedback.version() >= 2 {
+                feedback.preferred_changed2((identity >> 32) as u32, identity as u32);
+            } else {
+                feedback.preferred_changed((identity as u32).max(1));
+            }
+        }
+    }
+
+    fn screen_gone(&mut self, screen: OutputId) {
+        self.screens.remove(&screen);
     }
 }
 

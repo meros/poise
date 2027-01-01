@@ -9,6 +9,7 @@ use poise_types::OutputId;
 use wayland_server::{DataInit, Resource};
 
 use crate::dispatch::{Audience, Call, Global, Host, Interface, OfScreen, Plain};
+use crate::protocols::ForEachScreen;
 use crate::{ClientEvent, Clients, ScreenEvent};
 
 /// The names that the protocol gives its objects.
@@ -30,7 +31,7 @@ struct Gamma {
 }
 
 impl Gammas {
-    pub(crate) fn fail(&mut self, screen: OutputId) {
+    fn fail(&mut self, screen: OutputId) {
         if let Some(gamma) = self.0.remove(&screen) {
             gamma.object.failed();
         }
@@ -38,6 +39,12 @@ impl Gammas {
 
     fn of(&self, object: &wire::ZwlrGammaControlV1, screen: OutputId) -> Option<&Gamma> {
         self.0.get(&screen).filter(|g| g.object == *object)
+    }
+}
+
+impl ForEachScreen for Gammas {
+    fn screen_gone(&mut self, screen: OutputId) {
+        self.fail(screen);
     }
 }
 
