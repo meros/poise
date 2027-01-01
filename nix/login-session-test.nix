@@ -159,6 +159,11 @@ let
           s = ready()
           unharmed(before, app, "unplugging")
 
+      with subtest("the keyboard works after every console switch, however quick"):
+          console_switches()
+          unharmed(before, app, "the console switches")
+          assert ready()["poise_pid"] == s["poise_pid"], "Poise started again"
+
       with subtest("a killed Poise comes back"):
           machine.succeed(f"kill -KILL {s['poise_pid']}")
           s = ready(s["poise_pid"])
@@ -290,6 +295,11 @@ let
           login()
           plain_poise("running Poise without poise-host, as asked")
 
+      with subtest("without the host the keyboard works after every console switch too"):
+          login()
+          session_up(POISE)
+          console_switches()
+
       with subtest("without the host a Poise that dies returns to the greeter"):
           login()
           session_up(POISE)
@@ -354,6 +364,7 @@ pkgs.testers.runNixOSTest {
       "L+ ${profile} - - - - ${first}"
       "L+ /home/alice/.config/sway/config - - - - ${pkgs.writeText "sway-config" ''
         bindsym Mod4+1 workspace number 1
+        bindsym F9 exec touch /tmp/typed
         ${startupLine}
       ''}"
     ];
@@ -492,6 +503,27 @@ pkgs.testers.runNixOSTest {
         machine.execute(user(f"{sock} swaymsg exit"))
         machine.wait_until_fails(f"pgrep -u alice -f '{compositor}'", timeout=guard(30))
         session_down(compositor)
+
+    def typed(when):
+        # A real key, through the kernel and logind, runs the binding for F9.
+        machine.succeed("rm -f /tmp/typed")
+        for _ in range(guard(20)):
+            machine.send_key("f9")
+            if machine.execute("timeout 1 sh -c 'until test -e /tmp/typed; do sleep 0.05; done'")[0] == 0:
+                return
+        raise Exception(f"{when}: no key reaches Poise")
+
+    def console_switches():
+        """Away and back, with the real logind. When our console is in front again before logind looks, it
+        takes the devices and says nothing."""
+        vt = machine.succeed("loginctl show-session $(loginctl show-user alice -P Display) -P VTNr").strip()
+        typed("before any switch")
+        once = lambda away: f"chvt 6; sleep {away}; chvt {vt}"
+        for away in [0, 0, 0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.3, 1]:
+            machine.succeed(once(away))
+            typed(f"after {away} s on another console")
+        machine.succeed("; ".join([once(0)] * 5))
+        typed("after five switches in a row")
 
     # ---- Under poise-host --------------------------------------------------------------------
 
