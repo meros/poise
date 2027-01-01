@@ -16,18 +16,9 @@ use std::collections::HashMap;
 use poise_math::{Mat4, Point, Rect};
 use poise_scene::{SceneNodeId, SceneNodeKind};
 use poise_types::{SurfaceId, WindowId};
-use poise_wayland::{Adjust, Place, Positioner, Side};
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_positioner::{
-    Anchor, ConstraintAdjustment, Gravity,
-};
+use poise_wayland::{Place, PopupEvent, Positioner};
 use smithay::reexports::wayland_server::Resource;
-use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Rectangle};
-use smithay::wayland::compositor::with_states;
-use smithay::wayland::shell::xdg::{
-    PopupSurface, PositionerState, SurfaceCachedState, XdgPopupSurfaceData,
-};
 
 use crate::state::PoiseState;
 
@@ -39,8 +30,8 @@ const LAYER_POPUP_Z_OFFSET: i32 = 100;
 
 /// One tracked `xdg_popup`.
 pub struct TrackedPopup {
-    pub surface: PopupSurface,
-    pub surface_id: SurfaceId,
+    /// The window, menu or panel that it hangs from.
+    pub parent: Option<SurfaceId>,
     pub scene_node: SceneNodeId,
     /// Root toplevel window the popup chain belongs to (for hit-test attribution).
     pub window: Option<WindowId>,
@@ -55,10 +46,10 @@ pub struct TrackedPopup {
     pub shown: bool,
 }
 
-/// All live popups keyed by their `wl_surface`.
+/// All live popups by their surface.
 #[derive(Default)]
 pub struct PopupTracker {
-    pub popups: HashMap<ObjectId, TrackedPopup>,
+    pub popups: HashMap<SurfaceId, TrackedPopup>,
     /// How many grabs there have been.
     grabs: u64,
 }
@@ -66,109 +57,36 @@ pub struct PopupTracker {
 impl PopupTracker {
     /// Scene node of a popup surface, so its own subsurfaces can attach to it.
     #[must_use]
-    pub fn scene_node_for(&self, surface: &ObjectId) -> Option<SceneNodeId> {
-        self.popups.get(surface).map(|p| p.scene_node)
+    pub fn scene_node_for(&self, surface: SurfaceId) -> Option<SceneNodeId> {
+        self.popups.get(&surface).map(|p| p.scene_node)
     }
 
     #[must_use]
-    pub fn window_for(&self, surface: &ObjectId) -> Option<WindowId> {
-        self.popups.get(surface).and_then(|p| p.window)
+    pub fn window_for(&self, surface: SurfaceId) -> Option<WindowId> {
+        self.popups.get(&surface).and_then(|p| p.window)
     }
 
     #[must_use]
-    pub fn parent_of(&self, surface: &ObjectId) -> Option<WlSurface> {
-        self.popups.get(surface)?.surface.get_parent_surface()
+    pub fn parent_of(&self, surface: SurfaceId) -> Option<SurfaceId> {
+        self.popups.get(&surface)?.parent
+    }
+
+    /// The surface that is not a popup at the root of the chain of `popup`.
+    fn root_of(&self, popup: SurfaceId) -> Option<SurfaceId> {
+        let mut parent = self.parent_of(popup)?;
+        // Bounded: a client can name parents in a circle.
+        for _ in 0..self.popups.len() {
+            let Some(next) = self.popups.get(&parent) else {
+                break;
+            };
+            parent = next.parent?;
+        }
+        Some(parent)
     }
 }
 
-fn to_rect(r: Rectangle<i32, Logical>) -> Rect {
-    Rect::new(
-        r.loc.x as f32,
-        r.loc.y as f32,
-        r.size.w as f32,
-        r.size.h as f32,
-    )
-}
-
-/// The rules of a popup in `poise-wayland`'s words, until the protocol is there too (#285).
-fn rules_of(p: &PositionerState) -> Positioner {
-    let anchor = match p.anchor_edges {
-        Anchor::Top => (Side::Middle, Side::Start),
-        Anchor::Bottom => (Side::Middle, Side::End),
-        Anchor::Left => (Side::Start, Side::Middle),
-        Anchor::Right => (Side::End, Side::Middle),
-        Anchor::TopLeft => (Side::Start, Side::Start),
-        Anchor::BottomLeft => (Side::Start, Side::End),
-        Anchor::TopRight => (Side::End, Side::Start),
-        Anchor::BottomRight => (Side::End, Side::End),
-        _ => (Side::Middle, Side::Middle),
-    };
-    let gravity = match p.gravity {
-        Gravity::Top => (Side::Middle, Side::Start),
-        Gravity::Bottom => (Side::Middle, Side::End),
-        Gravity::Left => (Side::Start, Side::Middle),
-        Gravity::Right => (Side::End, Side::Middle),
-        Gravity::TopLeft => (Side::Start, Side::Start),
-        Gravity::BottomLeft => (Side::Start, Side::End),
-        Gravity::TopRight => (Side::End, Side::Start),
-        Gravity::BottomRight => (Side::End, Side::End),
-        _ => (Side::Middle, Side::Middle),
-    };
-    let may = |flip, slide, resize| Adjust {
-        flip: p.constraint_adjustment.contains(flip),
-        slide: p.constraint_adjustment.contains(slide),
-        resize: p.constraint_adjustment.contains(resize),
-    };
-    Positioner {
-        size: (p.rect_size.w, p.rect_size.h),
-        anchor_rect: place_of(p.anchor_rect),
-        anchor,
-        gravity,
-        offset: (p.offset.x, p.offset.y),
-        adjust: (
-            may(
-                ConstraintAdjustment::FlipX,
-                ConstraintAdjustment::SlideX,
-                ConstraintAdjustment::ResizeX,
-            ),
-            may(
-                ConstraintAdjustment::FlipY,
-                ConstraintAdjustment::SlideY,
-                ConstraintAdjustment::ResizeY,
-            ),
-        ),
-        reactive: p.reactive,
-    }
-}
-
-fn place_of(r: Rectangle<i32, Logical>) -> Place {
-    Place {
-        x: r.loc.x,
-        y: r.loc.y,
-        w: r.size.w,
-        h: r.size.h,
-    }
-}
-
-fn rectangle_of(p: Place) -> Rectangle<i32, Logical> {
-    Rectangle::new((p.x, p.y).into(), (p.w, p.h).into())
-}
-
-/// Committed `xdg_surface.set_window_geometry` of a surface (`None` when unset).
-pub(crate) fn window_geometry(surface: &WlSurface) -> Option<Rect> {
-    with_states(surface, |states| {
-        states
-            .cached_state
-            .get::<SurfaceCachedState>()
-            .current()
-            .geometry
-            .map(to_rect)
-    })
-}
-
-/// Window geometry offset of a surface (0,0 when unset).
-fn window_geometry_offset(surface: &WlSurface) -> Point {
-    window_geometry(surface).map_or(Point::ZERO, |g| g.origin())
+pub(crate) const fn to_rect(p: Place) -> Rect {
+    Rect::new(p.x as f32, p.y as f32, p.w as f32, p.h as f32)
 }
 
 impl PoiseState {
@@ -177,15 +95,14 @@ impl PoiseState {
     /// surface, or another popup). `None` when the parent is unknown.
     pub(crate) fn popup_parent_transform_info(
         &self,
-        parent: &WlSurface,
+        parent: SurfaceId,
     ) -> Option<(Point, bool, Mat4, f32, Option<Rect>)> {
-        let key = parent.id();
-        let node_id = if let Some(&win) = self.surface_to_window.get(&key) {
+        let node_id = if let Some(&win) = self.surface_to_window.get(&parent) {
             self.window_anchor(win)?
-        } else if let Some(p) = self.popups.popups.get(&key) {
+        } else if let Some(p) = self.popups.popups.get(&parent) {
             p.scene_node
         } else {
-            self.layer_surfaces.get(&key).map(|l| l.scene_node)?
+            self.layer_surfaces.get(&parent).map(|l| l.scene_node)?
         };
         let node = self.scene.get(node_id)?;
         let offset = match node.kind {
@@ -210,27 +127,34 @@ impl PoiseState {
 
     /// Top-left corner, in unscaled layout coordinates, of the buffer of a popup's parent
     /// (a managed toplevel window or another popup). `None` when the parent is unknown.
-    fn popup_parent_origin(&self, parent: &WlSurface) -> Option<(Point, bool)> {
+    fn popup_parent_origin(&self, parent: SurfaceId) -> Option<(Point, bool)> {
         let (origin, visible, ..) = self.popup_parent_transform_info(parent)?;
         Some((origin, visible))
     }
 
     /// The window that `parent`, a window or a popup, belongs to.
-    fn popup_window(&self, parent: &WlSurface) -> Option<WindowId> {
-        let key = parent.id();
-        let window = self.surface_to_window.get(&key).copied();
-        window.or_else(|| self.popups.popups.get(&key)?.window)
+    fn popup_window(&self, parent: SurfaceId) -> Option<WindowId> {
+        let window = self.surface_to_window.get(&parent).copied();
+        window.or_else(|| self.popups.window_for(parent))
     }
 
-    /// Where `positioner` puts a popup of `parent` on the output under it. `None` when the parent
+    /// Where the window geometry of `surface` begins in it.
+    fn window_geometry_offset(&self, surface: SurfaceId) -> Point {
+        let geometry = self.xdg.window_geometry(surface);
+        geometry.map_or(Point::ZERO, |g| Point::new(g.x as f32, g.y as f32))
+    }
+
+    /// What the popup `surface` hangs from.
+    pub(crate) fn popup_parent(&self, surface: &WlSurface) -> Option<WlSurface> {
+        let parent = self.popups.parent_of(self.clients.surfaces.id(surface)?)?;
+        self.clients.surfaces.object(parent).cloned()
+    }
+
+    /// Where `rules` put a popup of `parent` on the output under it. `None` when the parent
     /// is unknown.
-    fn popup_place(
-        &self,
-        parent: &WlSurface,
-        positioner: &PositionerState,
-    ) -> Option<Rectangle<i32, Logical>> {
+    fn popup_place(&self, parent: SurfaceId, rules: &Positioner) -> Option<Place> {
         let (origin, _) = self.popup_parent_origin(parent)?;
-        let parent_geo = window_geometry_offset(parent);
+        let parent_geo = self.window_geometry_offset(parent);
         // Positioner coordinates are relative to the parent's window geometry.
         let anchor_origin = Point::new(origin.x + parent_geo.x, origin.y + parent_geo.y);
         // A window shown at another scale is drawn around its center, its popups with it.
@@ -257,61 +181,85 @@ impl PoiseState {
             w: output.w.round() as i32,
             h: output.h.round() as i32,
         };
-        Some(rectangle_of(rules_of(positioner).place_in(bounds)))
+        Some(rules.place_in(bounds))
     }
 
-    /// Unconstrain a popup against the output under its parent and store the result as the
-    /// popup's pending geometry.
-    fn place_popup(&self, surface: &PopupSurface, positioner: PositionerState) {
-        let geometry = surface
-            .get_parent_surface()
-            .and_then(|parent| self.popup_place(&parent, &positioner))
-            .unwrap_or_else(|| rectangle_of(rules_of(&positioner).place()));
-        surface.with_pending_state(|state| {
-            state.geometry = geometry;
-            state.positioner = positioner;
-        });
+    /// Put a popup on the output under its parent, as its rules say. Its app is told by the caller.
+    fn place_popup(&mut self, surface: SurfaceId, rules: &Positioner) {
+        let parent = self.popups.parent_of(surface);
+        let place = parent
+            .and_then(|parent| self.popup_place(parent, rules))
+            .unwrap_or_else(|| rules.place());
+        self.xdg.place_popup(surface, place);
     }
 
     /// Place a popup in sight anew when it asked for that (`xdg_positioner.set_reactive`) and has
     /// to fit in something else than before: its window moved, say, or the screen changed.
-    fn replace_reactive_popup(&self, popup: &TrackedPopup) {
-        let surface = &popup.surface;
-        let (positioner, old) = surface.with_pending_state(|s| (s.positioner, s.geometry));
+    fn replace_reactive_popup(&mut self, surface: SurfaceId) {
+        let popup = self.popups.popups.get(&surface);
         // Before its first buffer the client may not have seen the configure that it opens with.
-        if !positioner.reactive || !popup.shown {
+        let Some(parent) = popup.filter(|p| p.shown).and_then(|p| p.parent) else {
             return;
-        }
-        let Some(parent) = surface.get_parent_surface() else {
+        };
+        let rules = self.xdg.popup_rules(surface);
+        let Some(rules) = rules.filter(|rules| rules.reactive) else {
             return;
         };
         if !self
-            .popup_parent_origin(&parent)
+            .popup_parent_origin(parent)
             .is_some_and(|(_, visible)| visible)
         {
             return;
         }
-        let Some(new) = self.popup_place(&parent, &positioner) else {
+        let (Some(old), Some(new)) = (
+            self.xdg.popup_place(surface),
+            self.popup_place(parent, &rules),
+        ) else {
             return;
         };
         if new == old {
             return;
         }
-        surface.with_pending_state(|s| s.geometry = new);
-        if surface.send_configure().is_err() {
+        self.xdg.place_popup(surface, new);
+        if !self.xdg.configure_popup(surface) {
             // The client has yet to take the positioner that asks for this. Next time, then.
-            surface.with_pending_state(|s| s.geometry = old);
+            self.xdg.place_popup(surface, old);
         }
     }
 
-    /// `XdgShellHandler::new_popup`: place, configure, and add a scene node.
-    pub(crate) fn track_new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
-        self.place_popup(&surface, positioner);
-        let _ = surface.send_configure();
+    pub(crate) fn popup_event(&mut self, event: PopupEvent) {
+        match event {
+            PopupEvent::Opened {
+                surface,
+                parent,
+                rules,
+            } => self.popup_opened(surface, parent, &rules),
+            PopupEvent::Grabbed { surface } => self.popup_grabbed(surface),
+            PopupEvent::Moved {
+                surface,
+                rules,
+                token,
+            } => {
+                self.place_popup(surface, &rules);
+                self.xdg.answer_moved_popup(surface, token);
+                self.sync_popup_rects();
+            }
+            PopupEvent::Closed { surface } => self.popup_closed(surface),
+        }
+    }
 
-        let wl_surface = surface.wl_surface().clone();
-        let (window, depth, base_z) = self.popup_stacking(surface.get_parent_surface().as_ref());
-        let sid = self.ensure_surface_id(&wl_surface);
+    /// Place a new popup, tell its app, and add a scene node.
+    fn popup_opened(&mut self, surface: SurfaceId, parent: Option<SurfaceId>, rules: &Positioner) {
+        let Some(object) = self.clients.surfaces.object(surface).cloned() else {
+            return;
+        };
+        let place = parent.and_then(|parent| self.popup_place(parent, rules));
+        let place = place.unwrap_or_else(|| rules.place());
+        self.xdg.place_popup(surface, place);
+        self.xdg.configure_popup(surface);
+
+        let (window, depth, base_z) = self.popup_stacking(parent);
+        let sid = self.ensure_surface_id(&object);
         let scene_node = self.scene.add_node(
             self.scene.root,
             SceneNodeKind::SurfaceInstance {
@@ -326,10 +274,9 @@ impl PoiseState {
             n.visible = false;
         }
         self.popups.popups.insert(
-            wl_surface.id(),
+            surface,
             TrackedPopup {
-                surface,
-                surface_id: sid,
+                parent,
                 scene_node,
                 window,
                 depth,
@@ -338,12 +285,12 @@ impl PoiseState {
                 shown: false,
             },
         );
-        self.update_surface_output(&wl_surface);
+        self.update_surface_output(&object);
     }
 
     /// Root window, nesting depth and base z of a popup whose parent is `parent`.
-    fn popup_stacking(&self, parent: Option<&WlSurface>) -> (Option<WindowId>, i32, i32) {
-        let Some(key) = parent.map(Resource::id) else {
+    fn popup_stacking(&self, parent: Option<SurfaceId>) -> (Option<WindowId>, i32, i32) {
+        let Some(key) = parent else {
             return (None, 1, POPUP_BASE_Z);
         };
         if let Some(&w) = self.surface_to_window.get(&key) {
@@ -361,23 +308,14 @@ impl PoiseState {
         }
     }
 
-    /// `zwlr_layer_surface_v1.get_popup`: give a popup made with a null parent its layer
-    /// surface as parent, then place, stack and configure it again against that parent.
-    pub(crate) fn adopt_layer_popup(&mut self, parent: WlSurface, surface: &PopupSurface) {
-        if surface.get_parent_surface().is_some() {
-            // The protocol requires a null parent; keep the one the client gave.
-            return;
-        }
-        with_states(surface.wl_surface(), |states| {
-            if let Some(data) = states.data_map.get::<XdgPopupSurfaceData>() {
-                data.lock().expect("popup data lock").parent = Some(parent.clone());
-            }
-        });
-        let (window, depth, base_z) = self.popup_stacking(Some(&parent));
-        let key = surface.wl_surface().id();
-        let Some(p) = self.popups.popups.get_mut(&key) else {
+    /// `zwlr_layer_surface_v1.get_popup`: the popup `surface`, made with a null parent, has the
+    /// panel `parent` as its parent. Place, stack and configure it again against that.
+    pub(crate) fn adopt_layer_popup(&mut self, parent: SurfaceId, surface: SurfaceId) {
+        let (window, depth, base_z) = self.popup_stacking(Some(parent));
+        let Some(p) = self.popups.popups.get_mut(&surface) else {
             return;
         };
+        p.parent = Some(parent);
         p.window = window;
         p.depth = depth;
         p.base_z = base_z;
@@ -386,45 +324,34 @@ impl PoiseState {
         if let Some(n) = self.scene.get_mut(scene_node) {
             n.z_index = base_z + depth;
         }
-        let positioner = surface.with_pending_state(|s| s.positioner);
-        self.place_popup(surface, positioner);
-        let _ = surface.send_configure();
-        self.update_surface_output(surface.wl_surface());
+        if let Some(rules) = self.xdg.popup_rules(surface) {
+            self.place_popup(surface, &rules);
+        }
+        self.xdg.configure_popup(surface);
+        if let Some(object) = self.clients.surfaces.object(surface).cloned() {
+            self.update_surface_output(&object);
+        }
         self.sync_popup_rects();
         if grabbed {
             self.refresh_keyboard_focus();
         }
     }
 
-    /// `XdgShellHandler::reposition_request`.
-    pub(crate) fn reposition_popup(
-        &mut self,
-        surface: &PopupSurface,
-        positioner: PositionerState,
-        token: u32,
-    ) {
-        self.place_popup(surface, positioner);
-        // With the configure of the new place.
-        surface.send_repositioned(token);
-        self.sync_popup_rects();
-    }
-
-    /// `XdgShellHandler::popup_destroyed`.
-    pub(crate) fn untrack_popup(&mut self, surface: &PopupSurface) {
-        let key = surface.wl_surface().id();
-        if let Some(p) = self.popups.popups.remove(&key) {
+    fn popup_closed(&mut self, surface: SurfaceId) {
+        if let Some(p) = self.popups.popups.remove(&surface) {
             self.scene.remove_node(p.scene_node);
-            self.forget_content(&key);
+            if let Some(object) = self.clients.surfaces.object(surface).map(Resource::id) {
+                self.forget_content(&object);
+            }
             if p.grab.is_some() {
                 self.refresh_keyboard_focus();
             }
         }
     }
 
-    /// `XdgShellHandler::grab`: an outside click dismisses the chain, and the popup gets the
-    /// keyboard.
-    pub(crate) fn grab_popup(&mut self, surface: &PopupSurface) {
-        if let Some(p) = self.popups.popups.get_mut(&surface.wl_surface().id()) {
+    /// An outside click dismisses the chain, and the popup gets the keyboard.
+    fn popup_grabbed(&mut self, surface: SurfaceId) {
+        if let Some(p) = self.popups.popups.get_mut(&surface) {
             self.popups.grabs += 1;
             p.grab = Some(self.popups.grabs);
             self.refresh_keyboard_focus();
@@ -435,83 +362,63 @@ impl PoiseState {
     /// the popup of it that took a grab last, as in xdg-shell ("the top most grabbing popup will
     /// always have keyboard focus"), or itself.
     pub(crate) fn keys_go_to(&self, root: WlSurface) -> WlSurface {
-        let grabs = self.popups.popups.values().filter_map(|p| {
-            let ours = p.surface.alive() && self.popup_root(&p.surface).as_ref() == Some(&root);
-            Some((p.grab.filter(|_| ours)?, p))
+        let id = self.clients.surfaces.id(&root);
+        let grabs = self.popups.popups.iter().filter_map(|(surface, p)| {
+            let ours = id.is_some() && self.popups.root_of(*surface) == id;
+            let object = self.clients.surfaces.object(*surface);
+            Some((p.grab.filter(|_| ours)?, object?))
         });
-        grabs
-            .max_by_key(|(grab, _)| *grab)
-            .map_or(root, |(_, p)| p.surface.wl_surface().clone())
+        let newest = grabs.max_by_key(|(grab, _)| *grab);
+        newest.map(|(_, popup)| popup.clone()).unwrap_or(root)
     }
 
     /// What has the keyboard when the keys go to `surface`: for a popup what it hangs from.
     pub(crate) fn keys_owner(&self, surface: &WlSurface) -> WlSurface {
-        let popup = self.popups.popups.get(&surface.id());
-        popup
-            .and_then(|p| self.popup_root(&p.surface))
-            .unwrap_or_else(|| surface.clone())
+        let id = self.clients.surfaces.id(surface);
+        let root = id.and_then(|id| self.popups.root_of(id));
+        root.and_then(|root| self.clients.surfaces.object(root))
+            .unwrap_or(surface)
+            .clone()
     }
 
     /// Dismiss every popup that holds a grab, innermost first: an overlay of the shell (the
     /// overview) took the screen.
     pub(crate) fn dismiss_grabbed_popups(&mut self) {
-        let mut grabbed: Vec<(i32, PopupSurface)> = self
+        let mut grabbed: Vec<(i32, SurfaceId)> = self
             .popups
             .popups
-            .values_mut()
-            .filter_map(|p| p.grab.take().map(|_| (p.depth, p.surface.clone())))
+            .iter_mut()
+            .filter_map(|(surface, p)| p.grab.take().map(|_| (p.depth, *surface)))
             .collect();
         if grabbed.is_empty() {
             return;
         }
         grabbed.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
         for (_, popup) in grabbed {
-            popup.send_popup_done();
+            self.xdg.dismiss_popup(popup);
         }
         // Not when the client has destroyed them: it may take its time.
         self.refresh_keyboard_focus();
     }
 
     /// Dismiss every popup of the layer surface `layer`, innermost first: it is closed.
-    pub(crate) fn dismiss_popups_of_layer(&mut self, layer: &ObjectId) {
-        let mut chain: Vec<(i32, PopupSurface)> = self
+    pub(crate) fn dismiss_popups_of_layer(&mut self, layer: SurfaceId) {
+        let mut chain: Vec<(i32, SurfaceId)> = self
             .popups
             .popups
-            .values()
-            .filter(|p| {
-                self.popup_root(&p.surface)
-                    .is_some_and(|r| r.id() == *layer)
-            })
-            .map(|p| (p.depth, p.surface.clone()))
+            .iter()
+            .filter(|(surface, _)| self.popups.root_of(**surface) == Some(layer))
+            .map(|(surface, p)| (p.depth, *surface))
             .collect();
         chain.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
         for (_, popup) in chain {
-            popup.send_popup_done();
+            self.xdg.dismiss_popup(popup);
         }
     }
 
-    /// The surface that is not a popup at the root of `popup`'s chain.
-    fn popup_root(&self, popup: &PopupSurface) -> Option<WlSurface> {
-        let mut parent = popup.get_parent_surface()?;
-        // Bounded: a client can name parents in a circle.
-        for _ in 0..self.popups.popups.len() {
-            let Some(next) = self.popups.popups.get(&parent.id()) else {
-                break;
-            };
-            parent = next.surface.get_parent_surface()?;
-        }
-        Some(parent)
-    }
-
-    /// The popup that is drawn as `surface`.
-    fn popup_drawn_as(&self, surface: SurfaceId) -> Option<&TrackedPopup> {
-        let mut popups = self.popups.popups.values();
-        popups.find(|p| p.surface_id == surface)
-    }
-
-    /// The layer surface or window whose popup is drawn as `surface`.
-    pub(crate) fn root_of_popup_drawn_as(&self, surface: SurfaceId) -> Option<WlSurface> {
-        self.popup_root(&self.popup_drawn_as(surface)?.surface)
+    /// The layer surface or window that the popup `surface` belongs to.
+    pub(crate) fn root_of_popup(&self, surface: SurfaceId) -> Option<SurfaceId> {
+        self.popups.root_of(surface)
     }
 
     /// Called on every press: one outside every popup dismisses those that hold a grab.
@@ -520,7 +427,7 @@ impl PoiseState {
             return;
         }
         let hit = poise_input::hit_test(&self.scene, self.pointer_pos);
-        if hit.is_none_or(|h| self.popup_drawn_as(h.surface_id).is_none()) {
+        if hit.is_none_or(|h| !self.popups.popups.contains_key(&h.surface_id)) {
             self.dismiss_grabbed_popups();
         }
     }
@@ -531,33 +438,30 @@ impl PoiseState {
         if self.popups.popups.is_empty() {
             return;
         }
-        let mut order: Vec<(i32, ObjectId)> = self
+        let mut order: Vec<(i32, SurfaceId)> = self
             .popups
             .popups
             .iter()
-            .map(|(k, p)| (p.depth, k.clone()))
+            .map(|(surface, p)| (p.depth, *surface))
             .collect();
         order.sort_by_key(|(d, _)| *d);
         let mut keys_free = false;
 
-        for (_, key) in order {
-            let Some(p) = self.popups.popups.get(&key) else {
-                continue;
-            };
-            if !p.surface.alive() {
+        for (_, surface) in order {
+            if self.clients.surfaces.object(surface).is_none() {
                 continue;
             }
-            self.replace_reactive_popup(p);
-            let wl = p.surface.wl_surface().clone();
+            self.replace_reactive_popup(surface);
+            let Some(p) = self.popups.popups.get(&surface) else {
+                continue;
+            };
             let scene_node = p.scene_node;
-            let sid = p.surface_id;
-            let geometry = p.surface.with_pending_state(|s| s.geometry);
-            let placed = p.surface.get_parent_surface().and_then(|parent| {
+            let placed = p.parent.and_then(|parent| {
                 let (origin, visible, world_transform, world_opacity, only_output) =
-                    self.popup_parent_transform_info(&parent)?;
-                let parent_geo = window_geometry_offset(&parent);
-                let own_geo = window_geometry_offset(&wl);
-                let g = to_rect(geometry);
+                    self.popup_parent_transform_info(parent)?;
+                let parent_geo = self.window_geometry_offset(parent);
+                let own_geo = self.window_geometry_offset(surface);
+                let g = to_rect(self.xdg.popup_place(surface)?);
                 Some((
                     Point::new(
                         origin.x + parent_geo.x + g.x - own_geo.x,
@@ -569,7 +473,7 @@ impl PoiseState {
                     only_output,
                 ))
             });
-            let size = self.scene.surfaces.get(sid).and_then(|s| {
+            let size = self.scene.surfaces.get(surface).and_then(|s| {
                 s.viewport_dst.or_else(|| {
                     s.live_buffer.map(|b| {
                         let sc = s.buffer_scale.max(1) as f32;
@@ -577,7 +481,7 @@ impl PoiseState {
                     })
                 })
             });
-            if let Some(p) = self.popups.popups.get_mut(&key) {
+            if let Some(p) = self.popups.popups.get_mut(&surface) {
                 // Hidden by its client, which ends the grab as destroying it does.
                 keys_free |= p.shown && size.is_none() && p.grab.take().is_some();
                 p.shown = size.is_some();
@@ -624,70 +528,5 @@ impl PoiseState {
         if keys_free {
             self.refresh_keyboard_focus();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A popup goes where the copy of Smithay put it, for all rules there are. Until it leaves (#285).
-    #[test]
-    fn a_popup_goes_where_it_went() {
-        let anchors = [
-            Anchor::None,
-            Anchor::Top,
-            Anchor::Bottom,
-            Anchor::Left,
-            Anchor::Right,
-            Anchor::TopLeft,
-            Anchor::BottomLeft,
-            Anchor::TopRight,
-            Anchor::BottomRight,
-        ];
-        let gravities = [
-            Gravity::None,
-            Gravity::Top,
-            Gravity::Bottom,
-            Gravity::Left,
-            Gravity::Right,
-            Gravity::TopLeft,
-            Gravity::BottomLeft,
-            Gravity::TopRight,
-            Gravity::BottomRight,
-        ];
-        let bounds = Rectangle::new((-3, 5).into(), (101, 83).into());
-        let mut outside = 0;
-        for anchor_edges in anchors {
-            for gravity in gravities {
-                for adjust in 0..64 {
-                    for at in [-200, -40, -3, 7, 40, 90, 300] {
-                        for size in [1, 33, 90, 150] {
-                            let p = PositionerState {
-                                rect_size: (size, size + 2).into(),
-                                anchor_rect: Rectangle::new(
-                                    (at, 60 - at).into(),
-                                    (15, size / 2).into(),
-                                ),
-                                anchor_edges,
-                                gravity,
-                                constraint_adjustment: ConstraintAdjustment::from_bits_truncate(
-                                    adjust,
-                                ),
-                                offset: (at / 9, -3).into(),
-                                ..PositionerState::default()
-                            };
-                            let rules = rules_of(&p);
-                            assert_eq!(rules.place(), place_of(p.get_geometry()));
-                            let was = p.get_unconstrained_geometry(bounds);
-                            outside += usize::from(was != p.get_geometry());
-                            let now = rules.place_in(place_of(bounds));
-                            assert_eq!(now, place_of(was), "{p:?}");
-                        }
-                    }
-                }
-            }
-        }
-        assert!(outside > 10_000, "it has to matter: {outside}");
     }
 }

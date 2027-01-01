@@ -3,7 +3,6 @@
 use poise_math::{ColorDescription, Point, Rect};
 use poise_types::{OutputId, OutputTransform};
 use poise_wayland::ScreenInfo;
-use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
@@ -394,7 +393,7 @@ impl ColorManagementHandler for PoiseState {
     fn preferred_surface_color_description(&self, surface: &WlSurface) -> ColorDescription {
         // Prefer the color description of the output currently hosting this window or layer surface,
         // falling back to the focused/primary output and finally standard SDR sRGB.
-        if let Some(&win_id) = self.surface_to_window.get(&surface.id())
+        if let Some(win_id) = self.window_of(surface)
             && let Some(out_id) = self
                 .window_plan(win_id)
                 .map(|p| p.frame)
@@ -403,10 +402,7 @@ impl ColorManagementHandler for PoiseState {
         {
             return out.color_description.clone();
         }
-        if let Some(out_id) = self
-            .layer_surfaces
-            .get(&surface.id())
-            .and_then(|l| l.output_id)
+        if let Some(out_id) = self.layer_of(surface).and_then(|l| l.output_id)
             && let Some(out) = self.outputs.get(&out_id)
         {
             return out.color_description.clone();

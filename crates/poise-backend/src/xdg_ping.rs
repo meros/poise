@@ -22,12 +22,10 @@ use std::time::{Duration, Instant};
 use calloop::RegistrationToken;
 use calloop::timer::{TimeoutAction, Timer};
 use poise_types::WindowId;
+use poise_wayland::ClientId;
 use serde_json::{Value, json};
 use smithay::reexports::wayland_server::Resource;
-use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::SERIAL_COUNTER;
-use smithay::wayland::shell::xdg::ShellClient;
 use tracing::{debug, info, warn};
 
 use crate::state::PoiseState;
@@ -55,7 +53,6 @@ impl PingReason {
 
 #[derive(Debug)]
 struct PendingPing {
-    shell: ShellClient,
     sent: Instant,
     window: WindowId,
     reason: PingReason,
@@ -78,26 +75,25 @@ impl PoiseState {
     /// Ping the client of `window`, unless it already has a ping in flight.
     pub(crate) fn ping_window(&mut self, window: WindowId, reason: PingReason) {
         self.prune_xdg_pings();
-        let Some(toplevel) = self.window_toplevels.get(&window) else {
-            return; // X11 windows and windows that are gone have no xdg_wm_base.
+        let Some(&surface) = self.window_toplevels.get(&window) else {
+            return; // It is gone.
         };
-        let Some(client) = toplevel.wl_surface().client() else {
+        let object = self.clients.surfaces.object(surface);
+        let Some(client) = object.and_then(Resource::client) else {
             return;
         };
         let id = client.id();
         if self.xdg_ping.pending.contains_key(&id) {
             return;
         }
-        let shell = toplevel.client();
-        if let Err(err) = shell.send_ping(SERIAL_COUNTER.next_serial()) {
-            debug!(?err, "xdg ping not sent");
+        if !self.xdg.ping(surface) {
+            debug!("xdg ping not sent");
             return;
         }
         self.xdg_ping.sent += 1;
         self.xdg_ping.pending.insert(
             id.clone(),
             PendingPing {
-                shell,
                 sent: Instant::now(),
                 window,
                 reason,
@@ -130,7 +126,7 @@ impl PoiseState {
 
     /// Ping the window that `surface` belongs to (a hook for keyboard focus changes).
     pub(crate) fn ping_surface_window(&mut self, surface: Option<&WlSurface>, reason: PingReason) {
-        if let Some(&window) = surface.and_then(|s| self.surface_to_window.get(&s.id())) {
+        if let Some(window) = surface.and_then(|s| self.window_of(s)) {
             self.ping_window(window, reason);
         }
     }
@@ -145,26 +141,17 @@ impl PoiseState {
         }
     }
 
-    /// Hook for `XdgShellHandler::client_pong`.
-    pub(crate) fn xdg_client_pong(&mut self, shell: &ShellClient) {
-        let Some(id) = self
-            .xdg_ping
-            .pending
-            .iter()
-            .find(|(_, p)| p.shell == *shell)
-            .map(|(id, _)| id.clone())
-        else {
+    /// The client `id` answered.
+    pub(crate) fn xdg_client_pong(&mut self, id: &ClientId) {
+        let Some(ping) = self.xdg_ping.pending.remove(id) else {
             return;
         };
-        let ping = self.xdg_ping.pending.remove(&id);
-        if let Some(p) = &ping {
-            self.cancel_ping_timer(p);
-        }
+        self.cancel_ping_timer(&ping);
         self.xdg_ping.answered += 1;
-        if let Some(since) = self.xdg_ping.unresponsive.remove(&id) {
+        if let Some(since) = self.xdg_ping.unresponsive.remove(id) {
             info!(
-                window = ping.map(|p| p.window.raw()),
-                app_id = %self.ping_app_ids(&id).join(","),
+                window = ping.window.raw(),
+                app_id = %self.ping_app_ids(id).join(","),
                 silent_ms = since.elapsed().as_millis() as u64,
                 "client responds again"
             );
@@ -176,9 +163,9 @@ impl PoiseState {
         let gone: Vec<ClientId> = self
             .xdg_ping
             .pending
-            .iter()
-            .filter(|(_, p)| !p.shell.alive())
-            .map(|(id, _)| id.clone())
+            .keys()
+            .filter(|id| !self.xdg.can_pong(id))
+            .cloned()
             .collect();
         for id in gone {
             if let Some(p) = self.xdg_ping.pending.remove(&id) {
@@ -219,7 +206,10 @@ impl PoiseState {
         let mut windows: Vec<WindowId> = self
             .window_toplevels
             .iter()
-            .filter(|(_, t)| t.wl_surface().client().is_some_and(|c| c.id() == *id))
+            .filter(|(_, s)| {
+                let client = self.clients.surfaces.object(**s).and_then(Resource::client);
+                client.is_some_and(|c| c.id() == *id)
+            })
             .map(|(&w, _)| w)
             .collect();
         windows.sort_by_key(|w| w.raw());
@@ -242,12 +232,7 @@ impl PoiseState {
             .xdg_ping
             .unresponsive
             .iter()
-            .filter(|(id, _)| {
-                self.xdg_ping
-                    .pending
-                    .get(*id)
-                    .is_some_and(|p| p.shell.alive())
-            })
+            .filter(|(id, _)| self.xdg_ping.pending.contains_key(*id) && self.xdg.can_pong(id))
             .map(|(id, since)| {
                 json!({
                     "windows": self.ping_windows(id).iter().map(|w| w.raw()).collect::<Vec<_>>(),

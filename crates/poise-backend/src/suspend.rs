@@ -22,10 +22,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use poise_scene::SurfaceSet;
-use poise_types::WindowId;
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
-use smithay::wayland::shell::xdg::ToplevelSurface;
+use poise_types::{SurfaceId, WindowId};
 
+use crate::shell_copy::ShellCopy;
 use crate::state::PoiseState;
 
 /// How long a window is out of sight before it is told.
@@ -53,12 +52,12 @@ impl Suspension {
     pub(crate) fn let_draw(
         &mut self,
         window: WindowId,
-        toplevel: &ToplevelSurface,
+        (xdg, surface): (&mut ShellCopy, SurfaceId),
         now: u64,
     ) -> bool {
         let told = self.told.remove(&window);
         if told {
-            set_suspended(toplevel, false);
+            set_suspended(xdg, surface, false);
             self.hidden.insert(window, now);
         } else if let Some(since) = self.hidden.get_mut(&window) {
             *since = now;
@@ -77,22 +76,16 @@ impl Suspension {
     }
 
     /// `window` came back from the last Poise. Its first configure says what it was told there.
-    pub(crate) fn returned(&self, window: WindowId, toplevel: &ToplevelSurface) {
+    pub(crate) fn returned(&self, window: WindowId, xdg: &mut ShellCopy, surface: SurfaceId) {
         if self.told.contains(&window) {
-            set_suspended(toplevel, true);
+            set_suspended(xdg, surface, true);
         }
     }
 }
 
-/// For the next configure of `toplevel`. Smithay leaves the state out for clients below version 6.
-pub(crate) fn set_suspended(toplevel: &ToplevelSurface, on: bool) {
-    toplevel.with_pending_state(|state| {
-        if on {
-            state.states.set(xdg_toplevel::State::Suspended);
-        } else {
-            state.states.unset(xdg_toplevel::State::Suspended);
-        }
-    });
+/// For the next configure of the window `surface`. Clients below version 6 do not hear of it.
+pub(crate) fn set_suspended(xdg: &mut ShellCopy, surface: SurfaceId, on: bool) {
+    xdg.plan_toplevel(surface, |state| state.suspended = on);
 }
 
 impl PoiseState {
@@ -114,10 +107,7 @@ impl PoiseState {
         self.collect_painted_surfaces(&mut seen);
 
         let mut back = Vec::new();
-        for (&window, toplevel) in &self.window_toplevels {
-            let Some(sid) = self.clients.surfaces.id(toplevel.wl_surface()) else {
-                continue;
-            };
+        for (&window, &sid) in &self.window_toplevels {
             if seen.contains(&sid) {
                 self.suspension.hidden.remove(&window);
                 if self.suspension.told.remove(&window) {
@@ -168,10 +158,10 @@ impl PoiseState {
 
     /// Tell `window` that it is not suspended, and let it draw.
     fn tell_seen(&mut self, window: WindowId) {
-        if let Some(toplevel) = self.window_toplevels.get(&window) {
-            set_suspended(toplevel, false);
-            if toplevel.is_initial_configure_sent() {
-                toplevel.send_pending_configure();
+        if let Some(&surface) = self.window_toplevels.get(&window) {
+            set_suspended(&mut self.xdg, surface, false);
+            if self.xdg.toplevel_started(surface) {
+                self.xdg.tell_toplevel(surface);
             }
         }
         self.let_draw_now(window);
@@ -184,8 +174,10 @@ impl PoiseState {
             return;
         }
         let now = self.now_ms();
-        if let Some(toplevel) = self.window_toplevels.get(&window)
-            && self.suspension.let_draw(window, toplevel, now)
+        if let Some(&surface) = self.window_toplevels.get(&window)
+            && self
+                .suspension
+                .let_draw(window, (&mut self.xdg, surface), now)
         {
             self.tell_seen(window);
         }
@@ -218,10 +210,10 @@ impl PoiseState {
                 .next();
             let Some(window) = due else { return };
             self.suspension.hidden.remove(&window);
-            if let Some(toplevel) = self.window_toplevels.get(&window) {
+            if let Some(&surface) = self.window_toplevels.get(&window) {
                 self.suspension.told.insert(window);
-                set_suspended(toplevel, true);
-                toplevel.send_pending_configure();
+                set_suspended(&mut self.xdg, surface, true);
+                self.xdg.tell_toplevel(surface);
             }
         }
     }

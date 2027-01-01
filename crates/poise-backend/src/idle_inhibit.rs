@@ -76,12 +76,11 @@ impl PoiseState {
                 .and_then(|l| self.scene.surfaces.get(l.surface_id))
                 .is_some_and(|s| s.live_buffer.is_some());
         }
-        let root_key = root.id();
-        if let Some(&window) = self.surface_to_window.get(&root_key) {
+        if let Some(window) = self.window_of(&root) {
             return self.window_plan(window).is_some_and(|p| p.live)
                 && self.output_is_on(self.window_plan(window).and_then(|p| p.output));
         }
-        if let Some(layer) = self.layer_surfaces.get(&root_key) {
+        if let Some(layer) = self.layer_of(&root) {
             let shown = self.scene.get(layer.scene_node).is_some_and(|n| n.visible);
             return layer.mapped && shown && self.output_is_on(layer.output_id);
         }

@@ -5,42 +5,13 @@
 use std::collections::BTreeMap;
 
 use poise_types::WindowId;
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::wayland::compositor::with_states;
-use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
+use poise_wayland::Answers;
 
 type Size = (i32, i32);
 
 /// An app that took another size than it was asked for may still be on its way to it, as X11 apps
 /// are, for this long. What it draws later is its own.
 const ANSWER_MS: u64 = 1000;
-
-/// What a window was asked for, at one of its commits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Asked {
-    /// The newest size; `(0, 0)` lets the app choose.
-    latest: Size,
-    /// The one that this commit answers.
-    answered: Size,
-    /// The commit answers the newest configure.
-    all_answered: bool,
-}
-
-impl Asked {
-    pub(crate) fn of(surface: &WlSurface) -> Option<Self> {
-        with_states(surface, |states| {
-            let role = states.data_map.get::<XdgToplevelSurfaceData>()?;
-            let role = role.lock().ok()?;
-            let pending = role.pending_configures().last().map(|c| &c.state);
-            let size = |s: Option<smithay::utils::Size<i32, _>>| s.map_or((0, 0), |s| (s.w, s.h));
-            Some(Self {
-                latest: size(pending.or(role.last_acked.as_ref())?.size),
-                answered: size(role.current.size),
-                all_answered: pending.is_none() && role.current_serial == role.configure_serial,
-            })
-        })
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 struct Window {
@@ -65,7 +36,7 @@ impl OwnSizes {
     pub(crate) fn drew(
         &mut self,
         window: WindowId,
-        asked: Asked,
+        asked: Answers,
         before: Size,
         size: Size,
         now_ms: u64,
@@ -79,7 +50,7 @@ impl OwnSizes {
             own: None,
         });
         // Asked for on the way to the newest.
-        let late = !asked.all_answered && size == asked.answered;
+        let late = !asked.all && size == asked.answered;
         let had_time = (w.answered_ms).is_some_and(|at| now_ms.saturating_sub(at) >= ANSWER_MS);
         let own = size != before && size != latest && !late && (w.settled || had_time);
         let kept = w.own.filter(|_| size == before);
@@ -88,7 +59,7 @@ impl OwnSizes {
             Window {
                 own: own.then_some(size).or(kept),
                 settled: w.settled || size == latest,
-                answered_ms: w.answered_ms.or(asked.all_answered.then_some(now_ms)),
+                answered_ms: w.answered_ms.or(asked.all.then_some(now_ms)),
                 ..w
             },
         );
@@ -112,11 +83,11 @@ mod tests {
     const B: Size = (400, 300);
     const C: Size = (500, 350);
 
-    const fn asked(latest: Size, answered: Size, all_answered: bool) -> Asked {
-        Asked {
+    const fn asked(latest: Size, answered: Size, all: bool) -> Answers {
+        Answers {
             latest,
             answered,
-            all_answered,
+            all,
         }
     }
 

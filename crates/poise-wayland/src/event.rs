@@ -9,8 +9,8 @@ use wayland_server::Client;
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
 use crate::{
-    CaptureId, CaptureSource, ClientId, HeadWish, LayoutId, PictureId, PictureWhen, Sandbox,
-    Serial, Token,
+    CaptureId, CaptureSource, ClientId, HeadWish, LayoutId, PictureId, PictureWhen, Positioner,
+    Sandbox, Serial, Token, ToplevelAct,
 };
 
 /// Something an app did.
@@ -18,6 +18,8 @@ use crate::{
 pub enum ClientEvent {
     Surface(SurfaceEvent),
     Shell(ShellEvent),
+    Toplevel(ToplevelEvent),
+    Popup(PopupEvent),
     Layer(LayerEvent),
     Sandbox(SandboxEvent),
     Screen(ScreenEvent),
@@ -60,6 +62,58 @@ pub enum ShellEvent {
 impl From<ShellEvent> for ClientEvent {
     fn from(event: ShellEvent) -> Self {
         Self::Shell(event)
+    }
+}
+
+/// Of windows one by one.
+///
+/// The copy of Smithay speaks with the apps about windows and menus, and the host makes these events
+/// of what it hears there, until both are here (#285).
+#[derive(Debug, PartialEq, Eq)]
+pub enum ToplevelEvent {
+    /// `surface` is a window now. It shows nothing yet.
+    Opened { surface: SurfaceId },
+    Did {
+        surface: SurfaceId,
+        act: ToplevelAct,
+    },
+    /// `surface` is no window any more, or is gone.
+    Closed { surface: SurfaceId },
+    /// `client` answered whether it is still there.
+    Ponged { client: ClientId },
+}
+
+impl From<ToplevelEvent> for ClientEvent {
+    fn from(event: ToplevelEvent) -> Self {
+        Self::Toplevel(event)
+    }
+}
+
+/// Of menus, tooltips and the like.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PopupEvent {
+    Opened {
+        surface: SurfaceId,
+        /// The window, menu or panel that it hangs from. `None`: a panel will say that it is its
+        /// own ([`LayerEvent::Popup`]).
+        parent: Option<SurfaceId>,
+        rules: Positioner,
+    },
+    /// It wants the keyboard, and to go when the user presses somewhere else.
+    Grabbed { surface: SurfaceId },
+    /// It wants another place. The app hears `token` with the answer.
+    Moved {
+        surface: SurfaceId,
+        rules: Positioner,
+        token: u32,
+    },
+    /// `surface` is no menu any more, or is gone.
+    Closed { surface: SurfaceId },
+}
+
+impl From<PopupEvent> for ClientEvent {
+    fn from(event: PopupEvent) -> Self {
+        Self::Popup(event)
     }
 }
 

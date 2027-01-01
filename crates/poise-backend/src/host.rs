@@ -555,20 +555,18 @@ impl PoiseState {
         }
         // A window that came back without content (it unmapped while Poise was gone) gives its
         // place back, as any toplevel that is not mapped: it opens again when it draws.
-        let blank: Vec<(WindowId, WlSurface)> = self
+        let blank: Vec<WindowId> = self
             .window_toplevels
             .iter()
-            .filter_map(|(&window, toplevel)| {
-                let surface = toplevel.wl_surface();
-                let sid = self.clients.surfaces.id(surface)?;
-                let drawn = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
-                drawn.is_none().then(|| (window, surface.clone()))
+            .filter(|(_, surface)| {
+                let content = self.scene.surfaces.get(**surface);
+                content.is_none_or(|s| s.live_buffer.is_none())
             })
+            .map(|(&window, _)| window)
             .collect();
-        for (window, surface) in blank {
-            if let Some(toplevel) = self.unmap_toplevel(window, &surface) {
-                self.pending_toplevels.insert(surface.id(), toplevel);
-            }
+        for window in blank {
+            let surface = self.unmap_toplevel(window);
+            self.pending_toplevels.extend(surface);
         }
         if pending
             && matches!(
@@ -718,9 +716,9 @@ impl PoiseState {
         let mut snapshot = Snapshot {
             windows: self
                 .window_toplevels
-                .iter()
-                .filter_map(|(window, toplevel)| {
-                    let surface = toplevel.wl_surface();
+                .keys()
+                .filter_map(|window| {
+                    let surface = self.window_object(*window)?;
                     let app = host_info(&surface.client()?)?.id;
                     Some((*window, app, surface.id().protocol_id()))
                 })

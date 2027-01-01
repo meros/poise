@@ -13,8 +13,6 @@ use poise_math::{Mat4, Rect, SpringConfig, SpringUnit};
 use poise_scene::{Covers, HitTag, RoundedRect, SceneNodeId, SceneNodeKind, SurfaceSet, ViewCut};
 use poise_shell::{Shell, ShellView, World};
 use poise_types::{OutputId, SurfaceId, WindowId};
-use smithay::reexports::wayland_server::Resource;
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::PoiseState;
 use crate::protocols::window_view::ViewRequest;
@@ -287,15 +285,14 @@ impl PoiseState {
     /// Where the views of `sid` go; `None` while it shows nothing itself, or may show no windows
     /// (a lock surface).
     fn view_host(&self, sid: SurfaceId) -> Option<Host> {
-        let key = self.clients.surfaces.object(sid)?.id();
-        let node = if let Some(layer) = self.layer_surfaces.get(&key) {
+        let node = if let Some(layer) = self.layer_surfaces.get(&sid) {
             Some(layer.scene_node)
-        } else if let Some(&window) = self.surface_to_window.get(&key) {
+        } else if let Some(&window) = self.surface_to_window.get(&sid) {
             self.window_anchor(window)
         } else if let Some(sub) = self.subsurfaces.get(&sid) {
             Some(sub.scene_node)
         } else {
-            self.popups.scene_node_for(&key)
+            self.popups.scene_node_for(sid)
         }?;
         let source = self.scene.surfaces.get(sid)?;
         let (w, h) = source.placement().logical_size(source.live_buffer?);
@@ -515,15 +512,14 @@ impl PoiseState {
         !ended.is_empty()
     }
 
-    /// Before `surface` takes its new buffer of `size`: if a view shows its window at another size, keep the old picture, to fade it out over the new one. Returns the window, for
+    /// Before `sid` takes its new buffer of `size`: if a view shows its window at another size, keep the old picture, to fade it out over the new one. Returns the window, for
     /// [`Self::drop_picture_of_same_size`].
     pub(super) fn picture_before_resize(
         &mut self,
-        surface: &WlSurface,
         sid: SurfaceId,
         size: (i32, i32),
     ) -> Option<WindowId> {
-        let window = *self.surface_to_window.get(&surface.id())?;
+        let window = *self.surface_to_window.get(&sid)?;
         if !self.window_views.shown.contains(&window)
             || self.window_views.fades.contains_key(&window)
             || self.engine_config.crossfade_ms.is_none()

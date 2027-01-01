@@ -251,9 +251,7 @@ impl PoiseState {
             return;
         };
         let by_user = origin.by_user && age <= USER_ACT_MS;
-        let object = self.clients.surfaces.object(surface);
-        let window = object.and_then(|s| self.surface_to_window.get(&s.id()));
-        let Some(&window) = window else {
+        let Some(&window) = self.surface_to_window.get(&surface) else {
             // It says where the window opens. A new window gets the focus there by itself.
             self.activation.early.insert(surface, token);
             return;

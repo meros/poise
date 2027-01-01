@@ -16,12 +16,11 @@ use poise_render::RgbaFrame;
 use poise_render::gles::ImportedTexture;
 use poise_scene::SceneGraph;
 use poise_shell::{Focus, Shell};
-use poise_types::{OutputId, Wallpaper, WindowId};
+use poise_types::{OutputId, SurfaceId, Wallpaper, WindowId};
 use poise_wayland::Clients;
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatState};
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, DisconnectReason, ObjectId,
 };
@@ -35,8 +34,6 @@ use smithay::wayland::selection::SelectionTarget;
 use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::selection::primary_selection::PrimarySelectionState;
 use smithay::wayland::session_lock::SessionLockManagerState;
-use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
-use smithay::wayland::shell::xdg::{ToplevelSurface, XdgShellState};
 use smithay::wayland::shm::ShmState;
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
 use smithay::wayland::tablet_manager::TabletManagerState;
@@ -178,10 +175,10 @@ pub struct PoiseState {
 
     // Smithay + custom Poise protocol states
     pub compositor_state: CompositorState,
-    pub xdg_shell_state: XdgShellState,
+    /// Windows and menus, until they are in `clients` (#285).
+    pub(crate) xdg: crate::shell_copy::ShellCopy,
     /// Pings in flight and clients that stopped answering (`xdg_ping.rs`).
     pub(crate) xdg_ping: crate::xdg_ping::XdgPing,
-    pub xdg_decoration_state: XdgDecorationState,
     pub shm_state: ShmState,
     pub dmabuf_state: DmabufState,
     pub dmabuf_global: Option<DmabufGlobal>,
@@ -344,11 +341,12 @@ pub struct PoiseState {
     pub(crate) startup_commands: Vec<String>,
     /// Programs that are started before their command runs.
     pub(crate) keep_ready: crate::keep_ready::KeepReady,
-    pub window_toplevels: HashMap<WindowId, ToplevelSurface>,
+    /// The surface of each window.
+    pub window_toplevels: HashMap<WindowId, SurfaceId>,
     /// Newly created `xdg_toplevel` surfaces waiting for their initial `wl_surface.commit`
     /// (when `title` and `app_id` have been populated) so `SemanticRuleEngine` can route them
     /// atomically without stealing human focus.
-    pub pending_toplevels: HashMap<ObjectId, ToplevelSurface>,
+    pub pending_toplevels: HashSet<SurfaceId>,
     /// The windows that were `live` in the plan last applied.
     pub(crate) live_windows: std::collections::BTreeSet<WindowId>,
     /// The windows that nobody sees, and which of them were told.
@@ -368,12 +366,12 @@ pub struct PoiseState {
     pub(crate) own_sizes: crate::own_size::OwnSizes,
     /// The windows that are filmed: what lets them draw at full speed out of sight.
     pub(crate) filmed: std::cell::RefCell<frame_callbacks::Filmed>,
-    pub surface_to_window: HashMap<ObjectId, WindowId>,
-    pub layer_surfaces: HashMap<ObjectId, TrackedLayerSurface>,
+    pub surface_to_window: HashMap<SurfaceId, WindowId>,
+    pub layer_surfaces: HashMap<SurfaceId, TrackedLayerSurface>,
     pub subsurfaces: poise_scene::SurfaceMap<TrackedSubsurface>,
     /// The list `sync_subsurface_rects` reuses for the nodes it moves.
     subsurface_updates: Vec<surfaces::SubsurfaceUpdate>,
-    pub focused_layer_surface: Option<ObjectId>,
+    pub focused_layer_surface: Option<SurfaceId>,
     next_layer_id: u64,
     next_buffer_id: u64,
     pub pending_shm_uploads: Vec<PendingShmUpload>,
@@ -475,13 +473,7 @@ impl PoiseState {
         let config = shell.engine_config().clone();
         let settle_hold_ms = config.settle_hold_ms.unwrap_or(crate::transaction::HOLD_MS);
         let compositor_state = CompositorState::new::<Self>(&display_handle);
-        let xdg_shell_state = XdgShellState::new_with_capabilities::<Self>(
-            &display_handle,
-            // As sway: clients need not offer maximize, minimize or a window menu. The plan adds
-            // the first two for the windows that can be.
-            [xdg_toplevel::WmCapabilities::Fullscreen],
-        );
-        let xdg_decoration_state = XdgDecorationState::new::<Self>(&display_handle);
+        let xdg = crate::shell_copy::ShellCopy::new(&display_handle);
         let shm_state = ShmState::new::<Self>(&display_handle, vec![]);
         let dmabuf_state = DmabufState::new();
         let single_pixel_buffer_state = SinglePixelBufferState::new::<Self>(&display_handle);
@@ -550,9 +542,8 @@ impl PoiseState {
             display_handle,
             wayland_display_name,
             compositor_state,
-            xdg_shell_state,
+            xdg,
             xdg_ping: crate::xdg_ping::XdgPing::default(),
-            xdg_decoration_state,
             shm_state,
             dmabuf_state,
             dmabuf_global: None,
@@ -644,7 +635,7 @@ impl PoiseState {
             startup_commands: Vec::new(),
             keep_ready: crate::keep_ready::KeepReady::default(),
             window_toplevels: HashMap::new(),
-            pending_toplevels: HashMap::new(),
+            pending_toplevels: HashSet::new(),
             live_windows: std::collections::BTreeSet::new(),
             suspension: crate::suspend::Suspension::default(),
             change_began: std::time::Duration::ZERO,

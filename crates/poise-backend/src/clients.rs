@@ -29,6 +29,8 @@ impl ClientHost for PoiseState {
             ClientEvent::Surface(SurfaceEvent::ScaleAsked { surface }) => self.scale_asked(surface),
             ClientEvent::Surface(SurfaceEvent::InhibitorsChanged) => self.refresh_idle_inhibit(),
             ClientEvent::Shell(event) => self.shell_event(event),
+            ClientEvent::Toplevel(event) => self.toplevel_event(event),
+            ClientEvent::Popup(event) => self.popup_event(event),
             ClientEvent::Layer(event) => self.layer_event(event),
             ClientEvent::Sandbox(event) => self.sandbox_event(event),
             ClientEvent::Screen(event) => self.screen_event(event),

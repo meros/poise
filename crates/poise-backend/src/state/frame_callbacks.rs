@@ -120,12 +120,12 @@ impl PoiseState {
 
     /// Whether `window` waits for a frame callback, on any of its surfaces.
     pub(crate) fn window_waits_for_callback(&self, window: WindowId) -> bool {
-        let Some(root) = self.window_toplevels.get(&window) else {
+        let Some(root) = self.window_object(window) else {
             return false;
         };
         let waits = std::cell::Cell::new(false);
         with_surface_tree_downward(
-            root.wl_surface(),
+            root,
             (),
             |_, _, ()| TraversalAction::DoChildren(()),
             |_, states, ()| {
@@ -147,10 +147,9 @@ impl PoiseState {
     /// Never sooner than one refresh after the last answer here, for the same reason. It then has
     /// its answer when it shows.
     pub(crate) fn let_draw_now(&mut self, window: WindowId) {
-        let Some(root) = self.window_toplevels.get(&window) else {
+        let Some(root) = self.window_object(window).cloned() else {
             return;
         };
-        let root = root.wl_surface().clone();
         let output = self.window_plan(window).and_then(|p| p.output);
         let refresh_mhz = output
             .and_then(|id| self.world.output(id))
