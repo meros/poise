@@ -374,7 +374,7 @@ pub struct PoiseState {
     pub(crate) copied_buffers: Vec<u64>,
     /// The last pictures of windows that went, while the look fades them out.
     pub(crate) leaving: Vec<leaving::Leaving>,
-    pub(crate) privacy: crate::privacy::PrivacyState,
+    pub(crate) privacy: crate::privacy::Pictures,
     /// The client buffers that the renderer has a picture of. It lets go of those that are taken out
     /// of here.
     pub pictures: HashSet<u64>,
