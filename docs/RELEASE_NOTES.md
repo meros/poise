@@ -46,6 +46,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **A floating window fits what its app draws:** When an app makes its window larger or smaller by itself, as a dialog
   does for "Details", the frame, the shadow and the clicks follow, and a dialog in the middle stays there. Before, they
   kept the old size. A tile keeps its place, and a size that you or your config chose stays until the app changes it.
+- **A click on what an agent asks for stays there:** It went to the window below the line, and so did the wheel. Now it
+  does nothing: only your keys answer. With the overview open, a picture below the notice about the config no longer
+  lights up while the click goes to the notice.
 - **Menus stay on the screen:** When a window moves while its menu or list of suggestions is open, the menu moves along
   and keeps inside the screen, if the app asks for that. Before, a part of it could end up off the screen.
 - **Menus get the keys themselves:** While an app has a menu open, that menu has the keyboard, as in GNOME and KDE, and

@@ -624,6 +624,7 @@ impl ShellI3 {
     pub(crate) fn hover_pin(&mut self, scene: &SceneGraph, at: Point, fx: &mut Effects) -> bool {
         let over = match self.owner {
             Owner::ClientGrab => None,
+            _ if self.on_card(at) => None,
             _ => self.pin_at(scene, at),
         };
         self.point_at_pin(over, fx);

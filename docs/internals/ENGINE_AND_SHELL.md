@@ -375,9 +375,10 @@ ends what it holds, whatever the reason:
   overview opens. Neither can be carried in a picture.
 - After an early end the button is still down. It counts as a press on nothing until it comes up, so no
   client gets half a click.
-- A press goes to the first taker (`press` in `poise-shell-i3/src/pointer_events.rs`): the notice about
-  the config, the stage, the system menu, `floating_modifier`, an edge, a part that the look drew, the
-  client.
+- A press goes to the first taker (`press` in `poise-shell-i3/src/pointer_events.rs`): an agent's
+  request, where it does nothing, an app's question about shortcuts, the notice about the config, the stage,
+  the system menu, `floating_modifier`, an edge, a part that the look drew, the client. Motion and the wheel
+  ask the first three (`on_card`) before the rest too.
 
 ### A drag of an app that has a window
 

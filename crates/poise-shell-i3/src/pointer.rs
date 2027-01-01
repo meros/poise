@@ -366,7 +366,7 @@ impl ShellI3 {
     ///
     /// While it is over an open menu, clients get no motion: see [`Self::pointer_over_menu`].
     pub fn pointer_motion(&mut self, scene: &SceneGraph, pos: Point) -> bool {
-        let part = (self.stage.on_desktop())
+        let part = (self.stage.on_desktop() && !self.on_card(pos))
             .then(|| self.look.part_at(scene, pos))
             .flatten();
         let hovered_tab = part.and_then(|on| match (on.item, on.part) {
