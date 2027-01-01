@@ -10,7 +10,6 @@ use tracing::warn;
 
 use super::{KmsOutputPresenter, NightRamp, PresentOutcome};
 use crate::desktop_compat::monotonic_now;
-use crate::drm::connectors::object_property;
 use crate::drm::hdr::signal;
 use crate::drm::health::FrameError;
 
@@ -129,9 +128,10 @@ impl KmsOutputPresenter {
     /// it. `None`: the next frame does not change the signal.
     pub(super) fn link_before_switch(&self, card: &Card) -> Option<&'static str> {
         self.show.screen.changes_signal(card).then(|| {
-            match object_property(&self.file, self.show.screen.connector, "link-status") {
-                Some(0) => "good",
-                Some(_) => "bad",
+            let port = card.port(self.show.screen.connector, false);
+            match port.ok().and_then(|port| port.link_good) {
+                Some(true) => "good",
+                Some(false) => "bad",
                 None => "unknown",
             }
         })

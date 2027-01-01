@@ -1,6 +1,7 @@
 //! A card: what its screens show, what is on the way to them, and its framebuffers.
 
 use std::io;
+use std::os::fd::OwnedFd;
 use std::time::Duration;
 
 use drm::control::{AtomicCommitFlags as Flags, connector, crtc, plane};
@@ -11,6 +12,7 @@ use rustix::time::{ClockId, clock_gettime};
 
 use crate::kernel::{Flip, Kernel};
 use crate::plan::{CardState, Known, Refusal, Update, Wanted, Way, left_on, plan};
+use crate::ports::{About, Port};
 use crate::properties::{Objects, Plane, Properties};
 use crate::request::Request;
 use crate::state::{Framebuffer, OutputState, Signal, SignalColors};
@@ -132,6 +134,68 @@ impl Card {
 
     pub fn connectors(&self) -> impl Iterator<Item = connector::Handle> {
         self.has.connectors.iter().map(|c| c.0)
+    }
+
+    #[must_use]
+    pub fn about(&self) -> About {
+        self.kernel.about()
+    }
+
+    /// What is plugged in there. `look`: the driver asks the cable, which takes a while.
+    ///
+    /// # Errors
+    ///
+    /// The port is gone, or the card is.
+    pub fn port(&self, id: connector::Handle, look: bool) -> io::Result<Port> {
+        self.kernel.port(id, look)
+    }
+
+    /// How many steps an app's ramp for `screen` has. An app is told once and keeps to it, also when
+    /// another Poise takes over: so it is what the kernel says for its old call, and not how many the
+    /// card has. 0: the screen has no ramp.
+    #[must_use]
+    pub fn told_gamma_steps(&self, screen: crtc::Handle) -> u32 {
+        if self.gamma_steps(screen) == 0 {
+            return 0;
+        }
+        match self.kernel.old_gamma_steps(screen) {
+            0 => 256,
+            told => told,
+        }
+    }
+
+    /// Whether `plane` can turn its picture.
+    #[must_use]
+    pub fn turns(&self, plane: plane::Handle) -> bool {
+        let has = self.has.plane(plane);
+        has.is_some_and(|has| has.rotation.is_some())
+    }
+
+    /// A picture in memory that the pointer's layer reads, from rows of 32 bits a pixel without gaps.
+    ///
+    /// # Errors
+    ///
+    /// The card has no memory for it.
+    pub fn pointer_picture(&self, size: (u32, u32), argb: &[u8]) -> io::Result<Dmabuf> {
+        self.kernel.pointer_picture(size, argb)
+    }
+
+    /// Everything that the card has, as the kernel says now. For a dump: it is slow.
+    ///
+    /// # Errors
+    ///
+    /// The card is gone.
+    pub fn objects(&self) -> io::Result<Objects> {
+        self.kernel.objects()
+    }
+
+    /// What is in a blob of [`Self::objects`].
+    ///
+    /// # Errors
+    ///
+    /// It is gone.
+    pub fn blob(&self, id: u64) -> io::Result<Vec<u8>> {
+        self.kernel.blob(id)
     }
 
     pub fn planes(&self) -> impl Iterator<Item = &Plane> {
@@ -448,8 +512,17 @@ impl Card {
         self.pending.iter().any(|p| p.1 == screen)
     }
 
-    /// Adds how commits ended since the last call. For when the card's file can be read; it does
-    /// not wait.
+    /// Can be read while there are [`Self::results`] to ask for.
+    ///
+    /// # Errors
+    ///
+    /// The process has too many open files.
+    pub fn news(&self) -> io::Result<OwnedFd> {
+        self.kernel.news()
+    }
+
+    /// Adds how commits ended since the last call. For when [`Self::news`] can be read; it does not
+    /// wait.
     ///
     /// # Errors
     ///

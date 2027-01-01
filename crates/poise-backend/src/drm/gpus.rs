@@ -22,7 +22,6 @@ use poise_kms::{Card, DrmCard, Kernel};
 use poise_render::gles::{GlDevice, GlesRenderer, WallpaperWaker};
 use poise_render::{Renderer, RendererPreference, RendererSelectionReport, VulkanDevicePreference};
 use smithay::reexports::drm::control::{PlaneType, connector, crtc};
-use smithay::reexports::drm::{Device as _, DriverCapability};
 use tracing::{debug, error, info, warn};
 
 use super::connectors::ConnectorMeta;
@@ -47,9 +46,8 @@ pub(super) struct GpuDevice {
     pub(super) refusals: Option<Refusals>,
     /// The card's screens, planes and framebuffers. Nothing else makes buffers on its file.
     pub(super) card: Card,
-    /// The same file, for what does not go through `card`: connectors, gamma, HDR.
+    /// The same file, for the seat, and for what the kernel counts for us on it.
     pub(super) file: CardFile,
-    pub(super) cursor_size: (u32, u32),
     pub(super) quirks: CardQuirks,
     /// Makes the screens' buffers, on Poise's own file, where the renderer is too. The card's may be
     /// shared with `poise-host`, where a driver screen would outlive a killed Poise.
@@ -256,7 +254,6 @@ impl DrmRuntime {
         }
         let hosted = rt.host.is_some();
 
-        let driver = driver_of(&drm_fd);
         // Only on a seat for tests.
         let refusals = rt.test_session_switches.then(Refusals::default);
         let card = DrmCard::new(drm_fd.clone()).and_then(|kernel| {
@@ -279,7 +276,7 @@ impl DrmRuntime {
         let mut card = match card {
             Ok(card) => card,
             Err(err) => {
-                let why = no_use(path, &driver, &err);
+                let why = no_use(path, &driver_of(&drm_fd), &err);
                 warn!("{why}");
                 rt.unusable_cards.push(why);
                 return Ok(());
@@ -320,12 +317,15 @@ impl DrmRuntime {
         let render_node = node.node_with_type(NodeType::Render).and_then(Result::ok);
 
         let rt_weak = Rc::downgrade(self_rc);
-        let events = Generic::new(drm_fd.clone(), Interest::READ, PollMode::Level);
-        let events = rt.loop_handle.insert_source(events, move |_, _, state| {
-            if let Some(rt) = rt_weak.upgrade() {
-                rt.borrow_mut().handle_kms_events(state, dev_id);
-            }
-            Ok(PostAction::Continue)
+        let events = card.news().map_err(|err| err.to_string()).and_then(|news| {
+            let events = Generic::new(news, Interest::READ, PollMode::Level);
+            let added = rt.loop_handle.insert_source(events, move |_, _, state| {
+                if let Some(rt) = rt_weak.upgrade() {
+                    rt.borrow_mut().handle_kms_events(state, dev_id);
+                }
+                Ok(PostAction::Continue)
+            });
+            added.map_err(|err| err.to_string())
         });
         let events_token = match events {
             Ok(token) => token,
@@ -335,17 +335,12 @@ impl DrmRuntime {
             }
         };
 
-        // As large as the hardware's plane; 64 where the driver does not say.
-        let size = |of| drm_fd.get_driver_capability(of).map_or(64, |v| v as u32);
-        let cursor_size = (
-            size(DriverCapability::CursorWidth),
-            size(DriverCapability::CursorHeight),
-        );
+        let about = card.about();
         info!(
             path = %path.display(),
-            driver,
-            cursor_w = cursor_size.0,
-            cursor_h = cursor_size.1,
+            driver = about.driver,
+            cursor_w = about.pointer.0,
+            cursor_h = about.pointer.1,
             formats = reads.len(),
             "initialized DRM/KMS + GBM + GLES3 GPU device"
         );
@@ -373,8 +368,7 @@ impl DrmRuntime {
             refusals,
             card,
             file: drm_fd,
-            cursor_size,
-            quirks: CardQuirks::of(&driver),
+            quirks: CardQuirks::of(&about.driver),
             allocator: CardAllocator::Gbm(GbmAllocator::new(gbm, flags)),
             gles,
             vulkan: None,

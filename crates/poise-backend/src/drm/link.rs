@@ -9,9 +9,6 @@ use std::time::{Duration, Instant};
 /// A link that fails again this soon after its mode was set does not carry that mode.
 const AGAIN: Duration = Duration::from_secs(30);
 
-/// The value of the connector property `link-status`.
-pub const GOOD: u64 = 0;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkFix {
     /// Set the same mode again: the driver trains the link anew.

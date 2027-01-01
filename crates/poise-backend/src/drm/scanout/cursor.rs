@@ -2,14 +2,11 @@
 
 use std::time::Instant;
 
-use poise_buffer::dmabuf::{Dmabuf, DmabufFlags, Plane};
-use poise_buffer::{CardFile, Format, Fourcc, Modifier};
 use poise_kms::{Card, Refusal};
 use poise_math::{Rect, SdrPlaneEncoder};
 use poise_render::CursorDescriptor;
 use poise_types::OutputTransform;
 use smithay::input::pointer::{CursorIcon, CursorImageStatus};
-use smithay::reexports::drm::control::Device as ControlDevice;
 use tracing::trace;
 
 use super::{KmsOutputPresenter, PresentOutcome};
@@ -18,35 +15,6 @@ use crate::drm::health::FrameError;
 use crate::renderer::AnyScene;
 use crate::state::PoiseState;
 use crate::xcursor::{LoadedCursor, ThemedPointer, resize_image};
-
-/// A picture of the pointer, 32 bits a pixel, in memory that every card can show. The file keeps no
-/// handle of it: one on the file that `poise-host` keeps would outlive a killed Poise.
-fn cursor_buffer(file: &CardFile, size: (u32, u32), argb: &[u8]) -> std::io::Result<Dmabuf> {
-    use smithay::reexports::drm::buffer::Buffer as _;
-    let mut memory = file.create_dumb_buffer(size, Fourcc::Argb8888, 32)?;
-    let stride = memory.pitch();
-    let filled = (|| {
-        let row = size.0 as usize * 4;
-        let mut map = file.map_dumb_buffer(&mut memory)?;
-        for (to, from) in map.chunks_mut(stride as usize).zip(argb.chunks_exact(row)) {
-            to[..row].copy_from_slice(from);
-        }
-        Ok::<_, std::io::Error>(())
-    })();
-    let flags = (libc::O_CLOEXEC | libc::O_RDWR) as u32;
-    let exported = filled.and_then(|()| file.buffer_to_prime_fd(memory.handle(), flags));
-    let _ = file.destroy_dumb_buffer(memory);
-    let plane = Plane {
-        fd: exported?,
-        offset: 0,
-        stride,
-    };
-    let format = Format {
-        code: Fourcc::Argb8888,
-        modifier: Modifier::Invalid,
-    };
-    Dmabuf::new(vec![plane], size, format, DmabufFlags::empty(), file.node())
-}
 
 impl KmsOutputPresenter {
     /// Resolve a `CursorDescriptor` using real Xcursor dimensions & hotspot for themed cursors.
@@ -201,7 +169,8 @@ impl KmsOutputPresenter {
             )
             .encode_argb8888(&mut argb_pixels);
         }
-        let buffer = cursor_buffer(&self.file, (cw, ch), &argb_pixels)
+        let buffer = card
+            .pointer_picture((cw, ch), &argb_pixels)
             .map_err(|e| format!("no buffer for the cursor: {e}"))?;
         self.show.set_pointer(card, &buffer)?;
         self.cursor_signature = Some(signature);

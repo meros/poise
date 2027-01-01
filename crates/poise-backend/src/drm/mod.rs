@@ -61,7 +61,7 @@ use poise_devices::{Devices, LibSeat, Opener, Reader, SharedSession};
 use poise_kms::pretend;
 use poise_render::{Renderer, RendererPreference};
 use serde_json::json;
-use smithay::reexports::drm::control::{Device as ControlDevice, PlaneType};
+use smithay::reexports::drm::control::PlaneType;
 use tracing::{debug, info, warn};
 
 use crate::auto_renderer::Guard;
@@ -79,7 +79,6 @@ use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
 use crate::spring_clock::SpringClock;
 use crate::state::PoiseState;
 
-use connectors::object_property;
 use gpus::{GpuDevice, canonical_device_list, no_card};
 use takeover::Takeover;
 
@@ -653,37 +652,40 @@ fn drm_debug_snapshot(
     let gpus_json: Vec<serde_json::Value> = gpus
         .iter()
         .map(|(dev_id, gpu)| {
+            // Read from the kernel, so a dump shows a screen that is lit against our own state.
+            let has = gpu.card.objects().unwrap_or_default();
             let mut planes = Vec::new();
             for crtc in gpu.card.screens() {
-                for plane in gpu.card.planes().filter(|p| p.crtcs.contains(&crtc)) {
+                for (plane, all) in has.planes.iter().filter(|p| p.0.crtcs.contains(&crtc)) {
                     let kind = match plane.kind {
                         PlaneType::Primary => "primary",
                         PlaneType::Cursor => "cursor",
                         PlaneType::Overlay => "overlay",
                     };
-                    let info = gpu.file.get_plane(plane.id).ok();
+                    let value = |name: &str| all.iter().find(|p| p.name == name).map(|p| p.value);
                     planes.push(json!({
                         "plane": u32::from(plane.id),
                         "type": kind,
                         "possible_for_crtc": u32::from(crtc),
-                        "bound_crtc": info.as_ref().and_then(|i| i.crtc()).map(u32::from),
-                        "fb": info.as_ref().and_then(|i| i.framebuffer()).map(u32::from),
+                        "bound_crtc": value("CRTC_ID").filter(|v| *v != 0),
+                        "fb": value("FB_ID").filter(|v| *v != 0),
                         // The kernel's `DRM_MODE_ROTATE_*` and `_REFLECT_*`.
-                        "rotation": object_property(&gpu.file, plane.id, "rotation"),
+                        "rotation": value("rotation"),
                     }));
                 }
             }
             let outputs = gpu.outputs.values().map(|p| {
                 let mut output = p.debug_json(&gpu.card);
-                output["kernel"] = card_state::connector_json(&gpu.file, p.show.screen.connector);
+                let port = p.show.screen.connector;
+                let found = has.connectors.iter().find(|c| c.0 == port);
+                let all = found.map_or(&[][..], |c| &c.1);
+                output["kernel"] = card_state::connector_json(&gpu.card, all);
                 output
             });
             let outputs: Vec<serde_json::Value> = outputs.collect();
-            // Read from the kernel, so a dump shows a screen that is lit against our own state.
-            let crtcs: Vec<serde_json::Value> = gpu
-                .card
-                .screens()
-                .map(|c| card_state::crtc_json(&gpu.file, c))
+            let crtcs = has.crtcs.iter();
+            let crtcs: Vec<serde_json::Value> = crtcs
+                .map(|(id, all)| card_state::crtc_json(&gpu.card, *id, all))
                 .collect();
             json!({
                 "dev_id": dev_id,
@@ -693,7 +695,7 @@ fn drm_debug_snapshot(
                     .and_then(|n| n.dev_path())
                     .map(|p| p.display().to_string()),
                 "primary": primary == Some(*dev_id),
-                "cursor_size": gpu.cursor_size,
+                "cursor_size": gpu.card.about().pointer,
                 "renderer_dmabuf_formats": gpu.reads.len(),
                 "outputs": outputs,
                 "crtcs": crtcs,

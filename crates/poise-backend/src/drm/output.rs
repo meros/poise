@@ -2,7 +2,7 @@
 //! calculation (quantized to `wp-fractional-scale-v1` 1/120 steps), and multi-output layout.
 
 use poise_shell::config::OutputConfig;
-use smithay::reexports::drm::control::{Mode, ModeTypeFlags, connector};
+use smithay::reexports::drm::control::{Mode, ModeTypeFlags};
 
 /// Hardware-independent descriptor of a DRM display mode for deterministic selection & testing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,12 +55,6 @@ pub fn mode_refresh_mhz(mode: &Mode) -> u32 {
         }
     }
     mode.vrefresh().max(1) * 1_000
-}
-
-/// Format a DRM connector interface & index into standard Wayland/Sway naming (e.g. `"eDP-1"`, `"DP-2"`).
-#[must_use]
-pub fn connector_name(info: &connector::Info) -> String {
-    format!("{}-{}", info.interface().as_str(), info.interface_id())
 }
 
 /// Select the best mode index from `modes` honoring an optional user `OutputConfig`.

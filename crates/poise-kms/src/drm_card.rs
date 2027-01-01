@@ -1,22 +1,25 @@
 //! The kernel's side of a real card.
 
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::time::Duration;
 
 use drm::control::{
-    AtomicCommitFlags, Device as _, PlaneType, RawResourceHandle, crtc, framebuffer,
+    AtomicCommitFlags, Device as _, PlaneType, RawResourceHandle, connector, crtc, framebuffer,
 };
-use drm::{ClientCapability, Device as _};
+use drm::{ClientCapability, Device as _, DriverCapability};
 use drm_ffi::{
     DRM_EVENT_FLIP_COMPLETE, DRM_MODE_OBJECT_CONNECTOR, DRM_MODE_OBJECT_CRTC,
     DRM_MODE_OBJECT_PLANE, DRM_MODE_PROP_BITMASK, DRM_MODE_PROP_BLOB, DRM_MODE_PROP_ENUM,
     DRM_MODE_PROP_RANGE, drm_mode_atomic, mode as ffi,
 };
+use poise_buffer::dmabuf::{DmabufFlags, Plane as BufferPlane};
 use poise_buffer::{CardFile, Dmabuf, Format, FormatSet, Fourcc, Modifier, format};
 use rustix::ioctl;
 
 use crate::kernel::{Flip, Kernel};
+use crate::plan::LINK_GOOD;
+use crate::ports::{About, Port};
 use crate::properties::{Kind, Objects, Plane, Property, named};
 use crate::request::Request;
 
@@ -170,6 +173,90 @@ impl Kernel for DrmCard {
         Ok(objects)
     }
 
+    fn about(&self) -> About {
+        let driver = self.0.get_driver();
+        let can = |what| self.0.get_driver_capability(what);
+        // 64 where the driver does not say.
+        let size = |of| can(of).map_or(64, |v| v as u32);
+        About {
+            driver: driver.map_or_else(|_| String::new(), |d| d.name().to_string_lossy().into()),
+            pointer: (
+                size(DriverCapability::CursorWidth),
+                size(DriverCapability::CursorHeight),
+            ),
+            tears: can(DriverCapability::AtomicASyncPageFlip).is_ok_and(|v| v != 0),
+        }
+    }
+
+    fn port(&self, id: connector::Handle, look: bool) -> io::Result<Port> {
+        let info = self.0.get_connector(id, look)?;
+        let all = self.properties(id, DRM_MODE_OBJECT_CONNECTOR);
+        let all = all.unwrap_or_default();
+        let value = |name| named(&all, name).map(|p| p.value);
+        let resources = self.0.resource_handles()?;
+        let mut screens = Vec::new();
+        for encoder in info.encoders() {
+            let encoder = self.0.get_encoder(*encoder);
+            for screen in encoder.map_or_else(
+                |_| Vec::new(),
+                |e| resources.filter_crtcs(e.possible_crtcs()),
+            ) {
+                if !screens.contains(&screen) {
+                    screens.push(screen);
+                }
+            }
+        }
+        let current = info.current_encoder();
+        let current = current.and_then(|e| self.0.get_encoder(e).ok());
+        let edid = value("EDID").filter(|&id| id != 0);
+        Ok(Port {
+            id,
+            name: format!("{}-{}", info.interface().as_str(), info.interface_id()),
+            connected: info.state() == connector::State::Connected,
+            modes: info.modes().to_vec(),
+            millimetres: info.size(),
+            screens,
+            screen: current.and_then(|e| e.crtc()),
+            link_good: value("link-status").map(|v| v == LINK_GOOD),
+            varies: value("vrr_capable") == Some(1),
+            edid: edid.and_then(|id| self.0.get_property_blob(id).ok()),
+        })
+    }
+
+    fn old_gamma_steps(&self, screen: crtc::Handle) -> u32 {
+        self.0.get_crtc(screen).map_or(0, |c| c.gamma_length())
+    }
+
+    /// The file keeps no handle of it: one on the file that `poise-host` keeps would outlive a killed
+    /// Poise.
+    fn pointer_picture(&self, size: (u32, u32), argb: &[u8]) -> io::Result<Dmabuf> {
+        use drm::buffer::Buffer as _;
+        let file = &self.0;
+        let mut memory = file.create_dumb_buffer(size, Fourcc::Argb8888, 32)?;
+        let stride = memory.pitch();
+        let filled = (|| {
+            let row = size.0 as usize * 4;
+            let mut map = file.map_dumb_buffer(&mut memory)?;
+            for (to, from) in map.chunks_mut(stride as usize).zip(argb.chunks_exact(row)) {
+                to[..row].copy_from_slice(from);
+            }
+            Ok::<_, io::Error>(())
+        })();
+        let flags = drm_ffi::DRM_CLOEXEC | drm_ffi::DRM_RDWR;
+        let exported = filled.and_then(|()| file.buffer_to_prime_fd(memory.handle(), flags));
+        let _ = file.destroy_dumb_buffer(memory);
+        let plane = BufferPlane {
+            fd: exported?,
+            offset: 0,
+            stride,
+        };
+        let format = Format {
+            code: Fourcc::Argb8888,
+            modifier: Modifier::Invalid,
+        };
+        Dmabuf::new(vec![plane], size, format, DmabufFlags::empty(), file.node())
+    }
+
     fn create_blob(&self, data: &[u8]) -> io::Result<u64> {
         // The kernel only reads it.
         let blob = ffi::create_property_blob(self.0.as_fd(), &mut data.to_vec())?;
@@ -292,6 +379,10 @@ impl Kernel for DrmCard {
             }
             read_flips(&buffer[..length], out);
         }
+    }
+
+    fn news(&self) -> io::Result<OwnedFd> {
+        self.0.as_fd().try_clone_to_owned()
     }
 }
 
