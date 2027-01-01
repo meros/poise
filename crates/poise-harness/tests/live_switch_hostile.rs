@@ -51,6 +51,41 @@ fn the_host_changes_nothing_about_the_globals() {
     assert!(!desk.log().contains("not in Poise's tables"));
 }
 
+const HIDDEN: &[&str] = &[
+    "ext_data_control_manager_v1",
+    "ext_foreign_toplevel_image_capture_source_manager_v1",
+    "ext_foreign_toplevel_list_v1",
+    "ext_image_copy_capture_manager_v1",
+    "ext_output_image_capture_source_manager_v1",
+    "ext_session_lock_manager_v1",
+    "poise_global_shortcuts_manager_v1",
+    "poise_window_view_manager_v1",
+    "wp_security_context_manager_v1",
+    "zwlr_data_control_manager_v1",
+    "zwlr_foreign_toplevel_manager_v1",
+    "zwlr_gamma_control_manager_v1",
+    "zwlr_layer_shell_v1",
+    "zwlr_output_manager_v1",
+    "zwlr_screencopy_manager_v1",
+    "zwlr_virtual_pointer_manager_v1",
+    "zwp_input_method_manager_v2",
+    "zwp_virtual_keyboard_manager_v1",
+];
+
+/// By name, so that nobody shows one to a sandbox unseen.
+#[test]
+fn a_sandbox_hides_these_globals_and_no_others() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = RawClient::connect(&comp.wayland_socket);
+    let _keep = sandbox(&mut app, &dir.path().join("sandbox"));
+    let inside = advertised(&RawClient::connect(&dir.path().join("sandbox")));
+    let outside = advertised(&app);
+    assert!(inside.is_subset(&outside));
+    let hidden: Vec<_> = outside.difference(&inside).map(|(n, _)| n).collect();
+    assert_eq!(hidden, HIDDEN);
+}
+
 #[test]
 fn a_sandbox_holds_over_switches() {
     let desk = HostedDesk::start();
