@@ -181,7 +181,6 @@ impl GlesRenderer {
             1,
             false,
         )?;
-        drop(target);
         let _ = done.map(|fence| fence.wait());
         Ok(stats)
     }

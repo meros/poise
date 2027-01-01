@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 default = []
-gles = ["dep:poise-buffer", "dep:smithay", "dep:image", "dep:raw-window-handle", "dep:wayland-egl"]
+gles = ["dep:poise-buffer", "dep:gl_generator", "dep:image", "dep:libloading", "dep:raw-window-handle", "dep:wayland-egl"]
 vulkan = ["dep:ash", "dep:libc", "dep:poise-buffer"]
 
 [dependencies]
@@ -24,12 +24,15 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 cosmic-text = { workspace = true }
 unicode-script = { workspace = true }
-smithay = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 ash = { workspace = true, optional = true }
 raw-window-handle = { workspace = true, optional = true }
 wayland-egl = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
+libloading = { workspace = true, optional = true }
+
+[build-dependencies]
+gl_generator = { workspace = true, optional = true }
 
 [dev-dependencies]
 poise-config = { workspace = true }
