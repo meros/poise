@@ -85,7 +85,8 @@ fn a_bar_hears_what_is_different_and_nothing_else() {
 
 #[test]
 fn each_state_is_said_by_its_word() {
-    let states: [(fn(&mut ShownWindow), u32); 4] = [
+    type Set = fn(&mut ShownWindow);
+    let states: [(Set, u32); 4] = [
         (|w| w.maximized = true, 0),
         (|w| w.minimized = true, 1),
         (|w| w.activated = true, 2),

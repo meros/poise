@@ -12,7 +12,11 @@ pub(super) enum Wrong {
 
 /// The shapes in `bytes`. `soft`: each has a word for its edge.
 pub(super) fn read(bytes: &[u8], soft: bool) -> Result<Vec<EffectShape>, Wrong> {
-    let (words, rest) = bytes.as_chunks::<4>();
+    let words = bytes.chunks_exact(4);
+    let rest = words.remainder();
+    let words: Vec<f32> = words
+        .map(|w| i32::from_ne_bytes([w[0], w[1], w[2], w[3]]) as f32 / 256.0)
+        .collect();
     let each = if soft { 9 } else { 8 };
     if !rest.is_empty() || words.len() % each != 0 {
         return Err(Wrong::Invalid);
@@ -20,11 +24,10 @@ pub(super) fn read(bytes: &[u8], soft: bool) -> Result<Vec<EffectShape>, Wrong> 
     if words.len() / each > MAX_EFFECT_SHAPES {
         return Err(Wrong::TooMany);
     }
-    let number = |word: &[u8; 4]| i32::from_ne_bytes(*word) as f32 / 256.0;
     let shapes = words.chunks_exact(each).map(|shape| {
-        let [x, y, w, h] = [0, 1, 2, 3].map(|i| number(&shape[i]));
-        let radii = [4, 5, 6, 7].map(|i| number(&shape[i]));
-        let feather = shape.get(8).map_or(0.0, number);
+        let [x, y, w, h] = [0, 1, 2, 3].map(|i| shape[i]);
+        let radii = [4, 5, 6, 7].map(|i| shape[i]);
+        let feather = shape.get(8).copied().unwrap_or(0.0);
         if w <= 0.0 || h <= 0.0 || feather < 0.0 || radii.iter().any(|r| *r < 0.0) {
             return Err(Wrong::Invalid);
         }
