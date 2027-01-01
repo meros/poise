@@ -5,10 +5,18 @@ mod waits;
 
 use wayland_server::DataInit;
 
-use crate::dispatch::{Call, Global, Host, Interface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, Plain};
 use crate::{ClientEvent, Clients};
 
 use waits::Waits;
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::ext::idle_notify::v1::server::{
+        ext_idle_notification_v1::ExtIdleNotificationV1,
+        ext_idle_notifier_v1::{self, ExtIdleNotifierV1},
+    };
+}
 
 /// There is one seat, so nobody is asked which one is meant.
 #[derive(Debug, Default)]

@@ -7,7 +7,8 @@ use wayland_server::{Client, DisplayHandle, Resource};
 
 use super::OfferOf;
 use super::board::{Board, Reader};
-use crate::dispatch::{Host, wire};
+use super::wire;
+use crate::dispatch::Host;
 
 #[derive(Debug)]
 pub(super) enum SourceObject {

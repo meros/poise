@@ -6,8 +6,9 @@
 use poise_types::SurfaceId;
 use wayland_server::{DataInit, Resource};
 
+use super::wire;
 use super::{Selections, SourceId};
-use crate::dispatch::{Call, Global, Host, Interface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, Plain};
 use crate::{ClientEvent, Clients, DragEvent};
 
 /// A source is for a drag with a window.

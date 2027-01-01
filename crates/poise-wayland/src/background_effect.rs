@@ -4,10 +4,18 @@ use std::sync::Arc;
 
 use wayland_server::{DataInit, Resource};
 
-use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, OfSurface, Plain};
 use crate::region::region_of;
 use crate::surfaces::Only;
 use crate::{ClientEvent, Clients};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::ext::background_effect::v1::server::{
+        ext_background_effect_manager_v1::{self, ExtBackgroundEffectManagerV1},
+        ext_background_effect_surface_v1::{self, ExtBackgroundEffectSurfaceV1},
+    };
+}
 
 impl Global for wire::ExtBackgroundEffectManagerV1 {
     const VERSION: u32 = 1;

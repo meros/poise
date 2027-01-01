@@ -8,8 +8,16 @@ use poise_types::SurfaceId;
 use wayland_server::backend::ObjectId;
 use wayland_server::{DataInit, Resource};
 
-use crate::dispatch::{Call, Global, Host, Interface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, Plain};
 use crate::{ClientEvent, Clients, SurfaceEvent};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::wp::idle_inhibit::zv1::server::{
+        zwp_idle_inhibit_manager_v1::{self, ZwpIdleInhibitManagerV1},
+        zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+    };
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct Inhibitors {

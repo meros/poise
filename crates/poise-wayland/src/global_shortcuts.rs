@@ -5,8 +5,17 @@ use std::collections::BTreeMap;
 use poise_types::{AskedShortcut, ShortcutId, ShortcutNews, ShortcutSession, ShortcutState};
 use wayland_server::{DataInit, Resource};
 
-use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain, wire};
+use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain};
 use crate::{ClientEvent, Clients, ShellEvent};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use crate::own::global_shortcuts::{
+        poise_global_shortcut_v1::{self, PoiseGlobalShortcutV1},
+        poise_global_shortcuts_manager_v1::{self, PoiseGlobalShortcutsManagerV1},
+        poise_global_shortcuts_session_v1::{self, PoiseGlobalShortcutsSessionV1},
+    };
+}
 
 /// As many as a session can have.
 const MAX_SHORTCUTS: usize = 64;

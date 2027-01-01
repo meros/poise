@@ -5,8 +5,9 @@ use wayland_server::DataInit;
 use super::board::Board;
 use super::choice::Actions;
 use super::object::{Device, SourceObject};
+use super::wire;
 use super::{OfferOf, SourceId};
-use crate::dispatch::{Call, Global, Host, Interface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, Plain};
 use crate::{ClientEvent, Clients};
 
 impl Global for wire::ZwpPrimarySelectionDeviceManagerV1 {

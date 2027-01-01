@@ -4,11 +4,12 @@
 use wayland_server::protocol::wl_shm::Format;
 use wayland_server::{DataInit, Resource, WEnum};
 
+use super::wire;
 use super::{
     CaptureFormats, CaptureId, CaptureSource, Captures, PictureFailure, PictureId, PictureWhen,
     Waiting,
 };
-use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain, wire};
+use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain};
 use crate::{CaptureEvent, ClientEvent, Clients};
 
 /// Only what `wl_shm` itself says: an app cannot make a buffer of another format.

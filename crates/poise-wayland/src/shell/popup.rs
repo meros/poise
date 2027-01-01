@@ -4,9 +4,10 @@ use poise_types::SurfaceId;
 use wayland_server::{DataInit, Resource};
 
 use super::configures::Configures;
+use super::wire;
 use super::xdg::{ShellSaid, role_ended};
 use super::{Place, Positioner};
-use crate::dispatch::{Call, Host, Interface, OfSurface, wire};
+use crate::dispatch::{Call, Host, Interface, OfSurface};
 use crate::{ClientEvent, Clients, PopupEvent, Serial, Surfaces};
 
 /// A surface that is a menu.

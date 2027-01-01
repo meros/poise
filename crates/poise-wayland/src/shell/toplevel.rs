@@ -6,8 +6,9 @@ use wayland_server::{DataInit, Resource, WEnum};
 
 use super::Place;
 use super::configures::Configures;
+use super::wire;
 use super::xdg::{ShellSaid, array, role_ended};
-use crate::dispatch::{Call, Host, Interface, OfSurface, wire};
+use crate::dispatch::{Call, Host, Interface, OfSurface};
 use crate::{ClientEvent, Clients, Serial, Surfaces, ToplevelEvent};
 
 /// Some of the four edges of a rectangle.

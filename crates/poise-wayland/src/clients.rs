@@ -8,15 +8,16 @@ use crate::activation::Activation;
 use crate::capture::Captures;
 use crate::color_management::Colors;
 use crate::comeback::Comeback;
-use crate::dispatch::{Host, wire};
+use crate::dispatch::Host;
 use crate::gamma_control::Gammas;
 use crate::global_shortcuts::Shortcuts;
 use crate::idle_inhibit::Inhibitors;
 use crate::idle_notify::IdleNotify;
 use crate::lock::Locks;
 use crate::output_management::OutputManagement;
-use crate::screens::Screens;
-use crate::seat::pen::Pens;
+use crate::presentation::Feedbacks;
+use crate::screens::{News, Screens};
+use crate::seat::pen::{self, Pens};
 use crate::security_context::Sandboxes;
 use crate::selection::Selections;
 use crate::shell::Shells;
@@ -24,7 +25,13 @@ use crate::virtual_pointer::VirtualPointers;
 use crate::window_control::WindowControl;
 use crate::window_list::WindowList;
 use crate::window_view::Views;
-use crate::{ClientEvent, Surfaces};
+use crate::{ClientEvent, ScreenInfo, Surfaces};
+use crate::{
+    activation, alpha_modifier, background_effect, capture, color_management, color_representation,
+    content_type, cursor_shape, effect_shape, fractional_scale, gamma_control, global_shortcuts,
+    idle_inhibit, idle_notify, lock, output_management, presentation, screens, security_context,
+    selection, shell, tearing_control, virtual_pointer, window_control, window_list, window_view,
+};
 
 /// What Poise holds for an app that does not read, before it closes the connection. As much as
 /// `poise-host` holds (`poise_host::app::MAX_BACKLOG`), which reads for the apps when it is there.
@@ -75,8 +82,7 @@ pub struct Clients<H> {
     pub(crate) locks: Locks,
     pub(crate) selections: Selections,
     pub(crate) comeback: Comeback,
-    /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
-    pub(crate) feedbacks: usize,
+    pub(crate) feedbacks: Feedbacks,
     pub(crate) display: DisplayHandle,
     host: PhantomData<fn(&mut H)>,
 }
@@ -88,43 +94,43 @@ impl<H: Host> Clients<H> {
         display
             .backend_handle()
             .set_default_max_buffer_size(UNREAD_BYTES);
-        H::announce::<wire::ExtBackgroundEffectManagerV1>(display);
-        H::announce::<wire::ExtDataControlManagerV1>(display);
-        H::announce::<wire::ExtForeignToplevelImageCaptureSourceManagerV1>(display);
-        H::announce::<wire::ExtForeignToplevelListV1>(display);
-        H::announce::<wire::ExtIdleNotifierV1>(display);
-        H::announce::<wire::ExtImageCopyCaptureManagerV1>(display);
-        H::announce::<wire::ExtOutputImageCaptureSourceManagerV1>(display);
-        H::announce::<wire::ExtSessionLockManagerV1>(display);
-        H::announce::<wire::PoiseGlobalShortcutsManagerV1>(display);
-        H::announce::<wire::PoiseWindowViewManagerV1>(display);
-        H::announce::<wire::WlDataDeviceManager>(display);
-        H::announce::<wire::WlrfxBackgroundEffectShapeManagerV1>(display);
-        H::announce::<wire::WpAlphaModifierV1>(display);
-        H::announce::<wire::WpColorManagerV1>(display);
-        H::announce::<wire::WpColorRepresentationManagerV1>(display);
-        H::announce::<wire::WpContentTypeManagerV1>(display);
-        H::announce::<wire::WpCursorShapeManagerV1>(display);
-        H::announce::<wire::WpFractionalScaleManagerV1>(display);
-        H::announce::<wire::WpPresentation>(display);
-        H::announce::<wire::WpSecurityContextManagerV1>(display);
-        H::announce::<wire::WpTearingControlManagerV1>(display);
-        H::announce::<wire::XdgActivationV1>(display);
-        H::announce::<wire::XdgToplevelDragManagerV1>(display);
-        H::announce::<wire::XdgWmBase>(display);
-        H::announce::<wire::XdgWmDialogV1>(display);
-        H::announce::<wire::ZwlrDataControlManagerV1>(display);
-        H::announce::<wire::ZwlrForeignToplevelManagerV1>(display);
-        H::announce::<wire::ZwlrGammaControlManagerV1>(display);
-        H::announce::<wire::ZwlrLayerShellV1>(display);
-        H::announce::<wire::ZwlrOutputManagerV1>(display);
-        H::announce::<wire::ZwlrScreencopyManagerV1>(display);
-        H::announce::<wire::ZwlrVirtualPointerManagerV1>(display);
-        H::announce::<wire::ZwpIdleInhibitManagerV1>(display);
-        H::announce::<wire::ZwpPrimarySelectionDeviceManagerV1>(display);
-        H::announce::<wire::ZwpTabletManagerV2>(display);
-        H::announce::<wire::ZxdgDecorationManagerV1>(display);
-        H::announce::<wire::ZxdgOutputManagerV1>(display);
+        H::announce::<background_effect::wire::ExtBackgroundEffectManagerV1>(display);
+        H::announce::<selection::wire::ExtDataControlManagerV1>(display);
+        H::announce::<capture::wire::ExtForeignToplevelImageCaptureSourceManagerV1>(display);
+        H::announce::<window_list::wire::ExtForeignToplevelListV1>(display);
+        H::announce::<idle_notify::wire::ExtIdleNotifierV1>(display);
+        H::announce::<capture::wire::ExtImageCopyCaptureManagerV1>(display);
+        H::announce::<capture::wire::ExtOutputImageCaptureSourceManagerV1>(display);
+        H::announce::<lock::wire::ExtSessionLockManagerV1>(display);
+        H::announce::<global_shortcuts::wire::PoiseGlobalShortcutsManagerV1>(display);
+        H::announce::<window_view::wire::PoiseWindowViewManagerV1>(display);
+        H::announce::<selection::wire::WlDataDeviceManager>(display);
+        H::announce::<effect_shape::wire::WlrfxBackgroundEffectShapeManagerV1>(display);
+        H::announce::<alpha_modifier::wire::WpAlphaModifierV1>(display);
+        H::announce::<color_management::wire::WpColorManagerV1>(display);
+        H::announce::<color_representation::wire::WpColorRepresentationManagerV1>(display);
+        H::announce::<content_type::wire::WpContentTypeManagerV1>(display);
+        H::announce::<cursor_shape::wire::WpCursorShapeManagerV1>(display);
+        H::announce::<fractional_scale::wire::WpFractionalScaleManagerV1>(display);
+        H::announce::<presentation::wire::WpPresentation>(display);
+        H::announce::<security_context::wire::WpSecurityContextManagerV1>(display);
+        H::announce::<tearing_control::wire::WpTearingControlManagerV1>(display);
+        H::announce::<activation::wire::XdgActivationV1>(display);
+        H::announce::<selection::wire::XdgToplevelDragManagerV1>(display);
+        H::announce::<shell::wire::XdgWmBase>(display);
+        H::announce::<shell::wire::XdgWmDialogV1>(display);
+        H::announce::<selection::wire::ZwlrDataControlManagerV1>(display);
+        H::announce::<window_control::wire::ZwlrForeignToplevelManagerV1>(display);
+        H::announce::<gamma_control::wire::ZwlrGammaControlManagerV1>(display);
+        H::announce::<shell::wire::ZwlrLayerShellV1>(display);
+        H::announce::<output_management::wire::ZwlrOutputManagerV1>(display);
+        H::announce::<capture::wire::ZwlrScreencopyManagerV1>(display);
+        H::announce::<virtual_pointer::wire::ZwlrVirtualPointerManagerV1>(display);
+        H::announce::<idle_inhibit::wire::ZwpIdleInhibitManagerV1>(display);
+        H::announce::<selection::wire::ZwpPrimarySelectionDeviceManagerV1>(display);
+        H::announce::<pen::wire::ZwpTabletManagerV2>(display);
+        H::announce::<shell::wire::ZxdgDecorationManagerV1>(display);
+        H::announce::<screens::wire::ZxdgOutputManagerV1>(display);
         Self {
             surfaces: Surfaces::default(),
             activation: Activation::default(),
@@ -146,9 +152,36 @@ impl<H: Host> Clients<H> {
             locks: Locks::default(),
             selections: Selections::default(),
             comeback: Comeback::default(),
-            feedbacks: 0,
+            feedbacks: Feedbacks::default(),
             display: display.clone(),
             host: PhantomData,
+        }
+    }
+
+    /// These are the screens now. Apps hear what is new, what is different and what is gone, each
+    /// screen in one piece.
+    ///
+    /// The screens know of no protocol. Those that have something for each are told here, and only here.
+    pub fn set_screens(&mut self, now: Vec<ScreenInfo>, now_ms: u64) {
+        let (screens, display) = (&mut self.screens, &self.display);
+        for id in screens.not_in(&now) {
+            screens.remove::<H>(display, &mut self.surfaces, id, now_ms);
+            self.gammas.fail(id);
+            self.colors.remove_screen(id);
+        }
+        screens.end_late::<H>(display, now_ms);
+        for info in now {
+            let id = info.id;
+            match screens.put::<H>(display, info) {
+                News::Same => {}
+                News::Came => self.colors.add_screen(id),
+                News::Changed(old) => {
+                    if screens.info(id).is_some_and(|now| now.colors != old.colors) {
+                        self.colors.screen_changed(id);
+                    }
+                    screens.say_changes(id, old);
+                }
+            }
         }
     }
 }

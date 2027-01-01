@@ -8,9 +8,17 @@ use rustix::net::sockopt::socket_acceptconn;
 use wayland_server::backend::ObjectId;
 use wayland_server::{DataInit, Resource};
 
-use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain, wire};
+use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain};
 use crate::event::Handed;
 use crate::{ClientEvent, Clients, SandboxEvent};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::wp::security_context::v1::server::{
+        wp_security_context_manager_v1::{self, WpSecurityContextManagerV1},
+        wp_security_context_v1::{self, WpSecurityContextV1},
+    };
+}
 
 /// What is known about the apps in a sandbox.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

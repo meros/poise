@@ -4,11 +4,19 @@ use poise_types::{OutputId, WindowId};
 use wayland_server::protocol::wl_output::WlOutput;
 use wayland_server::{DataInit, DisplayHandle, Resource};
 
-use crate::dispatch::{Audience, Call, Global, Host, Interface, OfWindow, Plain, wire};
+use crate::dispatch::{Audience, Call, Global, Host, Interface, OfWindow, Plain};
 use crate::screens::Screens;
 use crate::{ClientEvent, Clients, ShellEvent};
 
 use wire::zwlr_foreign_toplevel_handle_v1::State;
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols_wlr::foreign_toplevel::v1::server::{
+        zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
+        zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
+    };
+}
 
 /// A window as a task bar shows it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

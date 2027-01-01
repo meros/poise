@@ -47,8 +47,14 @@ impl PoiseState {
     pub(super) fn show_heads(&mut self) {
         let mut heads: Vec<_> = self.output_mgmt.heads.values().collect();
         heads.sort_by_key(|h| h.order);
+        for head in heads.iter().filter(|h| h.enabled) {
+            if let Some(screen) = head.output_id.and_then(|id| self.outputs.get_mut(&id)) {
+                screen.info.gamma_size = head.caps.gamma_size;
+            }
+        }
         let heads = heads.into_iter().map(HeadInfo::for_apps).collect();
         self.clients.set_heads(heads);
+        self.tell_screens();
     }
 
     /// Who asked for `layout`, for the log.
@@ -83,7 +89,6 @@ impl HeadInfo {
             serial: self.serial.clone(),
             size_mm: self.physical_mm,
             modes: self.modes.clone(),
-            gamma_size: self.caps.gamma_size,
             screen: self.output_id.filter(|_| self.enabled),
             state: HeadState {
                 mode: self.current_mode,

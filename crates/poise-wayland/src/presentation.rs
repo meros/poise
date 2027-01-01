@@ -7,8 +7,16 @@ use poise_types::{OutputId, SurfaceId};
 use smithay::wayland::compositor::{Cacheable, with_states};
 use wayland_server::{DataInit, DisplayHandle, Resource};
 
-use crate::dispatch::{Call, Global, Host, Interface, Plain, wire};
+use crate::dispatch::{Call, Global, Host, Interface, Plain};
 use crate::{ClientEvent, Clients};
+
+/// The names that the protocol gives its objects.
+pub(crate) mod wire {
+    pub use wayland_protocols::wp::presentation_time::server::{
+        wp_presentation::{self, WpPresentation},
+        wp_presentation_feedback::{self, WpPresentationFeedback},
+    };
+}
 
 /// `CLOCK_MONOTONIC`, as the kernel counts the clocks. It is the clock of [`Shown::at`].
 const CLOCK: u32 = 1;
@@ -91,11 +99,15 @@ impl Drop for Asked {
     }
 }
 
+/// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
+#[derive(Debug, Default)]
+pub(crate) struct Feedbacks(usize);
+
 impl<H> Clients<H> {
     /// Whether an app waits to hear that the picture of `surface` was shown.
     #[must_use]
     pub fn waits_to_be_shown(&self, surface: SurfaceId) -> bool {
-        if self.feedbacks == 0 {
+        if self.feedbacks.0 == 0 {
             return false;
         }
         let object = self.surfaces.object(surface);
@@ -108,7 +120,7 @@ impl<H> Clients<H> {
 
     /// The picture of `surface` came on `screen`.
     pub fn shown(&self, surface: SurfaceId, screen: OutputId, shown: &Shown) {
-        if self.feedbacks == 0 {
+        if self.feedbacks.0 == 0 {
             return;
         }
         let Some(surface) = self.surfaces.object(surface) else {
@@ -158,7 +170,7 @@ impl Interface for wire::WpPresentation {
         use wire::wp_presentation::Request;
         if let Request::Feedback { surface, callback } = request {
             let object = H::init(new, callback, ());
-            call.clients.feedbacks += 1;
+            call.clients.feedbacks.0 += 1;
             with_states(&surface, |states| {
                 states.cached_state.get::<Asked>().pending().0.push(object);
             });
@@ -180,7 +192,7 @@ impl Interface for wire::WpPresentationFeedback {
     }
 
     fn gone<H: Host>(clients: &mut Clients<H>, _: &Self, _: &Plain) -> Option<ClientEvent> {
-        clients.feedbacks -= 1;
+        clients.feedbacks.0 -= 1;
         None
     }
 }

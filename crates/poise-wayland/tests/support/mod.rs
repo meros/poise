@@ -189,7 +189,7 @@ pub const fn orders() -> [[usize; 3]; 6] {
     ]
 }
 
-/// A screen of 1000 x 500 at the left.
+/// A screen of 1000 x 500 at the left, with ramps of 4 entries.
 pub fn screen(id: u64) -> ScreenInfo {
     ScreenInfo {
         id: OutputId(id),
@@ -203,10 +203,11 @@ pub fn screen(id: u64) -> ScreenInfo {
         scale: 1.0,
         transform: OutputTransform::Normal,
         colors: ColorDescription::srgb(),
+        gamma_size: 4,
     }
 }
 
-/// The head of [`screen`] with the same number. It has two modes, and ramps of 4 entries.
+/// The head of [`screen`] with the same number. It has two modes.
 pub fn head(id: u64) -> Head {
     let mode = |width, refresh_mhz, preferred| OutputModeInfo {
         width,
@@ -223,7 +224,6 @@ pub fn head(id: u64) -> Head {
         serial: "7".into(),
         size_mm: (300, 200),
         modes: vec![best, mode(800, 50_000, false)],
-        gamma_size: 4,
         screen: Some(OutputId(id)),
         state: HeadState {
             mode: Some(best),
