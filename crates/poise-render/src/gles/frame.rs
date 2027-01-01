@@ -50,6 +50,8 @@ pub(super) struct GlesFrame<'a> {
     pub is_10bit_target: bool,
     /// Pixels that apps had uploaded since the last frame.
     pub uploaded: u64,
+    /// For an app and not for a screen.
+    pub capture: bool,
 }
 
 /// The parts of the scene that this frame draws again, in pixels.
@@ -178,7 +180,8 @@ impl GlesPipeline {
         self.space = graph.scene_space();
         self.scene_format = scene_format;
         self.now = now;
-        let pool_key = OutputPoolKey::from_output(graph.output_rect, out_w, out_h, scene_format);
+        let pool_key =
+            OutputPoolKey::from_output(graph.output_rect, frame.size, scene_format, frame.capture);
         self.ensure_output_pool(gl, pool_key, self.frame_seq, now)?;
 
         // Lazily allocate glass / xray / snapshot FBOs on the active output pool only when needed.

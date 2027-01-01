@@ -89,7 +89,9 @@ pub fn scene_format_for(
     }
 }
 
-/// Unique key identifying one physical output's FBO pool (position + dimensions + format).
+/// Which targets a frame draws with: those of one output, by place, size and format. A capture has its
+/// own: it draws other things than the screen's frames of the same output, which build on what they
+/// drew before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OutputPoolKey {
     pub origin_x: i32,
@@ -97,17 +99,24 @@ pub struct OutputPoolKey {
     pub width: i32,
     pub height: i32,
     pub format: TargetFormat,
+    pub capture: bool,
 }
 
 impl OutputPoolKey {
     #[must_use]
-    pub fn from_output(output_rect: Rect, width: i32, height: i32, format: TargetFormat) -> Self {
+    pub fn from_output(
+        output_rect: Rect,
+        (width, height): (i32, i32),
+        format: TargetFormat,
+        capture: bool,
+    ) -> Self {
         Self {
             origin_x: output_rect.x.round() as i32,
             origin_y: output_rect.y.round() as i32,
             width,
             height,
             format,
+            capture,
         }
     }
 }
