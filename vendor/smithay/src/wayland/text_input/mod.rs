@@ -55,7 +55,9 @@ use wayland_protocols::wp::text_input::zv3::server::{
     zwp_text_input_manager_v3::{self, ZwpTextInputManagerV3},
     zwp_text_input_v3::ZwpTextInputV3,
 };
-use wayland_server::{backend::GlobalId, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New};
+use wayland_server::{
+    backend::GlobalId, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+};
 
 use crate::input::{Seat, SeatHandler};
 
@@ -160,8 +162,11 @@ where
                     },
                 );
                 handle.add_instance(&instance);
-                if input_method_handle.has_instance() {
-                    handle.enter();
+                // Only the new one: the others of the app in front have heard it.
+                if let Some(focus) = handle.focus() {
+                    if input_method_handle.has_instance() && focus.id().same_client_as(&instance.id()) {
+                        instance.enter(&focus);
+                    }
                 }
             }
             zwp_text_input_manager_v3::Request::Destroy => {

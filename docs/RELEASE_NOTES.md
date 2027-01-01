@@ -19,6 +19,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **Input methods:** When an app started, the app in front could hear a second time that you type into it. Now it hears
+  so once. Poise is now tested with a real fcitx5, in Japanese and Chinese.
 - **A floating window that you move or resize stays in front:** With `floating_modifier` it was in front only while you
   held it, and then went back behind the others. Now it stays in front and gets the focus, as in sway.
 - **A button on the side of a pen comes up where you pressed it:** When you held it while the pen went from one window to
