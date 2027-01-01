@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -246,6 +246,15 @@ impl DrmRuntime {
         let fd = opened.map_err(|err| format!("the seat does not open it: {err}"))?;
         rt.opened_cards.insert(dev_id, path.to_path_buf());
         let drm_fd = CardFile::new(fd);
+        {
+            // A new card's first opener has the lock already, and logind and seatd see to it themselves.
+            let mut session = rt.session.borrow_mut();
+            if let Err(err) = session.take_card(drm_fd.as_fd())
+                && !session.has_card(drm_fd.as_fd())
+            {
+                warn!(path = %path.display(), "another program decides what this card shows: {err}");
+            }
+        }
         let hosted = rt.host.is_some();
 
         let driver = driver_of(&drm_fd);
