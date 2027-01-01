@@ -1,0 +1,296 @@
+{
+ "keyboard": [
+  [
+   "Added {\"name\": \"poise test keyboard\", \"vendor\": 1, \"product\": 1, \"types\": [\"Keyboard\"], \"size_mm\": null, \"configurable\": true}",
+   {}
+  ],
+  [
+   "Key {\"code\": 30, \"pressed\": true}",
+   {}
+  ],
+  [
+   "Key {\"code\": 30, \"pressed\": false}",
+   {}
+  ],
+  [
+   "Key {\"code\": 125, \"pressed\": true}",
+   {}
+  ],
+  [
+   "Key {\"code\": 125, \"pressed\": false}",
+   {}
+  ],
+  [
+   "Key {\"code\": 1, \"pressed\": true}",
+   {}
+  ],
+  [
+   "Key {\"code\": 1, \"pressed\": false}",
+   {}
+  ],
+  [
+   "Removed {}",
+   {}
+  ]
+ ],
+ "mouse": [
+  [
+   "Added {\"name\": \"poise test mouse\", \"vendor\": 1, \"product\": 2, \"types\": [\"Pointer\"], \"size_mm\": null, \"configurable\": true}",
+   {}
+  ],
+  [
+   "Motion",
+   {
+    "x": 2.0,
+    "y": 5.0,
+    "plain x": 2.0,
+    "plain y": 5.0
+   }
+  ],
+  [
+   "Button {\"code\": 273, \"pressed\": true}",
+   {}
+  ],
+  [
+   "Button {\"code\": 273, \"pressed\": false}",
+   {}
+  ],
+  [
+   "Scroll Wheel",
+   {
+    "vertical distance": 15.0,
+    "vertical v120": 120.0,
+    "horizontal distance": 15.0,
+    "horizontal v120": 120.0
+   }
+  ],
+  [
+   "Removed {}",
+   {}
+  ]
+ ],
+ "touchpad": [
+  [
+   "Added {\"name\": \"poise test touchpad\", \"vendor\": 1, \"product\": 3, \"types\": [\"Touchpad\"], \"size_mm\": [100.0, 60.0], \"configurable\": true}",
+   {}
+  ],
+  [
+   "Motion",
+   {
+    "x": 105.165,
+    "y": 52.583,
+    "plain x": 360.0,
+    "plain y": 180.0
+   }
+  ],
+  [
+   "Button {\"code\": 272, \"pressed\": true}",
+   {}
+  ],
+  [
+   "Button {\"code\": 272, \"pressed\": false}",
+   {}
+  ],
+  [
+   "Scroll Finger",
+   {
+    "vertical distance": -245.386,
+    "horizontal distance": 0.0
+   }
+  ],
+  [
+   "Swipe Begin",
+   {
+    "fingers": 3
+   }
+  ],
+  [
+   "Swipe Update",
+   {
+    "x": 192.803,
+    "y": 0.0,
+    "scale": 1.0,
+    "turned": 0.0
+   }
+  ],
+  [
+   "Swipe End",
+   {
+    "cancelled": 0
+   }
+  ],
+  [
+   "Pinch Begin",
+   {
+    "fingers": 2
+   }
+  ],
+  [
+   "Pinch Update",
+   {
+    "x": 0.0,
+    "y": 0.0,
+    "scale": 4.87,
+    "turned": -9.042
+   }
+  ],
+  [
+   "Pinch End",
+   {
+    "cancelled": 0
+   }
+  ],
+  [
+   "Removed {}",
+   {}
+  ]
+ ],
+ "touchscreen": [
+  [
+   "Added {\"name\": \"poise test touchscreen\", \"vendor\": 1, \"product\": 4, \"types\": [\"Touch\"], \"size_mm\": [300.0, 200.0], \"configurable\": true}",
+   {}
+  ],
+  [
+   "Touch Down 0",
+   {
+    "x": 0.1,
+    "y": 0.1
+   }
+  ],
+  [
+   "Touch Motion 0",
+   {
+    "x": 0.2,
+    "y": 0.2
+   }
+  ],
+  [
+   "Touch Down 1",
+   {
+    "x": 0.5,
+    "y": 0.5
+   }
+  ],
+  [
+   "Touch Up 0",
+   {}
+  ],
+  [
+   "Touch Up 1",
+   {}
+  ],
+  [
+   "Removed {}",
+   {}
+  ]
+ ],
+ "pen": [
+  [
+   "Added {\"name\": \"poise test pen\", \"vendor\": 1, \"product\": 5, \"types\": [\"TabletTool\"], \"size_mm\": [200.0, 100.0], \"configurable\": true}",
+   {}
+  ],
+  [
+   "Pen \"Near\" Pen ['distance', 'pressure', 'tilt']",
+   {
+    "x": 0.25,
+    "y": 0.25,
+    "distance": 0.5,
+    "tilt0": 30.156,
+    "tilt1": -20.104
+   }
+  ],
+  [
+   "Pen \"Away\" Pen ['distance', 'pressure', 'tilt']",
+   {
+    "x": 0.25,
+    "y": 0.25
+   }
+  ],
+  [
+   "Pen \"Near\" Pen ['distance', 'pressure', 'tilt']",
+   {
+    "x": 0.25,
+    "y": 0.25,
+    "pressure": 0.394,
+    "distance": 0.0,
+    "tilt0": 30.156,
+    "tilt1": -20.104
+   }
+  ],
+  [
+   "Pen \"TipDown\" Pen ['distance', 'pressure', 'tilt']",
+   {
+    "x": 0.25,
+    "y": 0.25
+   }
+  ],
+  [
+   "Pen \"Move\" Pen ['distance', 'pressure', 'tilt']",
+   {
+    "x": 0.5,
+    "y": 0.5,
+    "pressure": 0.697
+   }
+  ],
+  [
+   "Pen {\"Button\": {\"code\": 331, \"pressed\": true}} Pen ['distance', 'pressure', 'tilt']",
+   {
+    "x": 0.5,
+    "y": 0.5
+   }
+  ],
+  [
+   "Pen {\"Button\": {\"code\": 331, \"pressed\": false}} Pen ['distance', 'pressure', 'tilt']",
+   {
+    "x": 0.5,
+    "y": 0.5
+   }
+  ],
+  [
+   "Pen \"TipUp\" Pen ['distance', 'pressure', 'tilt']",
+   {
+    "x": 0.5,
+    "y": 0.5,
+    "pressure": 0.0,
+    "distance": 0.4
+   }
+  ],
+  [
+   "Pen \"Away\" Pen ['distance', 'pressure', 'tilt']",
+   {
+    "x": 0.5,
+    "y": 0.5
+   }
+  ],
+  [
+   "Removed {}",
+   {}
+  ]
+ ],
+ "switches": [
+  [
+   "Added {\"name\": \"poise test switches\", \"vendor\": 1, \"product\": 6, \"types\": [\"Switch\"], \"size_mm\": null, \"configurable\": true}",
+   {}
+  ],
+  [
+   "Switch {\"switch\": \"Lid\", \"on\": true}",
+   {}
+  ],
+  [
+   "Switch {\"switch\": \"Lid\", \"on\": false}",
+   {}
+  ],
+  [
+   "Switch {\"switch\": \"Tablet\", \"on\": true}",
+   {}
+  ],
+  [
+   "Switch {\"switch\": \"Tablet\", \"on\": false}",
+   {}
+  ],
+  [
+   "Removed {}",
+   {}
+  ]
+ ]
+}
