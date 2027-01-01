@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::input::Modifiers;
+pub use crate::input_settings::AccelProfile;
 use crate::input_settings::{ClickMethod, DeviceSettings, SettingsBySelector};
 
 /// Everything the engine reads from a config: outputs, input devices, XWayland and the bindings
@@ -121,24 +122,6 @@ impl ShortcutsInhibitorPolicy {
             "enable" | "enabled" | "yes" | "true" => Some(Self::Enable),
             "disable" | "disabled" | "no" | "false" => Some(Self::Disable),
             _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AccelProfile {
-    #[default]
-    Adaptive,
-    Flat,
-}
-
-impl AccelProfile {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Adaptive => "adaptive",
-            Self::Flat => "flat",
         }
     }
 }

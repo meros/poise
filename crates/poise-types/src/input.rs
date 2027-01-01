@@ -5,11 +5,18 @@
 //! An event says what a device did and when, and nothing about windows: no surface, no focus. Only
 //! a device that comes allocates.
 
+mod settings;
+
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use poise_math::Point;
 use serde::{Deserialize, Serialize};
+
+pub use settings::{
+    AccelProfile, ButtonMap, ClickMethod, DeviceArea, DeviceSettings, DragLock, KeymapSettings,
+    ScrollMethod, SendEvents,
+};
 
 /// Names a device while it is there. One that comes back is a new one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

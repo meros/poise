@@ -1804,10 +1804,18 @@ dependencies = [
 name = "poise-devices"
 version = "0.10.0"
 dependencies = [
+ "input",
+ "libc",
+ "libseat",
+ "poise-math",
  "poise-types",
+ "proptest",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
+ "tracing",
+ "udev",
 ]
 
 [[package]]

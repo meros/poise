@@ -9,7 +9,7 @@
 //! ones of the host.
 
 use poise_shell::input_settings::{
-    InputDeviceInfo, KeymapSettings, LayoutStep, SendEvents, device_identifier, names,
+    InputDeviceInfo, KeymapSettings, LayoutStep, SendEvents, device_identifier, names, of_type,
 };
 use poise_shell::{DeviceSettings, Event, InputEvent};
 use poise_types::input::{Device, DeviceId, DeviceType, Scroll, ScrollSource};
@@ -499,7 +499,7 @@ impl PoiseState {
                 input_type: ty.name().to_owned(),
                 vendor: known.device.vendor,
                 product: known.device.product,
-                set: set.of_type(ty.name()),
+                set: of_type(set, ty.name()),
                 layouts: Vec::new(),
                 active_layout: 0,
             });

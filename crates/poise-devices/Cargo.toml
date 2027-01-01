@@ -9,9 +9,17 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+input = { workspace = true, features = ["udev"] }
+libc = { workspace = true }
+libseat = { workspace = true }
+poise-math = { workspace = true }
 poise-types = { workspace = true }
+rustix = { workspace = true, features = ["event"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tracing = { workspace = true }
+udev = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
 tempfile = { workspace = true }
