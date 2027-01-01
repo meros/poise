@@ -65,6 +65,7 @@ mod screens;
 mod security_context;
 mod serial;
 mod shell;
+mod surface;
 mod surfaces;
 mod tearing_control;
 mod virtual_pointer;
