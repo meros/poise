@@ -247,8 +247,6 @@ fn can_always_draw_again(seed: u64) {
         for command in ["output * power on", "[app_id=page] focus"] {
             run(&comp, command);
         }
-        // A floating one may be beside the screen. As a tile it refuses this.
-        comp.run_command("[app_id=page] move position center");
         done.push("back".into());
         let before = page.drawn;
         for _ in 0..60 {
