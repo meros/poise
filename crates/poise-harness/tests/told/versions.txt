@@ -2,35 +2,25 @@ version 1: first commit
     toplevel 1268x708 activated
     configure
     on a hidden workspace for a while
-    toplevel 205x708
-    configure
 version 2: first commit
     toplevel 630x708 activated tiled_left tiled_right tiled_top tiled_bottom
     configure
     on a hidden workspace for a while
-    toplevel 205x708 tiled_left tiled_right tiled_top tiled_bottom
-    configure
 version 3: first commit
     toplevel 417x708 activated tiled_left tiled_right tiled_top tiled_bottom
     configure
     on a hidden workspace for a while
-    toplevel 205x708 tiled_left tiled_right tiled_top tiled_bottom
-    configure
 version 4: first commit
     bounds 0x0
     toplevel 311x708 activated tiled_left tiled_right tiled_top tiled_bottom
     configure
     on a hidden workspace for a while
-    toplevel 205x708 tiled_left tiled_right tiled_top tiled_bottom
-    configure
 version 5: first commit
     bounds 0x0
     can fullscreen
     toplevel 247x708 activated tiled_left tiled_right tiled_top tiled_bottom
     configure
     on a hidden workspace for a while
-    toplevel 205x708 tiled_left tiled_right tiled_top tiled_bottom
-    configure
 version 6: first commit
     bounds 0x0
     can fullscreen

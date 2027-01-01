@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use poise_scene::SurfaceSet;
 use poise_types::{SurfaceId, WindowId};
+use poise_wayland::Clients;
 
-use crate::shell_copy::ShellCopy;
 use crate::state::PoiseState;
 
 /// How long a window is out of sight before it is told.
@@ -52,12 +52,12 @@ impl Suspension {
     pub(crate) fn let_draw(
         &mut self,
         window: WindowId,
-        (xdg, surface): (&mut ShellCopy, SurfaceId),
+        (clients, surface): (&mut Clients<PoiseState>, SurfaceId),
         now: u64,
     ) -> bool {
         let told = self.told.remove(&window);
         if told {
-            set_suspended(xdg, surface, false);
+            set_suspended(clients, surface, false);
             self.hidden.insert(window, now);
         } else if let Some(since) = self.hidden.get_mut(&window) {
             *since = now;
@@ -76,16 +76,21 @@ impl Suspension {
     }
 
     /// `window` came back from the last Poise. Its first configure says what it was told there.
-    pub(crate) fn returned(&self, window: WindowId, xdg: &mut ShellCopy, surface: SurfaceId) {
+    pub(crate) fn returned(
+        &self,
+        window: WindowId,
+        clients: &mut Clients<PoiseState>,
+        surface: SurfaceId,
+    ) {
         if self.told.contains(&window) {
-            set_suspended(xdg, surface, true);
+            set_suspended(clients, surface, true);
         }
     }
 }
 
 /// For the next configure of the window `surface`. Clients below version 6 do not hear of it.
-pub(crate) fn set_suspended(xdg: &mut ShellCopy, surface: SurfaceId, on: bool) {
-    xdg.plan_toplevel(surface, |state| state.suspended = on);
+pub(crate) fn set_suspended(clients: &mut Clients<PoiseState>, surface: SurfaceId, on: bool) {
+    clients.plan_toplevel(surface, |state| state.suspended = on);
 }
 
 impl PoiseState {
@@ -159,9 +164,9 @@ impl PoiseState {
     /// Tell `window` that it is not suspended, and let it draw.
     fn tell_seen(&mut self, window: WindowId) {
         if let Some(&surface) = self.window_toplevels.get(&window) {
-            set_suspended(&mut self.xdg, surface, false);
-            if self.xdg.toplevel_started(surface) {
-                self.xdg.tell_toplevel(surface);
+            set_suspended(&mut self.clients, surface, false);
+            if self.clients.toplevel_started(surface) {
+                self.clients.tell_toplevel(surface);
             }
         }
         self.let_draw_now(window);
@@ -177,7 +182,7 @@ impl PoiseState {
         if let Some(&surface) = self.window_toplevels.get(&window)
             && self
                 .suspension
-                .let_draw(window, (&mut self.xdg, surface), now)
+                .let_draw(window, (&mut self.clients, surface), now)
         {
             self.tell_seen(window);
         }
@@ -212,8 +217,8 @@ impl PoiseState {
             self.suspension.hidden.remove(&window);
             if let Some(&surface) = self.window_toplevels.get(&window) {
                 self.suspension.told.insert(window);
-                set_suspended(&mut self.xdg, surface, true);
-                self.xdg.tell_toplevel(surface);
+                set_suspended(&mut self.clients, surface, true);
+                self.clients.tell_toplevel(surface);
             }
         }
     }

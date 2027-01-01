@@ -75,9 +75,9 @@ impl PoiseState {
 
         for (&win, &surface) in &self.window_toplevels {
             let active = focused_window == Some(win);
-            (self.xdg).plan_toplevel(surface, |state| state.activated = active);
-            if self.xdg.toplevel_started(surface) {
-                self.xdg.tell_toplevel(surface);
+            (self.clients).plan_toplevel(surface, |state| state.activated = active);
+            if self.clients.toplevel_started(surface) {
+                self.clients.tell_toplevel(surface);
             }
         }
 

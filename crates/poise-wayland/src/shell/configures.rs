@@ -96,29 +96,29 @@ impl<T: Clone + PartialEq> Configures<T> {
         true
     }
 
-    /// A picture shows that was made for `serial`, the last one that was answered before it.
-    pub(crate) fn draw(&mut self, serial: Serial) {
-        if let Some(at) = self.acked.iter().position(|(s, _)| *s == serial)
-            && let Some((serial, state)) = self.acked.drain(..=at).last()
-        {
+    /// A picture shows that was made for `serial`, the last one that was answered before it. `false`:
+    /// that is no other one than before.
+    pub(crate) fn draw(&mut self, serial: Serial) -> bool {
+        let Some(at) = self.acked.iter().position(|(s, _)| *s == serial) else {
+            return false;
+        };
+        if let Some((serial, state)) = self.acked.drain(..=at).last() {
             self.drawn = (Some(serial), state);
         }
+        true
     }
 
     /// What the picture that shows was made for.
-    #[allow(dead_code, reason = "for windows and menus, which come next (#285)")]
     pub(crate) const fn drawn(&self) -> &T {
         &self.drawn.1
     }
 
     /// The picture that shows was made for the newest that the app was told.
-    #[allow(dead_code, reason = "for windows and menus, which come next (#285)")]
     pub(crate) fn settled(&self) -> bool {
         self.sent.is_empty() && self.acked.is_empty()
     }
 
     /// The app hides what it has, and starts over with a first configure.
-    #[allow(dead_code, reason = "for windows and menus, which come next (#285)")]
     pub(crate) const fn start_over(&mut self) {
         self.started = false;
     }

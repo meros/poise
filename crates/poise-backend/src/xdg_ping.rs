@@ -86,7 +86,7 @@ impl PoiseState {
         if self.xdg_ping.pending.contains_key(&id) {
             return;
         }
-        if !self.xdg.ping(surface) {
+        if !self.clients.ping(surface) {
             debug!("xdg ping not sent");
             return;
         }
@@ -164,7 +164,7 @@ impl PoiseState {
             .xdg_ping
             .pending
             .keys()
-            .filter(|id| !self.xdg.can_pong(id))
+            .filter(|id| !self.clients.can_pong(id))
             .cloned()
             .collect();
         for id in gone {
@@ -232,7 +232,7 @@ impl PoiseState {
             .xdg_ping
             .unresponsive
             .iter()
-            .filter(|(id, _)| self.xdg_ping.pending.contains_key(*id) && self.xdg.can_pong(id))
+            .filter(|(id, _)| self.xdg_ping.pending.contains_key(*id) && self.clients.can_pong(id))
             .map(|(id, since)| {
                 json!({
                     "windows": self.ping_windows(id).iter().map(|w| w.raw()).collect::<Vec<_>>(),

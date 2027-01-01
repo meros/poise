@@ -93,7 +93,7 @@ impl PoiseState {
             Effect::Redraw => {}
             Effect::Close(window) => {
                 if let Some(&surface) = self.window_toplevels.get(&window) {
-                    self.xdg.close_toplevel(surface);
+                    self.clients.close_toplevel(surface);
                     self.ping_window(window, crate::xdg_ping::PingReason::Close);
                 } else {
                     // Nothing to ask: the window goes now.

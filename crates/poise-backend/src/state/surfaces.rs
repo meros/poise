@@ -13,10 +13,9 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, RectangleKind,
     RegionAttributes, SurfaceAttributes, TraversalAction, add_pre_commit_hook, get_parent,
-    get_role, with_states, with_surface_tree_downward,
+    with_states, with_surface_tree_downward,
 };
 use smithay::wayland::drm_syncobj::DrmSyncobjCachedState;
-use smithay::wayland::shell::xdg::XDG_TOPLEVEL_ROLE;
 use smithay::wayland::viewporter::ViewportCachedState;
 use smithay::{delegate_compositor, delegate_viewporter};
 use wayland_server::Resource;
@@ -268,7 +267,7 @@ impl PoiseState {
     /// unmapped again.
     fn in_unmapped_toplevel(&self, surface: &WlSurface) -> bool {
         let root = self.root_surface(surface);
-        self.window_of(&root).is_none() && get_role(&root) == Some(XDG_TOPLEVEL_ROLE)
+        self.window_of(&root).is_none() && self.clients.is_toplevel(&root)
     }
 
     /// The output that `surface` belongs to, also while it is hidden or on its way there:
@@ -550,6 +549,9 @@ impl CompositorHandler for PoiseState {
         let new_buffer = new_size.is_some();
 
         on_commit_buffer_handler::<Self>(surface);
+        if let Some(surface) = self.clients.surfaces.id(surface) {
+            self.clients.shell_committed(surface);
+        }
         self.callbacks_may_have_changed();
         // The DRM idle timer answers frame callbacks only while this is set. A synchronized
         // subsurface's callback becomes current with its parent's commit, so look at the tree.
@@ -629,6 +631,9 @@ impl CompositorHandler for PoiseState {
             world_changed = true;
         }
         if self.popups.scene_node_for(sid).is_some() {
+            if buffer_removed {
+                self.clients.restart(sid);
+            }
             world_changed = true;
         }
         self.dnd_icon_committed(surface);
@@ -651,7 +656,7 @@ impl CompositorHandler for PoiseState {
         // on its initial commit: its place is in the layout already.
         let mut just_materialized = false;
         if self.pending_toplevels.remove(&sid) {
-            let initial = !self.xdg.toplevel_started(sid);
+            let initial = !self.clients.toplevel_started(sid);
             let returned = if initial {
                 self.take_returning_window(surface)
             } else {
@@ -672,7 +677,7 @@ impl CompositorHandler for PoiseState {
             // A null buffer unmaps the window: it leaves the layout, and starts over as a toplevel
             // that has not mapped, with the initial commit and configure again.
             self.unmap_toplevel(window_id);
-            self.xdg.restart_toplevel(sid);
+            self.clients.restart(sid);
             self.pending_toplevels.insert(sid);
             world_changed = true;
         }
@@ -681,7 +686,7 @@ impl CompositorHandler for PoiseState {
         // visual-change dirty notifications, and foreign-toplevel-list updates.
         if let Some(&window_id) = self.surface_to_window.get(&sid) {
             let geometry_gen = self.scene.surfaces.generation();
-            let geometry = self.xdg.window_geometry(sid).map(crate::popups::to_rect);
+            let geometry = self.window_geometry(sid);
             self.scene.surfaces.set_window_geometry(sid, geometry);
             world_changed |= self.scene.surfaces.generation() != geometry_gen;
             let size_before = self.committed_size(window_id);
@@ -693,7 +698,10 @@ impl CompositorHandler for PoiseState {
             // last answer lets the settle phase apply the layout after this dispatch.
             let lagged = self.transactions.lags(window_id);
             // What it answered before it was a window is nothing to wait for.
-            let answered = self.xdg.take_answered(sid).filter(|_| !just_materialized);
+            let answered = self
+                .clients
+                .take_answered(sid)
+                .filter(|_| !just_materialized);
             world_changed |= self.transactions.commit(window_id, answered);
             world_changed |= self.transactions.lags(window_id) != lagged;
             self.let_draw_its_size(window_id);

@@ -17,6 +17,7 @@ use poise_math::{Mat4, Point, Rect};
 use poise_scene::{SceneNodeId, SceneNodeKind};
 use poise_types::{SurfaceId, WindowId};
 use poise_wayland::{Place, PopupEvent, Positioner};
+use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
@@ -138,10 +139,23 @@ impl PoiseState {
         window.or_else(|| self.popups.window_for(parent))
     }
 
+    /// The part of `surface` that its app says is the window or the menu. `None`: all of it, also if
+    /// there is nothing of the surface in what the app says.
+    pub(crate) fn window_geometry(&self, surface: SurfaceId) -> Option<Rect> {
+        let geometry = to_rect(self.clients.window_geometry(surface)?);
+        let object = self.clients.surfaces.object(surface)?;
+        let size = with_renderer_surface_state(object, |state| state.surface_size()).flatten();
+        let Some(size) = size else {
+            return Some(geometry);
+        };
+        let all = Rect::new(0.0, 0.0, size.w as f32, size.h as f32);
+        all.intersection(geometry).map(|_| geometry)
+    }
+
     /// Where the window geometry of `surface` begins in it.
     fn window_geometry_offset(&self, surface: SurfaceId) -> Point {
-        let geometry = self.xdg.window_geometry(surface);
-        geometry.map_or(Point::ZERO, |g| Point::new(g.x as f32, g.y as f32))
+        let geometry = self.window_geometry(surface);
+        geometry.map_or(Point::ZERO, |g| g.origin())
     }
 
     /// What the popup `surface` hangs from.
@@ -190,7 +204,7 @@ impl PoiseState {
         let place = parent
             .and_then(|parent| self.popup_place(parent, rules))
             .unwrap_or_else(|| rules.place());
-        self.xdg.place_popup(surface, place);
+        self.clients.place_popup(surface, place);
     }
 
     /// Place a popup in sight anew when it asked for that (`xdg_positioner.set_reactive`) and has
@@ -201,7 +215,7 @@ impl PoiseState {
         let Some(parent) = popup.filter(|p| p.shown).and_then(|p| p.parent) else {
             return;
         };
-        let rules = self.xdg.popup_rules(surface);
+        let rules = self.clients.popup_rules(surface);
         let Some(rules) = rules.filter(|rules| rules.reactive) else {
             return;
         };
@@ -212,7 +226,7 @@ impl PoiseState {
             return;
         }
         let (Some(old), Some(new)) = (
-            self.xdg.popup_place(surface),
+            self.clients.popup_place(surface),
             self.popup_place(parent, &rules),
         ) else {
             return;
@@ -220,10 +234,10 @@ impl PoiseState {
         if new == old {
             return;
         }
-        self.xdg.place_popup(surface, new);
-        if !self.xdg.configure_popup(surface) {
+        self.clients.place_popup(surface, new);
+        if !self.clients.configure_popup(surface) {
             // The client has yet to take the positioner that asks for this. Next time, then.
-            self.xdg.place_popup(surface, old);
+            self.clients.place_popup(surface, old);
         }
     }
 
@@ -241,7 +255,7 @@ impl PoiseState {
                 token,
             } => {
                 self.place_popup(surface, &rules);
-                self.xdg.answer_moved_popup(surface, token);
+                self.clients.answer_moved_popup(surface, token);
                 self.sync_popup_rects();
             }
             PopupEvent::Closed { surface } => self.popup_closed(surface),
@@ -255,8 +269,8 @@ impl PoiseState {
         };
         let place = parent.and_then(|parent| self.popup_place(parent, rules));
         let place = place.unwrap_or_else(|| rules.place());
-        self.xdg.place_popup(surface, place);
-        self.xdg.configure_popup(surface);
+        self.clients.place_popup(surface, place);
+        self.clients.configure_popup(surface);
 
         let (window, depth, base_z) = self.popup_stacking(parent);
         let sid = self.ensure_surface_id(&object);
@@ -324,10 +338,10 @@ impl PoiseState {
         if let Some(n) = self.scene.get_mut(scene_node) {
             n.z_index = base_z + depth;
         }
-        if let Some(rules) = self.xdg.popup_rules(surface) {
+        if let Some(rules) = self.clients.popup_rules(surface) {
             self.place_popup(surface, &rules);
         }
-        self.xdg.configure_popup(surface);
+        self.clients.configure_popup(surface);
         if let Some(object) = self.clients.surfaces.object(surface).cloned() {
             self.update_surface_output(&object);
         }
@@ -395,7 +409,7 @@ impl PoiseState {
         }
         grabbed.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
         for (_, popup) in grabbed {
-            self.xdg.dismiss_popup(popup);
+            self.clients.dismiss_popup(popup);
         }
         // Not when the client has destroyed them: it may take its time.
         self.refresh_keyboard_focus();
@@ -412,7 +426,7 @@ impl PoiseState {
             .collect();
         chain.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
         for (_, popup) in chain {
-            self.xdg.dismiss_popup(popup);
+            self.clients.dismiss_popup(popup);
         }
     }
 
@@ -461,7 +475,7 @@ impl PoiseState {
                     self.popup_parent_transform_info(parent)?;
                 let parent_geo = self.window_geometry_offset(parent);
                 let own_geo = self.window_geometry_offset(surface);
-                let g = to_rect(self.xdg.popup_place(surface)?);
+                let g = to_rect(self.clients.popup_place(surface)?);
                 Some((
                     Point::new(
                         origin.x + parent_geo.x + g.x - own_geo.x,

@@ -272,7 +272,8 @@ impl ToplevelDragHandler for PoiseState {
     }
 
     fn surface_of(&self, toplevel: &XdgToplevel) -> Option<WlSurface> {
-        self.xdg.toplevel_of(toplevel)
+        let surface = self.clients.toplevel_of(toplevel)?;
+        self.clients.surfaces.object(surface).cloned()
     }
 
     fn is_window(&self, surface: &WlSurface) -> bool {

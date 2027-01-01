@@ -234,3 +234,31 @@ fn subsurface_dropdown_follows_set_position_at_scale_1_25() {
     run(&comp, "focus output DP-1");
     check_subsurface_dropdown(&comp, 1);
 }
+
+/// Some apps give a window geometry that has nothing of the window in it. Then all of it counts, for
+/// the pointer and for menus as for the picture.
+#[test]
+fn a_window_geometry_outside_of_the_window_is_none() {
+    let comp = desk();
+    let mut chrome = open_chrome(&comp, 1);
+    let parent = chrome.state.surface.clone().unwrap();
+    let xdg = chrome.state.xdg_surface.clone().unwrap();
+    let (x, y, w, h) = chrome_window_rect(&comp);
+    let inside = (x + w / 2.0, y + h / 2.0);
+    let (w, h) = chrome.state.last_configure_size.expect("configured");
+    chrome.commit_framed_buffer(&parent, &xdg, (w, h), 0, 1, 0xFFFF_FFFF);
+    let origin = surface_origin_at(&comp, &mut chrome, &parent, inside);
+    for (x, y) in [(5000, 5000), (w, 0), (0, h), (-w, 0), (0, -h)] {
+        xdg.set_window_geometry(x, y, w, h);
+        parent.commit();
+        let now = surface_origin_at(&comp, &mut chrome, &parent, inside);
+        assert_eq!(now, origin, "{x}, {y}");
+    }
+    let (menu, popup) = open_menu(&mut chrome, 1, ADDRESS_BAR);
+    let (x, y, ..) = configured(&chrome, &popup);
+    let margin = f64::from(MENU_MARGIN);
+    let at = (origin.0 + f64::from(x), origin.1 + f64::from(y));
+    let probe = (at.0 + 40.0, at.1 + 40.0);
+    let found = surface_origin_at(&comp, &mut chrome, &menu, probe);
+    assert_eq!(found, (at.0 - margin, at.1 - margin));
+}

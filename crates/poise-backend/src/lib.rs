@@ -43,7 +43,6 @@ pub mod session_env;
 pub mod session_lock;
 pub mod shell_box;
 mod shell_call;
-mod shell_copy;
 pub mod software_render;
 pub mod spring_clock;
 pub(crate) mod stall;

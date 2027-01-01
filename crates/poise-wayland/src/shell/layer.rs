@@ -255,6 +255,7 @@ impl Interface for wire::ZwlrLayerSurfaceV1 {
                 }
             }
             Request::GetPopup { popup } => {
+                let popup = call.clients.adopt(&popup, surface)?;
                 let parent = surface;
                 return Some(LayerEvent::Popup { parent, popup }.into());
             }
