@@ -28,7 +28,6 @@ poise-backend: wayland::compositor
 poise-backend: wayland::cursor_shape
 poise-backend: wayland::dmabuf
 poise-backend: wayland::drm_syncobj
-poise-backend: wayland::fractional_scale
 poise-backend: wayland::idle_inhibit
 poise-backend: wayland::idle_notify
 poise-backend: wayland::input_method

@@ -16,7 +16,6 @@ issue = 383
 why = "The app makes a mistake that the protocol calls an error, and Poise does not say so, or names another object."
 tests = [
     "Anchors/LayerSurfaceErrorsTest.specifying_zero_size_without_corresponding_anchors_is_an_error/*",
-    "FractionalScaleV1Test.duplicate_fractional_scales_throw_fractional_scale_exists",
     "LayerSurfaceTest.specifying_{no,zero}_size_without_anchors_is_an_error",
     "WpViewporterTest.assigning_a_viewport_to_a_surface_with_an_existing_viewport_is_an_error",
     "WpViewporterTest.source_rectangle_out_of_buffer_bounds_raises_protocol_error",

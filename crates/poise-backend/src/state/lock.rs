@@ -347,7 +347,7 @@ impl SessionLockHandler for PoiseState {
         let wl_surface = surface.wl_surface().clone();
         let sid = self.ensure_surface_id(&wl_surface);
         let scale = f64::from(self.output_scale(output_id));
-        Self::set_surface_preferred_scale(&wl_surface, scale);
+        self.set_surface_preferred_scale(&wl_surface, scale);
 
         let rect = self
             .output_rect_for(output_id)

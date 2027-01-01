@@ -61,7 +61,6 @@ pub mod cursor_shape;
 pub mod dmabuf;
 #[cfg(feature = "backend_drm")]
 pub mod drm_syncobj;
-pub mod fractional_scale;
 pub mod idle_inhibit;
 pub mod idle_notify;
 pub mod input_method;

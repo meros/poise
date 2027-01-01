@@ -7,7 +7,22 @@ use crate::{ClientId, Serial, Token};
 /// Something an app did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ClientEvent {
+    Surface(SurfaceEvent),
     Shell(ShellEvent),
+}
+
+/// Of surfaces, whatever they are.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SurfaceEvent {
+    /// An app wants to know how large `surface` should draw, and was told what was known. The answer
+    /// is [`Clients::set_scale`](crate::Clients::set_scale), or nothing while nobody can say.
+    ScaleAsked { surface: SurfaceId },
+}
+
+impl From<SurfaceEvent> for ClientEvent {
+    fn from(event: SurfaceEvent) -> Self {
+        Self::Surface(event)
+    }
 }
 
 /// Of windows, and who comes to the front.

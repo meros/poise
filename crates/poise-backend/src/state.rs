@@ -31,7 +31,6 @@ use smithay::wayland::compositor::{CompositorClientState, CompositorState};
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::{DmabufGlobal, DmabufState};
 use smithay::wayland::drm_syncobj::DrmSyncobjState;
-use smithay::wayland::fractional_scale::FractionalScaleManagerState;
 use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
 use smithay::wayland::idle_notify::IdleNotifierState;
 use smithay::wayland::output::OutputManagerState;
@@ -197,7 +196,6 @@ pub struct PoiseState {
     pub drm_syncobj_state: Option<DrmSyncobjState>,
     pub single_pixel_buffer_state: SinglePixelBufferState,
     pub session_lock_state: SessionLockManagerState,
-    pub fractional_scale_state: FractionalScaleManagerState,
     pub viewporter_state: ViewporterState,
     pub cursor_shape_state: CursorShapeManagerState,
     /// Every protocol that `poise-wayland` speaks, and the numbers of the surfaces.
@@ -503,7 +501,6 @@ impl PoiseState {
             &display_handle,
             crate::desktop_compat::is_unsandboxed,
         );
-        let fractional_scale_state = FractionalScaleManagerState::new::<Self>(&display_handle);
         let viewporter_state = ViewporterState::new::<Self>(&display_handle);
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&display_handle);
         TabletManagerState::new::<Self>(&display_handle);
@@ -581,7 +578,6 @@ impl PoiseState {
             drm_syncobj_state: None,
             single_pixel_buffer_state,
             session_lock_state,
-            fractional_scale_state,
             viewporter_state,
             cursor_shape_state,
             clients,

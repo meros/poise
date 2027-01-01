@@ -3,5 +3,6 @@
 
 mod activation;
 mod content_type;
+mod fractional_scale;
 mod support;
 mod surfaces;

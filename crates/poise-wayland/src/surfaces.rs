@@ -7,6 +7,8 @@ use wayland_server::Resource;
 use wayland_server::backend::ObjectId;
 use wayland_server::protocol::wl_surface::WlSurface;
 
+use crate::fractional_scale::Scale;
+
 #[derive(Debug)]
 struct Surface {
     object: WlSurface,
@@ -18,6 +20,7 @@ struct Surface {
 pub(crate) struct Kept {
     /// It has a `wp_content_type_v1`.
     pub(crate) content_type: bool,
+    pub(crate) scale: Scale,
 }
 
 /// The surfaces that have a number.

@@ -2,7 +2,7 @@
 //!
 //! The protocols that are still in the copy of Smithay have a handler each, where they are used.
 
-use poise_wayland::{ClientEvent, ClientHost, Clients};
+use poise_wayland::{ClientEvent, ClientHost, Clients, SurfaceEvent};
 
 use smithay::reexports::wayland_server::Client;
 
@@ -26,6 +26,7 @@ impl ClientHost for PoiseState {
 
     fn client_event(&mut self, event: ClientEvent) {
         match event {
+            ClientEvent::Surface(SurfaceEvent::ScaleAsked { surface }) => self.scale_asked(surface),
             ClientEvent::Shell(event) => self.shell_event(event),
         }
     }

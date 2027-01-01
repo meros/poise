@@ -14,12 +14,17 @@ pub mod wire {
     pub use wayland_protocols::wp::content_type::v1::server::{
         wp_content_type_manager_v1, wp_content_type_v1,
     };
+    pub use wayland_protocols::wp::fractional_scale::v1::server::{
+        wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
+    };
     pub use wayland_protocols::xdg::activation::v1::server::{
         xdg_activation_token_v1, xdg_activation_v1,
     };
 
     pub use wp_content_type_manager_v1::WpContentTypeManagerV1;
     pub use wp_content_type_v1::WpContentTypeV1;
+    pub use wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+    pub use wp_fractional_scale_v1::WpFractionalScaleV1;
     pub use xdg_activation_token_v1::XdgActivationTokenV1;
     pub use xdg_activation_v1::XdgActivationV1;
 }
@@ -72,11 +77,14 @@ interfaces! {
     $
     globals {
         WpContentTypeManagerV1,
+        WpFractionalScaleManagerV1,
         XdgActivationV1,
     }
     objects {
         WpContentTypeManagerV1: Plain,
         WpContentTypeV1: OfSurface,
+        WpFractionalScaleManagerV1: Plain,
+        WpFractionalScaleV1: OfSurface,
         XdgActivationV1: Plain,
         XdgActivationTokenV1: Plain,
     }
