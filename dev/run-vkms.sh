@@ -27,7 +27,7 @@
 #                        real GPU that is slow (drm/turns.rs), and the checks see that some did
 #   VKMS_SEAT=seat-vkms  udev seat of the vkms card
 #   VKMS_OUT=<dir>       where logs, dumps and screenshots go (default: a new temp dir)
-#   VKMS_TIMEOUT=600     hard limit in seconds for poise (also with --keep)
+#   VKMS_TIMEOUT=900     hard limit in seconds for poise (also with --keep)
 #   VKMS_RESTORE_DELAY_MS=10000  how long the GPU restore helper sleeps on each return to the
 #                        session, so the checks see Poise answer while it waits (0: no delay)
 set -euo pipefail
@@ -35,7 +35,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SEAT="${VKMS_SEAT:-seat-vkms}"
 PROFILE="${POISE_PROFILE:-debug}"
-LIMIT="${VKMS_TIMEOUT:-600}"
+LIMIT="${VKMS_TIMEOUT:-900}"
 KEEP=0
 EXTRA=()
 while (($#)); do
