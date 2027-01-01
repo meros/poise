@@ -18,7 +18,8 @@
 //!    while an event is handled: that is how a question of an app is answered.
 //! 3. **Values are owned and plain.** A surface is a [`SurfaceId`](poise_types::SurfaceId). No
 //!    protocol object leaves the crate. What still does is marked "until #292" or "until #290".
-//! 4. **There is no clock and no loop here.** The host hands the time in, and asks for what is due.
+//! 4. **There is no clock and no loop here.** The host has both: it tells the time, asks when something
+//!    is due next, and then asks for that.
 //! 5. **State that changes is in [`Clients`],** as plain fields: Wayland is read on one thread. The
 //!    data of an object holds only what stays the same as long as it lives.
 //! 6. **An end is told once,** whether the app destroyed the object or is gone itself.

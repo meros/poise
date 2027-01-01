@@ -2,10 +2,10 @@
 
 use std::marker::PhantomData;
 
-use wayland_server::DisplayHandle;
+use wayland_server::{Client, DisplayHandle};
 
 use crate::activation::Activation;
-use crate::dispatch::{Audience, Host, announce, wire};
+use crate::dispatch::{Host, announce, wire};
 use crate::{ClientEvent, Surfaces};
 
 /// What Poise holds for an app that does not read, before it closes the connection. As much as
@@ -19,6 +19,12 @@ const UNREAD_BYTES: usize = 16 * 1024 * 1024;
 /// so for all protocols of this crate.
 pub trait ClientHost: Sized + 'static {
     fn clients(&mut self) -> &mut Clients<Self>;
+
+    /// The host's clock. Every time that a command takes is of the same one.
+    fn now_ms(&self) -> u64;
+
+    /// Whether `client` may see what is not for apps in a sandbox.
+    fn trusts(client: &Client) -> bool;
 
     /// An app did something. Commands to [`Self::clients`] may be given in here.
     fn client_event(&mut self, event: ClientEvent);
@@ -43,7 +49,7 @@ impl<H: Host> Clients<H> {
         display
             .backend_handle()
             .set_default_max_buffer_size(UNREAD_BYTES);
-        announce::<wire::XdgActivationV1, H>(display, Audience::All);
+        announce::<wire::XdgActivationV1, H>(display);
         Self {
             surfaces: Surfaces::default(),
             activation: Activation::default(),

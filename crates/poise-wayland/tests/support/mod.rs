@@ -18,6 +18,8 @@ use wayland_server::{
 pub struct TestHost {
     pub clients: Clients<Self>,
     pub heard: Vec<ClientEvent>,
+    /// What time it is, until a test says otherwise.
+    pub now: u64,
     compositor: CompositorState,
 }
 
@@ -33,6 +35,14 @@ impl ClientHost for TestHost {
         &mut self.clients
     }
 
+    fn now_ms(&self) -> u64 {
+        self.now
+    }
+
+    fn trusts(client: &Client) -> bool {
+        !client.get_data::<AppData>().expect("AppData").sandboxed
+    }
+
     fn client_event(&mut self, event: ClientEvent) {
         self.heard.push(event);
     }
@@ -43,7 +53,10 @@ poise_wayland::delegate!(TestHost);
 // Until #292: the copy of Smithay has the surfaces.
 
 #[derive(Default)]
-struct AppData(CompositorClientState);
+struct AppData {
+    surfaces: CompositorClientState,
+    sandboxed: bool,
+}
 
 impl ClientData for AppData {}
 
@@ -53,7 +66,7 @@ impl CompositorHandler for TestHost {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client.get_data::<AppData>().expect("AppData").0
+        &client.get_data::<AppData>().expect("AppData").surfaces
     }
 
     fn commit(&mut self, _: &WlSurface) {}
@@ -107,6 +120,7 @@ impl Desk {
         let host = TestHost {
             clients: Clients::new(&handle),
             heard: Vec::new(),
+            now: 0,
             compositor: CompositorState::new::<TestHost>(&handle),
         };
         Self { display, host }
@@ -114,10 +128,22 @@ impl Desk {
 
     /// An app that is connected and knows the globals.
     pub fn app(&mut self) -> RawClient {
+        self.connect(AppData::default())
+    }
+
+    /// The same for an app in a sandbox.
+    pub fn sandboxed_app(&mut self) -> RawClient {
+        self.connect(AppData {
+            sandboxed: true,
+            ..AppData::default()
+        })
+    }
+
+    fn connect(&mut self, data: AppData) -> RawClient {
         let (ours, theirs) = UnixStream::pair().expect("sockets");
         self.display
             .handle()
-            .insert_client(ours, Arc::new(AppData::default()))
+            .insert_client(ours, Arc::new(data))
             .expect("client");
         let mut app = RawClient::on(theirs);
         self.roundtrip(&mut app);

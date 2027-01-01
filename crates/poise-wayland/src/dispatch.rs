@@ -21,6 +21,8 @@ pub mod wire {
 
 /// The data of an object that needs none.
 pub type Plain = ();
+/// The data of an object that belongs to a surface. The surface may be gone before it.
+pub type OfSurface = poise_types::SurfaceId;
 
 /// Writes [`Host`] and [`delegate!`](crate::delegate) from one list. The first `$` is for the macro
 /// that it writes.
@@ -101,29 +103,37 @@ pub trait Interface: Resource + 'static {
 pub trait Global: Interface<Data = Plain> {
     /// The newest version that Poise speaks. A live switch counts on it not going down.
     const VERSION: u32;
+
+    /// Who may see it.
+    const AUDIENCE: Audience = Audience::All;
+
+    /// An app has it now.
+    fn bound(&self) {}
 }
 
 /// A request, and what there is to answer it with.
 pub struct Call<'a, I: Interface, H> {
     pub clients: &'a mut Clients<H>,
+    pub now_ms: u64,
     pub client: &'a Client,
     pub object: &'a I,
     pub data: &'a I::Data,
 }
 
 /// Which apps see a global.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Audience {
     All,
-    Only(fn(&Client) -> bool),
+    /// Those that [`ClientHost::trusts`]: no app in a sandbox.
+    Trusted,
 }
 
 /// Announces the globals.
-pub(crate) fn announce<I: Global, H>(display: &DisplayHandle, audience: Audience) -> GlobalId
+pub(crate) fn announce<I: Global, H>(display: &DisplayHandle) -> GlobalId
 where
     H: GlobalDispatch<I, Audience> + 'static,
 {
-    display.create_global::<H, I, Audience>(I::VERSION, audience)
+    display.create_global::<H, I, Audience>(I::VERSION, I::AUDIENCE)
 }
 
 impl<I, H> GlobalDispatch<I, Audience, H> for Clients<H>
@@ -139,13 +149,13 @@ where
         _: &Audience,
         new: &mut DataInit<'_, H>,
     ) {
-        new.init(object, ());
+        new.init(object, ()).bound();
     }
 
     fn can_view(client: Client, audience: &Audience) -> bool {
         match audience {
             Audience::All => true,
-            Audience::Only(allowed) => allowed(&client),
+            Audience::Trusted => H::trusts(&client),
         }
     }
 }
@@ -164,8 +174,10 @@ where
         _: &DisplayHandle,
         new: &mut DataInit<'_, H>,
     ) {
+        let now_ms = host.now_ms();
         let call = Call {
             clients: host.clients(),
+            now_ms,
             client,
             object,
             data,

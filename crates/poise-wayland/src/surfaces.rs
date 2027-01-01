@@ -7,17 +7,22 @@ use wayland_server::Resource;
 use wayland_server::backend::ObjectId;
 use wayland_server::protocol::wl_surface::WlSurface;
 
+#[derive(Debug)]
+pub(crate) struct Surface {
+    object: WlSurface,
+}
+
 /// The surfaces that have a number.
 ///
-/// A surface gets one when somebody first asks, and keeps it until [`forget`](Self::forget). No
-/// number comes twice.
+/// A surface gets one when somebody first asks, and keeps it as long as it lives, whatever it shows
+/// meanwhile. No number comes twice. What is kept of a surface for a protocol goes with it.
 ///
 /// Until #292 the surfaces themselves are the copy's, so the host passes `WlSurface` in and out, and
 /// says when one is gone.
 #[derive(Debug, Default)]
 pub struct Surfaces {
     ids: HashMap<ObjectId, SurfaceId>,
-    objects: BTreeMap<SurfaceId, WlSurface>,
+    all: BTreeMap<SurfaceId, Surface>,
     last: u64,
 }
 
@@ -30,7 +35,8 @@ impl Surfaces {
         self.last += 1;
         let id = SurfaceId(self.last);
         self.ids.insert(surface.id(), id);
-        self.objects.insert(id, surface.clone());
+        let object = surface.clone();
+        self.all.insert(id, Surface { object });
         id
     }
 
@@ -48,26 +54,26 @@ impl Surfaces {
 
     #[must_use]
     pub fn object(&self, id: SurfaceId) -> Option<&WlSurface> {
-        self.objects.get(&id)
+        Some(&self.all.get(&id)?.object)
     }
 
     /// All of them, the oldest number first.
     pub fn iter(&self) -> impl Iterator<Item = (SurfaceId, &WlSurface)> {
-        self.objects.iter().map(|(id, surface)| (*id, surface))
+        self.all.iter().map(|(id, s)| (*id, &s.object))
     }
 
     pub fn ids(&self) -> impl Iterator<Item = SurfaceId> {
-        self.objects.keys().copied()
+        self.all.keys().copied()
     }
 
     pub fn objects(&self) -> impl Iterator<Item = &WlSurface> {
-        self.objects.values()
+        self.all.values().map(|s| &s.object)
     }
 
-    /// `object` is gone, or starts anew. Returns the number that it had.
+    /// `object` is gone. Returns the number that it had.
     pub fn forget(&mut self, object: &ObjectId) -> Option<SurfaceId> {
         let id = self.ids.remove(object)?;
-        self.objects.remove(&id);
+        self.all.remove(&id);
         Some(id)
     }
 }
