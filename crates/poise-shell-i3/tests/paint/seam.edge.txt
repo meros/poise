@@ -1,0 +1,14 @@
+solid #2c303cff at 0,0 1280x720
+outline #000000ff 1 at 13,13 462x514, opacity 0.5, corners 11^2
+outline #000000ff 1 at 485,13 462x252, opacity 0.5, corners 11^2
+window "main.rs" at 14,14 460x512, corners 10^2
+outline #ebdbb2ff 1 at 14,14 460x512, opacity 0.1, corners 10^2
+window "shell" at 486,14 460x250, corners 10^2
+outline #ebdbb2ff 1 at 486,14 460x250, opacity 0.1, corners 10^2
+outline #285577ff 2 at 484,274 464x254, corners 12^2
+outline #ffffffff 1 at 483,273 466x256, opacity 0.6, corners 13^2
+window "log of the last build, which is long" at 486,276 460x250, corners 10^2
+outline #000000ff 1 at 474,241 12x58, opacity 0.45, corners 4^2
+outline #000000ff 1 at 483,264 58x12, opacity 0.45, corners 4^2
+solid #ebdbb2ff at 475,242 10x56, corners 3^2
+solid #ebdbb2ff at 484,265 56x10, corners 3^2

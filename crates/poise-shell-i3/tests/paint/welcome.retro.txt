@@ -1,0 +1,15 @@
+solid #2f4f4fff at 0,0 960x540
+text "No windows. Enjoy the fresh air." #c4c2bcff 13px weight 700 SansSerif at 378,260 204x20
+solid #ffffffff at 285,158 391x224
+outline #000000ff 1 at 285,158 391x224
+text "Welcome to Poise" #000000ff 13px weight 700 SansSerif at 313,186 335x19
+text "Super + Return" #000000ff 13px weight 700 SansSerif at 313,213 125x19
+text "Start term" #000000ff 13px weight 700 SansSerif at 438,213 210x19
+text "Super + Q" #000000ff 13px weight 700 SansSerif at 313,232 125x19
+text "Close the window" #000000ff 13px weight 700 SansSerif at 438,232 210x19
+text "Super + Tab" #000000ff 13px weight 700 SansSerif at 313,251 125x19
+text "See all workspaces" #000000ff 13px weight 700 SansSerif at 438,251 210x19
+text "Your own settings start with" #000000ff 13px weight 700 SansSerif at 313,278 335x19
+text "mkdir -p ~/.config/poise" #000000ff 13px weight 700 SansSerif at 313,297 335x19
+text "poise --default-config > ~/.config/poise/config" #000000ff 13px weight 700 SansSerif at 313,316 335x19
+text "This goes away with the first window, or with a click." #000000ff 13px weight 700 SansSerif at 313,335 335x19

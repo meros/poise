@@ -1,0 +1,65 @@
+solid #2c303cff at 0,0 1280x720
+outline #000000ff 0.2 at 498.65,130.36 190.69x104.94, opacity 0.5, corners 2.25^2
+window "mail" at 498.86,130.57 190.28x104.53, scale 0.2x0.2, corners 2.04^2
+outline #ebdbb2ff 0.2 at 498.86,130.57 190.28x104.53, opacity 0.1, corners 2.04^2
+outline #000000ff 0.2 at 270.65,137.3 190.69x98, opacity 0.5, corners 2.25^2
+window "numbers" at 270.86,137.51 190.28x97.59, scale 0.2x0.2, corners 2.04^2
+outline #ebdbb2ff 0.2 at 270.86,137.51 190.28x97.59, opacity 0.1, corners 2.04^2
+glass round 3.27/3.27/3.27/3.27 feather 0.15 absorb=0 bezel=15 contact_angle=85 dispersion=0.012 fill_alpha=0.56 fill_color="#32302f" frost=0.35 frost_radius=18 lensing=0.05 liquid_glass=true mask_threshold=0.4 photochromic=0.89 reflect_blur=0.07 reflection=0.08 refraction=1.56 samples=8 shine=4096 specular=0 surface="droplet" tail=0.25 tail_length=0.15 thickness=84 at 270.45,130.16 191.1x6.53, glass ResolvedGlass { shapes: [EffectShape { rect: Rect { x: 0.0, y: 0.0, w: 191.09999, h: 6.533333 }, radii: [3.2666664, 3.2666664, 3.2666664, 3.2666664], feather: 0.15312499 }], material: LayerEffects { blur: false, blur_ignore_transparent: true, corner_radius: 0.0, liquid_glass: true, surface: Droplet, refraction: 1.56, dispersion: 0.012, samples: 8.0, reflection: 0.08, lensing: 0.05, frost_radius: 18.0, absorb: 0.0, photochromic: 0.89, specular: 0.0, frost: 0.35, shine: 4096.0, reflect_blur: 0.07, contact_angle: 85.0, tail: 0.25, tail_length: 0.15, bezel: 15.0, thickness: 84.0, mask_threshold: 0.4, fill_color: "#32302f", fill_alpha: 0.56, fill_key: "none", fill_key_alpha: 1.0, fill_key_tolerance: 0.0, fill_key_ramp: 0.0 }, effective_alpha: 1.0 }
+outline #32302fff 3.5 at 723,126.71 198x112.25, opacity 0.6, corners 7^2
+outline #ebdbb2ff 1.5 at 724,127.71 196x110.25, opacity 0.6, corners 6^2
+outline #ebdbb2ff 0.2 at 270.45,130.16 191.1x6.53, opacity 0.1, corners 3.27^2
+outline #000000ff 0.2 at 42.65,130.36 94.32x104.94, opacity 0.5, corners 2.25^2
+outline #000000ff 0.2 at 139.02,130.36 94.32x51.45, opacity 0.5, corners 2.25^2
+window "main.rs" at 42.86,130.57 93.92x104.53, scale 0.2x0.2, corners 2.04^2
+outline #ebdbb2ff 0.2 at 42.86,130.57 93.92x104.53, opacity 0.1, corners 2.04^2
+window "shell" at 139.23,130.57 93.92x51.04, scale 0.2x0.2, corners 2.04^2
+outline #ebdbb2ff 0.2 at 139.23,130.57 93.92x51.04, opacity 0.1, corners 2.04^2
+text "report" #c5b79aff 13px weight 400 at 314.55,130.98 48.8x4.9
+tab #ebdbb20e at 366.2,130.98 94.53x4.9, corners 2.45^2
+text "numbers" #ebdbb2ff 13px weight 400 at 407.85,130.98 50.43x4.9
+solid #32302fff at 811,181.08 22x3.5, opacity 0.6
+solid #32302fff at 820.25,171.83 3.5x22, opacity 0.6
+solid #ebdbb2ff at 812,182.08 20x1.5, opacity 0.6
+solid #ebdbb2ff at 821.25,172.83 1.5x20, opacity 0.6
+outline #000000ff 0.2 at 139.02,183.85 94.32x51.45, opacity 0.5, corners 2.25^2
+window "log of the last build, which is long" at 139.23,184.06 93.92x51.04, scale 0.2x0.2, corners 2.04^2
+outline #ebdbb2ff 0.2 at 139.23,184.06 93.92x51.04, opacity 0.1, corners 2.04^2
+solid #32302fff at 40,249.96 132x32, opacity 0.85, corners 10^2
+solid #32302fff at 268,249.96 133x32, opacity 0.85, corners 10^2
+solid #32302fff at 496,249.96 125x32, opacity 0.85, corners 10^2
+solid #32302fff at 724,249.96 26x32, opacity 0.85, corners 10^2
+solid #ebdbb2ff at 44,253.96 24x24, corners 6^2
+outline #ebdbb2ff 1 at 44,253.96 24x24, opacity 0.45, corners 6^2
+text "A" #32302fff 13px weight 600 at 51,253.96 11x24
+text "1" #ebdbb2ff 13px weight 600 at 78,253.96 8x24
+text "3 windows" #c5b79aff 13px weight 500 at 96,253.96 68x24
+outline #ebdbb2ff 1 at 272,253.96 24x24, opacity 0.45, corners 6^2
+text "B" #ebdbb2ff 13px weight 600 at 279.5,253.96 10x24
+text "2" #ebdbb2ff 13px weight 600 at 306,253.96 10x24
+text "2 windows" #c5b79aff 13px weight 500 at 326,253.96 67x24
+outline #ebdbb2ff 1 at 500,253.96 24x24, opacity 0.45, corners 6^2
+text "C" #ebdbb2ff 13px weight 600 at 507,253.96 11x24
+text "3" #ebdbb2ff 13px weight 600 at 534,253.96 10x24
+text "1 window" #c5b79aff 13px weight 500 at 554,253.96 59x24
+text "4" #ebdbb2ff 13px weight 600 at 732,253.96 10x24
+shadow #00000033 1.38 off 0,0.46 at 360.62,434.75 109.48x41.09, corners 2.76^2
+shadow #0000006b 13.8 off 0,5.06 at 348.2,426.93 134.32x65.93, corners 2.76^2, only in 348.2,426.93 134.32x63.07
+shadow #00000033 1.38 off 0,0.46 at 489.34,434.75 109.48x41.09, corners 2.76^2
+shadow #0000006b 13.8 off 0,5.06 at 476.92,426.93 134.32x65.93, corners 2.76^2, only in 476.92,426.93 134.32x63.07
+outline #000000ff 0.23 at 362.23,435.9 106.26x37.87, opacity 0.5, corners 2.53^2
+outline #000000ff 0.23 at 490.95,435.9 106.26x37.87, opacity 0.5, corners 2.53^2
+window "notes" at 362.46,436.13 105.8x37.41, scale 0.23x0.23, part 0,0 460x162.67, corners 2.3^2
+outline #ebdbb2ff 0.23 at 362.46,436.13 105.8x37.41, opacity 0.1, corners 2.3^2
+outline #285577ff 3 at 357,430.67 116.72x48.33, corners 11^2
+window "music" at 491.18,436.13 105.8x37.41, scale 0.23x0.23, part 0,0 460x162.67, corners 2.3^2
+outline #ebdbb2ff 0.23 at 491.18,436.13 105.8x37.41, opacity 0.1, corners 2.3^2
+solid #32302fff at 185,442 153x32, opacity 0.85, corners 10^2
+text "Put away" #ebdbb2ff 13px weight 600 at 193,446 60x24
+text "2 windows" #c5b79aff 13px weight 500 at 263,446 67x24
+solid #32302fff at 330,484 170x32, opacity 0.85, corners 10^2
+text "notes" #ebdbb2ff 13px weight 600 at 342,488 38x24
+solid #ebdbb21f at 388,488 44x24, corners 6^2
+text "Tile" #ebdbb2ff 13px weight 500 at 398.5,488 24x24
+solid #ebdbb21f at 440,488 56x24, corners 6^2
+text "Close" #ebdbb2ff 13px weight 500 at 450.5,488 36x24

@@ -1,0 +1,26 @@
+solid #2f4f4fff at 0,0 960x540
+solid #c4c2bcff at 12,12 464x2
+solid #c4c2bcff at 484,12 464x2
+solid #000000ff at 476,12 8x1
+solid #c4c2bcff at 12,14 2x512
+solid #c4c2bcff at 484,14 2x250
+solid #c4c2bcff at 484,264 464x2
+solid #c4c2bcff at 946,14 2x250
+window "shell" at 486,14 460x250
+solid #1c307eff at 484,274 464x2
+solid #1c307eff at 484,276 2x250
+solid #c4c2bcff at 12,526 464x2
+solid #c4c2bcff at 474,14 2x512
+solid #000000ff at 476,13 1x514
+window "main.rs" at 14,14 460x512
+solid #1c307eff at 484,526 464x2
+solid #1c307eff at 946,276 2x250
+window "log of the last build, which is long" at 486,276 460x250
+solid #000000ff at 476,527 8x1
+solid #000000ff at 483,13 1x514
+solid #c4c2bcff at 477,13 6x514
+solid #000000ff at 484,266 464x1
+solid #000000ff at 484,267 1x6
+solid #000000ff at 484,273 464x1
+solid #000000ff at 947,267 1x6
+solid #c4c2bcff at 485,267 462x6

@@ -1,0 +1,20 @@
+solid #2f4f4fff at 0,0 960x540
+solid #c4c2bcff at 12,12 464x2
+solid #c4c2bcff at 484,12 464x2
+solid #c4c2bcff at 12,14 2x512
+solid #c4c2bcff at 484,14 2x250
+solid #c4c2bcff at 484,264 464x2
+solid #c4c2bcff at 946,14 2x250
+window "shell" at 486,14 460x250
+solid #1c307eff at 484,274 464x2
+solid #1c307eff at 484,276 2x250
+solid #c4c2bcff at 12,526 464x2
+solid #c4c2bcff at 474,14 2x512
+window "main.rs" at 14,14 460x512
+solid #ffffffff at 148,8 664x28
+outline #ffb000ff 2 at 148,8 664x28
+text "helper asks: Close every window on workspace 2" #000000ff 13px weight 700 SansSerif at 162,8 312x28
+text "Super+return: yes, Super+backspace: no, 1 more" #000000ff 13px weight 700 SansSerif at 488,8 310x28
+solid #1c307eff at 484,526 464x2
+solid #1c307eff at 946,276 2x250
+window "log of the last build, which is long" at 486,276 460x250

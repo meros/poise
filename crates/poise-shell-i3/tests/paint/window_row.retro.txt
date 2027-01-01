@@ -1,0 +1,45 @@
+solid #2f4f4fff at 0,0 960x540
+solid #c4c2bcff at 12,12 464x2
+solid #c4c2bcff at 484,12 464x2
+solid #c4c2bcff at 12,14 2x512
+solid #c4c2bcff at 484,14 2x250
+solid #c4c2bcff at 484,264 464x2
+solid #c4c2bcff at 946,14 2x250
+window "shell" at 486,14 460x250
+solid #1c307eff at 484,274 464x2
+solid #1c307eff at 484,276 2x250
+solid #c4c2bcff at 12,526 464x2
+solid #c4c2bcff at 474,14 2x512
+window "main.rs" at 14,14 460x512
+solid #1c307eff at 484,526 464x2
+solid #1c307eff at 946,276 2x250
+window "log of the last build, which is long" at 486,276 460x250
+solid #000000ff at 0,0 960x540, opacity 0.55
+solid #ffffffff at 326,155 308x166
+copy of "shell" small cut from 0,0 460x250 round 0/0/0/0 in 0,0 460x247.92 at 326,155 308x166, scale 0.67x0.67, part 0,0 460x247.92
+outline #1c307eff 3 at 321,150 318x176, corners 5^2
+solid #ffffffff at 661.15,172.55 117.7x130.9
+copy of "main.rs" small cut from 0,0 460x512 round 0/0/0/0 in 0,0 460x511.59 at 661.15,172.55 117.7x130.9, scale 0.26x0.26, part 0,0 460x511.59
+solid #ffffffff at 140.6,192.35 169.4x91.3
+copy of "log of the last build, which is long" small cut from 0,0 460x250 round 0/0/0/0 in 0,0 460x247.92 at 140.6,192.35 169.4x91.3, scale 0.37x0.37, part 0,0 460x247.92
+solid #ffffffff at 806,193.45 169.4x89.1
+copy of "numbers" small cut from 0,0 932x491 round 0/0/0/0 in 0,0 932x490.21 at 806,193.45 169.4x89.1, scale 0.18x0.18, part 0,0 932x490.21
+solid #ffffffff at 833.7,297 114x43
+outline #000000ff 1 at 833.7,297 114x43
+solid #ffffffff at 140.3,298 169.4x43
+outline #000000ff 1 at 140.3,298 169.4x43
+text "numbers" #000000ff 13px weight 700 SansSerif at 861.7,311 58x15
+text "log of the last build, which is long" #000000ff 13px weight 700 SansSerif at 168.3,312 113.4x15
+solid #ffffffff at 667,317 105x43
+outline #000000ff 1 at 667,317 105x43
+text "main.rs" #000000ff 13px weight 700 SansSerif at 695,331 49x15
+solid #ffffffff at 388,335 183x77
+outline #000000ff 1 at 388,335 183x77
+text "shell" #000000ff 16px weight 700 SansSerif at 460,349 39x18
+solid #ffffffff at 416,374 24x24
+outline #000000ff 1 at 416,374 24x24
+text "A" #000000ff 13px weight 700 SansSerif at 422.5,374 11x24
+text "1 · term · 2 of 6" #000000ff 13px weight 700 SansSerif at 450,374 93x24
+solid #ffffffff at 335,443 290x43
+outline #000000ff 1 at 335,443 290x43
+text "Tab moves · Enter goes · Esc cancels" #000000ff 13px weight 700 SansSerif at 363,457 234x15

@@ -1,0 +1,19 @@
+solid #2c303cff at 0,0 1280x720
+outline #000000ff 1 at 13,13 934x514, opacity 0.5, corners 11^2
+window "mail" at 14,14 932x512, corners 10^2
+outline #ebdbb2ff 1 at 14,14 932x512, opacity 0.1, corners 10^2
+shadow #00000059 24 off 0,8 at 504,192 464x316, corners 10^2
+solid #32302fff at 528,208 416x268, corners 10^2
+copy of "main.rs" small cut from 0,0 460x512 round 9.32/9.32/9.32/9.32 in 0,0 460x512 at 536,216 197.42x219.74, scale 0.43x0.43
+copy of "shell" small cut from 0,0 460x250 round 9.32/9.32/9.32/9.32 in 0,0 460x250 at 738.58,216 197.42x107.3, scale 0.43x0.43
+copy of "log of the last build, which is long" small cut from 0,0 460x250 round 9.32/9.32/9.32/9.32 in 0,0 460x250 at 738.58,328.45 197.42x107.3, scale 0.43x0.43
+outline #ebdbb2ff 1 at 528,208 416x268, opacity 0.35, corners 10^2
+solid #ebdbb2ff at 910,443 26x26, opacity 0.07, corners 6^2
+text "1" #ebdbb2ff 13px at 540,449 8x15
+shadow #00000059 24 off 0,8 at 76,207 464x301, corners 10^2
+solid #32302fff at 100,223 416x253, corners 10^2
+copy of "numbers" small cut from 0,0 932x478 round 4.66/4.66/4.66/4.66 in 0,0 466x238.82 at 108,231 400x205, scale 0.86x0.86, part 0,0 466x238.82
+outline #ebdbb2ff 1 at 100,223 416x253, opacity 0.35, corners 10^2
+text "sheets · 2" #ebdbb2ff 13px at 112,449 61x15
+text "Click to go" #c5b79aff 13px at 558,449 67x15
+text "×" #ebdbb2ff 13px at 918,449 10x15

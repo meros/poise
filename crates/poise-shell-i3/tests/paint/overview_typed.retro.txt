@@ -1,0 +1,133 @@
+solid #2f4f4fff at 0,0 960x540
+solid #000000ff at 300,6 360x1
+solid #000000ff at 300,7 1x26
+solid #000000ff at 300,33 360x1
+solid #000000ff at 659,7 1x26
+solid #ffffffff at 301,7 358x26
+text "ter" #000000ff 13px weight 700 SansSerif at 308,10 20x20
+text "4 windows" #82807aff 13px weight 700 SansSerif at 582,10 70x20
+solid #000000ff at 329,12 1x16
+solid #c4c2bcff at 172.58,43.69 142.64x0.61, opacity 0.2
+solid #c4c2bcff at 317.67,43.69 142.64x0.61
+solid #000000ff at 499.69,43.69 143.87x0.31
+solid #c4c2bcff at 172.58,44.3 0.61x157.39, opacity 0.2
+solid #c4c2bcff at 317.67,44.3 0.61x76.85
+solid #c4c2bcff at 499.69,50.14 287.73x0.61, opacity 0.2
+solid #c4c2bcff at 499.69,50.76 0.61x150.94, opacity 0.2
+solid #c4c2bcff at 317.67,121.16 142.64x0.61
+solid #c4c2bcff at 459.7,44.3 0.61x76.85
+window "shell" at 318.29,44.3 141.41x76.85, scale 0.31x0.31
+solid #000000ff at 361,97 56x1
+solid #000000ff at 361,98 1x19
+solid #000000ff at 361,117 56x1
+solid #000000ff at 416,98 1x19
+solid #c4c2bcff at 362,98 54x19
+text "shell" #000000ff 13px weight 700 SansSerif at 373,98 32x19
+solid #1c307eff at 317.67,124.23 142.64x0.61
+solid #1c307eff at 317.67,124.84 0.61x76.85
+solid #c4c2bcff at 172.58,201.7 142.64x0.61, opacity 0.2
+solid #c4c2bcff at 314.6,44.3 0.61x157.39, opacity 0.2
+window "main.rs" at 173.19,44.3 141.41x157.39, scale 0.31x0.31, opacity 0.2
+solid #000000ff at 313,119 152x1
+solid #000000ff at 313,120 1x86
+solid #c4c2bcff at 499.69,201.7 287.73x0.61, opacity 0.2
+solid #c4c2bcff at 786.81,50.76 0.61x150.94, opacity 0.2
+window "numbers" at 500.3,50.76 286.5x150.94, scale 0.31x0.31, opacity 0.2
+solid #000000ff at 499.69,44 0.31x5.84
+solid #000000ff at 499.69,49.84 143.87x0.31
+solid #c4c2bcff at 500,44 143.56x5.84
+solid #ffffffff at 500,44 143.56x0.31
+solid #ffffffff at 500,44.3 0.31x5.23
+solid #82807aff at 500,49.53 143.56x0.31
+text "report" #000000ff 13px weight 700 SansSerif at 565.47,44 12.6x5.84
+solid #000000ff at 539,44 65x1
+solid #82807aff at 643.25,44.3 0.31x5.23
+solid #000000ff at 643.56,43.69 143.87x0.31
+solid #000000ff at 643.56,44 0.31x5.84
+solid #000000ff at 539,45 1x19
+solid #000000ff at 643.56,49.84 143.87x0.31
+solid #000000ff at 787.11,44 0.31x5.84
+solid #ffffffff at 643.86,44 143.25x5.84
+solid #82807aff at 643.86,44 143.25x0.31
+solid #82807aff at 643.86,44.3 0.31x5.23
+solid #ffffffff at 643.86,49.53 143.25x0.31
+text "numbers" #000000ff 13px weight 700 SansSerif at 706.57,44 17.83x5.84
+solid #ffffffff at 786.81,44.3 0.31x5.23
+solid #000000ff at 539,64 65x1
+solid #000000ff at 603,45 1x19
+solid #c4c2bcff at 540,45 63x19
+text "report" #000000ff 13px weight 700 SansSerif at 551,45 41x19
+solid #1c307eff at 317.67,201.7 142.64x0.61
+solid #1c307eff at 459.7,124.84 0.61x76.85
+window "log of the last build, which is long" at 318.29,124.84 141.41x76.85, scale 0.31x0.31
+solid #000000ff at 322,177 134x1
+solid #000000ff at 322,178 1x19
+solid #000000ff at 322,197 134x1
+solid #000000ff at 455,178 1x19
+solid #c4c2bcff at 323,178 132x19
+text "log of the last build, which is long" #000000ff 13px weight 700 SansSerif at 334,178 110x19
+solid #000000ff at 313,206 152x1
+solid #000000ff at 464,120 1x86
+solid #ffffffff at 314,120 150x1
+solid #ffffffff at 314,121 1x84
+solid #ffffffff at 314,205 150x1
+solid #ffffffff at 463,121 1x84
+solid #1c307eff at 315,121 148x3
+solid #1c307eff at 315,124 3x78
+solid #1c307eff at 315,202 148x3
+solid #1c307eff at 460,124 3x78
+solid #000000ff at 169,224 20x1
+solid #c4c2bcff at 193,224 16x20
+text "1" #000000ff 13px weight 700 SansSerif at 197,224 8x20
+solid #c4c2bcff at 209,224 221x20
+text "log of the last build, which is long" #000000ff 13px weight 700 SansSerif at 213,224 213x20
+solid #000000ff at 496,224 20x1
+solid #c4c2bcff at 520,224 18x20
+text "2" #000000ff 13px weight 700 SansSerif at 524,224 10x20
+solid #c4c2bcff at 538,224 78x20
+text "2 windows" #000000ff 13px weight 700 SansSerif at 542,224 70x20
+solid #000000ff at 169,225 1x18
+solid #000000ff at 496,225 1x18
+solid #000000ff at 169,243 20x1
+solid #000000ff at 188,225 1x18
+solid #1c307eff at 170,225 18x18
+text "A" #ffffffff 13px weight 700 SansSerif at 173,224 11x20
+solid #000000ff at 496,243 20x1
+solid #000000ff at 515,225 1x18
+solid #c4c2bcff at 497,225 18x18
+text "B" #000000ff 13px weight 700 SansSerif at 501,224 10x20
+solid #000000ff at 495,285 297x1
+solid #000000ff at 495,286 1x166
+solid #c4c2bcff at 172.58,289.69 287.73x0.61
+solid #c4c2bcff at 172.58,290.3 0.61x157.39
+solid #000000ff at 633,367 21x3
+solid #000000ff at 642,358 3x21
+solid #ffffffff at 634,368 19x1
+solid #ffffffff at 643,359 1x19
+solid #c4c2bcff at 172.58,447.7 287.73x0.61
+solid #c4c2bcff at 459.7,290.3 0.61x157.39
+window "mail" at 173.19,290.3 286.5x157.39, scale 0.31x0.31
+solid #000000ff at 290,423 52x1
+solid #000000ff at 290,424 1x19
+solid #000000ff at 290,443 52x1
+solid #000000ff at 341,424 1x19
+solid #c4c2bcff at 291,424 50x19
+text "mail" #000000ff 13px weight 700 SansSerif at 302,424 28x19
+solid #000000ff at 495,452 297x1
+solid #000000ff at 791,286 1x166
+solid #ffffffff at 496,286 295x1
+solid #ffffffff at 496,287 1x164
+solid #ffffffff at 496,451 295x1
+solid #ffffffff at 790,287 1x164
+solid #000000ff at 169,470 20x1
+solid #c4c2bcff at 193,470 18x20
+text "3" #000000ff 13px weight 700 SansSerif at 197,470 10x20
+solid #c4c2bcff at 211,470 69x20
+text "1 window" #000000ff 13px weight 700 SansSerif at 215,470 61x20
+solid #c4c2bcff at 496,470 18x20
+text "4" #000000ff 13px weight 700 SansSerif at 500,470 10x20
+solid #000000ff at 169,471 1x18
+solid #000000ff at 169,489 20x1
+solid #000000ff at 188,471 1x18
+solid #c4c2bcff at 170,471 18x18
+text "C" #000000ff 13px weight 700 SansSerif at 173,470 11x20
