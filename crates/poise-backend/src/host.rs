@@ -547,7 +547,7 @@ impl PoiseState {
         // The ramp of a night light that is not among them goes.
         let outputs = &mut self.output_mgmt;
         for output in outputs.heads.values().filter_map(|h| h.output_id) {
-            if !outputs.gamma_controls.contains_key(&output) {
+            if !self.clients.has_gamma_control(output) {
                 let table = None;
                 outputs.pending_gamma.push(GammaChange { output, table });
             }

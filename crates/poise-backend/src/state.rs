@@ -698,11 +698,10 @@ impl PoiseState {
             toplevel_policy: Default::default(),
             output_mgmt: crate::outputs::OutputManagement::default(),
         }
-        .with_output_management_globals()
+        .with_first_keymap_file()
     }
 
-    fn with_output_management_globals(mut self) -> Self {
-        crate::protocols::output_management::init_globals(&mut self);
+    fn with_first_keymap_file(mut self) -> Self {
         self.load_first_keymap_file();
         self
     }

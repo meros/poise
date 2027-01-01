@@ -35,6 +35,13 @@ pub mod wire {
     pub use wayland_protocols::xdg::xdg_output::zv1::server::{
         zxdg_output_manager_v1, zxdg_output_v1,
     };
+    pub use wayland_protocols_wlr::gamma_control::v1::server::{
+        zwlr_gamma_control_manager_v1, zwlr_gamma_control_v1,
+    };
+    pub use wayland_protocols_wlr::output_management::v1::server::{
+        zwlr_output_configuration_head_v1, zwlr_output_configuration_v1, zwlr_output_head_v1,
+        zwlr_output_manager_v1, zwlr_output_mode_v1,
+    };
     pub use wayland_server::protocol::wl_output;
 
     pub use ext_idle_notification_v1::ExtIdleNotificationV1;
@@ -50,6 +57,13 @@ pub mod wire {
     pub use wp_security_context_v1::WpSecurityContextV1;
     pub use xdg_activation_token_v1::XdgActivationTokenV1;
     pub use xdg_activation_v1::XdgActivationV1;
+    pub use zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1;
+    pub use zwlr_gamma_control_v1::ZwlrGammaControlV1;
+    pub use zwlr_output_configuration_head_v1::ZwlrOutputConfigurationHeadV1;
+    pub use zwlr_output_configuration_v1::ZwlrOutputConfigurationV1;
+    pub use zwlr_output_head_v1::ZwlrOutputHeadV1;
+    pub use zwlr_output_manager_v1::ZwlrOutputManagerV1;
+    pub use zwlr_output_mode_v1::ZwlrOutputModeV1;
     pub use zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
     pub use zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1;
     pub use zxdg_output_manager_v1::ZxdgOutputManagerV1;
@@ -62,6 +76,7 @@ pub type Plain = ();
 pub type OfSurface = poise_types::SurfaceId;
 /// The data of an object that belongs to a screen, and of its global. The screen may be gone before it.
 pub type OfScreen = poise_types::OutputId;
+pub use crate::output_management::{HeadMode, HeadName, LayoutHead};
 
 /// Writes [`Host`] and [`delegate!`](crate::delegate) from one list. The first `$` is for the macro
 /// that it writes.
@@ -117,6 +132,8 @@ interfaces! {
         WpPresentation,
         WpSecurityContextManagerV1,
         XdgActivationV1,
+        ZwlrGammaControlManagerV1,
+        ZwlrOutputManagerV1,
         ZwpIdleInhibitManagerV1,
         ZxdgOutputManagerV1,
     }
@@ -134,6 +151,13 @@ interfaces! {
         WpSecurityContextV1: Plain,
         XdgActivationV1: Plain,
         XdgActivationTokenV1: Plain,
+        ZwlrGammaControlManagerV1: Plain,
+        ZwlrGammaControlV1: OfScreen,
+        ZwlrOutputConfigurationHeadV1: LayoutHead,
+        ZwlrOutputConfigurationV1: Plain,
+        ZwlrOutputHeadV1: HeadName,
+        ZwlrOutputManagerV1: Plain,
+        ZwlrOutputModeV1: HeadMode,
         ZwpIdleInhibitManagerV1: Plain,
         ZwpIdleInhibitorV1: Plain,
         ZxdgOutputManagerV1: Plain,
@@ -175,7 +199,7 @@ pub trait Global: Interface<Data = Plain> {
     const AUDIENCE: Audience = Audience::All;
 
     /// An app has it now.
-    fn bound(&self) {}
+    fn bound<H: Host>(_clients: &mut Clients<H>, _object: &Self) {}
 }
 
 /// A request, and what there is to answer it with.
@@ -209,14 +233,15 @@ where
     H: Host + GlobalDispatch<I, Audience> + Dispatch<I, Plain>,
 {
     fn bind(
-        _: &mut H,
+        host: &mut H,
         _: &DisplayHandle,
         _: &Client,
         object: New<I>,
         _: &Audience,
         new: &mut DataInit<'_, H>,
     ) {
-        new.init(object, ()).bound();
+        let object = new.init(object, ());
+        I::bound(host.clients(), &object);
     }
 
     fn can_view(client: Client, audience: &Audience) -> bool {

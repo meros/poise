@@ -4,8 +4,10 @@
 mod activation;
 mod content_type;
 mod fractional_scale;
+mod gamma_control;
 mod idle_inhibit;
 mod idle_notify;
+mod output_management;
 mod presentation;
 mod screens;
 mod security_context;

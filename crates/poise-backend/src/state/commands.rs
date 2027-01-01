@@ -196,11 +196,11 @@ impl PoiseState {
                     "transform": h.transform.sway_name(),
                     "mode": h.current_mode.map(|m| [m.width, m.height, m.refresh_mhz]),
                     "gamma_size": h.caps.gamma_size,
-                    "gamma_control": h.output_id.is_some_and(|id| self.output_mgmt.gamma_controls.contains_key(&id)),
+                    "gamma_control": h.output_id.is_some_and(|id| self.clients.has_gamma_control(id)),
                     "gamma_ramp_len": h.output_id.and_then(|id| self.output_mgmt.virtual_gamma.get(&id)).map(Vec::len),
                     "gamma_ramp_red_last": h.output_id.and_then(|id| self.output_mgmt.virtual_gamma.get(&id)).and_then(|t| t.get(t.len() / 3 - 1)).copied(),
                 })).collect::<Vec<_>>(),
-                "output_manager_serial": self.output_mgmt.serial,
+                "output_manager_serial": self.clients.heads_serial(),
                 "lid_closed": self.output_mgmt.lid_closed,
                 "overrides": self.output_mgmt.overrides,
             })

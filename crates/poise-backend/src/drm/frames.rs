@@ -790,10 +790,7 @@ impl DrmRuntime {
         }
         if presenter.ramp_refused() {
             warn!(output = %presenter.name, "the card refused the night light's ramp");
-            let controls = &mut state.output_mgmt.gamma_controls;
-            if let Some(control) = controls.remove(&presenter.output_id) {
-                control.failed();
-            }
+            state.clients.gamma_failed(presenter.output_id);
         }
         let frame_us = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
         if let Some(guard) = &mut self.vulkan_guard

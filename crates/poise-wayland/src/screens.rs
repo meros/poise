@@ -183,7 +183,7 @@ fn xdg_done(to: &wire::ZxdgOutputV1) {
 }
 
 /// How a screen is turned, in the word of the protocols.
-fn wire_transform(transform: OutputTransform) -> wl_output::Transform {
+pub(crate) fn wire_transform(transform: OutputTransform) -> wl_output::Transform {
     match WEnum::from(transform.wl_value()) {
         WEnum::Value(transform) => transform,
         WEnum::Unknown(_) => wl_output::Transform::Normal,
@@ -245,6 +245,7 @@ impl<H: Host> Clients<H> {
             }
         }
         self.screens.all.remove(&id);
+        self.gammas.fail(id);
     }
 }
 

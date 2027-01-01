@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fussy::client::RawClient;
-use poise_types::{OutputId, OutputTransform, SurfaceId};
-use poise_wayland::{ClientEvent, ClientHost, Clients, ScreenInfo};
+use poise_types::{OutputId, OutputModeInfo, OutputTransform, SurfaceId};
+use poise_wayland::{ClientEvent, ClientHost, Clients, Head, HeadState, ScreenInfo};
 use smithay::wayland::compositor::{CompositorClientState, CompositorHandler, CompositorState};
 use wayland_server::backend::ClientData;
 use wayland_server::protocol::wl_seat::{self, WlSeat};
@@ -132,6 +132,35 @@ pub fn screen(id: u64) -> ScreenInfo {
         place: (0, 0),
         scale: 1.0,
         transform: OutputTransform::Normal,
+    }
+}
+
+/// The head of [`screen`] with the same number. It has two modes, and ramps of 4 entries.
+pub fn head(id: u64) -> Head {
+    let mode = |width, refresh_mhz, preferred| OutputModeInfo {
+        width,
+        height: 500,
+        refresh_mhz,
+        preferred,
+    };
+    let best = mode(1000, 60_000, true);
+    Head {
+        name: format!("S-{id}"),
+        description: format!("Make Model (S-{id})"),
+        make: "Make".into(),
+        model: "Model".into(),
+        serial: "7".into(),
+        size_mm: (300, 200),
+        modes: vec![best, mode(800, 50_000, false)],
+        gamma_size: 4,
+        screen: Some(OutputId(id)),
+        state: HeadState {
+            mode: Some(best),
+            place: (0, 0),
+            transform: OutputTransform::Normal,
+            scale: 1.0,
+            adaptive_sync: false,
+        },
     }
 }
 

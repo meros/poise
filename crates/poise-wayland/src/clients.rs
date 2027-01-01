@@ -6,8 +6,10 @@ use wayland_server::{Client, DisplayHandle};
 
 use crate::activation::Activation;
 use crate::dispatch::{Host, announce, wire};
+use crate::gamma_control::Gammas;
 use crate::idle_inhibit::Inhibitors;
 use crate::idle_notify::IdleNotify;
+use crate::output_management::OutputManagement;
 use crate::screens::Screens;
 use crate::security_context::Sandboxes;
 use crate::{ClientEvent, Surfaces};
@@ -47,6 +49,8 @@ pub struct Clients<H> {
     pub(crate) inhibitors: Inhibitors,
     pub(crate) sandboxes: Sandboxes,
     pub(crate) screens: Screens,
+    pub(crate) output_management: OutputManagement,
+    pub(crate) gammas: Gammas,
     /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
     pub(crate) feedbacks: usize,
     pub(crate) display: DisplayHandle,
@@ -66,6 +70,8 @@ impl<H: Host> Clients<H> {
         announce::<wire::WpPresentation, H>(display);
         announce::<wire::WpSecurityContextManagerV1, H>(display);
         announce::<wire::XdgActivationV1, H>(display);
+        announce::<wire::ZwlrGammaControlManagerV1, H>(display);
+        announce::<wire::ZwlrOutputManagerV1, H>(display);
         announce::<wire::ZwpIdleInhibitManagerV1, H>(display);
         announce::<wire::ZxdgOutputManagerV1, H>(display);
         Self {
@@ -75,6 +81,8 @@ impl<H: Host> Clients<H> {
             inhibitors: Inhibitors::default(),
             sandboxes: Sandboxes::default(),
             screens: Screens::default(),
+            output_management: OutputManagement::default(),
+            gammas: Gammas::default(),
             feedbacks: 0,
             display: display.clone(),
             host: PhantomData,

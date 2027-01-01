@@ -139,14 +139,19 @@ fn each_thing_is_said_once_and_before_the_commit() {
 }
 
 #[test]
-fn an_app_in_a_sandbox_makes_none() {
+fn an_app_in_a_sandbox_misses_just_these() {
+    let hidden = [
+        "wp_security_context_manager_v1",
+        "zwlr_gamma_control_manager_v1",
+        "zwlr_output_manager_v1",
+    ];
     let mut desk = Desk::new();
     let (outside, inside) = (desk.app(), desk.sandboxed_app());
-    let names = |app: &RawClient| app.globals.keys().cloned().collect::<Vec<_>>();
-    let mut expected = names(&outside);
-    expected.retain(|name| name != "wp_security_context_manager_v1");
-    assert_eq!(names(&inside), expected);
-    assert_eq!(names(&outside).len(), expected.len() + 1);
+    let missed = outside.globals.keys();
+    let missed: Vec<_> = missed
+        .filter(|g| !inside.globals.contains_key(*g))
+        .collect();
+    assert_eq!(missed, hidden);
 }
 
 #[test]

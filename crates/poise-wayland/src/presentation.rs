@@ -142,8 +142,8 @@ impl<H> Clients<H> {
 impl Global for wire::WpPresentation {
     const VERSION: u32 = 2;
 
-    fn bound(&self) {
-        self.clock_id(CLOCK);
+    fn bound<H: Host>(_: &mut Clients<H>, object: &Self) {
+        object.clock_id(CLOCK);
     }
 }
 
