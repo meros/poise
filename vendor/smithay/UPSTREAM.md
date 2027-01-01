@@ -41,7 +41,6 @@ These changes are Poise's own; upstream had none of them on 30 December 2026:
   nothing (`read_keymap` in `src/wayland/virtual_keyboard`).
 - While the session is locked, keys go past an input method that holds the keyboard (`bypass` in
   `src/wayland/input_method/input_method_handle.rs`).
-- An app that drags something hears which type the target takes (`src/wayland/selection/data_device/dnd_grab.rs`).
 - Damage that an app counts in its window is where it belongs in a picture that the app has turned by 90 or
   270 degrees (`update_buffer` in `src/backend/renderer/utils/wayland.rs`).
 - The places of subsurfaces and their order are in the state of their parent, so they change when that is
@@ -125,11 +124,11 @@ one, and a workflow writes them into [#314](https://github.com/meros/poise/issue
 
 | Upstream | Decision | Why |
 | --- | --- | --- |
-| `6248ffaf`, `c0445026`, `cdba06d5`, `3b7f857c` | taken | Apps with an old version could not take a drop, and heard events that they do not know. A drop is a copy for them (`drag_and_copy.rs`) |
-| `f7607345` | taken | An app that copies the same thing again tells nobody (`drag_and_copy.rs`) |
-| `62454ebe`, `d34af7bf`, `c03c373e` | taken | Everyone hears at once when what was copied is gone. Poise looks for it in each turn, which is less than upstream's way (`drag_and_copy.rs`) |
-| `712d565b` | taken | The clipboard of a closed app stayed in memory. Only read |
-| `b42e9cba`, `593b2d5f`, `cb9acba2` | taken | An app that finishes a drop which was cancelled goes on |
+| `6248ffaf`, `c0445026`, `cdba06d5`, `3b7f857c` | taken | Apps with an old version could not take a drop, and heard events that they do not know. A drop is a copy for them (`drag_and_copy.rs`). Now in `poise-wayland` |
+| `f7607345` | taken | An app that copies the same thing again tells nobody (`drag_and_copy.rs`). Now in `poise-wayland` |
+| `62454ebe`, `d34af7bf`, `c03c373e` | taken | Everyone hears at once when what was copied is gone (`drag_and_copy.rs`). Now in `poise-wayland` |
+| `712d565b` | taken | The clipboard of a closed app stayed in memory. Now in `poise-wayland` |
+| `b42e9cba`, `593b2d5f`, `cb9acba2` | taken | An app that finishes a drop which was cancelled goes on. Now in `poise-wayland` |
 | `289b5ef3`, `68279120`, `fd057ad1` | not needed | Ours still says when the pointer leaves |
 | `38397204`, `c226fa6c`, `27af99ef` | replaced | Poise ends a drag itself when the session locks (`state/lock.rs`) |
 | `807111e4`, `6ee04e78`, `5891d260`, `0a4586bb`, `fb4fcd18`, `172a0e02`, `719b1231`, `c376ab04`, `eae3eeb0`, `3294e4ef`, `bf4c412a` | not needed | Repairs of dragging written anew |

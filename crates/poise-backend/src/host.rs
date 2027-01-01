@@ -521,7 +521,6 @@ impl PoiseState {
         let Some(host) = &mut self.host else { return };
         host.settled = true;
         self.clients.all_are_back();
-        self.primary_offers.clear();
         let lost = host.windows.drain().count();
         let took = host.since.elapsed();
         info!(

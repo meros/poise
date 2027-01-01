@@ -1,6 +1,5 @@
 //! Desktop-ecosystem protocols that Sway users expect from a daily-driver compositor:
 //!
-//! - `zwlr_data_control_v1` + `ext_data_control_v1` (wl-clipboard `--watch`, cliphist, clipman)
 //! - `xdg_wm_dialog_v1`
 //!
 //! And which apps see all of Poise: [`is_unsandboxed`].
@@ -14,15 +13,7 @@ use poise_shell::{Event, Request};
 use poise_types::{AskedShortcut, OutputId, ShortcutNews, ShortcutSession, SurfaceId, WindowId};
 use poise_wayland::{Flip, Refresh, Shown, ShownWindow, WindowWish};
 use smithay::reexports::wayland_server::Client;
-use smithay::reexports::wayland_server::{DisplayHandle, Resource};
-use smithay::wayland::selection::ext_data_control::{
-    DataControlHandler as ExtDataControlHandler, DataControlState as ExtDataControlState,
-};
-use smithay::wayland::selection::primary_selection::PrimarySelectionState;
-use smithay::wayland::selection::wlr_data_control::{
-    DataControlHandler as WlrDataControlHandler, DataControlState as WlrDataControlState,
-};
-use smithay::{delegate_data_control, delegate_ext_data_control};
+use smithay::reexports::wayland_server::Resource;
 use tracing::warn;
 
 use crate::state::{PoiseClientState, PoiseState};
@@ -57,9 +48,8 @@ const fn systemd_session_start() -> &'static str {
 }
 
 /// Globals for desktop-ecosystem compatibility (see module docs).
+#[derive(Default)]
 pub struct DesktopCompatState {
-    pub wlr_data_control: WlrDataControlState,
-    pub ext_data_control: ExtDataControlState,
     presentation_seq_by_output: HashMap<OutputId, u64>,
 }
 
@@ -72,26 +62,6 @@ pub fn is_unsandboxed(client: &Client) -> bool {
         let host = data.host.as_ref();
         data.sandbox.is_none() && host.is_none_or(|h| h.sandbox.is_none())
     })
-}
-
-impl DesktopCompatState {
-    #[must_use]
-    pub fn new(dh: &DisplayHandle, primary_selection: &PrimarySelectionState) -> Self {
-        // No `xdg_toplevel_icon_v1`: Poise shows no icons.
-        Self {
-            wlr_data_control: WlrDataControlState::new::<PoiseState, _>(
-                dh,
-                Some(primary_selection),
-                is_unsandboxed,
-            ),
-            ext_data_control: ExtDataControlState::new::<PoiseState, _>(
-                dh,
-                Some(primary_selection),
-                is_unsandboxed,
-            ),
-            presentation_seq_by_output: HashMap::new(),
-        }
-    }
 }
 
 pub(crate) fn monotonic_now() -> Duration {
@@ -293,21 +263,6 @@ impl PoiseState {
         self.deliver(&Event::Request { window, request });
     }
 }
-
-impl WlrDataControlHandler for PoiseState {
-    fn data_control_state(&self) -> &WlrDataControlState {
-        &self.desktop_compat.wlr_data_control
-    }
-}
-
-impl ExtDataControlHandler for PoiseState {
-    fn data_control_state(&self) -> &ExtDataControlState {
-        &self.desktop_compat.ext_data_control
-    }
-}
-
-delegate_data_control!(PoiseState);
-delegate_ext_data_control!(PoiseState);
 
 #[cfg(test)]
 mod tests {

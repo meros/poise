@@ -1,17 +1,14 @@
 //! Keyboard focus, the seat and idle protocols.
 
-use std::time::Instant;
-
 use poise_shell::Focus;
 use poise_types::{LayerKeyboardInteractivity, LayerPlane};
+use poise_wayland::{ClientId, Serial};
 use smithay::delegate_cursor_shape;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
-use smithay::wayland::selection::data_device::set_data_device_focus;
-use smithay::wayland::selection::primary_selection::set_primary_focus;
 
 use super::PoiseState;
 
@@ -89,11 +86,20 @@ impl PoiseState {
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, target_surface.clone(), serial);
         }
-        let client = target_surface
-            .as_ref()
-            .and_then(|s| self.display_handle.get_client(s.id()).ok());
-        set_data_device_focus(&self.display_handle, &self.seat, client.clone());
-        set_primary_focus(&self.display_handle, &self.seat, client);
+        let app = target_surface.and_then(|s| Some(s.client()?.id()));
+        self.keyboard_went_to(app, serial);
+    }
+
+    /// Who has the keyboard may copy, and hears what is copied. `serial`: what it heard with the
+    /// keyboard.
+    pub(super) fn keyboard_went_to(
+        &mut self,
+        app: Option<ClientId>,
+        serial: smithay::utils::Serial,
+    ) {
+        if let Some(serial) = Serial::new(serial.into()) {
+            self.clients.focus_keyboard(app, serial, self.now_ms());
+        }
     }
 }
 
@@ -107,10 +113,6 @@ impl SeatHandler for PoiseState {
     }
 
     fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&WlSurface>) {
-        let client = focused.and_then(|s| self.display_handle.get_client(s.id()).ok());
-        let next = || SERIAL_COUNTER.next_serial();
-        self.focus_log
-            .focus(client.map(|c| c.id()), next, Instant::now());
         self.on_keyboard_focus_changed(focused);
     }
 

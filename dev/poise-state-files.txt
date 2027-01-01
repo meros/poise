@@ -42,7 +42,6 @@ crates/poise-backend/src/state/pointer.rs
 crates/poise-backend/src/state/scene_sync.rs
 crates/poise-backend/src/state/screen_input.rs
 crates/poise-backend/src/state/seat.rs
-crates/poise-backend/src/state/selection.rs
 crates/poise-backend/src/state/surfaces.rs
 crates/poise-backend/src/state/surfaces/subsurfaces.rs
 crates/poise-backend/src/state/toplevels.rs

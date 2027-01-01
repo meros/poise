@@ -38,6 +38,7 @@ impl ClientHost for PoiseState {
             ClientEvent::Popup(event) => self.popup_event(event),
             ClientEvent::Layer(event) => self.layer_event(event),
             ClientEvent::Lock(event) => self.lock_event(event),
+            ClientEvent::Drag(event) => self.drag_event(event),
             ClientEvent::Sandbox(event) => self.sandbox_event(event),
             ClientEvent::Screen(event) => self.screen_event(event),
             ClientEvent::Capture(event) => self.capture_event(event),

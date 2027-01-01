@@ -17,6 +17,7 @@ use crate::lock::Locks;
 use crate::output_management::OutputManagement;
 use crate::screens::Screens;
 use crate::security_context::Sandboxes;
+use crate::selection::Selections;
 use crate::shell::Shells;
 use crate::virtual_pointer::VirtualPointers;
 use crate::window_control::WindowControl;
@@ -70,6 +71,7 @@ pub struct Clients<H> {
     pub(crate) window_list: WindowList,
     pub(crate) shells: Shells,
     pub(crate) locks: Locks,
+    pub(crate) selections: Selections,
     pub(crate) comeback: Comeback,
     /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
     pub(crate) feedbacks: usize,
@@ -85,6 +87,7 @@ impl<H: Host> Clients<H> {
             .backend_handle()
             .set_default_max_buffer_size(UNREAD_BYTES);
         announce::<wire::ExtBackgroundEffectManagerV1, H>(display);
+        announce::<wire::ExtDataControlManagerV1, H>(display);
         announce::<wire::ExtForeignToplevelImageCaptureSourceManagerV1, H>(display);
         announce::<wire::ExtForeignToplevelListV1, H>(display);
         announce::<wire::ExtIdleNotifierV1, H>(display);
@@ -93,6 +96,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::ExtSessionLockManagerV1, H>(display);
         announce::<wire::PoiseGlobalShortcutsManagerV1, H>(display);
         announce::<wire::PoiseWindowViewManagerV1, H>(display);
+        announce::<wire::WlDataDeviceManager, H>(display);
         announce::<wire::WlrfxBackgroundEffectShapeManagerV1, H>(display);
         announce::<wire::WpAlphaModifierV1, H>(display);
         announce::<wire::WpColorManagerV1, H>(display);
@@ -103,8 +107,10 @@ impl<H: Host> Clients<H> {
         announce::<wire::WpSecurityContextManagerV1, H>(display);
         announce::<wire::WpTearingControlManagerV1, H>(display);
         announce::<wire::XdgActivationV1, H>(display);
+        announce::<wire::XdgToplevelDragManagerV1, H>(display);
         announce::<wire::XdgWmBase, H>(display);
         announce::<wire::XdgWmDialogV1, H>(display);
+        announce::<wire::ZwlrDataControlManagerV1, H>(display);
         announce::<wire::ZwlrForeignToplevelManagerV1, H>(display);
         announce::<wire::ZwlrGammaControlManagerV1, H>(display);
         announce::<wire::ZwlrLayerShellV1, H>(display);
@@ -112,6 +118,7 @@ impl<H: Host> Clients<H> {
         announce::<wire::ZwlrScreencopyManagerV1, H>(display);
         announce::<wire::ZwlrVirtualPointerManagerV1, H>(display);
         announce::<wire::ZwpIdleInhibitManagerV1, H>(display);
+        announce::<wire::ZwpPrimarySelectionDeviceManagerV1, H>(display);
         announce::<wire::ZxdgDecorationManagerV1, H>(display);
         announce::<wire::ZxdgOutputManagerV1, H>(display);
         Self {
@@ -132,6 +139,7 @@ impl<H: Host> Clients<H> {
             window_list: WindowList::default(),
             shells: Shells::default(),
             locks: Locks::default(),
+            selections: Selections::default(),
             comeback: Comeback::default(),
             feedbacks: 0,
             display: display.clone(),

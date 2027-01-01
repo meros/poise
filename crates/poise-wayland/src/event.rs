@@ -22,6 +22,7 @@ pub enum ClientEvent {
     Popup(PopupEvent),
     Layer(LayerEvent),
     Lock(LockEvent),
+    Drag(DragEvent),
     Sandbox(SandboxEvent),
     Screen(ScreenEvent),
     Capture(CaptureEvent),
@@ -110,6 +111,32 @@ pub enum InputEvent {
 impl From<InputEvent> for ClientEvent {
     fn from(event: InputEvent) -> Self {
         Self::Input(event)
+    }
+}
+
+/// Of drag and drop.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DragEvent {
+    /// An app wants to drag something, which `icon` shows. `serial`: for the press of a button that is
+    /// still down. The answer is [`Clients::begin_drag`](crate::Clients::begin_drag) or
+    /// [`Clients::refuse_drag`](crate::Clients::refuse_drag).
+    Asked {
+        serial: u32,
+        icon: Option<SurfaceId>,
+    },
+    /// What is dragged is gone, and so may its app be. The drag runs until the host ends it.
+    SourceGone,
+    /// `surface` is to go with a drag, which may not have begun yet: [`Clients::dragged_window`]. If it is
+    /// a window already, the host says so: [`Clients::dragged_window_shows`].
+    ///
+    /// [`Clients::dragged_window`]: crate::Clients::dragged_window
+    /// [`Clients::dragged_window_shows`]: crate::Clients::dragged_window_shows
+    WindowAttached { surface: SurfaceId },
+}
+
+impl From<DragEvent> for ClientEvent {
+    fn from(event: DragEvent) -> Self {
+        Self::Drag(event)
     }
 }
 

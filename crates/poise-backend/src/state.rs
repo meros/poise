@@ -21,18 +21,13 @@ use poise_wayland::Clients;
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatState};
-use smithay::reexports::wayland_server::backend::{
-    ClientData, ClientId, DisconnectReason, ObjectId,
-};
+use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
 use smithay::wayland::compositor::{CompositorClientState, CompositorState};
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::{DmabufGlobal, DmabufState};
 use smithay::wayland::drm_syncobj::DrmSyncobjState;
-use smithay::wayland::selection::SelectionTarget;
-use smithay::wayland::selection::data_device::DataDeviceState;
-use smithay::wayland::selection::primary_selection::PrimarySelectionState;
 use smithay::wayland::shm::ShmState;
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
 use smithay::wayland::tablet_manager::TabletManagerState;
@@ -41,7 +36,6 @@ use tracing::{debug, info, warn};
 
 use crate::desktop_compat::DesktopCompatState;
 use crate::input_protocols::InputProtocolState;
-use crate::protocols::toplevel_drag::ToplevelDragState;
 
 mod buffers;
 mod commands;
@@ -55,7 +49,6 @@ mod pointer;
 mod scene_sync;
 mod screen_input;
 mod seat;
-mod selection;
 pub(crate) mod surfaces;
 mod toplevels;
 mod touch;
@@ -72,7 +65,6 @@ pub use lock::LockScreens;
 pub use managed_outputs::ManagedOutput;
 use pointer::PointerRebase;
 pub(crate) use screen_input::ScreenInput;
-pub use selection::RestoredSource;
 pub use surfaces::TrackedSubsurface;
 
 /// Per-client Wayland state attached to each connected Wayland client.
@@ -180,8 +172,6 @@ pub struct PoiseState {
     /// An inhibitor can be seen, and the idle notifier knows (`idle_inhibit.rs`).
     pub(crate) idle_inhibited: bool,
     pub seat_state: SeatState<Self>,
-    pub data_device_state: DataDeviceState,
-    pub primary_selection_state: PrimarySelectionState,
     /// Windows that the scene draws inside the surfaces of clients.
     pub(crate) window_views: window_views::WindowViews,
     pub input_protocols: InputProtocolState,
@@ -255,14 +245,8 @@ pub struct PoiseState {
     x11_pointers: x11_pointer::X11Pointers,
     /// The icon of a client drag in progress (`dnd_icon.rs`).
     pub(crate) dnd_icon: Option<crate::dnd_icon::DndIcon>,
-    /// Which windows go with drags of their apps, and the last such drag (`app_drag.rs`).
-    pub(crate) toplevel_drag: ToplevelDragState,
+    /// What an app drags (`app_drag.rs`).
     pub(crate) app_drag: Option<crate::app_drag::AppDrag>,
-    /// What an app drags with the pointer in any other drag, and the serial of its grab.
-    pub(crate) plain_drag: Option<(
-        smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource,
-        smithay::utils::Serial,
-    )>,
     pub cursor_dirty: bool,
     /// A surface asked for a frame callback since callbacks were last answered without a
     /// frame. A backend that draws nothing answers them from a timer at the refresh rate.
@@ -390,12 +374,6 @@ pub struct PoiseState {
     pub(crate) xwayland: crate::xwayland::XwaylandState,
     /// Set when `poise-host` owns the connections of the apps.
     pub host: Option<crate::host::HostLink>,
-    /// Selections that Poise offers for apps (see [`RestoredSource`]).
-    restored_selections: Vec<(SelectionTarget, RestoredSource)>,
-    /// What apps offer as primary selection, which Smithay does not tell.
-    pub(crate) primary_offers: HashMap<ObjectId, Vec<String>>,
-    /// Who held the keyboard when each serial was given out (see [`crate::selection_focus`]).
-    focus_log: crate::selection_focus::FocusLog,
     pub(crate) activation: crate::activation::Activation,
     pub popups: crate::popups::PopupTracker,
     pub toplevel_policy: crate::toplevel_policy::ToplevelPolicy,
@@ -459,11 +437,8 @@ impl PoiseState {
         let clients = Clients::new(&display_handle);
         let fd_watch = crate::engine::LoopWatch::shared(loop_handle.clone());
         let mut seat_state = SeatState::new();
-        let data_device_state = DataDeviceState::new::<Self>(&display_handle);
-        let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
-        let toplevel_drag = ToplevelDragState::new::<Self>(&display_handle);
         let input_protocols = InputProtocolState::new(&display_handle, &config.input);
-        let desktop_compat = DesktopCompatState::new(&display_handle, &primary_selection_state);
+        let desktop_compat = DesktopCompatState::default();
 
         let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
         let keyboard = config.input.for_device("", "keyboard");
@@ -519,8 +494,6 @@ impl PoiseState {
             clients,
             idle_inhibited: false,
             seat_state,
-            data_device_state,
-            primary_selection_state,
             window_views: window_views::WindowViews::default(),
             input_protocols,
             input_devices,
@@ -560,9 +533,7 @@ impl PoiseState {
             cursor_status: CursorImageStatus::default_named(),
             x11_pointers: x11_pointer::X11Pointers::default(),
             dnd_icon: None,
-            toplevel_drag,
             app_drag: None,
-            plain_drag: None,
             cursor_dirty: true,
             frame_callbacks_waiting: false,
             scene_sync_pending: false,
@@ -624,9 +595,6 @@ impl PoiseState {
             pending_screenshot_path: None,
             xwayland: Default::default(),
             host: None,
-            restored_selections: Vec::new(),
-            primary_offers: HashMap::new(),
-            focus_log: Default::default(),
             activation: Default::default(),
             popups: Default::default(),
             toplevel_policy: Default::default(),

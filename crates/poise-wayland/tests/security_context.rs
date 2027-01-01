@@ -141,6 +141,7 @@ fn each_thing_is_said_once_and_before_the_commit() {
 #[test]
 fn an_app_in_a_sandbox_misses_just_these() {
     let hidden = [
+        "ext_data_control_manager_v1",
         "ext_foreign_toplevel_image_capture_source_manager_v1",
         "ext_foreign_toplevel_list_v1",
         "ext_image_copy_capture_manager_v1",
@@ -149,6 +150,7 @@ fn an_app_in_a_sandbox_misses_just_these() {
         "poise_global_shortcuts_manager_v1",
         "poise_window_view_manager_v1",
         "wp_security_context_manager_v1",
+        "zwlr_data_control_manager_v1",
         "zwlr_foreign_toplevel_manager_v1",
         "zwlr_gamma_control_manager_v1",
         "zwlr_layer_shell_v1",

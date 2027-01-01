@@ -236,7 +236,6 @@ impl PoiseState {
                     SmithayPoint::<f64, Logical>::from((origin_x, origin_y)),
                 ))
             });
-            self.lead_app_drag_out(&pointer, focus.as_ref(), time_msec);
             let serial = SERIAL_COUNTER.next_serial();
             pointer.motion(
                 self,
