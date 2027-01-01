@@ -27,6 +27,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -148,77 +149,117 @@ def numbers(found):
     return str(sorted(struct.unpack(f"={len(data) // 4}I", data)))
 
 
-def record(name, command, poise, out):
-    """Returns one line on how it went."""
-    with tempfile.TemporaryDirectory(prefix=f"record-{name}-") as tmp:
-        home, runtime = Path(tmp) / "home", Path(tmp) / "run"
-        home.mkdir()
-        (home / "profile").mkdir()
-        runtime.mkdir(mode=0o700)
-        config = Path(tmp) / "config"
-        config.write_text(CONFIG + "xwayland disable\n")
-        bus = Path(tmp) / "bus.conf"
-        bus.write_text(BUS)
-        env = {
+class Desk:
+    """A Poise with a home, a runtime folder and a session bus of its own, and what runs on it."""
+
+    def __init__(self, name, poise, log):
+        self.name, self.poise, self.poise_log = name, poise, log
+        self.started, self.failed, self.server = [], None, None
+
+    def __enter__(self):
+        self.folder = tempfile.TemporaryDirectory(prefix=f"{self.name}-")
+        tmp = Path(self.folder.name)
+        self.home, self.runtime = tmp / "home", tmp / "run"
+        self.home.mkdir()
+        (self.home / "profile").mkdir()
+        self.runtime.mkdir(mode=0o700)
+        self.env = {
             k: v
             for k, v in os.environ.items()
             if k not in ("WAYLAND_DISPLAY", "DISPLAY", "SWAYSOCK", "I3SOCK", "DBUS_SESSION_BUS_ADDRESS")
             and not k.startswith("POISE_")
         }
-        env |= {
-            "HOME": str(home),
-            "XDG_RUNTIME_DIR": str(runtime),
-            "XDG_CONFIG_HOME": str(home / ".config"),
-            "XDG_CACHE_HOME": str(home / ".cache"),
-            "XDG_STATE_HOME": str(home / ".local/state"),
-            "XDG_DATA_HOME": str(home / ".local/share"),
+        self.env |= {
+            "HOME": str(self.home),
+            "XDG_RUNTIME_DIR": str(self.runtime),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "XDG_CACHE_HOME": str(self.home / ".cache"),
+            "XDG_STATE_HOME": str(self.home / ".local/state"),
+            "XDG_DATA_HOME": str(self.home / ".local/share"),
             "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/nonexistent",
             "GSETTINGS_BACKEND": "memory",
             "LIBGL_ALWAYS_SOFTWARE": "1",
             "NO_AT_BRIDGE": "1",
             "GIO_USE_VFS": "local",
         }
-        started = []
-
-        def start(argv, log, **more):
-            with open(log, "ab") as to:
-                p = subprocess.Popen(
-                    argv, env=env | more, cwd=home, stdin=subprocess.DEVNULL, stdout=to, stderr=to, start_new_session=True
-                )
-            started.append(p)
-            return p
-
         try:
-            ipc = Ipc(runtime / "ipc")
-            args = ["--offscreen", "--config", config, "--socket", "wayland-record", "--ipc-socket", ipc.path]
-            server = start([poise, *args], out / f"{name}.poise.log")
-            if not wait_for(lambda: ipc.path.exists() and (runtime / "wayland-record").exists()):
-                return "Poise did not start"
-            env["WAYLAND_DISPLAY"] = "wayland-record"
-            env["SWAYSOCK"] = str(ipc.path)
-            log = out / f"{name}.log"
-            log.unlink(missing_ok=True)
-            argv = [a.format(home=home) for a in command]
-            # Not with dbus-run-session: what is started later for the same app needs the bus too.
-            address = f"unix:path={runtime}/bus"
-            start(["dbus-daemon", f"--config-file={bus}", f"--address={address}", "--nofork"], out / f"{name}.poise.log")
-            wait_for((runtime / "bus").exists, 10)
-            env["DBUS_SESSION_BUS_ADDRESS"] = address
-            if name == "x11":
-                display = f":{700 + os.getpid() % 200}"
-                start(["xwayland-satellite", display], log, WAYLAND_DEBUG="1")
-                wait_for(lambda: Path(f"/tmp/.X11-unix/X{display[1:]}").exists(), 10)
-                app = start(argv, out / "x11.app.log", DISPLAY=display)
-            else:
-                app = start(argv, log, WAYLAND_DEBUG="1")
-            return drive(name, ipc, server, app, log, out, lambda *argv: start(argv, log, WAYLAND_DEBUG="1"))
-        finally:
-            for p in reversed(started):
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                p.wait()
+            self.failed = self.begin(tmp)
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def begin(self, tmp):
+        config, bus = tmp / "config", tmp / "bus.conf"
+        config.write_text(CONFIG + "xwayland disable\n")
+        bus.write_text(BUS)
+        self.ipc = Ipc(self.runtime / "ipc")
+        args = ["--offscreen", "--config", config, "--socket", "wayland-record", "--ipc-socket", self.ipc.path]
+        self.server = self.start([self.poise, *args], self.poise_log)
+        if not wait_for(lambda: self.ipc.path.exists() and (self.runtime / "wayland-record").exists()):
+            return "Poise did not start"
+        self.env["WAYLAND_DISPLAY"] = "wayland-record"
+        self.env["SWAYSOCK"] = str(self.ipc.path)
+        # Not with dbus-run-session: what is started later for the same app needs the bus too.
+        address = f"unix:path={self.runtime}/bus"
+        self.start(["dbus-daemon", f"--config-file={bus}", f"--address={address}", "--nofork"], self.poise_log)
+        wait_for((self.runtime / "bus").exists, 10)
+        self.env["DBUS_SESSION_BUS_ADDRESS"] = address
+        return None
+
+    def start(self, argv, log, **more):
+        with open(log, "ab") as to:
+            p = subprocess.Popen(
+                argv,
+                env=self.env | more,
+                cwd=self.home,
+                stdin=subprocess.DEVNULL,
+                stdout=to,
+                stderr=to,
+                start_new_session=True,
+            )
+        self.started.append(p)
+        return p
+
+    def x11(self, log):
+        """Starts what X11 apps need, and returns their DISPLAY."""
+        display = next(f":{n}" for n in range(700 + os.getpid() % 200, 2000) if Desk.take(n))
+        self.start(["xwayland-satellite", display], log, WAYLAND_DEBUG="1")
+        wait_for(lambda: Path(f"/tmp/.X11-unix/X{display[1:]}").exists(), 10)
+        return display
+
+    taken, lock = set(), threading.Lock()
+
+    @classmethod
+    def take(cls, number):
+        with cls.lock:
+            free = number not in cls.taken and not Path(f"/tmp/.X11-unix/X{number}").exists()
+            cls.taken.add(number)
+            return free
+
+    def __exit__(self, *_):
+        for p in reversed(self.started):
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
+        self.folder.cleanup()
+
+
+def record(name, command, poise, out):
+    """Returns one line on how it went."""
+    with Desk(f"record-{name}", poise, out / f"{name}.poise.log") as desk:
+        if desk.failed:
+            return desk.failed
+        log = out / f"{name}.log"
+        log.unlink(missing_ok=True)
+        argv = [a.format(home=desk.home) for a in command]
+        if name == "x11":
+            app = desk.start(argv, out / "x11.app.log", DISPLAY=desk.x11(log))
+        else:
+            app = desk.start(argv, log, WAYLAND_DEBUG="1")
+        return drive(name, desk.ipc, desk.server, app, log, out, lambda *argv: desk.start(argv, log, WAYLAND_DEBUG="1"))
 
 
 def drive(name, ipc, server, app, log, out, run):

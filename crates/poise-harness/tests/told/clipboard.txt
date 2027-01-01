@@ -1,0 +1,58 @@
+an app with the keyboard asks for its device
+    left: keyboard.enter
+    left: pointer.enter
+it copies
+    left: device.data_offer offer 1
+    left: offer 1.offer "text/plain"
+    left: offer 1.offer "text/html"
+    left: device.selection offer 1
+it copies the same again
+it asks for another device
+another app asks for a device
+it gets the keyboard
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: device.selection offer 1
+the keyboard goes to another window of it
+    left: pointer.leave
+    right: keyboard.leave
+    right: keyboard.enter
+    right: pointer.enter
+it goes back to the first app
+    left: keyboard.enter
+    left: device.data_offer offer 2
+    left: offer 2.offer "text/plain"
+    left: offer 2.offer "text/html"
+    left: device.selection offer 2
+    left: second device.data_offer offer 3
+    left: offer 3.offer "text/plain"
+    left: offer 3.offer "text/html"
+    left: second device.selection offer 3
+    right: keyboard.leave
+    right: keyboard.enter
+    right: keyboard.leave
+the other app copies with a number from long ago
+the other app copies, just after it had the keyboard
+the first app copies nothing of any type
+    left: first.cancelled
+    left: device.data_offer offer 4
+    left: device.selection offer 4
+    left: second device.data_offer offer 5
+    left: second device.selection offer 5
+it empties the clipboard
+    left: second.cancelled
+    left: device.selection nothing
+    left: second device.selection nothing
+it copies once more
+    left: device.data_offer offer 6
+    left: offer 6.offer "text/plain"
+    left: device.selection offer 6
+    left: second device.data_offer offer 7
+    left: offer 7.offer "text/plain"
+    left: second device.selection offer 7
+it takes that away
+    left: device.selection nothing
+    left: second device.selection nothing

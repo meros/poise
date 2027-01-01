@@ -1,0 +1,18 @@
+two wishes at once, left: goes on
+two wishes at once, right: wl_data_offer error 2: Invalid preferred action.
+an action that there is not, left: goes on
+an action that there is not, right: goes on
+finish before the drop, left: goes on
+finish before the drop, right: goes on
+finish twice, left: goes on
+finish twice, right: wl_data_offer error 0: Cannot finish a data offer twice.
+finish after nothing came of it, left: goes on
+finish after nothing came of it, right: goes on
+a type after the drop, left: goes on
+a type after the drop, right: goes on
+actions of the source after the start, left: goes on
+actions of the source after the start, right: goes on
+the source of a drag is copied too, left: goes on
+the source of a drag is copied too, right: goes on
+an action of the source that there is not, left: goes on
+an action of the source that there is not, right: goes on

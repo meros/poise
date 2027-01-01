@@ -1,0 +1,154 @@
+# nobody took a type
+a drag begins
+    left: pointer.leave
+it is over the right app
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: offer 1.source_actions copy
+    right: device.enter at 356,354 offer 1
+the right app answers
+    left: source.action copy
+    right: offer 1.action copy
+the button goes up
+    left: source.dnd_drop_performed
+    right: device.drop
+    right: device.leave
+    right: pointer.enter
+it lets go of the offer
+    left: source.cancelled
+
+# no type any more
+a drag begins
+    left: pointer.leave
+it is over the right app
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: offer 1.source_actions copy
+    right: device.enter at 356,354 offer 1
+the right app answers
+    left: source.target "text/plain"
+    left: source.action copy
+    left: source.target ""
+    right: offer 1.action copy
+the button goes up
+    left: source.cancelled
+    right: device.leave
+    right: pointer.enter
+it lets go of the offer
+
+# no action
+a drag begins
+    left: pointer.leave
+it is over the right app
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: offer 1.source_actions copy
+    right: device.enter at 356,354 offer 1
+the right app answers
+    left: source.target "text/plain"
+the button goes up
+    left: source.cancelled
+    right: device.leave
+    right: pointer.enter
+it lets go of the offer
+
+# no action that both can
+a drag begins
+    left: pointer.leave
+it is over the right app
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: offer 1.source_actions copy
+    right: device.enter at 356,354 offer 1
+the right app answers
+    left: source.target "text/plain"
+the button goes up
+    left: source.cancelled
+    right: device.leave
+    right: pointer.enter
+it lets go of the offer
+
+# the source names no action
+a drag begins
+    left: pointer.leave
+it is over the right app
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: offer 1.source_actions none
+    right: device.enter at 356,354 offer 1
+the right app answers
+    left: source.target "text/plain"
+the button goes up
+    left: source.cancelled
+    right: device.leave
+    right: pointer.enter
+it lets go of the offer
+
+# a drop that is not finished
+a drag begins
+    left: pointer.leave
+it is over the right app
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: offer 1.source_actions copy
+    right: device.enter at 356,354 offer 1
+the right app answers
+    left: source.target "text/plain"
+    left: source.action copy
+    right: offer 1.action copy
+the button goes up
+    left: source.dnd_drop_performed
+    right: device.drop
+    right: device.leave
+    right: pointer.enter
+it lets go of the offer
+    left: source.cancelled
+
+# a wish that is none of what it can
+a drag begins
+    left: pointer.leave
+it is over the right app
+    left: keyboard.leave
+    right: keyboard.enter
+    right: device.selection nothing
+    right: device.data_offer offer 1
+    right: offer 1.offer "text/plain"
+    right: offer 1.offer "text/html"
+    right: offer 1.source_actions copy move
+    right: device.enter at 356,354 offer 1
+the right app answers
+    left: source.target "text/plain"
+    left: source.action copy
+    right: offer 1.action copy
+the button goes up
+    left: source.dnd_drop_performed
+    right: device.drop
+    right: device.leave
+    right: pointer.enter
+it lets go of the offer
+    left: source.cancelled
+

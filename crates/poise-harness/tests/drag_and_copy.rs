@@ -1,11 +1,16 @@
 //! What two apps hear when one copies and the other pastes, or when something is dragged from one
 //! to the other. Also for apps with an old version of the protocol.
 
+use std::io::{Read as _, Write as _};
+use std::os::fd::{AsRawFd as _, BorrowedFd};
+use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use poise_harness::HeadlessCompositor;
 use poise_harness::common::run;
 use poise_harness::raw_client::{A, RawClient, Window};
+use poise_harness::wait::wait_for;
+use poise_host::wire::Arg;
 
 const TEXT: &str = "text/plain";
 const COPY: u32 = 1;
@@ -130,6 +135,51 @@ fn a_drop_works_between_old_and_new_apps() {
         source_app.c.roundtrip();
         let finished = source_app.c.count(source, "dnd_finished");
         assert_eq!(finished, usize::from(from >= 3), "{versions}");
+    }
+}
+
+/// What is copied goes from app to app, and Poise only passes the file on. So one that ends in the middle
+/// ends what the other reads, a slow reader holds up nobody, and however much it is, it arrives.
+#[test]
+fn an_app_that_ends_in_the_middle_of_a_paste_leaves_no_one_waiting() {
+    for version in 1..=3 {
+        let comp = HeadlessCompositor::start(1280, 720);
+        let mut app = App::new(&comp, "app", version);
+        let source = app.source();
+        app.copy(source);
+        let mut other = App::new(&comp, "other", version);
+        let offer = other.offered("selection");
+        let (mut read, write) = UnixStream::pair().unwrap();
+        other
+            .c
+            .call(offer, "receive", vec![A::S(TEXT), A::Fd(write.into())]);
+        other.c.roundtrip();
+        let sent = app.c.expect(source, "send");
+        let Arg::Fd(fd) = &sent.args[1] else {
+            panic!("no file");
+        };
+        // SAFETY: `fd` is open as long as `sent`.
+        let fd = unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) };
+        let mut to = UnixStream::from(fd.try_clone_to_owned().unwrap());
+        let half = vec![7; 3_000_000];
+        let writes = {
+            let half = half.clone();
+            std::thread::spawn(move || to.write_all(&half).unwrap())
+        };
+        // Nobody reads yet, and all goes on.
+        other.c.roundtrip();
+        app.c.roundtrip();
+        let mut got = vec![0; half.len()];
+        read.read_exact(&mut got).unwrap();
+        writes.join().unwrap();
+        assert_eq!(got, half);
+        drop(sent);
+        app.c.events.clear();
+        drop(app);
+        read.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        assert_eq!(read.read(&mut got).unwrap(), 0, "version {version}");
+        wait_for("the copy to be gone", || other.offered("selection") == 0);
     }
 }
 

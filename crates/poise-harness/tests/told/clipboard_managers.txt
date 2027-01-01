@@ -1,0 +1,66 @@
+an app copies
+    app: keyboard.enter
+    app: pointer.enter
+    app: device.data_offer offer 1
+    app: offer 1.offer "text/plain"
+    app: offer 1.offer "text/html"
+    app: device.selection offer 1
+three managers come
+    wlr: device.data_offer offer 1
+    wlr: offer 1.offer "text/plain"
+    wlr: offer 1.offer "text/html"
+    wlr: device.selection offer 1
+    wlr: device.primary_selection nothing
+    ext: device.data_offer offer 1
+    ext: offer 1.offer "text/plain"
+    ext: offer 1.offer "text/html"
+    ext: device.selection offer 1
+    ext: device.primary_selection nothing
+    wlr 1: device.data_offer offer 1
+    wlr 1: offer 1.offer "text/plain"
+    wlr 1: offer 1.offer "text/html"
+    wlr 1: device.selection offer 1
+the app marks text
+    app: primary device.data_offer offer 2
+    app: offer 2.offer "text/plain"
+    app: primary device.selection offer 2
+    wlr: device.data_offer offer 2
+    wlr: offer 2.offer "text/plain"
+    wlr: device.primary_selection offer 2
+    ext: device.data_offer offer 2
+    ext: offer 2.offer "text/plain"
+    ext: device.primary_selection offer 2
+a manager puts something else there
+    app: copied.cancelled
+    app: device.data_offer offer 3
+    app: offer 3.offer "text/html"
+    app: device.selection offer 3
+    wlr: device.data_offer offer 3
+    wlr: offer 3.offer "text/html"
+    wlr: device.selection offer 3
+    ext: device.data_offer offer 3
+    ext: offer 3.offer "text/html"
+    ext: device.selection offer 3
+    wlr 1: device.data_offer offer 2
+    wlr 1: offer 2.offer "text/html"
+    wlr 1: device.selection offer 2
+another one does so with the marked text
+    app: marked.cancelled
+    app: primary device.data_offer offer 4
+    app: offer 4.offer "text/plain"
+    app: primary device.selection offer 4
+    wlr: device.data_offer offer 4
+    wlr: offer 4.offer "text/plain"
+    wlr: device.primary_selection offer 4
+    ext: device.data_offer offer 4
+    ext: offer 4.offer "text/plain"
+    ext: device.primary_selection offer 4
+it empties the clipboard
+    app: device.selection nothing
+    wlr: kept.cancelled
+    wlr: device.selection nothing
+    ext: device.selection nothing
+    wlr 1: device.selection nothing
+it ends, and with it what was marked
+    app: primary device.selection nothing
+    wlr: device.primary_selection nothing
