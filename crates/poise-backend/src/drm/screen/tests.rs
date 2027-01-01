@@ -7,6 +7,7 @@ use poise_buffer::dmabuf::{DmabufFlags, Plane as BufferPlane};
 use poise_buffer::{Dmabuf, Format, Fourcc, Modifier};
 use poise_kms::fake::{Attempt, Calls, FakeCard, Model, Odd, Seen};
 use poise_kms::{End, HdrMetadata, Outcome, SignalColors};
+use poise_math::{YuvMatrix, YuvRange};
 use rustix::io::Errno;
 
 use super::*;
@@ -545,4 +546,229 @@ fn the_colours_of_the_cable_go_with_the_frame() {
     desk.show(true).expect("HDR");
     desk.after(FRAME);
     assert!(desk.seen().hdr);
+}
+
+/// A night light of an app that was told 256 steps.
+fn warm(desk: &Desk) -> Gamma {
+    let steps = desk.card.gamma_steps(desk.screen.crtc);
+    let table: Vec<u16> = (0..3 * 256).map(|i| (i % 256) * 200).collect();
+    Gamma::of_table(&table, steps)
+}
+
+/// The same commit brings the picture and the ramp, and while a flip is on its way both wait.
+#[test]
+fn a_ramp_goes_with_the_next_frame() {
+    let mut desk = desk();
+    desk.show(true).expect("a frame");
+    desk.after(FRAME);
+    desk.show(true).expect("a frame on its way");
+    let ramp = warm(&desk);
+    desk.screen.set_gamma(ramp.clone());
+    assert!(desk.screen.gamma_due());
+    assert_eq!(desk.screen.recolor(&mut desk.card), Err(Refusal::Busy));
+    assert!(desk.screen.gamma_due(), "it waits, and nothing is given up");
+    desk.after(FRAME);
+    let (calls, answer) = desk.calls(|desk| desk.show(true));
+    answer.expect("a frame");
+    assert_eq!(calls, ONE_COMMIT);
+    assert!(!desk.screen.gamma_due());
+    desk.after(FRAME);
+    assert_eq!(desk.seen().gamma, Some(256));
+    assert_eq!(desk.screen.modesets(), 1);
+
+    desk.screen.set_gamma(ramp);
+    assert!(!desk.screen.gamma_due(), "the same again is no work");
+    desk.fake
+        .rule(|a| a.sets("GAMMA_LUT").then_some(Errno::INVAL));
+    desk.show(true).expect("and is not sent again");
+}
+
+#[test]
+fn a_ramp_alone_is_one_commit_and_leaves_the_picture() {
+    let mut desk = desk();
+    let before = desk.seen();
+    desk.screen.set_gamma(warm(&desk));
+    let (calls, answer) = desk.calls(|d| d.screen.recolor(&mut d.card));
+    answer.expect("the ramp");
+    assert_eq!(calls, ONE_COMMIT);
+    assert_eq!(desk.after(FRAME).len(), 1);
+    let with_ramp = Seen {
+        gamma: Some(256),
+        ..before.clone()
+    };
+    assert_eq!(desk.seen(), with_ramp);
+
+    // The pointer brings it too.
+    desk.screen.set_gamma(Gamma::Off);
+    let pointer = desk.pointer((5, 5));
+    let point = desk.screen.point(&mut desk.card, Some(&pointer));
+    point.expect("it moves");
+    desk.after(FRAME);
+    assert_eq!(desk.seen(), before);
+    assert!(!desk.screen.gamma_due());
+}
+
+#[test]
+fn a_ramp_is_as_long_as_the_cards_own() {
+    let mut desk = dark_desk();
+    desk.fake.meddle(desk.screen.crtc, "GAMMA_LUT_SIZE", 1024);
+    desk.card.rescan().expect("it is there");
+    desk.screen.set_gamma(warm(&desk));
+    desk.show(true).expect("lit, with the ramp");
+    assert_eq!(desk.seen().gamma, Some(1024));
+}
+
+/// The screen goes on without the ramp, and whoever set it is told.
+#[test]
+fn a_ramp_that_is_refused_costs_no_frame() {
+    let mut desk = desk();
+    desk.fake
+        .rule(|a| a.sets("GAMMA_LUT").then_some(Errno::INVAL));
+    desk.screen.set_gamma(warm(&desk));
+    desk.show(true).expect("the frame");
+    assert_eq!(desk.after(FRAME).len(), 1);
+    assert!(desk.screen.take_gamma_refusal());
+    assert!(!desk.screen.take_gamma_refusal(), "once");
+    assert!(!desk.screen.gamma_due());
+    assert_eq!(desk.seen().gamma, None);
+    let (calls, answer) = desk.calls(|desk| desk.show(true));
+    answer.expect("the next one");
+    assert_eq!(calls.commits, 1, "it is not asked again");
+
+    desk.after(FRAME);
+    desk.screen.set_gamma(warm(&desk));
+    desk.screen.recolor(&mut desk.card).expect("as it was");
+    assert!(desk.screen.take_gamma_refusal());
+}
+
+/// What the card refuses for another reason says nothing of the ramp.
+#[test]
+fn a_frame_that_is_refused_keeps_the_ramp() {
+    let mut desk = desk();
+    desk.refuse(Errno::INVAL, |a| {
+        a.screens.iter().any(|s| s.layers.len() > 1)
+    });
+    desk.screen.set_gamma(warm(&desk));
+    assert_eq!(desk.show(true), Err(Refusal::Kernel(22)));
+    assert!(desk.screen.gamma_due() && !desk.screen.take_gamma_refusal());
+    desk.show(false).expect("with the pointer in the picture");
+    desk.after(FRAME);
+    assert_eq!(desk.seen().gamma, Some(256));
+}
+
+/// A card without ramps loses no commit for it.
+#[test]
+fn a_card_without_ramps_shows_frames() {
+    let mut desk = desk();
+    desk.screen.set_gamma(Gamma::Ramp([].into()));
+    desk.fake
+        .rule(|a| a.sets("GAMMA_LUT").then_some(Errno::INVAL));
+    desk.show(true).expect("a frame");
+    assert!(desk.screen.take_gamma_refusal());
+}
+
+#[test]
+fn a_new_ramp_is_not_for_a_torn_flip() {
+    let mut desk = desk();
+    desk.show(false).expect("the pointer is drawn");
+    desk.after(FRAME);
+    desk.screen.set_gamma(warm(&desk));
+    let picture = desk.next();
+    let torn = desk.screen.tear(&mut desk.card, &picture);
+    assert_eq!(torn, Err(Refusal::CannotTear));
+    desk.show(false).expect("an ordinary one");
+    desk.after(FRAME);
+    let picture = desk.next();
+    let torn = desk.screen.tear(&mut desk.card, &picture);
+    torn.expect("the ramp is there");
+}
+
+/// Issue #305: another desktop may leave its tables in the card.
+#[test]
+fn what_another_program_left_in_the_colours_goes() {
+    let tables = ["GAMMA_LUT", "DEGAMMA_LUT", "CTM"];
+    let of = |desk: &Desk| tables.map(|name| desk.fake.value(desk.screen.crtc, name));
+    let mut desk = desk();
+    for name in tables {
+        desk.fake.meddle(desk.screen.crtc, name, 5);
+    }
+    desk.card = Card::new(Box::new(desk.fake.clone())).expect("the next one");
+    desk.screen = screen(&desk.card, 0, planes(&desk.card, &[]));
+    desk.show(true).expect("the first frame");
+    assert_eq!(of(&desk), [0; 3]);
+
+    // The same after a time on another console, and the ramp of the night light is back.
+    desk.after(FRAME);
+    desk.screen.set_gamma(warm(&desk));
+    desk.show(true).expect("with the ramp");
+    desk.after(FRAME);
+    desk.fake.pause();
+    for name in tables {
+        desk.fake.meddle(desk.screen.crtc, name, 5);
+    }
+    desk.fake.resume();
+    desk.card.forget().expect("it is back");
+    desk.show(true).expect("the first frame");
+    let [gamma, others @ ..] = of(&desk);
+    assert!(gamma != 5 && others == [0; 2]);
+    assert_eq!(desk.seen().gamma, Some(256));
+}
+
+/// The app with the night light comes back later than the picture: no moment in other colours.
+#[test]
+fn a_ramp_of_the_last_poise_stays_until_its_app_is_back() {
+    let mut desk = desk();
+    desk.screen.set_gamma(warm(&desk));
+    desk.show(true).expect("with the ramp");
+    desk.after(FRAME);
+    desk.card = Card::new(Box::new(desk.fake.clone())).expect("the next Poise");
+    desk.screen = screen(&desk.card, 0, planes(&desk.card, &[]));
+    desk.screen.set_gamma(Gamma::Left);
+    desk.show(true).expect("a flip");
+    desk.after(FRAME);
+    assert_eq!(desk.seen().gamma, Some(256));
+    desk.screen.set_gamma(Gamma::Off);
+    desk.screen
+        .recolor(&mut desk.card)
+        .expect("the app is gone");
+    desk.after(FRAME);
+    assert_eq!(desk.seen().gamma, None);
+}
+
+/// Issue #306: a desktop that showed a video before may leave its range on the layer.
+#[test]
+fn a_picture_in_rgb_has_the_full_range() {
+    let mut desk = desk();
+    let plane = desk.screen.planes.primary;
+    desk.fake.meddle(plane, "COLOR_RANGE", 0);
+    desk.card.forget().expect("it is there");
+    desk.show(true).expect("the first frame");
+    assert_eq!(desk.fake.value(plane, "COLOR_RANGE"), 1);
+}
+
+#[test]
+fn how_a_video_is_read_goes_with_its_frame() {
+    let mut desk = desk();
+    let plane = desk.screen.planes.overlays[0];
+    let film = buffer(Fourcc::Nv12, (512, 256), PLAIN);
+    let film = picture(&mut desk.card, &film);
+    let codings = [
+        (YuvMatrix::Bt709, YuvRange::Narrow, [1, 0]),
+        (YuvMatrix::Bt2020, YuvRange::Full, [2, 1]),
+        (YuvMatrix::Bt601, YuvRange::Narrow, [0, 0]),
+    ];
+    desk.show(false).expect("both buffers are known");
+    desk.after(FRAME);
+    for (matrix, range, read_as) in codings {
+        let (main, film) = (desk.next(), film.clone());
+        let coding = YuvCoding { matrix, range };
+        let film = [Picture { coding, ..film }];
+        let show = |desk: &mut Desk| desk.screen.show(&mut desk.card, &main, &film, None);
+        let (calls, answer) = desk.calls(show);
+        answer.expect("a frame");
+        assert_eq!(calls, ONE_COMMIT);
+        let set = ["COLOR_ENCODING", "COLOR_RANGE"].map(|name| desk.fake.value(plane, name));
+        assert_eq!(set, read_as);
+        desk.after(FRAME);
+    }
 }

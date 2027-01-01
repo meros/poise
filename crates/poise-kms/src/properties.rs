@@ -66,6 +66,8 @@ pub struct CrtcProperties {
     pub mode: Id,
     pub vrr: Option<Id>,
     pub gamma: Option<Id>,
+    /// How many the card's ramp has.
+    pub gamma_steps: u32,
     /// Poise does not use these two, and clears what another program left in them.
     pub degamma: Option<Id>,
     pub ctm: Option<Id>,
@@ -112,6 +114,7 @@ impl Properties {
                 mode: must(all, "MODE_ID")?,
                 vrr: find(all, "VRR_ENABLED"),
                 gamma: find(all, "GAMMA_LUT"),
+                gamma_steps: named(all, "GAMMA_LUT_SIZE").map_or(0, |p| p.value as u32),
                 degamma: find(all, "DEGAMMA_LUT"),
                 ctm: find(all, "CTM"),
             };

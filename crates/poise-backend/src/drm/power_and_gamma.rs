@@ -1,12 +1,12 @@
 //! Screens off and on, and the colour ramps that a night light sets.
 
-use std::sync::Arc;
 use std::time::Instant;
 
-use smithay::reexports::drm::control::{Device as ControlDevice, crtc};
+use smithay::reexports::drm::control::crtc;
 use tracing::{error, info, warn};
 
 use super::DrmRuntime;
+use super::scanout::NightRamp;
 use crate::drm::gpu_restore::GpuMemory;
 use crate::state::PoiseState;
 
@@ -114,93 +114,22 @@ impl DrmRuntime {
             return;
         }
         info!(output = %p.name, "output lit");
-        let stale = std::mem::take(&mut p.gamma_stale);
-        if (stale || self.gamma_tables.contains_key(&oid))
-            && let Err(err) = self.write_gamma(oid)
-        {
-            warn!(output = oid.0, "gamma after power on failed: {err}");
-        }
     }
 
-    /// Write queued `wlr-gamma-control` ramps to the CRTCs (KMS `GAMMA_LUT` via the gamma ioctl).
+    /// Hands queued `wlr-gamma-control` ramps to the screens. The next commit of each brings them.
     pub(super) fn apply_pending_gamma(&mut self, state: &mut PoiseState) {
         for change in std::mem::take(&mut state.output_mgmt.pending_gamma) {
-            match change.table {
-                Some(t) => {
-                    self.gamma_tables.insert(change.output, t);
-                }
-                None => {
-                    self.gamma_tables.remove(&change.output);
-                }
-            }
-            if self.defer_gamma_while_dark(change.output) {
-                continue;
-            }
-            if let Err(err) = self.write_gamma(change.output) {
-                warn!(output = change.output.0, "gamma update failed: {err}");
-                if let Some(control) = state.output_mgmt.gamma_controls.remove(&change.output) {
-                    control.failed();
+            let ramp = match change.table {
+                Some(table) => NightRamp::Set(table.into()),
+                None => NightRamp::None,
+            };
+            for gpu in self.gpus.values_mut() {
+                let mut outputs = gpu.outputs.values_mut();
+                if let Some(p) = outputs.find(|p| p.output_id == change.output) {
+                    p.set_ramp(&gpu.card, ramp.clone());
                 }
             }
         }
-    }
-
-    /// Remember a ramp change for an output that is off; [`Self::after_power_on`] writes it.
-    fn defer_gamma_while_dark(&mut self, output: poise_types::OutputId) -> bool {
-        self.presenters_mut()
-            .find(|p| p.output_id == output && !p.power.lit())
-            .is_some_and(|p| {
-                p.gamma_stale = true;
-                true
-            })
-    }
-
-    /// Set the output's ramp: on the CRTC, or in Poise's own last pass while the output is HDR.
-    pub(super) fn write_gamma(&mut self, output: poise_types::OutputId) -> Result<(), String> {
-        let table = self.gamma_tables.get(&output);
-        let mut hdr = false;
-        if let Some(p) = self
-            .gpus
-            .values_mut()
-            .flat_map(|g| g.outputs.values_mut())
-            .find(|p| p.output_id == output)
-        {
-            hdr = p.hdr.on();
-            let ramp = table.filter(|_| hdr).map(|t| Arc::from(t.as_slice()));
-            p.set_hdr_ramp(ramp);
-        }
-        let (gpu, crtc) = self
-            .gpus
-            .values()
-            .find_map(|g| {
-                g.outputs
-                    .iter()
-                    .find(|(_, p)| p.output_id == output)
-                    .map(|(c, _)| (g, *c))
-            })
-            .ok_or("output not lit")?;
-        let size = gpu
-            .file
-            .get_crtc(crtc)
-            .map_err(|e| e.to_string())?
-            .gamma_length() as usize;
-        if size == 0 {
-            return Err("CRTC has no gamma LUT".to_string());
-        }
-        let table = match self.gamma_tables.get(&output).filter(|_| !hdr) {
-            Some(t) if t.len() == size * 3 => t.clone(),
-            Some(t) => {
-                return Err(format!(
-                    "ramp has {} entries, CRTC wants {}",
-                    t.len(),
-                    size * 3
-                ));
-            }
-            None => identity_gamma(size),
-        };
-        let (r, rest) = table.split_at(size);
-        let (g, b) = rest.split_at(size);
-        gpu.file.set_gamma(crtc, r, g, b).map_err(|e| e.to_string())
     }
 
     /// Before a VT switch: whoever draws next gets an SDR screen.
@@ -210,15 +139,4 @@ impl DrmRuntime {
             p.needs_redraw |= p.hdr.is_dirty();
         }
     }
-}
-
-fn identity_gamma(size: usize) -> Vec<u16> {
-    let ramp: Vec<u16> = (0..size)
-        .map(|i| ((i * 0xffff) / (size.max(2) - 1)) as u16)
-        .collect();
-    let mut t = Vec::with_capacity(size * 3);
-    for _ in 0..3 {
-        t.extend_from_slice(&ramp);
-    }
-    t
 }

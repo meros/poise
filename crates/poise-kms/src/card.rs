@@ -126,6 +126,13 @@ impl Card {
         has.is_some_and(|p| p.matrix(coding.matrix).is_some() && p.range(coding.range).is_some())
     }
 
+    /// How many steps a [`crate::Gamma::Ramp`] for `screen` has. 0: the card has no ramps.
+    #[must_use]
+    pub fn gamma_steps(&self, screen: crtc::Handle) -> u32 {
+        let has = self.has.crtc(screen).filter(|has| has.gamma.is_some());
+        has.map_or(0, |has| has.gamma_steps)
+    }
+
     /// `buffer` for a [`crate::Layer`]: the same one each time, for as long as the buffer is there.
     ///
     /// # Errors

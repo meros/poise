@@ -52,10 +52,11 @@ code for screens, graphics, devices or a protocol.
 
 | What goes wrong | Where it was seen | What holds it |
 | --- | --- | --- |
-| Colours are off because another desktop left its tables in the card | [Hyprland after KWin](https://github.com/hyprwm/aquamarine/commit/6f406e87d8f3acffc1ba615f213478fd27405485) | Issue [#305](https://github.com/meros/poise/issues/305). HDR that was left on is turned off. `poise-kms` clears the rest too, except the gamma ramp of a screen that is on ([#272](https://github.com/meros/poise/issues/272)) |
-| The desktop is washed out: RGB is taken for the small range | [NVIDIA](https://github.com/KDE/kwin/commit/141c6fe3e7640aebd3ded58251a6c6a1701a3e23) | Issue [#306](https://github.com/meros/poise/issues/306). `poise-kms` says full range for each layer in RGB |
-| Night light looks different with the old gamma call and with `GAMMA_LUT` | [amdgpu, nouveau](https://github.com/KDE/kwin/commit/58f3a46457cea7e2b92ee5316aab7ec3a365e1da) | Rule: compare on such a card when the way changes |
+| Colours are off because another desktop left its tables in the card | [Hyprland after KWin](https://github.com/hyprwm/aquamarine/commit/6f406e87d8f3acffc1ba615f213478fd27405485) | The first frame on a screen of which nothing is known clears them. Test: `drm/screen/tests.rs` |
+| The desktop is washed out: RGB is taken for the small range | [NVIDIA](https://github.com/KDE/kwin/commit/141c6fe3e7640aebd3ded58251a6c6a1701a3e23) | `poise-kms` says full range for each layer in RGB. Test: `drm/screen/tests.rs` |
+| Night light looks different with the old gamma call and with `GAMMA_LUT` | [amdgpu, nouveau](https://github.com/KDE/kwin/commit/58f3a46457cea7e2b92ee5316aab7ec3a365e1da) | Poise uses `GAMMA_LUT`, with as many steps as the card has. Not compared on such a card yet |
 | A gamma table is applied by a mere test | [amdgpu](https://github.com/KDE/kwin/commit/d2df32c9c664023bb6a1409dbaecbd3078dbaaec) | Rule: a table is not in a test that may be dropped. Test: `poise-kms/src/plan/tests.rs` |
+| A card without a gamma table refuses the whole commit | [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots/-/commit/3a4773d89a465841e5fdecbe420f1ab6c0041277) | The same frame goes without the ramp, and night light is told that it failed. Test: `drm/screen/tests.rs` |
 | `CTM` and `DEGAMMA_LUT` leave out the cursor | [NVIDIA](https://github.com/KDE/kwin/commit/fe5db7f97d25362c3fe63cfa07c183e666536455) | Rule: they are not used for looks |
 | More than 8 bits a colour fails behind docks | [KWin](https://github.com/KDE/kwin/commit/099a1cc31f3d7eff8c7631ec45ddbf260747f68a) | Rule: more bits only for HDR |
 | Commits fail with `content type` | [KWin](https://github.com/KDE/kwin/commit/b05fa94d327a61a61da56a59d8fadd4662c94a5b) | Rule: it is not set |
@@ -119,7 +120,6 @@ These hurt most of those that apps bring. The protocols' own issues, from [#281]
 | --- | --- |
 | Damage of a turned screen given to the kernel in the wrong direction | A turned screen sends none |
 | The lowest brightness for HDR [in the wrong unit](https://gitlab.freedesktop.org/wlroots/wlroots/-/commit/f6a01b40d685ffadbcc5bda02741ca68ea76e863) | Poise sends the kernel's unit |
-| A card without a gamma table [refuses the whole commit](https://gitlab.freedesktop.org/wlroots/wlroots/-/commit/3a4773d89a465841e5fdecbe420f1ab6c0041277) | Gamma is a call of its own, and night light is told that it failed. Look again with [#272](https://github.com/meros/poise/issues/272) |
 | The kernel [ends a real-time thread](https://gitlab.gnome.org/GNOME/mutter/-/commit/d2be0b6950104dce8a17574bf43837eb57660b3e) that waits long in a mode change | That takes a time limit, which comes with a priority from rtkit. Poise asks the kernel itself, and `poise-host` steps back before its limit |
 | Cards without atomic commits | Not supported. Poise passes over such a card, and if no other works it ends and says so ([HARDWARE.md](../HARDWARE.md#support)) |
 

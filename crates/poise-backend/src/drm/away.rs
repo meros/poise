@@ -94,15 +94,6 @@ impl DrmRuntime {
         let t = Instant::now();
         self.apply_output_power(state);
         let power = t.elapsed();
-        let with_gamma: Vec<poise_types::OutputId> = self.gamma_tables.keys().copied().collect();
-        for oid in with_gamma {
-            if let Err(err) = self.write_gamma(oid) {
-                warn!(
-                    output = oid.0,
-                    "re-applying gamma after VT switch failed: {err}"
-                );
-            }
-        }
         let memory = self.primary_gpu_memory();
         info!(
             input_ms = (input_done - started).as_millis() as u64,

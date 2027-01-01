@@ -27,6 +27,7 @@ use smithay::utils::SERIAL_COUNTER;
 use tracing::{debug, error, info, warn};
 use wayland_server::Resource;
 
+use crate::outputs::GammaChange;
 use crate::runtime_settings::EngineSettings;
 use crate::state::{PoiseClientState, PoiseState, SessionLockStatus};
 use channel::wait;
@@ -499,6 +500,11 @@ impl PoiseState {
         host_info(client).is_some_and(|i| host.returning.contains_key(&i.id))
     }
 
+    /// Whether apps of the last Poise are still on their way back.
+    pub(crate) fn apps_come_back(&self) -> bool {
+        self.host.as_ref().is_some_and(|h| !h.first && !h.settled)
+    }
+
     /// The window that `surface` was in the last Poise.
     pub(crate) fn take_returning_window(&mut self, surface: &WlSurface) -> Option<WindowId> {
         let id = host_info(&surface.client()?)?.id;
@@ -538,6 +544,14 @@ impl PoiseState {
             took_ms = took.as_millis(),
             "apps are back"
         );
+        // The ramp of a night light that is not among them goes.
+        let outputs = &mut self.output_mgmt;
+        for output in outputs.heads.values().filter_map(|h| h.output_id) {
+            if !outputs.gamma_controls.contains_key(&output) {
+                let table = None;
+                outputs.pending_gamma.push(GammaChange { output, table });
+            }
+        }
         // A window that came back without content (it unmapped while Poise was gone) gives its
         // place back, as any toplevel that is not mapped: it opens again when it draws.
         let blank: Vec<(WindowId, WlSurface)> = self

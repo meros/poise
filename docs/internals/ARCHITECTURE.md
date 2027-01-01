@@ -229,6 +229,10 @@ primaries come from the EDID.
   cd/m², whose maximum is the EDID's frame average, and otherwise uses 203. Poise then dims the picture
   itself, because a panel may ignore its backlight in HDR. `poise_hdr_dimming panel` over IPC leaves
   the dimming to the panel.
+- **Night light** is a part of what a screen shows, like its mode: the ramp goes to the kernel with the next
+  frame, or alone when the picture stays. An app always sees 256 steps or what the kernel says for its old
+  call, as it keeps the first number over a live switch; Poise stretches its ramp to the card's table. The
+  last Poise's ramp stays on the screen until the apps are back.
 - **Switching** happens only while the CRTC is dark and after a test commit, so no frame is shown with
   the wrong encoding. A refusal at the test, the switch or the first frame returns the output to SDR
   until the `hdr` setting changes. Poise turns HDR off before its own VT switch. After a sleep
