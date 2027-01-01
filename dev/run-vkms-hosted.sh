@@ -303,7 +303,7 @@ sleep 1
 check "session back with a stopped Poise: the same Poise is active and presents" \
     "[[ '$(status | jq -r .poise_pid)' == '$POISE' ]] && (($(presented) > frames)) && dump | jq -e '.backend.state.session_active == true' >/dev/null"
 # A switch that nobody hears of: logind revokes the devices, and is silent when our console is in
-# front again before it looks (crates/poise-backend/src/drm/untold.rs).
+# front again before it looks (crates/poise-devices/src/devices.rs).
 if [[ "${VKMS_KEYBOARD:-}" == 1 ]]; then
     untold() { timeout 5 "$HOST" --admin-socket "$ADMIN" ctl session "$1" --untold >/dev/null || fail "session $1 --untold"; }
     told() { timeout 5 "$HOST" --admin-socket "$ADMIN" ctl session "$1" >/dev/null; }

@@ -87,7 +87,7 @@ impl TabletSeatHandle {
 
     /// Add a new tablet to a seat.
     ///
-    /// You can either add tablet on [input::Event::DeviceAdded](crate::backend::input::InputEvent::DeviceAdded) event,
+    /// You can either add tablet when the device is plugged in,
     /// or you can add tablet based on tool event, then clients will not know about devices that are not being used
     ///
     /// Returns new [TabletHandle] if tablet was not know by this seat, if tablet was already know it returns existing handle.
@@ -132,7 +132,7 @@ impl TabletSeatHandle {
     /// Remove tablet device
     ///
     /// Called when tablet is no longer available
-    /// For example on [input::Event::DeviceRemoved](crate::backend::input::InputEvent::DeviceRemoved) event.
+    /// For example when the device is unplugged.
     pub fn remove_tablet(&self, tablet_desc: &TabletDescriptor) {
         self.inner.lock().unwrap().tablets.remove(tablet_desc);
     }
@@ -144,7 +144,7 @@ impl TabletSeatHandle {
 
     /// Add a new tool to a seat.
     ///
-    /// Tool is usually added on [TabletToolProximityEvent](crate::backend::input::InputEvent::TabletToolProximity) event.
+    /// Tool is usually added when it first comes near.
     ///
     /// Returns new [TabletToolHandle] if tool was not know by this seat, if tool was already know it returns existing handle,
     /// it allows you to send tool input events to clients.

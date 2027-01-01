@@ -12,8 +12,6 @@ use wayland_server::{
     Weak,
 };
 
-use crate::backend::input::Device;
-
 use super::TabletManagerState;
 
 /// Description of graphics tablet device
@@ -25,17 +23,6 @@ pub struct TabletDescriptor {
     pub usb_id: Option<(u32, u32)>,
     /// Path to the device
     pub syspath: Option<PathBuf>,
-}
-
-impl<D: Device> From<&D> for TabletDescriptor {
-    #[inline]
-    fn from(device: &D) -> Self {
-        TabletDescriptor {
-            name: device.name(),
-            syspath: device.syspath(),
-            usb_id: device.usb_id(),
-        }
-    }
 }
 
 #[derive(Debug, Default)]

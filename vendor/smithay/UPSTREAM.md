@@ -63,7 +63,7 @@ one, and a workflow writes them into [#314](https://github.com/meros/poise/issue
 
 | Upstream | Decision | Why |
 | --- | --- | --- |
-| `76118ad7` | taken | Keyboards, touchpads and the lid are known at the start and after sleep, and not from the first key on. libinput 1.33 does this by itself, older ones do not |
+| `76118ad7` | replaced | `poise-devices` reads the devices, and knows keyboards, touchpads and the lid at the start and after sleep, and not from the first key on |
 | `e2358a6d`, `9428a670` | taken | Pressure 0 before the tip is up, for Wine and MyPaint. `poise-host` does the same when Poise is replaced |
 | `b5b5573c` | taken | An app that asks for a pointer while it is over it hears so at once (without upstream's `unwrap`). Poise's own way is gone |
 | `1e49953d` | replaced | Poise decides which app has the pen (`state/pen.rs`), and an app that asks late has it from the next movement on |

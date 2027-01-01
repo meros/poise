@@ -4,28 +4,8 @@
 //!
 //! ## Module structure
 //!
-//! The module is largely structured around three main aspects of interaction with the OS:
-//! session management, input handling, and graphics.
-//!
-//! ### Session management
-//!
-//! Session management relates to mechanisms allowing the compositor to access the resources
-//! it needs to function. It contains interaction with the login manager if any ((e)logind or
-//! seatd), as well as releasing those resources when TTY-switching. It is handled by the
-//! [`session`] module, gated by the `backend_session` cargo feature. You will generally need
-//! it to run your compositor directly on a TTY.
-//!
-//! This module is tightly coupled with the [`udev`] module (gated by the `backend_udev` cargo
-//! feature), which allows the discovery of usable graphics and input devices on the system, using
-//! the udev system daemon.
-//!
-//! ### Input handling
-//!
-//! Input handling consists in discovering the various available input devices, and receiving
-//! all inputs events from it. Smithay is build to support different possible sources for
-//! that input data, with a generic API provided by the traits and types defined in the
-//! [`input`] module. An input provider following this API based on `libinput` is given in the
-//! [`libinput`] module, gated by the `backend_libinput` cargo feature.
+//! The module has two parts: what the seat says of keys, buttons, scrolling and pens ([`input`]),
+//! and graphics. The session and the devices are read by `poise-devices`.
 //!
 //! ### Graphics
 //!
@@ -68,12 +48,6 @@ pub mod renderer;
 
 #[cfg(feature = "backend_egl")]
 pub mod egl;
-#[cfg(feature = "backend_libinput")]
-pub mod libinput;
-#[cfg(feature = "backend_session")]
-pub mod session;
-#[cfg(feature = "backend_udev")]
-pub mod udev;
 
 /// Error that can happen when swapping buffers.
 #[derive(Debug, thiserror::Error)]
