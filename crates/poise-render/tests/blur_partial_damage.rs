@@ -15,7 +15,7 @@ use poise_math::Rect;
 use poise_render::{KmsCapabilities, RenderGraph, RgbaFrame};
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
 use poise_types::OutputTransform;
-use poise_wm::{LayerEffects, WindowBlur};
+use poise_types::{LayerEffects, WindowBlur};
 
 const ITEM_H: f32 = 28.0;
 const ITEM_W: f32 = 96.0;

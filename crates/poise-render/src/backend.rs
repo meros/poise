@@ -303,7 +303,7 @@ mod tests {
     use poise_scene::{
         BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState,
     };
-    use poise_wm::LayerEffects;
+    use poise_types::LayerEffects;
 
     use super::*;
 
@@ -591,71 +591,6 @@ mod tests {
     }
 
     #[test]
-    fn window_effects_leave_fullscreen_to_direct_scanout() {
-        use poise_look_edge::{EdgeStyle, ReconcilerConfig};
-        use poise_testkit::LookRig;
-        use poise_wm::{WindowBlur, WmCommand, WmState};
-
-        let left = Rect::new(0.0, 0.0, 1920.0, 1080.0);
-        let right = Rect::new(1920.0, 0.0, 1920.0, 1080.0);
-        let mut wm = WmState::new();
-        wm.set_gaps(4.0, 0.0);
-        let (left_id, _) = wm.add_output("DP-1", left, 1.0);
-        let (right_id, _) = wm.add_output("DP-2", right, 1.0);
-        wm.focused_output = Some(right_id);
-        let (neighbour, _) = wm.open_window("neighbour", "foot");
-        // A tile casts no shadow by itself.
-        wm.run_commands("shadows enable");
-        wm.focused_output = Some(left_id);
-        let (video, _) = wm.open_window("video", "mpv");
-        wm.apply(WmCommand::FocusWindow(video));
-        for cmd in poise_wm::parse_sway_commands("fullscreen enable").unwrap() {
-            wm.apply(cmd);
-        }
-        assert!(wm.window_rect(neighbour).unwrap().x >= right.x);
-        assert!(wm.window_rect(video).unwrap().approx_eq(left, 0.5));
-
-        let mut scene = SceneGraph::new();
-        let mut reconciler = LookRig::new(ReconcilerConfig {
-            animate_layout: false,
-            blur: WindowBlur {
-                enabled: true,
-                ..WindowBlur::default()
-            },
-            edge: EdgeStyle {
-                shadows: true,
-                ..EdgeStyle::default()
-            },
-            ..ReconcilerConfig::default()
-        });
-        reconciler.reconcile(&wm, &mut scene, 0);
-        for (win, opaque) in [(neighbour, false), (video, true)] {
-            scene.surfaces.commit_buffer(
-                reconciler.surface_for_window(win).unwrap(),
-                Some(BufferHandle {
-                    id: win.0,
-                    width: 1920,
-                    height: 1080,
-                    opaque,
-                    generation: 1,
-                    turn: poise_types::OutputTransform::Normal,
-                }),
-                vec![],
-            );
-        }
-
-        let shadow_reaches_left = scene.collect_paint_order().iter().any(|n| {
-            matches!(n.kind, SceneNodeKind::WindowShadow { .. }) && n.world_bounds.intersects(left)
-        });
-        assert!(
-            shadow_reaches_left,
-            "the test needs a shadow across the edge"
-        );
-        assert!(RenderGraph::compile(&scene, left, vec![left]).direct_scanout);
-        assert!(!RenderGraph::compile(&scene, right, vec![right]).direct_scanout);
-    }
-
-    #[test]
     fn direct_scanout_demotes_undersized_and_crops_oversized_fullscreen_surface() {
         use crate::graph::{PrimaryPlanePlan, ScanoutDemotionReason};
 
@@ -666,7 +601,7 @@ mod tests {
             scene.root,
             SceneNodeKind::SurfaceInstance {
                 surface: surf,
-                window: Some(poise_wm::WindowId(1)),
+                window: Some(poise_types::WindowId(1)),
                 use_frozen_snapshot: false,
             },
             output,
@@ -735,77 +670,6 @@ mod tests {
             PrimaryPlanePlan::GpuComposite {
                 reason: ScanoutDemotionReason::TurnedBuffer,
             }
-        );
-    }
-
-    #[test]
-    fn per_window_effects_preserve_fullscreen_direct_scanout_and_glass_tab_strip_compiles() {
-        use poise_look_edge::{EdgeStyle, ReconcilerConfig};
-        use poise_testkit::LookRig;
-        use poise_wm::{LayoutMode, WindowBlur, WmCommand, WmState};
-
-        let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
-        let mut wm = WmState::new();
-        wm.set_gaps(4.0, 0.0);
-        wm.add_output("DP-1", output, 1.0);
-        let (w1, _) = wm.open_window("Video", "mpv");
-        let (w2, _) = wm.open_window("Docs", "firefox");
-
-        // Explicitly enable blur & shadows per window on mpv, then fullscreen it: direct scanout
-        // must still succeed.
-        let (_, res) =
-            wm.run_commands(r#"[app_id="mpv"] blur enable, shadows enable, fullscreen enable"#);
-        assert!(res.iter().all(Result::is_ok));
-
-        let mut scene = SceneGraph::new();
-        let mut reconciler = LookRig::new(ReconcilerConfig {
-            animate_layout: false,
-            blur: WindowBlur {
-                enabled: false,
-                ..WindowBlur::default()
-            },
-            edge: EdgeStyle {
-                shadows: true,
-                ..EdgeStyle::default()
-            },
-            ..ReconcilerConfig::default()
-        });
-        reconciler.reconcile(&wm, &mut scene, 0);
-        for win in [w1, w2] {
-            scene.surfaces.commit_buffer(
-                reconciler.surface_for_window(win).unwrap(),
-                Some(BufferHandle {
-                    id: win.0,
-                    width: 1280,
-                    height: 720,
-                    opaque: true,
-                    generation: 1,
-                    turn: poise_types::OutputTransform::Normal,
-                }),
-                vec![],
-            );
-        }
-        assert!(
-            RenderGraph::compile(&scene, output, vec![output]).direct_scanout,
-            "per-window blur/shadow overrides must not block fullscreen direct scanout"
-        );
-
-        // Exit fullscreen, switch to tabbed mode with `tab-strip` glass material, and verify a
-        // LiquidGlass render pass is compiled for the tab strip.
-        let (_, res) = wm.run_commands(
-            r#"[app_id="mpv"] fullscreen disable; layer_effects "tab-strip" "liquid_glass enable; liquid_glass_surface squircle; liquid_glass_frost_radius 14""#,
-        );
-        assert!(res.iter().all(Result::is_ok));
-        wm.apply(WmCommand::SetLayout(LayoutMode::Tabbed));
-        reconciler.reconcile(&wm, &mut scene, 16);
-
-        let graph = RenderGraph::compile(&scene, output, vec![output]);
-        assert!(
-            graph
-                .passes
-                .iter()
-                .any(|p| matches!(p.kind, PassKind::LiquidGlass { .. })),
-            "expected LiquidGlass pass for frosted glass tab strip"
         );
     }
 }

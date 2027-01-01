@@ -3,7 +3,7 @@
 //! One program links the compositor once. A program for each file linked it 20 times, which was
 //! most of the time, memory and disk of a test build.
 //!
-//! One file: `cargo nextest run -p poise-render golden_frames::`. nextest runs every test in a process
+//! One file: `cargo nextest run -p poise-render vulkan_parity::`. nextest runs every test in a process
 //! of its own, so a test may set variables of its process. Plain `cargo test` would mix them.
 
 #[cfg(all(feature = "gles", feature = "vulkan"))]
@@ -17,12 +17,8 @@ mod drag_patch;
 mod drawn_formats;
 mod gl_state_cache;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
-mod golden_frames;
-#[cfg(all(feature = "gles", feature = "vulkan"))]
 mod gpu_load;
 mod gpu_memory;
-#[cfg(feature = "vulkan")]
-mod gpu_passes;
 mod gpu_reuse;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod hdr_gpu_readback;

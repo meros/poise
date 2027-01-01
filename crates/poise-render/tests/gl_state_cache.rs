@@ -14,7 +14,7 @@ use poise_math::{LinearRgba, Rect, Squircle, Srgba};
 use poise_render::gles::{GlDevice, GlesRenderer};
 use poise_render::{KmsCapabilities, RenderGraph, RgbaFrame};
 use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind};
-use poise_wm::WindowBlur;
+use poise_types::WindowBlur;
 
 const OUTPUT: Rect = Rect {
     x: 0.0,

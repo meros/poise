@@ -1,6 +1,5 @@
 //! How long the GPU works on each pass of an animated frame of a 2880x1800 screen at scale 2. By
-//! hand only: `cargo nextest run -p poise-render --features gles,vulkan --run-ignored only
-//! --no-capture gpu_passes::`.
+//! hand only: `cargo nextest run -p poise-shell-i3 --run-ignored only --no-capture gpu_passes::`.
 //!
 //! Frames start at the refreshes of a pretended 120 Hz screen, so the GPU runs at the clock it picks
 //! for a desktop and not at that of a benchmark. A frame that is late for a refresh holds the next

@@ -45,7 +45,7 @@ menu, show a notification with buttons. Use it to try a change to a protocol in 
 | Level | What | Run |
 | --- | --- | --- |
 | 1. Logic | The crates without Smithay. Random sequences of commands (`proptest`) check that the tree stays whole, tiles never overlap and the focus is on a window that exists, along with [the laws](LAYOUT_ENGINE.md#laws) | `just test-core` |
-| 2. Pictures | The render graph with a renderer that only records, and pictures on Mesa's software drivers, compared with `crates/poise-render/tests/goldens/` and [between GLES and Vulkan](RENDERING.md#parity-tests) | `just test-render` |
+| 2. Pictures | The render graph with a renderer that only records, and pictures on Mesa's software drivers, compared with `crates/poise-shell-i3/tests/goldens/` and [between GLES and Vulkan](RENDERING.md#parity-tests) | `just test-render` |
 | 3. A whole Poise | `poise-harness` starts Poise without a screen, on sockets of its own, and drives it with real Wayland clients, keys, pointer and IPC | `just test-harness` |
 | 4. By hand | Poise in a window | `just nested` |
 

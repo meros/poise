@@ -124,7 +124,7 @@ parts that show (`crates/poise-render/src/vulkan/frame/hidden.rs`). What glass o
 
 This matters most when a window changes its size. The clock of a laptop's GPU is low then, and the first frames
 decide how soon the new picture shows. `the_first_frames_after_a_resize` in
-`crates/poise-render/tests/gpu_passes.rs` measures them.
+`crates/poise-shell-i3/tests/pictures/gpu_passes.rs` measures them.
 
 ## Buffers and synchronisation
 

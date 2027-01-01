@@ -14,8 +14,8 @@ use poise_scene::{
     BufferHandle, EffectShape, SESSION_LOCK_NAMESPACE, SceneGraph, SceneNodeKind,
     SurfaceEffectShapeState, session_lock_overrides,
 };
+use poise_types::LayerEffects;
 use poise_types::{OutputTransform, SurfaceId};
-use poise_wm::LayerEffects;
 
 const OUTPUT: Rect = Rect::new(0.0, 0.0, 320.0, 120.0);
 const BAR: Rect = Rect::new(20.0, 30.0, 280.0, 60.0);

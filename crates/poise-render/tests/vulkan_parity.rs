@@ -16,8 +16,8 @@ use poise_render::{
 };
 use poise_scene::{BufferHandle, EffectShape, HeavySides, RoundedRect, SceneGraph, SceneNodeId};
 use poise_types::{FontFamily, TextFont, Wallpaper};
+use poise_types::{LayerEffects, WindowBlur};
 use poise_types::{OutputTransform, SurfaceId};
-use poise_wm::{LayerEffects, WindowBlur};
 use worst_delta::worst_delta;
 
 const OUTPUT: Rect = Rect::new(100.0, 50.0, 400.0, 300.0);

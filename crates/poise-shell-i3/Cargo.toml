@@ -34,7 +34,11 @@ tracing = { workspace = true }
 xkbcommon = { workspace = true }
 
 [dev-dependencies]
+# For poise-render's tests/support/mirror.rs.
+poise-buffer = { workspace = true }
+poise-golden = { workspace = true }
 poise-math = { workspace = true }
+poise-render = { workspace = true, features = ["gles", "vulkan"] }
 poise-testkit = { workspace = true }
 poise-wm = { workspace = true, features = ["test-support"] }
 proptest = { workspace = true }

@@ -2,17 +2,15 @@
 //!
 //! Renders real `RenderGraph` frames through `GlesRenderer` (custom $C^2$ squircle
 //! shaders + backdrop-sampling `wlrfx-background-effect-shape-v1` Liquid Glass) and compares
-//! them against checked-in PNG baselines in `crates/poise-render/tests/goldens/`.
+//! them against checked-in PNG baselines in `crates/poise-shell-i3/tests/goldens/`.
 //!
-//! Run with `POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-render --features gles,vulkan golden_frames::`
-//! to regenerate golden PNGs after intentional visual refinements.
-
-use crate::support::mirror;
+//! Run with `POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-shell-i3 golden_frames::` to regenerate
+//! golden PNGs after intentional visual refinements.
 
 use std::path::PathBuf;
 
 // Vulkan draws every scene here too, and its picture is compared.
-use mirror::Mirror as Gpu;
+use crate::mirror::Mirror as Gpu;
 use poise_golden::Golden as _;
 use poise_look_edge::{EdgeStyle, ReconcilerConfig, SceneReconciler};
 use poise_math::{Oklch, Rect, Srgba};
@@ -1425,7 +1423,7 @@ fn cgroup_memory() -> String {
 }
 
 /// Not a check of pixels: prints how much of the GPU memory is effect targets. Run on a real GPU:
-/// `cargo test -p poise-render --test render -- --ignored --nocapture release_frees`
+/// `cargo test -p poise-shell-i3 --test pictures -- --ignored --nocapture release_frees`
 #[test]
 #[ignore = "needs a GPU whose driver reports its memory"]
 fn release_frees_gpu_memory() {

@@ -23,4 +23,3 @@ poise-wm = { workspace = true, features = ["test-support"] }
 poise-golden = { workspace = true }
 # For poise-render's tests/support/mirror.rs.
 poise-buffer = { workspace = true }
-smithay = { workspace = true }

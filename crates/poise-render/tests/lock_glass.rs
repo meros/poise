@@ -22,8 +22,8 @@ use poise_scene::{
     BufferHandle, EffectShape, SESSION_LOCK_NAMESPACE, SceneGraph, SceneNodeKind,
     SurfaceEffectShapeState, session_lock_fade_overrides, session_lock_overrides,
 };
+use poise_types::{LayerEffects, Wallpaper};
 use poise_types::{OutputTransform, SurfaceId};
-use poise_wm::{LayerEffects, Wallpaper};
 
 /// Small, since each pixel is drawn in software.
 const OUTPUT: Rect = Rect {
