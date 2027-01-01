@@ -67,6 +67,8 @@ pub struct OutputStats {
     /// Exponential moving average of the frame CPU time.
     pub avg_frame_ms: f32,
     pub max_frame_ms: f32,
+    /// Where that time went, for frames with a new picture.
+    pub steps: StepTimes,
     /// Last commit-to-flip latency, in milliseconds (kernel timestamp when there is one).
     pub last_flip_latency_ms: f32,
     /// Counts since the last health log line (`take_interval`).
@@ -82,6 +84,38 @@ pub struct OutputStats {
     /// After a busy commit, the output waits until a flip on its device completes or this time.
     #[serde(skip)]
     busy_until: Option<Instant>,
+}
+
+/// How long one part of a frame took on the processor, in milliseconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct StepTime {
+    /// Moving average.
+    pub avg_ms: f32,
+    pub max_ms: f32,
+    /// Frames that had this part.
+    pub frames: u64,
+}
+
+impl StepTime {
+    pub fn add(&mut self, took: Duration) {
+        let ms = took.as_secs_f32() * 1000.0;
+        self.max_ms = self.max_ms.max(ms);
+        self.avg_ms = if self.frames == 0 {
+            ms
+        } else {
+            self.avg_ms * 0.9 + ms * 0.1
+        };
+        self.frames += 1;
+    }
+}
+
+/// The parts of a frame: what goes on which plane, drawing it, and asking the kernel to show it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct StepTimes {
+    pub plan: StepTime,
+    /// With the import of the clients' buffers. The GPU goes on after it (`avg_gpu_ms`).
+    pub draw: StepTime,
+    pub show: StepTime,
 }
 
 /// A flip is missed when the kernel shows it more than this many refresh periods after the frame
@@ -367,6 +401,16 @@ pub fn refresh_period(refresh_mhz: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_counts_the_frames_that_had_it() {
+        let mut step = StepTime::default();
+        step.add(Duration::from_millis(4));
+        assert_eq!((step.avg_ms, step.max_ms, step.frames), (4.0, 4.0, 1));
+        step.add(Duration::from_millis(2));
+        assert!((step.avg_ms - 3.8).abs() < 1e-4 && step.avg_ms < step.max_ms);
+        assert_eq!((step.max_ms, step.frames), (4.0, 2));
+    }
 
     #[test]
     fn only_a_refused_state_asks_for_another_mode() {

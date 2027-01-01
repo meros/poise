@@ -200,6 +200,10 @@ A frame that takes more than 0.25 s leaves two lines in the log.
 
 | Field | Meaning |
 | --- | --- |
+| `plan_ms` | Deciding what goes on which plane, with the render graph |
+| `import_ms`, `draw_ms` | Taking in the apps' buffers, and drawing |
+| `show_ms` | Asking the kernel to show it, as often as it took |
+| `kms_ms` | All but importing and drawing |
 | `bind_ms` | With Vulkan, all of the drawing |
 | `driver_ms` | Time inside the graphics driver |
 | `slowest_call`, `slowest_call_ms` | The longest call there |

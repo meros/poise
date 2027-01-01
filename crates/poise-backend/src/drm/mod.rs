@@ -20,6 +20,7 @@ mod card_state;
 mod connectors;
 #[cfg(test)]
 mod desk;
+mod drawing;
 pub mod edid;
 mod evenness;
 mod frames;
@@ -40,6 +41,7 @@ mod power_and_gamma;
 mod priority;
 pub mod scanout;
 pub mod screen;
+mod showing;
 mod sleep;
 mod stall_watch;
 mod takeover;
@@ -676,7 +678,7 @@ fn drm_debug_snapshot(
             }
             let outputs = gpu.outputs.values().map(|p| {
                 let mut output = p.debug_json(&gpu.card);
-                output["kernel"] = card_state::connector_json(&gpu.file, p.screen.connector);
+                output["kernel"] = card_state::connector_json(&gpu.file, p.show.screen.connector);
                 output
             });
             let outputs: Vec<serde_json::Value> = outputs.collect();

@@ -1,42 +1,16 @@
-//! Hands a frame to the kernel: which picture goes on which plane.
+//! From the plan's rectangles and the apps' buffers to pictures that the card can show.
 
-use poise_buffer::Fence;
-use poise_kms::{Card, CommitId, Crop, Framebuffer, Place};
-use poise_math::{Rect, YuvCoding};
-use poise_render::{FramePlan, OverlayPlanePlan};
+use poise_kms::{Card, Crop, Place};
+use poise_math::Rect;
+use poise_render::{FramePlan, ScanoutDemotionReason};
+use poise_scene::BufferHandle;
 use poise_types::OutputTransform;
-use smithay::backend::renderer::utils::Buffer as RendererBuffer;
-use tracing::info;
+use smithay::reexports::drm::control::plane;
+use tracing::debug;
 
-use super::KmsOutputPresenter;
-use crate::drm::health::FrameError;
-use crate::drm::screen::{Picture, Pointer};
+use super::{FrameBuffer, KmsOutputPresenter};
+use crate::drm::showing::{Layered, NotShown, Window};
 use crate::state::PoiseState;
-
-pub(super) struct PreparedOverlay {
-    picture: Framebuffer,
-    crop: Crop,
-    place: Place,
-    alpha: u16,
-    coding: YuvCoding,
-    ready: Option<Fence>,
-    pub(super) buffer: RendererBuffer,
-}
-
-impl PreparedOverlay {
-    fn picture(&self) -> Picture<'_> {
-        Picture {
-            picture: self.picture.clone(),
-            crop: self.crop,
-            place: self.place,
-            transform: OutputTransform::Normal,
-            alpha: self.alpha,
-            coding: self.coding,
-            ready: self.ready.as_ref(),
-            damage: &[],
-        }
-    }
-}
 
 pub(super) fn crop_of(rect: Rect) -> Crop {
     Crop::new(rect.x.into(), rect.y.into(), rect.w.into(), rect.h.into())
@@ -109,7 +83,7 @@ impl KmsOutputPresenter {
     /// What of the main picture changed, for `FB_DAMAGE_CLIPS`.
     pub(super) fn damage_clips(&self, plan: &FramePlan, crop: Crop, place: Place) -> Vec<[i32; 4]> {
         // The plan's damage does not say where a drawn pointer is, and was.
-        let pointer = plan.draws_cursor() || self.frames.look().drawn_cursor;
+        let pointer = plan.draws_cursor() || self.show.frames().look().drawn_cursor;
         if self.transform != OutputTransform::Normal || pointer {
             return Vec::new();
         }
@@ -117,80 +91,58 @@ impl KmsOutputPresenter {
         damage_in_picture(damage, plan.output_rect(), self.scale, crop, place)
     }
 
-    /// The windows that the planner gave a plane of their own, as the card shows them. `None` if one
-    /// cannot be shown like that.
-    pub(super) fn prepare_overlay_planes(
+    /// A client's own buffer for `plane`, or why it has to be drawn.
+    pub(super) fn client_picture(
         &self,
         card: &mut Card,
         state: &PoiseState,
-        plans: &[OverlayPlanePlan],
-    ) -> Option<Vec<PreparedOverlay>> {
-        let planes = &self.screen.planes.overlays;
-        if plans.len() > planes.len() {
+        plane: plane::Handle,
+        buffer: BufferHandle,
+        layout: (Crop, Place, u16),
+    ) -> Result<Layered<FrameBuffer>, ScanoutDemotionReason> {
+        let record = state.committed_buffers.get(&buffer.id);
+        let Some((record, picture)) = record.and_then(|r| Some((r, r.dmabuf.as_ref()?))) else {
+            return Err(ScanoutDemotionReason::NotADmabuf);
+        };
+        let ready = record.acquire_point.as_ref();
+        let window = Window {
+            picture,
+            opaque: buffer.opaque,
+            coding: record.coding,
+            ready: ready.and_then(|point| point.fence().ok()),
+            buffer: FrameBuffer::Client(record.renderer_buffer.clone()),
+        };
+        self.show
+            .window(card, plane, window, layout)
+            .map_err(|why| match why {
+                NotShown::Coding => ScanoutDemotionReason::VideoCoding,
+                NotShown::Buffer(err) => {
+                    debug!(output = %self.name, "the card does not show a window's buffer: {err}");
+                    ScanoutDemotionReason::FramebufferRefused
+                }
+            })
+    }
+
+    /// The windows that the plan gives a plane of their own. `None` if one cannot be shown like that.
+    pub(super) fn overlay_pictures(
+        &self,
+        card: &mut Card,
+        state: &PoiseState,
+        plan: &FramePlan,
+    ) -> Option<Vec<Layered<FrameBuffer>>> {
+        let (windows, planes) = (plan.overlays(), &self.show.screen.planes.overlays);
+        if windows.len() > planes.len() {
             return None;
         }
-        let prepare = |(plan, plane): (&OverlayPlanePlan, _)| {
-            let record = state.committed_buffers.get(&plan.buffer.id)?;
-            let dmabuf = record.dmabuf.as_ref()?;
-            if !Self::plane_reads(card, plane, record) {
-                return None;
-            }
-            let ready = record.acquire_point.as_ref();
-            Some(PreparedOverlay {
-                picture: card.framebuffer(dmabuf, plan.buffer.opaque).ok()?,
-                crop: crop_of(plan.src_rect),
-                place: place_of(plan.dst_rect),
-                alpha: (plan.alpha.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16,
-                coding: record.coding,
-                ready: ready.and_then(|point| point.fence().ok()),
-                buffer: record.renderer_buffer.clone(),
+        let on_plane = windows.iter().zip(planes.iter().copied());
+        on_plane
+            .map(|(window, plane)| {
+                let alpha = (window.alpha.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16;
+                let layout = (crop_of(window.src_rect), place_of(window.dst_rect), alpha);
+                self.client_picture(card, state, plane, window.buffer, layout)
+                    .ok()
             })
-        };
-        plans
-            .iter()
-            .zip(planes.iter().copied())
-            .map(prepare)
             .collect()
-    }
-
-    /// The pointer's own plane with its picture at `at`.
-    pub(super) fn pointer_at(&self, at: Option<(i32, i32)>) -> Option<Pointer> {
-        let (picture, size) = self.cursor_fb.clone()?;
-        at.map(|at| Pointer { picture, size, at })
-    }
-
-    /// Asks the kernel once. What it refuses, the screen does not show; it goes on with the frame
-    /// before.
-    pub(super) fn submit(
-        &mut self,
-        card: &mut Card,
-        main: &Picture<'_>,
-        overlays: &[PreparedOverlay],
-        cursor_at: Option<(i32, i32)>,
-    ) -> Result<CommitId, FrameError> {
-        let sets_mode = self.screen.sets_mode(card);
-        let refused = |refusal| FrameError::Refused { refusal, sets_mode };
-        let overlays: Vec<_> = overlays.iter().map(PreparedOverlay::picture).collect();
-        let pointer = self.pointer_at(cursor_at);
-        let link_was = self.link_before_switch(card);
-        let shown = self.screen.show(card, main, &overlays, pointer.as_ref());
-        if shown.is_err() && self.power.lit() && !card.is_lit(self.screen.crtc) {
-            self.went_dark();
-        }
-        let commit = shown.map_err(refused)?;
-        if let Some(link_was) = link_was {
-            let hdr = self.screen.signal.hdr;
-            info!(
-                output = %self.name,
-                hdr = hdr.is_some(),
-                peak_nits = hdr.map(|hdr| hdr.max_luminance),
-                max_bpc = self.screen.signal.max_bpc,
-                direct = self.screen.direct,
-                link_was,
-                "connector switched"
-            );
-        }
-        Ok(commit)
     }
 }
 

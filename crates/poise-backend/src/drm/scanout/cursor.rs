@@ -78,14 +78,14 @@ impl KmsOutputPresenter {
         state: &PoiseState,
         output_rect: Rect,
     ) -> Result<Option<PresentOutcome>, FrameError> {
-        if !self.frames.has_picture()
+        if !self.show.frames().has_picture()
             || !self.hardware_cursor_enabled
-            || self.screen.planes.cursor.is_none()
-            || self.frames.look().overlays > 0
-            || self.frames.look().drawn_cursor
+            || self.show.screen.planes.cursor.is_none()
+            || self.show.frames().look().overlays > 0
+            || self.show.frames().look().drawn_cursor
             || !self.planner.uses_cursor_plane()
             || self.transform != OutputTransform::Normal
-            || self.screen.sets_mode(card)
+            || self.show.screen.sets_mode(card)
         {
             return Ok(None);
         }
@@ -105,7 +105,7 @@ impl KmsOutputPresenter {
             } else if cursor_desc.size.0 <= self.cursor_size.0
                 && cursor_desc.size.1 <= self.cursor_size.1
             {
-                if self.ensure_cursor_framebuffer(card, state).is_err() || self.cursor_fb.is_none()
+                if self.ensure_cursor_framebuffer(card, state).is_err() || !self.show.has_pointer()
                 {
                     return Ok(None);
                 }
@@ -118,16 +118,13 @@ impl KmsOutputPresenter {
 
         // If cursor is hidden/off-output AND was already off on the hardware cursor plane,
         // no KMS flip is needed at all!
-        if cursor_geom.is_none() && !self.frames.look().hardware_cursor {
+        if cursor_geom.is_none() && !self.show.frames().look().hardware_cursor {
             self.cursor_dirty = false;
             return Ok(Some(PresentOutcome::WaitingVBlank));
         }
 
-        let pointer = self.pointer_at(cursor_geom);
-        match self.screen.point(card, pointer.as_ref()) {
-            Ok(commit) => self
-                .frames
-                .sent_without_picture(commit, cursor_geom.is_some()),
+        match self.show.point(card, cursor_geom) {
+            Ok(()) => {}
             // It says nothing of the pointer, which goes there a refresh later.
             Err(refusal @ (Refusal::Busy | Refusal::Away)) => {
                 return Err(FrameError::Refused {
@@ -178,7 +175,7 @@ impl KmsOutputPresenter {
         let own_buffer = descriptor.and_then(|d| Some((d.buffer?.id, d.size)));
         let signature =
             own_buffer.unwrap_or_else(|| (pointer.signature(self.themed_size()), (0, 0)));
-        if self.cursor_signature == Some(signature) && self.cursor_fb.is_some() {
+        if self.cursor_signature == Some(signature) && self.show.has_pointer() {
             return Ok(());
         }
 
@@ -206,10 +203,7 @@ impl KmsOutputPresenter {
         }
         let buffer = cursor_buffer(&self.file, (cw, ch), &argb_pixels)
             .map_err(|e| format!("no buffer for the cursor: {e}"))?;
-        let shown = card
-            .framebuffer(&buffer, false)
-            .map_err(|e| format!("the card does not show the cursor's buffer: {e}"))?;
-        self.cursor_fb = Some((shown, (cw, ch)));
+        self.show.set_pointer(card, &buffer)?;
         self.cursor_signature = Some(signature);
         Ok(())
     }

@@ -128,6 +128,7 @@ of the log line.
 | `motion.skipped` | Refreshes in the middle of an animation that got no new frame, whatever the cause |
 | `motion.skipped_poise`, `_gpu`, `_other` | The same by cause: Poise committed too late, the GPU was not done, or the frame was ready and still came later |
 | `motion.error_us` / `motion.frames` | How much further, or less far, a frame moved an animation than the time that passed on the screen |
+| `stats.steps` | How long the processor worked on each part of a frame: `plan` (what goes on which plane), `draw` and `show` (the kernel), each with the average, the longest and the number of frames. What the GPU does after `draw` is in `avg_gpu_ms` and `max_gpu_ms` |
 | `gave_way` | Frames that let another screen's frame go first |
 
 Start with `motion.skipped`, which counts what an animation really lost. Its three parts say whether Poise, the
