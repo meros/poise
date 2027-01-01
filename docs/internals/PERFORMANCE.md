@@ -195,7 +195,7 @@ it holds GLES and Vulkan side by side with a picture behind the windows, and the
 ## What is not covered
 
 The benchmark does not run the code for real screens (`drm/`), several screens or X11 apps. What a frame asks
-of the kernel is counted by a test instead: `a_frame_is_one_commit_and_no_test` in `drm/screen/tests.rs`. The
+of the kernel is counted by a test instead: `a_frame_is_one_commit_and_no_test` in `poise-kms/src/screen/tests.rs`. The
 benchmark also says nothing about power use, missed frames or delay on a real screen, nor how Poise compares
 with other compositors. The tests in `crates/poise-render/tests/` count GL calls, graphics memory and what is
 drawn again.

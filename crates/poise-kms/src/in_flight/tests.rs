@@ -3,14 +3,14 @@ use std::os::fd::OwnedFd;
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::fake::Odd;
+use crate::{Crop, End, Refusal};
 use poise_buffer::Fourcc;
-use poise_kms::fake::Odd;
-use poise_kms::{Crop, End, Refusal};
 use proptest::prelude::*;
 use rustix::io::Errno;
 
 use super::*;
-use crate::drm::desk::{Desk, FRAME, dark_desk, picture};
+use crate::desk::{Desk, FRAME, dark_desk, picture};
 
 fn frame<B>(buffers: B) -> Frame<B> {
     Frame {
@@ -120,11 +120,8 @@ impl Table {
         let main = self.desk.next();
         let desk = &mut self.desk;
         let small = window.then(|| {
-            let buffer = crate::drm::desk::buffer(
-                Fourcc::Xrgb8888,
-                (256, 256),
-                poise_buffer::Modifier::Linear,
-            );
+            let buffer =
+                crate::desk::buffer(Fourcc::Xrgb8888, (256, 256), poise_buffer::Modifier::Linear);
             let mut picture = picture(&mut desk.card, &buffer);
             picture.crop = Crop::whole((256, 256));
             picture

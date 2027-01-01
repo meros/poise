@@ -22,10 +22,10 @@ use crate::drm::output::{
     ModeCandidate, connector_name, mode_refresh_mhz, resolve_output_scale, select_mode_index,
 };
 use crate::drm::scanout::{KmsOutputPresenter, NightRamp};
-use crate::drm::screen::{Planes, Screen};
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan, Reread, TestRefusal};
 use crate::quirks::CardQuirks;
 use crate::state::PoiseState;
+use poise_kms::screen::{Planes, Screen};
 
 pub(super) struct ConnectorMeta {
     pub(super) name: String,

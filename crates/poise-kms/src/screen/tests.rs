@@ -1,14 +1,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
+use crate::fake::{Calls, Odd, Seen};
+use crate::{End, HdrMetadata, SignalColors};
 use poise_buffer::Fourcc;
-use poise_kms::fake::{Calls, Odd, Seen};
-use poise_kms::{End, HdrMetadata, SignalColors};
 use poise_math::{YuvMatrix, YuvRange};
 use rustix::io::Errno;
 
 use super::*;
-use crate::drm::desk::*;
+use crate::desk::*;
 
 const ONE_COMMIT: Calls = Calls {
     tests: 0,

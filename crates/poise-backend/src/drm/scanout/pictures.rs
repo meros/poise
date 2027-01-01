@@ -9,8 +9,8 @@ use smithay::reexports::drm::control::plane;
 use tracing::debug;
 
 use super::{FrameBuffer, KmsOutputPresenter};
-use crate::drm::showing::{Layered, NotShown, Window};
 use crate::state::PoiseState;
+use poise_kms::showing::{Layered, NotShown, Window};
 
 pub(super) fn crop_of(rect: Rect) -> Crop {
     Crop::new(rect.x.into(), rect.y.into(), rect.w.into(), rect.h.into())

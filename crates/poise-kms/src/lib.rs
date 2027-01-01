@@ -9,16 +9,24 @@
 //! - `kernel`: what is asked of the kernel. `drm_card` asks a real card, and `fake`, behind the
 //!   feature of that name, is a card for tests. `pretend` puts HDR and refusals in front of
 //!   a real card, for tests
+//! - `showing`: shows finished pictures on one screen and keeps their buffers as long as it reads them.
+//!   It asks through `screen`, which answers what a refusal means the same for every frame, and
+//!   `in_flight` has the frame that is shown and the one on its way
 
 mod card;
+#[cfg(test)]
+mod desk;
 mod drm_card;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
+pub mod in_flight;
 mod kernel;
 mod plan;
 pub mod pretend;
 mod properties;
 mod request;
+pub mod screen;
+pub mod showing;
 mod state;
 #[cfg(test)]
 mod testing;

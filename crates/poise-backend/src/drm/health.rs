@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use poise_kms::Refusal;
 use serde::Serialize;
 
-use super::screen::wants_less;
+use poise_kms::screen::wants_less;
 
 /// A page flip that has not produced a VBlank after this long is treated as lost (GPU hang,
 /// reset, suspend/resume race). The presenter is reset so the output keeps rendering.

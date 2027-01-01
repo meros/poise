@@ -9,15 +9,15 @@
 
 use std::time::Instant;
 
+use crate::{Card, CommitId, Crop, Framebuffer, Place, Refusal};
+use drm::control::plane;
 use poise_buffer::format::is_yuv;
 use poise_buffer::{Dmabuf, Fence};
-use poise_kms::{Card, CommitId, Crop, Framebuffer, Place, Refusal};
 use poise_math::YuvCoding;
 use poise_types::OutputTransform;
-use smithay::reexports::drm::control::plane;
 
-use super::in_flight::{Frame, InFlight, Look, Shown};
-use super::screen::{Picture, Pointer, Screen};
+use crate::in_flight::{Frame, InFlight, Look, Shown};
+use crate::screen::{Picture, Pointer, Screen};
 
 /// A window's buffer, as its app gave it.
 pub struct Window<'a, B> {

@@ -6,8 +6,8 @@
 
 use std::time::Instant;
 
+use crate::CommitId;
 use poise_buffer::Fence;
-use poise_kms::CommitId;
 
 /// How the last frame was put on the screen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

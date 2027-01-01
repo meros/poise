@@ -4,16 +4,16 @@ use std::io::PipeWriter;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
+use crate::fake::{Attempt, Calls, FakeCard, Model, Seen};
+use crate::{Card, CommitId, Crop, Outcome, Place, Refusal};
+use drm::control::Mode;
 use poise_buffer::dmabuf::{DmabufFlags, Plane as BufferPlane};
 use poise_buffer::{Dmabuf, Fence, Format, Fourcc, Modifier};
-use poise_kms::fake::{Attempt, Calls, FakeCard, Model, Seen};
-use poise_kms::{Card, CommitId, Crop, Outcome, Place, Refusal};
 use poise_math::YuvCoding;
 use poise_types::OutputTransform;
 use rustix::io::Errno;
-use smithay::reexports::drm::control::Mode;
 
-use super::screen::{Picture, Planes, Pointer, Screen};
+use crate::screen::{Picture, Planes, Pointer, Screen};
 
 pub const FRAME: Duration = Duration::from_millis(20);
 pub const SIZE: (u32, u32) = (1024, 768);
@@ -21,7 +21,7 @@ pub const PLAIN: Modifier = Modifier::Linear;
 pub const PACKED: Modifier = Modifier::I915_y_tiled_gen12_rc_ccs;
 
 pub fn mode(clock: u32) -> Mode {
-    smithay::reexports::drm::control::Mode::from(drm_ffi::drm_mode_modeinfo {
+    drm::control::Mode::from(drm_ffi::drm_mode_modeinfo {
         clock,
         hdisplay: 1024,
         hsync_start: 1048,

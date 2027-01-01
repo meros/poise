@@ -1,12 +1,12 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use drm::control::from_u32;
 use poise_buffer::{Fourcc, Modifier};
 use rustix::io::Errno;
-use smithay::reexports::drm::control::from_u32;
 
 use super::*;
-use crate::drm::desk::{Desk, FRAME, PLAIN, SIZE, buffer, dark_desk, fence, picture};
+use crate::desk::{Desk, FRAME, PLAIN, SIZE, buffer, dark_desk, fence, picture};
 
 type Owner = Rc<&'static str>;
 
