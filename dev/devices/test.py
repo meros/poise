@@ -147,7 +147,9 @@ class Poise:
     def events(self):
         """All events so far, with the name of the device of each."""
         names, events = {}, []
-        for line in self.recording.read_text().splitlines() if self.recording.exists() else []:
+        # Poise may be in the middle of the last line.
+        whole = self.recording.read_text().rpartition("\n")[0] if self.recording.exists() else ""
+        for line in whole.splitlines():
             event = json.loads(line)
             kind, more = next(iter(event["input"].items())) if isinstance(event["input"], dict) else (event["input"], {})
             if kind == "Added":
