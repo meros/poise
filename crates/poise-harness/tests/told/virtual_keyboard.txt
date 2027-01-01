@@ -1,0 +1,19 @@
+an app has the keyboard
+    app: keyboard.keymap of English (US)
+    app: keyboard.repeat_info 40 200
+    app: keyboard.enter window []
+    app: keyboard.modifiers 0 0 0 0
+a virtual keyboard comes
+it types
+    app: keyboard.key 30 1
+it lets go
+    app: keyboard.key 30 0
+it holds shift
+    app: keyboard.modifiers 1 0 0 0
+it types once more
+    app: keyboard.key 31 1
+key 30 down
+    app: keyboard.key 30 1
+key 30 up
+    app: keyboard.key 30 0
+it ends with a key held

@@ -1843,6 +1843,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-scanner",
  "x11rb",
+ "xkbcommon",
 ]
 
 [[package]]

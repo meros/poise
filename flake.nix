@@ -111,6 +111,9 @@
             POISE_ORIG_LD_LIBRARY_PATH = "";
             POISE_ORIG___EGL_VENDOR_LIBRARY_FILENAMES = "";
 
+            # crates/poise-harness/tests/fcitx5.rs
+            POISE_FCITX5 = pkgs.callPackage ./nix/fcitx5-for-tests.nix { };
+
             # Share compiled dependencies across git worktrees via sccache.
             # Poise's own crates and vendor/smithay are not shared: the key holds the worktree's path (dev/gate.sh).
             # A running server keeps its old size until it is restarted.

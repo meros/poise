@@ -183,7 +183,7 @@ rules() {
 
 tests() {
     # As on GitHub. More time before a wait counts as a hang: other work runs on this computer too.
-    LP_NUM_THREADS=0 POISE_REQUIRE_XWAYLAND=1 POISE_TEST_TIMEOUT_SCALE=2 \
+    LP_NUM_THREADS=0 POISE_REQUIRE_XWAYLAND=1 POISE_REQUIRE_FCITX5=1 POISE_TEST_TIMEOUT_SCALE=2 \
         in_shell cargo nextest run --locked --workspace --no-fail-fast
 }
 

@@ -1,0 +1,139 @@
+an app with a text field
+    mail: keyboard.keymap of English (US)
+    mail: keyboard.repeat_info 40 200
+    mail: keyboard.enter window []
+    mail: keyboard.modifiers 0 0 0 0
+    mail: clipboard.selection
+it turns it on before anybody can type into it
+an input method comes
+    mail: field.enter window
+the field is turned on
+    method: input method.activate
+    method: input method.surrounding_text "some" 4 2
+    method: input method.text_change_cause 0
+    method: input method.content_type 3 9
+    method: input method.done
+the input method takes the keys
+    method: keys.repeat_info 40 200
+    method: keys.keymap of English (US)
+    method: keys.modifiers 0 0 0 0
+key 30 down
+    method: keys.key 30 1
+it shows what it makes of the key
+    mail: field.preedit_string "あ" 0 3
+    mail: field.done 2
+key 30 up
+    method: keys.key 30 0
+key 42 down
+    method: keys.key 42 1
+    method: keys.modifiers 1 0 0 0
+key 42 up
+    method: keys.key 42 0
+    method: keys.modifiers 0 0 0 0
+it writes
+    mail: field.delete_surrounding_text 2 0
+    mail: field.commit_string "亜"
+    mail: field.done 2
+it writes for what was before
+    mail: field.commit_string "late"
+    mail: field.done 0
+the text cursor moves
+    method: popup.text_input_rectangle 120 50 2 20
+    method: input method.done
+another app opens a window
+    mail: keyboard.leave window
+    mail: field.leave window
+    chat: keyboard.keymap of English (US)
+    chat: keyboard.repeat_info 40 200
+    chat: keyboard.enter window []
+    chat: keyboard.modifiers 0 0 0 0
+    chat: clipboard.selection
+    method: input method.deactivate
+    method: input method.done
+    method: input method.deactivate
+    method: input method.done
+key 30 down
+    method: keys.key 30 1
+it makes two text fields
+    chat: field.enter window
+    chat: unused field.enter window
+it turns one on
+    method: input method.activate
+    method: input method.surrounding_text "some" 4 2
+    method: input method.text_change_cause 0
+    method: input method.content_type 3 9
+    method: popup.text_input_rectangle 100 50 2 20
+    method: input method.done
+so does the app without the keyboard
+focus left
+    mail: keyboard.enter window [30]
+    mail: field.enter window
+    mail: keyboard.modifiers 0 0 0 0
+    mail: clipboard.selection
+    chat: keyboard.leave window
+    chat: field.leave window
+    chat: unused field.leave window
+    method: input method.deactivate
+    method: input method.done
+    method: input method.deactivate
+    method: input method.done
+key 30 up
+    method: keys.key 30 0
+the field is turned on again
+    method: input method.activate
+    method: input method.surrounding_text "some" 4 2
+    method: input method.text_change_cause 0
+    method: input method.content_type 3 9
+    method: popup.text_input_rectangle 100 50 2 20
+    method: input method.done
+it is turned off
+    method: input method.deactivate
+    method: input method.done
+and on
+    method: input method.activate
+    method: input method.surrounding_text "some" 4 2
+    method: input method.text_change_cause 0
+    method: input method.content_type 3 9
+    method: popup.text_input_rectangle 100 50 2 20
+    method: input method.done
+the field goes
+    method: input method.deactivate
+    method: input method.done
+focus right
+    mail: keyboard.leave window
+    chat: keyboard.enter window []
+    chat: field.enter window
+    chat: unused field.enter window
+    chat: keyboard.modifiers 0 0 0 0
+    chat: clipboard.selection
+    method: input method.deactivate
+    method: input method.done
+    method: input method.deactivate
+    method: input method.done
+the other field is on
+    method: input method.activate
+    method: input method.surrounding_text "some" 4 2
+    method: input method.text_change_cause 0
+    method: input method.content_type 3 9
+    method: popup.text_input_rectangle 100 50 2 20
+    method: input method.done
+the input method gives the keys back
+key 30 down
+    chat: keyboard.key 30 1
+key 30 up
+    chat: keyboard.key 30 0
+it takes them again
+    method: new keys.repeat_info 40 200
+    method: new keys.keymap of English (US)
+    method: new keys.modifiers 0 0 0 0
+key 30 down
+    method: new keys.key 30 1
+it dies with a key held
+    chat: field.leave window
+    chat: unused field.leave window
+key 30 up
+    chat: keyboard.key 30 0
+key 31 down
+    chat: keyboard.key 31 1
+key 31 up
+    chat: keyboard.key 31 0

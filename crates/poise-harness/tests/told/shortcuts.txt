@@ -1,0 +1,48 @@
+for the window without the keyboard
+    app: keyboard.keymap of English (US)
+    app: keyboard.repeat_info 40 200
+    app: keyboard.enter window []
+    app: keyboard.modifiers 0 0 0 0
+    app: keyboard.leave window
+    app: keyboard.enter other window []
+    app: keyboard.modifiers 0 0 0 0
+focus left
+    app: keyboard.leave other window
+    app: keyboard.enter window []
+    app: keyboard.modifiers 0 0 0 0
+    app: inhibitor.active
+and for the other one
+focus right
+    app: keyboard.leave window
+    app: keyboard.enter other window []
+    app: keyboard.modifiers 0 0 0 0
+    app: inhibitor.inactive
+    app: other inhibitor.active
+focus left
+    app: keyboard.leave other window
+    app: keyboard.enter window []
+    app: keyboard.modifiers 0 0 0 0
+    app: inhibitor.active
+    app: other inhibitor.inactive
+key 125 down
+    app: keyboard.key 125 1
+    app: keyboard.modifiers 64 0 0 0
+key 3 down
+    app: keyboard.key 3 1
+key 3 up
+    app: keyboard.key 3 0
+key 125 up
+    app: keyboard.key 125 0
+    app: keyboard.modifiers 0 0 0 0
+it gives them back
+it takes them once more
+    app: third inhibitor.active
+its window goes
+    app: keyboard.leave window
+    app: keyboard.enter other window []
+    app: keyboard.modifiers 0 0 0 0
+    app: other inhibitor.active
+    app: third inhibitor.inactive
+and then the inhibitor
+twice for one window
+    zwp_keyboard_shortcuts_inhibit_manager_v1 error 0: Keyboare shortcuts for this surface are already inhibited
