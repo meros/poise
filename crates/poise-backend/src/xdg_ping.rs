@@ -15,8 +15,9 @@
 //!
 //! Pings are per client, not per window: one `xdg_wm_base` answers for all its windows, so a
 //! client with a ping in flight is not pinged again.
+//!
+//! `pings` keeps the questions. This file asks them and tells what came of it.
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use calloop::RegistrationToken;
@@ -27,6 +28,10 @@ use serde_json::{Value, json};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use tracing::{debug, info, warn};
+
+mod pings;
+
+use pings::{Ping, Pings};
 
 use crate::state::PoiseState;
 
@@ -51,25 +56,8 @@ impl PingReason {
     }
 }
 
-#[derive(Debug)]
-struct PendingPing {
-    sent: Instant,
-    window: WindowId,
-    reason: PingReason,
-    /// The timeout timer, removed when the client answers or goes away, so that an answered ping
-    /// does not wake the loop 5 s later. `None` once it has fired.
-    timer: Option<RegistrationToken>,
-}
-
 /// Pings in flight and clients that stopped answering.
-#[derive(Debug, Default)]
-pub struct XdgPing {
-    pending: HashMap<ClientId, PendingPing>,
-    /// Clients past the timeout, with when they stopped answering.
-    unresponsive: HashMap<ClientId, Instant>,
-    sent: u64,
-    answered: u64,
-}
+pub(crate) type XdgPing = Pings<ClientId, RegistrationToken>;
 
 impl PoiseState {
     /// Ping the client of `window`, unless it already has a ping in flight.
@@ -83,45 +71,31 @@ impl PoiseState {
             return;
         };
         let id = client.id();
-        if self.xdg_ping.pending.contains_key(&id) {
+        if self.xdg_ping.is_open(&id) {
             return;
         }
         if !self.clients.ping(surface) {
             debug!("xdg ping not sent");
             return;
         }
-        self.xdg_ping.sent += 1;
-        self.xdg_ping.pending.insert(
-            id.clone(),
-            PendingPing {
-                sent: Instant::now(),
+        let asked = id.clone();
+        let timer = Timer::from_duration(PING_TIMEOUT);
+        let alarm = self.loop_handle.insert_source(timer, move |_, _, state| {
+            state.xdg_ping_rang(&asked, reason);
+            TimeoutAction::Drop
+        });
+        let alarm = alarm
+            .map_err(|err| warn!("xdg ping: cannot schedule the timeout: {err}"))
+            .ok();
+        let sent = Instant::now();
+        self.xdg_ping.sent(
+            id,
+            Ping {
+                sent,
                 window,
-                reason,
-                timer: None,
+                alarm,
             },
         );
-        let timer = Timer::from_duration(PING_TIMEOUT);
-        let client = id.clone();
-        match self.loop_handle.insert_source(timer, move |_, _, state| {
-            if let Some(p) = state.xdg_ping.pending.get_mut(&client) {
-                p.timer = None;
-            }
-            state.check_xdg_ping_timeouts();
-            TimeoutAction::Drop
-        }) {
-            Ok(token) => {
-                if let Some(p) = self.xdg_ping.pending.get_mut(&id) {
-                    p.timer = Some(token);
-                }
-            }
-            Err(err) => warn!("xdg ping: cannot schedule the timeout: {err}"),
-        }
-    }
-
-    fn cancel_ping_timer(&self, ping: &PendingPing) {
-        if let Some(token) = ping.timer {
-            self.loop_handle.remove(token);
-        }
     }
 
     /// Ping the window that `surface` belongs to (a hook for keyboard focus changes).
@@ -143,16 +117,18 @@ impl PoiseState {
 
     /// The client `id` answered.
     pub(crate) fn xdg_client_pong(&mut self, id: &ClientId) {
-        let Some(ping) = self.xdg_ping.pending.remove(id) else {
+        let Some(answer) = self.xdg_ping.answered(id, Instant::now()) else {
             return;
         };
-        self.cancel_ping_timer(&ping);
-        self.xdg_ping.answered += 1;
-        if let Some(since) = self.xdg_ping.unresponsive.remove(id) {
+        if let Some(alarm) = answer.alarm {
+            // An answered ping does not wake the loop 5 s later.
+            self.loop_handle.remove(alarm);
+        }
+        if let Some(silent) = answer.was_silent {
             info!(
-                window = ping.window.raw(),
+                window = answer.window.raw(),
                 app_id = %self.ping_app_ids(id).join(","),
-                silent_ms = since.elapsed().as_millis() as u64,
+                silent_ms = silent.as_millis() as u64,
                 "client responds again"
             );
         }
@@ -160,44 +136,22 @@ impl PoiseState {
 
     /// Forget pings to clients that are gone.
     fn prune_xdg_pings(&mut self) {
-        let gone: Vec<ClientId> = self
-            .xdg_ping
-            .pending
-            .keys()
-            .filter(|id| !self.clients.can_pong(id))
-            .cloned()
-            .collect();
-        for id in gone {
-            if let Some(p) = self.xdg_ping.pending.remove(&id) {
-                self.cancel_ping_timer(&p);
-            }
+        for alarm in self.xdg_ping.keep(|id| self.clients.can_pong(id)) {
+            self.loop_handle.remove(alarm);
         }
-        let ping = &mut self.xdg_ping;
-        ping.unresponsive
-            .retain(|id, _| ping.pending.contains_key(id));
     }
 
-    /// Mark clients whose ping is older than [`PING_TIMEOUT`] as not responding.
-    pub(crate) fn check_xdg_ping_timeouts(&mut self) {
+    /// The client `id` had [`PING_TIMEOUT`] to answer.
+    fn xdg_ping_rang(&mut self, id: &ClientId, reason: PingReason) {
         self.prune_xdg_pings();
-        let late: Vec<(ClientId, WindowId, PingReason, Instant)> = self
-            .xdg_ping
-            .pending
-            .iter()
-            .filter(|(id, p)| {
-                p.sent.elapsed() >= PING_TIMEOUT && !self.xdg_ping.unresponsive.contains_key(id)
-            })
-            .map(|(id, p)| (id.clone(), p.window, p.reason, p.sent))
-            .collect();
-        for (id, window, reason, sent) in late {
+        if let Some(ping) = self.xdg_ping.rang(id) {
             warn!(
-                window = window.raw(),
-                app_id = %self.ping_app_ids(&id).join(","),
+                window = ping.window.raw(),
+                app_id = %self.ping_app_ids(id).join(","),
                 reason = reason.as_str(),
-                waited_ms = sent.elapsed().as_millis() as u64,
+                waited_ms = ping.sent.elapsed().as_millis() as u64,
                 "client not responding"
             );
-            self.xdg_ping.unresponsive.insert(id, sent);
         }
     }
 
@@ -228,11 +182,9 @@ impl PoiseState {
 
     /// The pings for `poisectl debug dump`.
     pub(crate) fn xdg_ping_json(&self) -> Value {
-        let unresponsive: Vec<Value> = self
-            .xdg_ping
-            .unresponsive
-            .iter()
-            .filter(|(id, _)| self.xdg_ping.pending.contains_key(*id) && self.clients.can_pong(id))
+        let silent = self.xdg_ping.silent();
+        let unresponsive: Vec<Value> = silent
+            .filter(|(id, _)| self.clients.can_pong(id))
             .map(|(id, since)| {
                 json!({
                     "windows": self.ping_windows(id).iter().map(|w| w.raw()).collect::<Vec<_>>(),
@@ -241,12 +193,13 @@ impl PoiseState {
                 })
             })
             .collect();
+        let counts = self.xdg_ping.counts();
         json!({
             "timeout_ms": PING_TIMEOUT.as_millis() as u64,
-            "sent": self.xdg_ping.sent,
-            "answered": self.xdg_ping.answered,
-            "pending": self.xdg_ping.pending.len(),
-            "timers": self.xdg_ping.pending.values().filter(|p| p.timer.is_some()).count(),
+            "sent": counts.sent,
+            "answered": counts.answered,
+            "pending": counts.open,
+            "timers": counts.alarms,
             "unresponsive": unresponsive,
         })
     }
