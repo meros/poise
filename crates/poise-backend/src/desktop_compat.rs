@@ -1,6 +1,5 @@
 //! Desktop-ecosystem protocols that Sway users expect from a daily-driver compositor:
 //!
-//! - `zwlr_foreign_toplevel_management_v1` (waybar `wlr/taskbar`, rofi/fuzzel window switchers)
 //! - `zwlr_data_control_v1` + `ext_data_control_v1` (wl-clipboard `--watch`, cliphist, clipman)
 //! - `xdg_wm_dialog_v1`
 //!
@@ -12,8 +11,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use poise_shell::{Event, Request};
-use poise_types::{OutputId, SurfaceId, WindowId};
-use poise_wayland::{Clients, Flip, Refresh, Shown};
+use poise_types::{AskedShortcut, OutputId, ShortcutNews, ShortcutSession, SurfaceId, WindowId};
+use poise_wayland::{Flip, Refresh, Shown, ShownWindow, WindowWish};
 use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use smithay::wayland::selection::ext_data_control::{
@@ -26,10 +25,6 @@ use smithay::wayland::selection::wlr_data_control::{
 use smithay::{delegate_data_control, delegate_ext_data_control};
 use tracing::warn;
 
-use crate::delegate_wlr_foreign_toplevel;
-use crate::protocols::foreign_toplevel_management::{
-    ToplevelInfo, WlrForeignToplevelHandler, WlrForeignToplevelState,
-};
 use crate::state::{PoiseClientState, PoiseState};
 
 /// Shell run at bare-metal shutdown: stop `targets` and drop the session variables.
@@ -65,7 +60,6 @@ const fn systemd_session_start() -> &'static str {
 pub struct DesktopCompatState {
     pub wlr_data_control: WlrDataControlState,
     pub ext_data_control: ExtDataControlState,
-    pub wlr_foreign_toplevel: WlrForeignToplevelState,
     presentation_seq_by_output: HashMap<OutputId, u64>,
 }
 
@@ -95,7 +89,6 @@ impl DesktopCompatState {
                 Some(primary_selection),
                 is_unsandboxed,
             ),
-            wlr_foreign_toplevel: WlrForeignToplevelState::new::<PoiseState, _>(dh, is_unsandboxed),
             presentation_seq_by_output: HashMap::new(),
         }
     }
@@ -226,130 +219,78 @@ impl PoiseState {
         })
     }
 
-    fn compat_window(key: u64) -> WindowId {
-        WindowId(key)
-    }
-
-    /// Mirror the WM's window state into `zwlr_foreign_toplevel_management_v1` handles.
-    ///
-    /// Like Sway, a toplevel is advertised once it is mapped (has a buffer) and withdrawn when it
-    /// unmaps, so taskbars never show a half-initialised "Untitled" window.
-    pub fn sync_wlr_foreign_toplevels(&mut self) {
+    /// Task bars see the windows as they are. One that shows nothing yet, or no more, is not there,
+    /// as under sway: nobody sees an "Untitled" that is half made.
+    pub(crate) fn sync_task_bars(&mut self) {
         let focused = self.focused_window();
-        let mut snapshot = Vec::with_capacity(self.window_toplevels.len());
-        let mut unmapped = Vec::new();
         for &window in self.window_toplevels.keys() {
-            let mapped = self
-                .window_surface_id(window)
-                .and_then(|sid| self.scene.surfaces.get(sid))
-                .is_some_and(|s| s.live_buffer.is_some());
-            if !mapped {
-                unmapped.push(window);
+            let surface = self.window_surface_id(window);
+            let shows = surface.and_then(|s| self.scene.surfaces.get(s));
+            if shows.is_none_or(|s| s.live_buffer.is_none()) {
+                self.clients.hide_from_bars(window);
                 continue;
             }
             let (Some(meta), Some(plan)) = (self.world.window(window), self.window_plan(window))
             else {
                 continue;
             };
-            let output = plan.output.filter(|id| self.outputs.contains_key(id));
-            let info = ToplevelInfo {
+            let now = ShownWindow {
                 title: meta.title.clone(),
                 app_id: meta.app_id.clone(),
                 activated: focused == Some(window),
                 maximized: plan.states.maximised,
                 minimized: plan.states.minimised,
                 fullscreen: plan.states.fullscreen,
+                screen: plan.output.filter(|id| self.outputs.contains_key(id)),
             };
-            snapshot.push((window, info, output));
-        }
-        let dh = self.display_handle.clone();
-        let ftm = &mut self.desktop_compat.wlr_foreign_toplevel;
-        for window in unmapped {
-            if ftm.info(window.raw()).is_some() {
-                ftm.remove(window.raw());
-            }
-        }
-        for (window, info, output) in snapshot {
-            if ftm.info(window.raw()).is_some() {
-                ftm.update(&self.clients, window.raw(), info, output);
-            } else {
-                ftm.add(&dh, &self.clients, window.raw(), info, output);
-            }
+            self.clients.show_in_bars(window, now);
         }
     }
 
-    /// Withdraw a closed window from foreign-toplevel-management clients.
-    pub fn remove_wlr_foreign_toplevel(&mut self, window: WindowId) {
-        self.desktop_compat
-            .wlr_foreign_toplevel
-            .remove(window.raw());
-    }
-}
-
-impl WlrForeignToplevelHandler for PoiseState {
-    fn wlr_foreign_toplevels_and_clients(
+    /// An app asks for shortcuts that work without focus. The shell has the keys and decides.
+    pub(crate) fn ask_for_shortcuts(
         &mut self,
-    ) -> (&mut WlrForeignToplevelState, &Clients<Self>) {
-        (&mut self.desktop_compat.wlr_foreign_toplevel, &self.clients)
-    }
-
-    fn wlr_foreign_toplevel_state(&mut self) -> &mut WlrForeignToplevelState {
-        &mut self.desktop_compat.wlr_foreign_toplevel
-    }
-
-    fn foreign_activate(&mut self, key: u64) {
-        let window = Self::compat_window(key);
-        if self.window_toplevels.contains_key(&window) {
-            self.deliver(&Event::Request {
-                window,
-                request: Request::Focus,
-            });
+        session: ShortcutSession,
+        app: String,
+        shortcuts: Vec<AskedShortcut>,
+    ) {
+        let event = Event::ShortcutsAsked {
+            session,
+            app,
+            shortcuts,
+        };
+        let handled = self.call_shell(|shell, me, fx| shell.event(me, &event, fx));
+        if !handled.is_handled() {
+            // A shell without shortcuts for apps.
+            let now_ms = self.now_ms();
+            let closed = ShortcutNews::Closed(session);
+            self.clients.tell_shortcuts(closed, now_ms);
         }
     }
 
-    fn foreign_close(&mut self, key: u64) {
-        let window = Self::compat_window(key);
-        if let Some(&surface) = self.window_toplevels.get(&window) {
-            self.clients.close_toplevel(surface);
-            self.ping_window(window, crate::xdg_ping::PingReason::Close);
-        }
-    }
-
-    fn foreign_set_fullscreen(&mut self, key: u64, fullscreen: bool) {
-        let window = Self::compat_window(key);
-        let request = if fullscreen {
-            Request::Fullscreen {
+    /// A task bar asks something of `window`.
+    pub(crate) fn window_wished(&mut self, window: WindowId, wish: WindowWish) {
+        let Some(&surface) = self.window_toplevels.get(&window) else {
+            return;
+        };
+        let request = match wish {
+            WindowWish::Close => {
+                self.clients.close_toplevel(surface);
+                self.ping_window(window, crate::xdg_ping::PingReason::Close);
+                return;
+            }
+            WindowWish::Activate => Request::Focus,
+            WindowWish::Fullscreen(true) => Request::Fullscreen {
                 output: None,
                 before_open: false,
-            }
-        } else {
-            Request::Unfullscreen
+            },
+            WindowWish::Fullscreen(false) => Request::Unfullscreen,
+            WindowWish::Minimize(true) => Request::Minimise,
+            WindowWish::Minimize(false) => Request::Unminimise,
+            WindowWish::Maximize(true) => Request::Maximise { before_open: false },
+            WindowWish::Maximize(false) => Request::Unmaximise,
         };
         self.deliver(&Event::Request { window, request });
-    }
-
-    fn foreign_set_minimized(&mut self, key: u64, minimized: bool) {
-        let request = if minimized {
-            Request::Minimise
-        } else {
-            Request::Unminimise
-        };
-        self.deliver(&Event::Request {
-            window: Self::compat_window(key),
-            request,
-        });
-    }
-
-    fn foreign_set_maximized(&mut self, key: u64, maximized: bool) {
-        let request = if maximized {
-            Request::Maximise { before_open: false }
-        } else {
-            Request::Unmaximise
-        };
-        self.deliver(&Event::Request {
-            window: Self::compat_window(key),
-            request,
-        });
     }
 }
 
@@ -367,7 +308,6 @@ impl ExtDataControlHandler for PoiseState {
 
 delegate_data_control!(PoiseState);
 delegate_ext_data_control!(PoiseState);
-delegate_wlr_foreign_toplevel!(PoiseState);
 
 #[cfg(test)]
 mod tests {

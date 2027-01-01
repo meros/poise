@@ -307,7 +307,7 @@ impl PoiseState {
         }
         self.transactions.forget(window);
         self.clients.unlist_window(window);
-        self.remove_wlr_foreign_toplevel(window);
+        self.clients.hide_from_bars(window);
         self.close_toplevel(window);
         surface
     }

@@ -85,14 +85,18 @@ impl InputDevices {
     }
 }
 
-/// `scroll` as Smithay's pointer takes it.
-pub(crate) fn axis_frame(scroll: Scroll, time: u32) -> AxisFrame {
-    let mut frame = AxisFrame::new(time).source(match scroll.source {
+pub(crate) const fn axis_source(source: ScrollSource) -> AxisSource {
+    match source {
         ScrollSource::Wheel => AxisSource::Wheel,
         ScrollSource::Finger => AxisSource::Finger,
         ScrollSource::Continuous => AxisSource::Continuous,
         ScrollSource::WheelTilt => AxisSource::WheelTilt,
-    });
+    }
+}
+
+/// `scroll` as Smithay's pointer takes it.
+pub(crate) fn axis_frame(scroll: Scroll, time: u32) -> AxisFrame {
+    let mut frame = AxisFrame::new(time).source(axis_source(scroll.source));
     for (axis, by) in [
         (Axis::Horizontal, scroll.horizontal),
         (Axis::Vertical, scroll.vertical),

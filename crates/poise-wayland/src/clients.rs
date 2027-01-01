@@ -9,13 +9,17 @@ use crate::capture::Captures;
 use crate::color_management::Colors;
 use crate::dispatch::{Host, announce, wire};
 use crate::gamma_control::Gammas;
+use crate::global_shortcuts::Shortcuts;
 use crate::idle_inhibit::Inhibitors;
 use crate::idle_notify::IdleNotify;
 use crate::output_management::OutputManagement;
 use crate::screens::Screens;
 use crate::security_context::Sandboxes;
 use crate::shell::Shells;
+use crate::virtual_pointer::VirtualPointers;
+use crate::window_control::WindowControl;
 use crate::window_list::WindowList;
+use crate::window_view::Views;
 use crate::{ClientEvent, Surfaces};
 
 /// What Poise holds for an app that does not read, before it closes the connection. As much as
@@ -57,6 +61,10 @@ pub struct Clients<H> {
     pub(crate) gammas: Gammas,
     pub(crate) captures: Captures,
     pub(crate) colors: Colors,
+    pub(crate) shortcuts: Shortcuts,
+    pub(crate) virtual_pointers: VirtualPointers,
+    pub(crate) views: Views,
+    pub(crate) window_control: WindowControl,
     pub(crate) window_list: WindowList,
     pub(crate) shells: Shells,
     /// How many wait to hear that a picture was shown. Every frame asks, and mostly nobody does.
@@ -72,11 +80,15 @@ impl<H: Host> Clients<H> {
         display
             .backend_handle()
             .set_default_max_buffer_size(UNREAD_BYTES);
+        announce::<wire::ExtBackgroundEffectManagerV1, H>(display);
         announce::<wire::ExtForeignToplevelImageCaptureSourceManagerV1, H>(display);
         announce::<wire::ExtForeignToplevelListV1, H>(display);
         announce::<wire::ExtIdleNotifierV1, H>(display);
         announce::<wire::ExtImageCopyCaptureManagerV1, H>(display);
         announce::<wire::ExtOutputImageCaptureSourceManagerV1, H>(display);
+        announce::<wire::PoiseGlobalShortcutsManagerV1, H>(display);
+        announce::<wire::PoiseWindowViewManagerV1, H>(display);
+        announce::<wire::WlrfxBackgroundEffectShapeManagerV1, H>(display);
         announce::<wire::WpAlphaModifierV1, H>(display);
         announce::<wire::WpColorManagerV1, H>(display);
         announce::<wire::WpColorRepresentationManagerV1, H>(display);
@@ -88,10 +100,12 @@ impl<H: Host> Clients<H> {
         announce::<wire::XdgActivationV1, H>(display);
         announce::<wire::XdgWmBase, H>(display);
         announce::<wire::XdgWmDialogV1, H>(display);
+        announce::<wire::ZwlrForeignToplevelManagerV1, H>(display);
         announce::<wire::ZwlrGammaControlManagerV1, H>(display);
         announce::<wire::ZwlrLayerShellV1, H>(display);
         announce::<wire::ZwlrOutputManagerV1, H>(display);
         announce::<wire::ZwlrScreencopyManagerV1, H>(display);
+        announce::<wire::ZwlrVirtualPointerManagerV1, H>(display);
         announce::<wire::ZwpIdleInhibitManagerV1, H>(display);
         announce::<wire::ZxdgDecorationManagerV1, H>(display);
         announce::<wire::ZxdgOutputManagerV1, H>(display);
@@ -106,6 +120,10 @@ impl<H: Host> Clients<H> {
             gammas: Gammas::default(),
             captures: Captures::default(),
             colors: Colors::default(),
+            shortcuts: Shortcuts::default(),
+            virtual_pointers: VirtualPointers::default(),
+            views: Views::default(),
+            window_control: WindowControl::default(),
             window_list: WindowList::default(),
             shells: Shells::default(),
             feedbacks: 0,

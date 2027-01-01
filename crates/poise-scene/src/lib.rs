@@ -35,9 +35,10 @@ pub use graph::{
 pub use lock::{SESSION_LOCK_NAMESPACE, session_lock_fade_overrides, session_lock_overrides};
 pub use motion::{NodeView, Transition, VelocityTracker};
 pub use part_surface::{PartNode, part_fill_on, part_line, part_surface};
-pub use poise_types::{FontFamily, TextFont, TextMeasure, TextRender};
+pub use poise_types::{
+    EffectShape, FontFamily, InputRegionOp, MAX_EFFECT_SHAPES, TextFont, TextMeasure, TextRender,
+};
 pub use surface::{
-    BufferHandle, BufferPlacement, EffectShape, EffectShapeDecodeError, InputRegion, InputRegionOp,
-    MAX_EFFECT_SHAPES, ResizeSnapshot, SurfaceEffectShapeState, SurfaceSource, SurfaceStore,
-    decode_wl_fixed_shapes, encode_wl_fixed_shapes,
+    BufferHandle, BufferPlacement, InputRegion, ResizeSnapshot, SurfaceEffectShapeState,
+    SurfaceSource, SurfaceStore,
 };

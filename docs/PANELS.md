@@ -302,9 +302,9 @@ global.
 | Global | What for |
 | --- | --- |
 | `ext_background_effect_manager_v1` | A blur behind the part of your surface that you name. It needs nothing in the config, and works for windows too |
-| `wlrfx_background_effect_shape_manager_v1` | The exact shape of the glass in your surface: [the protocol](../crates/poise-backend/protocols/wlrfx-background-effect-shape-v1.xml) |
+| `wlrfx_background_effect_shape_manager_v1` | The exact shape of the glass in your surface: [the protocol](../crates/poise-wayland/protocols/wlrfx-background-effect-shape-v1.xml) |
 | `wp_alpha_modifier_v1` | Fade a surface without drawing it again |
-| `poise_window_view_manager_v1` | Show a window live in your surface: you say where, and Poise draws it. [The protocol](../crates/poise-backend/protocols/poise-window-view-v1.xml), and [how it works](internals/ENGINE_AND_SHELL.md) |
+| `poise_window_view_manager_v1` | Show a window live in your surface: you say where, and Poise draws it. [The protocol](../crates/poise-wayland/protocols/poise-window-view-v1.xml), and [how it works](internals/ENGINE_AND_SHELL.md) |
 
 Programs from a sandbox do not see `poise_window_view_manager_v1`.
 

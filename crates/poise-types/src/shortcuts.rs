@@ -10,7 +10,7 @@ pub struct ShortcutSession(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ShortcutId(pub u64);
 
-/// A shortcut as the app describes it ([`crate::Event::ShortcutsAsked`]). Every text is the app's.
+/// A shortcut as the app describes it. Every text is the app's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AskedShortcut {
     pub id: ShortcutId,
@@ -32,7 +32,7 @@ pub enum ShortcutState {
     Taken,
 }
 
-/// What an app hears of its shortcuts ([`crate::Effect::TellShortcuts`]).
+/// What an app hears of its shortcuts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShortcutNews {
     /// `text` names the keys for people.

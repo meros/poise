@@ -199,7 +199,7 @@ impl HostConnection {
             XwaylandMode::Disable => None,
             _ => find_satellite().map(|p| p.to_string_lossy().into_owned()),
         };
-        let mut interfaces = crate::protocols::tables::interfaces();
+        let mut interfaces = super::interfaces();
         interfaces.retain(|i| !pretend.without.contains(&i.name));
         let hello = Hello {
             protocol: pretend.protocol.unwrap_or(PROTOCOL),

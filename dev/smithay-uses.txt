@@ -15,7 +15,6 @@ poise-backend: reexports::input
 poise-backend: reexports::rustix
 poise-backend: reexports::wayland_protocols
 poise-backend: reexports::wayland_protocols_misc
-poise-backend: reexports::wayland_protocols_wlr
 poise-backend: reexports::wayland_server
 poise-backend: utils
 poise-backend: wayland::buffer

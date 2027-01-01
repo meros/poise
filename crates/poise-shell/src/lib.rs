@@ -15,7 +15,6 @@ pub mod inject;
 pub mod input;
 pub mod input_settings;
 mod shell;
-mod shortcuts;
 mod world;
 
 pub use config::{
@@ -32,12 +31,12 @@ pub use input::{
 };
 pub use input_settings::{DeviceSettings, InputChange, InputDeviceInfo, LayoutStep};
 pub use poise_scene::HitTag;
+pub use poise_types::{AskedShortcut, ShortcutId, ShortcutNews, ShortcutSession, ShortcutState};
 pub use shell::{
     AskedEarly, CursorShape, Drawn, ENGINE_DEBUG, Effect, Effects, Engine, FdWatch, FdWatcher,
     Frame, Handled, LayerSurfaceInfo, NoShell, OpenPreview, PointerWarp, RgbaImage, Shell,
     ShellArgs, ShellFactory, ShellView, WatchToken, default_ai_socket, ipc_relay_socket,
 };
-pub use shortcuts::{AskedShortcut, ShortcutId, ShortcutNews, ShortcutSession, ShortcutState};
 pub use world::{
     DeviceKind, InputDevice, OutputHead, OutputInfo, Place, Seat, WindowChanges, WindowCommit,
     WindowInfo, World, X11Properties,

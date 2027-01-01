@@ -77,6 +77,16 @@ struct Screen {
 }
 
 impl Screens {
+    /// What `client` has of `screen`.
+    pub(crate) fn objects_of(
+        &self,
+        screen: OutputId,
+        client: &Client,
+    ) -> impl Iterator<Item = &WlOutput> {
+        let screen = self.all.get(&screen);
+        screen.into_iter().flat_map(|s| s.objects_of(client))
+    }
+
     pub(crate) fn info(&self, screen: OutputId) -> Option<&ScreenInfo> {
         Some(&self.all.get(&screen)?.info)
     }
@@ -292,16 +302,6 @@ impl<H> Clients<H> {
     #[must_use]
     pub fn screen(&self, object: &WlOutput) -> Option<OutputId> {
         Some(self.screens.of(object)?.info.id)
-    }
-
-    /// What `client` has of `screen`, for the protocols that are not here yet (#284, #285).
-    pub fn screen_objects(
-        &self,
-        screen: OutputId,
-        client: &Client,
-    ) -> impl Iterator<Item = &WlOutput> {
-        let screen = self.screens.all.get(&screen);
-        screen.into_iter().flat_map(|s| s.objects_of(client))
     }
 }
 

@@ -3,13 +3,13 @@
 use std::os::fd::{AsRawFd as _, OwnedFd};
 
 use poise_math::Rect;
-use poise_types::{LayerPlane, OutputId, SurfaceId};
+use poise_types::{AskedShortcut, LayerPlane, OutputId, ShortcutSession, SurfaceId, WindowId};
 use wayland_server::Client;
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
 use crate::{
     CaptureId, CaptureSource, ClientId, HeadWish, ImageId, LayoutId, PictureId, PictureWhen,
-    Positioner, Sandbox, Serial, Token, ToplevelAct,
+    Positioner, Sandbox, Scroll, Serial, Token, ToplevelAct, WindowWish,
 };
 
 /// Something an app did.
@@ -17,6 +17,7 @@ use crate::{
 pub enum ClientEvent {
     Surface(SurfaceEvent),
     Shell(ShellEvent),
+    Input(InputEvent),
     Toplevel(ToplevelEvent),
     Popup(PopupEvent),
     Layer(LayerEvent),
@@ -59,11 +60,55 @@ pub enum ShellEvent {
     /// An app asks that `surface` come forward. `token` is the word that it gave: it can be one
     /// that was used before, that somebody made up, or that another app got.
     Activate { surface: SurfaceId, token: Token },
+    /// A task bar asks something of `window`, which is one that it was shown.
+    WindowWished { window: WindowId, wish: WindowWish },
+    /// An app asks for shortcuts that work without focus. `app` is its app id, as the portal knows it;
+    /// it can be empty. The answer is [`Clients::tell_shortcuts`](crate::Clients::tell_shortcuts),
+    /// now or later.
+    ShortcutsAsked {
+        session: ShortcutSession,
+        app: String,
+        shortcuts: Vec<AskedShortcut>,
+    },
+    /// The app gave the shortcuts of `session` back, or is gone. Only for one that was asked for and
+    /// that is not closed.
+    ShortcutsGone { session: ShortcutSession },
 }
 
 impl From<ShellEvent> for ClientEvent {
     fn from(event: ShellEvent) -> Self {
         Self::Shell(event)
+    }
+}
+
+/// Of apps that move the pointer, such as one that shares the screen. Each time is as the app says.
+#[derive(Debug, PartialEq)]
+pub enum InputEvent {
+    PointerMoved {
+        dx: f64,
+        dy: f64,
+        time_ms: u32,
+    },
+    /// The pointer is to be at this place of `screen`, or of all screens together: from 0 to 1 over
+    /// its width and its height. The screen can be gone.
+    PointerPlaced {
+        x: f64,
+        y: f64,
+        screen: Option<OutputId>,
+        time_ms: u32,
+    },
+    PointerButton {
+        /// As in the kernel's `input-event-codes.h`.
+        button: u32,
+        pressed: bool,
+        time_ms: u32,
+    },
+    PointerScrolled(Scroll),
+}
+
+impl From<InputEvent> for ClientEvent {
+    fn from(event: InputEvent) -> Self {
+        Self::Input(event)
     }
 }
 

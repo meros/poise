@@ -13,15 +13,15 @@ use poise_math::{Mat4, Rect, SpringConfig, SpringUnit};
 use poise_scene::{Covers, HitTag, RoundedRect, SceneNodeId, SceneNodeKind, SurfaceSet, ViewCut};
 use poise_shell::{Shell, ShellView, World};
 use poise_types::{OutputId, SurfaceId, WindowId};
+use poise_wayland::WindowView;
 
 use super::PoiseState;
-use crate::protocols::window_view::ViewRequest;
 
 /// The views that clients asked for, and what the scene draws for them.
 #[derive(Debug, Default)]
 pub(crate) struct WindowViews {
     /// What each surface asked for with its last commit, from the bottom up.
-    asked: BTreeMap<SurfaceId, Vec<ViewRequest>>,
+    asked: BTreeMap<SurfaceId, Vec<WindowView>>,
     /// What is drawn on each, in the same order.
     drawn: BTreeMap<On, Vec<DrawnView>>,
     /// The windows that `drawn` shows.
@@ -50,7 +50,7 @@ struct Wanted {
 
 impl Wanted {
     /// `None` without a place, or when the window is gone.
-    fn of(view: &ViewRequest, world: &World) -> Option<Self> {
+    fn of(view: &WindowView, world: &World) -> Option<Self> {
         Some(Self {
             id: view.id,
             window: world.window_by_identifier(&view.window)?,
@@ -194,7 +194,7 @@ impl WindowViews {
 
 impl PoiseState {
     /// The views of `sid` as of the commit it just made.
-    pub(super) fn set_views(&mut self, sid: SurfaceId, views: Vec<ViewRequest>) {
+    pub(super) fn set_views(&mut self, sid: SurfaceId, views: Vec<WindowView>) {
         let same = match self.window_views.asked.get(&sid) {
             Some(before) => *before == views,
             None => views.is_empty(),

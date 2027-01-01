@@ -5,6 +5,7 @@
 //! session. Poise tells the host the protocols it speaks, and what the next Poise needs.
 
 mod channel;
+mod interfaces;
 
 use std::collections::HashMap;
 use std::io;
@@ -33,6 +34,7 @@ use crate::state::{PoiseClientState, PoiseState, SessionLockStatus};
 use channel::wait;
 
 pub use channel::{Channel, HostConnection, SharedChannel};
+pub use interfaces::interfaces;
 
 /// The first frame waits so long for the apps to be back.
 const HOLD_LIMIT: Duration = Duration::from_millis(1500);

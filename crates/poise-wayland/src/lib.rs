@@ -37,6 +37,7 @@
 
 mod activation;
 mod alpha_modifier;
+mod background_effect;
 mod capture;
 mod clients;
 mod color_management;
@@ -44,13 +45,18 @@ mod color_representation;
 mod content_type;
 #[doc(hidden)]
 pub mod dispatch;
+mod effect_shape;
 pub mod event;
 mod fractional_scale;
 mod gamma_control;
+mod global_shortcuts;
+mod globals;
 mod idle_inhibit;
 mod idle_notify;
 mod output_management;
+mod own;
 mod presentation;
+mod region;
 mod said;
 mod screens;
 mod security_context;
@@ -58,7 +64,10 @@ mod serial;
 mod shell;
 mod surfaces;
 mod tearing_control;
+mod virtual_pointer;
+mod window_control;
 mod window_list;
+mod window_view;
 
 pub use activation::Token;
 pub use capture::{
@@ -69,11 +78,13 @@ pub use color_management::ImageId;
 pub use color_representation::{BufferChange, Coding};
 pub use content_type::ContentType;
 pub use event::{
-    CaptureEvent, ClientEvent, Handed, LayerEvent, PopupEvent, SandboxEvent, ScreenEvent,
-    ShellEvent, SurfaceEvent, ToplevelEvent,
+    CaptureEvent, ClientEvent, Handed, InputEvent, LayerEvent, PopupEvent, SandboxEvent,
+    ScreenEvent, ShellEvent, SurfaceEvent, ToplevelEvent,
 };
+pub use globals::globals;
 pub use output_management::{Head, HeadState, HeadWish, LayoutId, LayoutResult, ModeWish};
 pub use presentation::{Flip, Refresh, Shown};
+pub use region::region_steps;
 pub use said::Said;
 pub use screens::ScreenInfo;
 pub use security_context::Sandbox;
@@ -83,7 +94,10 @@ pub use shell::{
     ToplevelAct, ToplevelState, ToplevelWish,
 };
 pub use surfaces::Surfaces;
+pub use virtual_pointer::{Scroll, ScrollAxis};
 pub use wayland_server::backend::ClientId;
+pub use window_control::{ShownWindow, WindowWish};
+pub use window_view::WindowView;
 
 #[doc(hidden)]
 pub use wayland_server;

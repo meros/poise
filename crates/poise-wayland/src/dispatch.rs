@@ -11,6 +11,17 @@ use crate::{ClientEvent, ClientHost, Clients};
 
 /// The objects by their names, for this crate and for [`delegate!`](crate::delegate).
 pub mod wire {
+    pub use crate::own::effect_shape::{
+        wlrfx_background_effect_shape_manager_v1, wlrfx_background_effect_shape_v1,
+    };
+    pub use crate::own::global_shortcuts::{
+        poise_global_shortcut_v1, poise_global_shortcuts_manager_v1,
+        poise_global_shortcuts_session_v1,
+    };
+    pub use crate::own::window_view::{poise_window_view_manager_v1, poise_window_view_v1};
+    pub use wayland_protocols::ext::background_effect::v1::server::{
+        ext_background_effect_manager_v1, ext_background_effect_surface_v1,
+    };
     pub use wayland_protocols::ext::foreign_toplevel_list::v1::server::{
         ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1,
     };
@@ -68,6 +79,9 @@ pub mod wire {
     pub use wayland_protocols::xdg::xdg_output::zv1::server::{
         zxdg_output_manager_v1, zxdg_output_v1,
     };
+    pub use wayland_protocols_wlr::foreign_toplevel::v1::server::{
+        zwlr_foreign_toplevel_handle_v1, zwlr_foreign_toplevel_manager_v1,
+    };
     pub use wayland_protocols_wlr::gamma_control::v1::server::{
         zwlr_gamma_control_manager_v1, zwlr_gamma_control_v1,
     };
@@ -81,8 +95,13 @@ pub mod wire {
     pub use wayland_protocols_wlr::screencopy::v1::server::{
         zwlr_screencopy_frame_v1, zwlr_screencopy_manager_v1,
     };
+    pub use wayland_protocols_wlr::virtual_pointer::v1::server::{
+        zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1,
+    };
     pub use wayland_server::protocol::wl_output;
 
+    pub use ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
+    pub use ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
     pub use ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
     pub use ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1;
     pub use ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
@@ -94,7 +113,14 @@ pub mod wire {
     pub use ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1;
     pub use ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1;
     pub use ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
+    pub use poise_global_shortcut_v1::PoiseGlobalShortcutV1;
+    pub use poise_global_shortcuts_manager_v1::PoiseGlobalShortcutsManagerV1;
+    pub use poise_global_shortcuts_session_v1::PoiseGlobalShortcutsSessionV1;
+    pub use poise_window_view_manager_v1::PoiseWindowViewManagerV1;
+    pub use poise_window_view_v1::PoiseWindowViewV1;
     pub use wl_output::WlOutput;
+    pub use wlrfx_background_effect_shape_manager_v1::WlrfxBackgroundEffectShapeManagerV1;
+    pub use wlrfx_background_effect_shape_v1::WlrfxBackgroundEffectShapeV1;
     pub use wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1;
     pub use wp_alpha_modifier_v1::WpAlphaModifierV1;
     pub use wp_color_management_output_v1::WpColorManagementOutputV1;
@@ -126,6 +152,8 @@ pub mod wire {
     pub use xdg_toplevel::XdgToplevel;
     pub use xdg_wm_base::XdgWmBase;
     pub use xdg_wm_dialog_v1::XdgWmDialogV1;
+    pub use zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1;
+    pub use zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
     pub use zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1;
     pub use zwlr_gamma_control_v1::ZwlrGammaControlV1;
     pub use zwlr_layer_shell_v1::ZwlrLayerShellV1;
@@ -137,6 +165,8 @@ pub mod wire {
     pub use zwlr_output_mode_v1::ZwlrOutputModeV1;
     pub use zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1;
     pub use zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
+    pub use zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
+    pub use zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
     pub use zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
     pub use zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1;
     pub use zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
@@ -151,6 +181,8 @@ pub type Plain = ();
 pub type OfSurface = poise_types::SurfaceId;
 /// The data of an object that belongs to a screen, and of its global. The screen may be gone before it.
 pub type OfScreen = poise_types::OutputId;
+/// The data of an object that its app gave a screen, or none.
+pub type MaybeScreen = Option<OfScreen>;
 /// The data of an object that belongs to a window. The window may be gone before it.
 pub type OfWindow = poise_types::WindowId;
 pub use crate::capture::{CaptureId, CaptureSource, OfSession};
@@ -164,6 +196,8 @@ pub struct OfXdgSurface {
     pub(crate) shell: wire::XdgWmBase,
 }
 pub use crate::output_management::{HeadMode, HeadName, LayoutHead};
+pub use crate::window_view::OfView;
+pub use poise_types::{ShortcutId, ShortcutSession};
 
 /// Writes [`Host`] and [`delegate!`](crate::delegate) from one list. The first `$` is for the macro
 /// that it writes.
@@ -213,11 +247,15 @@ macro_rules! interfaces {
 interfaces! {
     $
     globals {
+        ExtBackgroundEffectManagerV1,
         ExtForeignToplevelImageCaptureSourceManagerV1,
         ExtForeignToplevelListV1,
         ExtIdleNotifierV1,
         ExtImageCopyCaptureManagerV1,
         ExtOutputImageCaptureSourceManagerV1,
+        PoiseGlobalShortcutsManagerV1,
+        PoiseWindowViewManagerV1,
+        WlrfxBackgroundEffectShapeManagerV1,
         WpAlphaModifierV1,
         WpColorManagerV1,
         WpColorRepresentationManagerV1,
@@ -229,15 +267,19 @@ interfaces! {
         XdgActivationV1,
         XdgWmBase,
         XdgWmDialogV1,
+        ZwlrForeignToplevelManagerV1,
         ZwlrGammaControlManagerV1,
         ZwlrLayerShellV1,
         ZwlrOutputManagerV1,
         ZwlrScreencopyManagerV1,
+        ZwlrVirtualPointerManagerV1,
         ZwpIdleInhibitManagerV1,
         ZxdgDecorationManagerV1,
         ZxdgOutputManagerV1,
     }
     objects {
+        ExtBackgroundEffectManagerV1: Plain,
+        ExtBackgroundEffectSurfaceV1: OfSurface,
         ExtForeignToplevelHandleV1: OfWindow,
         ExtForeignToplevelImageCaptureSourceManagerV1: Plain,
         ExtForeignToplevelListV1: Plain,
@@ -249,7 +291,14 @@ interfaces! {
         ExtImageCopyCaptureManagerV1: Plain,
         ExtImageCopyCaptureSessionV1: CaptureId,
         ExtOutputImageCaptureSourceManagerV1: Plain,
+        PoiseGlobalShortcutV1: ShortcutId,
+        PoiseGlobalShortcutsManagerV1: Plain,
+        PoiseGlobalShortcutsSessionV1: ShortcutSession,
+        PoiseWindowViewManagerV1: Plain,
+        PoiseWindowViewV1: OfView,
         WlOutput: OfScreen,
+        WlrfxBackgroundEffectShapeManagerV1: Plain,
+        WlrfxBackgroundEffectShapeV1: OfSurface,
         WpAlphaModifierSurfaceV1: OfSurface,
         WpAlphaModifierV1: Plain,
         WpColorManagementOutputV1: OfScreen,
@@ -281,6 +330,8 @@ interfaces! {
         XdgToplevel: OfSurface,
         XdgWmBase: Plain,
         XdgWmDialogV1: Plain,
+        ZwlrForeignToplevelHandleV1: OfWindow,
+        ZwlrForeignToplevelManagerV1: Plain,
         ZwlrGammaControlManagerV1: Plain,
         ZwlrGammaControlV1: OfScreen,
         ZwlrLayerShellV1: Plain,
@@ -292,6 +343,8 @@ interfaces! {
         ZwlrOutputModeV1: HeadMode,
         ZwlrScreencopyFrameV1: CaptureId,
         ZwlrScreencopyManagerV1: Plain,
+        ZwlrVirtualPointerManagerV1: Plain,
+        ZwlrVirtualPointerV1: MaybeScreen,
         ZwpIdleInhibitManagerV1: Plain,
         ZwpIdleInhibitorV1: Plain,
         ZxdgDecorationManagerV1: Plain,

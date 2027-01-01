@@ -1714,10 +1714,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
- "wayland-backend",
  "wayland-protocols",
- "wayland-protocols-wlr",
- "wayland-scanner",
  "wayland-server",
  "winit",
 ]
@@ -1824,6 +1821,7 @@ dependencies = [
  "poise-shell-float",
  "poise-shell-i3",
  "poise-smithay",
+ "poise-wayland",
  "poise-wm",
  "serde_json",
  "tempfile",
@@ -2119,7 +2117,9 @@ dependencies = [
  "tempfile",
  "wayland-backend",
  "wayland-protocols",
+ "wayland-protocols-misc",
  "wayland-protocols-wlr",
+ "wayland-scanner",
  "wayland-server",
 ]
 

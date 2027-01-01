@@ -42,11 +42,7 @@ use tracing::{debug, info, warn};
 
 use crate::desktop_compat::DesktopCompatState;
 use crate::input_protocols::InputProtocolState;
-use crate::protocols::background_effect::BackgroundEffectGlobalState;
-use crate::protocols::effect_shape::EffectShapeGlobalState;
-use crate::protocols::global_shortcuts::GlobalShortcuts;
 use crate::protocols::toplevel_drag::ToplevelDragState;
-use crate::protocols::window_view::WindowViewGlobalState;
 
 mod buffers;
 mod commands;
@@ -188,12 +184,8 @@ pub struct PoiseState {
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
-    pub effect_shape_state: EffectShapeGlobalState,
-    pub background_effect_state: BackgroundEffectGlobalState,
-    _window_view_state: WindowViewGlobalState,
     /// Windows that the scene draws inside the surfaces of clients.
     pub(crate) window_views: window_views::WindowViews,
-    pub(crate) global_shortcuts: GlobalShortcuts,
     pub input_protocols: InputProtocolState,
     pub(crate) input_devices: crate::input_devices::InputDevices,
     pub desktop_compat: DesktopCompatState,
@@ -288,7 +280,7 @@ pub struct PoiseState {
     /// surface gone can change it. Callbacks become pending only with a commit, so a kept
     /// `false` cannot hide one; a kept `true` costs at most a wakeup (step 7b part 2, item D).
     pending_callbacks_kept: std::cell::Cell<Option<bool>>,
-    /// What `sync_wlr_foreign_toplevels` was last made from: the desktop's build count, the
+    /// What `sync_task_bars` was last made from: the desktop's build count, the
     /// windows' surface facts and how many toplevels there are.
     foreign_toplevels_key: Option<(u64, u64, u64, usize)>,
     /// Changes whenever [`Self::plan`] does.
@@ -477,10 +469,6 @@ impl PoiseState {
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&display_handle);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
-        let effect_shape_state = EffectShapeGlobalState::new::<Self>(&display_handle);
-        let background_effect_state = BackgroundEffectGlobalState::new(&display_handle);
-        let window_view_state = WindowViewGlobalState::new(&display_handle);
-        let global_shortcuts = GlobalShortcuts::new(&display_handle);
         let toplevel_drag = ToplevelDragState::new::<Self>(&display_handle);
         let input_protocols = InputProtocolState::new(&display_handle, &config.input);
         let desktop_compat = DesktopCompatState::new(&display_handle, &primary_selection_state);
@@ -542,11 +530,7 @@ impl PoiseState {
             seat_state,
             data_device_state,
             primary_selection_state,
-            effect_shape_state,
-            background_effect_state,
-            _window_view_state: window_view_state,
             window_views: window_views::WindowViews::default(),
-            global_shortcuts,
             input_protocols,
             input_devices,
             desktop_compat,

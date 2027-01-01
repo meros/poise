@@ -26,13 +26,13 @@ mod generated {
         use wayland_client::backend as wayland_backend;
         use wayland_client::protocol::__interfaces::*;
         wayland_scanner::generate_interfaces!(
-            "../poise-backend/protocols/poise-global-shortcuts-v1.xml"
+            "../poise-wayland/protocols/poise-global-shortcuts-v1.xml"
         );
     }
     use self::__interfaces::*;
 
     wayland_scanner::generate_client_code!(
-        "../poise-backend/protocols/poise-global-shortcuts-v1.xml"
+        "../poise-wayland/protocols/poise-global-shortcuts-v1.xml"
     );
 }
 

@@ -33,6 +33,7 @@ impl ClientHost for PoiseState {
             }
             ClientEvent::Surface(SurfaceEvent::InhibitorsChanged) => self.refresh_idle_inhibit(),
             ClientEvent::Shell(event) => self.shell_event(event),
+            ClientEvent::Input(event) => self.input_event(event),
             ClientEvent::Toplevel(event) => self.toplevel_event(event),
             ClientEvent::Popup(event) => self.popup_event(event),
             ClientEvent::Layer(event) => self.layer_event(event),

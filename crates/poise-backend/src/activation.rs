@@ -243,6 +243,15 @@ impl PoiseState {
                 self.keep_token(token, by_user, place);
             }
             ShellEvent::Activate { surface, token } => self.activate(surface, token),
+            ShellEvent::WindowWished { window, wish } => self.window_wished(window, wish),
+            ShellEvent::ShortcutsAsked {
+                session,
+                app,
+                shortcuts,
+            } => self.ask_for_shortcuts(session, app, shortcuts),
+            ShellEvent::ShortcutsGone { session } => {
+                self.deliver(&Event::ShortcutsGone { session })
+            }
         }
     }
 

@@ -167,7 +167,7 @@ impl PoiseState {
         );
         if self.foreign_toplevels_key != Some(foreign_key) {
             self.foreign_toplevels_key = Some(foreign_key);
-            self.sync_wlr_foreign_toplevels();
+            self.sync_task_bars();
         }
         self.sync_popup_rects();
         self.sync_ime_popup_rects();

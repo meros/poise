@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::time::Duration;
 
-use poise_backend::protocols::tables::interfaces;
+use poise_backend::host::interfaces;
 use poise_harness::raw_client::{A, RawClient};
 use poise_host::app::{App, End};
 use poise_host::control::ClientInfo;
@@ -372,7 +372,7 @@ struct World {
 impl World {
     fn new() -> Self {
         let table = Rc::new(Table::new(interfaces()).unwrap());
-        let globals: Vec<(String, u32)> = poise_backend::protocols::tables::globals()
+        let globals: Vec<(String, u32)> = poise_wayland::globals()
             .iter()
             .map(|i| (i.name.to_owned(), i.version))
             .collect();

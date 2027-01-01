@@ -157,8 +157,9 @@ fn two_effects_for_one_surface_and_one_for_none_are_errors() {
     app.roundtrip();
     app.call(manager, "get_background_effect", vec![A::O(surface)]);
     app.wait(|a| a.error.is_some());
-    let error = format!("{:?}", app.error);
-    assert!(error.contains("already has"), "{error}");
+    let error = app.error.unwrap_or_default();
+    let exists = "ext_background_effect_manager_v1 error 0:";
+    assert!(error.starts_with(exists), "{error}");
 
     let mut app = RawClient::connect(&comp.wayland_socket);
     let manager = app.global("ext_background_effect_manager_v1");
@@ -168,8 +169,9 @@ fn two_effects_for_one_surface_and_one_for_none_are_errors() {
     app.roundtrip();
     app.call(effect, "set_blur_region", vec![A::O(0)]);
     app.wait(|a| a.error.is_some());
-    let error = format!("{:?}", app.error);
-    assert!(error.contains("destroyed"), "{error}");
+    let error = app.error.unwrap_or_default();
+    let gone = "ext_background_effect_surface_v1 error 0:";
+    assert!(error.starts_with(gone), "{error}");
 }
 
 /// The blur is seen: thin stripes behind the region run into each other, and stay sharp outside
