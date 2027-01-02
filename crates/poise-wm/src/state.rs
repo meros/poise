@@ -175,6 +175,8 @@ pub struct WmState {
     /// The input devices for `get_inputs` and `get_seats`, as the engine last told them. Empty
     /// where nobody told.
     pub input_devices: Vec<InputDeviceInfo>,
+    /// As [`Self::input_devices`].
+    pub idle_facts: crate::idle::IdleFacts,
     /// The binding modes of the config. `mode` takes no other; empty when nobody said.
     pub binding_modes: Vec<String>,
     /// What `reload` asks before it says that it worked.
@@ -292,6 +294,7 @@ impl WmState {
             snap: crate::snap::Snap::default(),
             active_binding_trigger: None,
             input_devices: Vec::new(),
+            idle_facts: Default::default(),
             binding_modes: Vec::new(),
             config_check: ConfigCheck::default(),
             seat_name: "seat0".to_string(),

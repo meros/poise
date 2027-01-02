@@ -7,7 +7,7 @@ mod words;
 
 use poise_shell::input_settings::InputChange;
 use poise_types::{
-    BadValue, Border, HideCursor, LookKind, Privacy, Setting, TitleClass, TitleColors,
+    BadValue, Border, HideCursor, InhibitIdle, LookKind, Privacy, Setting, TitleClass, TitleColors,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -314,6 +314,8 @@ pub enum WmCommand {
     /// `poise_private on|always|off|toggle`: keep the window out of shared pictures of the screen.
     /// `None` toggles.
     SetPrivate(Option<Privacy>),
+    /// `inhibit_idle focus|fullscreen|open|none|visible`: when the window keeps the screen awake.
+    SetInhibitIdle(Option<InhibitIdle>),
     /// `poise_private_layer <namespace> on|off|auto`; `None` is `auto`.
     SetPrivateLayer {
         namespace: String,

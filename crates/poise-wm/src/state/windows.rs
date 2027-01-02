@@ -241,6 +241,7 @@ impl WmState {
             dim_inactive: None,
             opacity: 1.0,
             private: Privacy::Off,
+            inhibit_idle: None,
             decoration: DecorationWish::None,
             urgent: false,
             urgent_order: 0,

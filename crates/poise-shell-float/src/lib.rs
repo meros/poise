@@ -457,6 +457,7 @@ impl Shell for FloatShell {
                         frame: placed.frame,
                         shown_scale: 1.0,
                         private: Default::default(),
+                        keeps_awake: false,
                     },
                 );
             }

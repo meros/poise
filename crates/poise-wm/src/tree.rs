@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use poise_math::Rect;
 use poise_shell::DecorationWish;
-use poise_types::{Border, Privacy};
+use poise_types::{Border, InhibitIdle, Privacy};
 use serde::{Deserialize, Serialize};
 
 use crate::command::Direction;
@@ -208,6 +208,9 @@ pub struct WindowMeta {
     /// `poise_private`. [`crate::WmState::privacy_of`] counts the windows it is a dialog of too.
     #[serde(default, skip_serializing_if = "Privacy::is_off")]
     pub private: Privacy,
+    /// `inhibit_idle`; `None` is `none`. [`crate::WmState::keeps_awake`] is what comes of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inhibit_idle: Option<InhibitIdle>,
     /// What its app asks for with `xdg-decoration`. A copy of what the engine knows, so it is in
     /// no session, and undo leaves it.
     #[serde(skip)]
@@ -264,7 +267,7 @@ fn is_unit_scale(scale: &f32) -> bool {
 
 impl WindowMeta {
     /// Take over from `now` what is not the layout's: what the app says of itself, whether it
-    /// wants attention, and that it is private.
+    /// wants attention, that it is private, and that it keeps the screen awake.
     pub(crate) fn keep_facts(&mut self, now: &Self) {
         *self = Self {
             border: self.border,

@@ -73,6 +73,7 @@ whole containers; on what has the focus or what `[criteria]` select.
 | `border none\|normal [<n>]\|pixel [<n>]\|toggle` | As sway, `0` to `20`: `normal` has a title bar and `pixel` none. In the look `edge` a tile has none either way. An app that wants its own title bar keeps it and gets none from Poise; `csd` is read as `normal`. |
 | `gaps <kind> all\|current set\|plus\|minus\|toggle <n>`, `workspace <name> gaps <kind> <n>` | As sway, with `inner`, `outer`, `horizontal`, `vertical`, `top`, `right`, `bottom` and `left`. `workspace <name> gaps` works at once too; in sway only for a workspace that is made later. More than `500` is refused. |
 | `opacity [set\|plus\|minus] <n>` | As sway, with window, border and shadow together. A result below `0` or above `1` is refused. |
+| `inhibit_idle focus\|fullscreen\|open\|visible\|none` | As sway, but for [screens that are off](#idle). |
 | `title_format` | As sway, but for markup and `%sandbox_*`: `<b>` and the like are left out of the format, whatever the `font`, and the sandbox names are empty. What an app puts in its title is never markup. |
 | `kill` | As sway: asks every window of the container to close. |
 | `workspace_layout`, `focus_wrapping` (config) | As sway. |
@@ -100,8 +101,7 @@ it was before it went away. Changes come as `window` events (`move`, `floating`,
 
 - In `get_outputs`: `features`, `hdr`, `allow_tearing`, `max_render_time` and `scale_filter`.
   Outputs in `get_tree` have only `current_workspace` of its fields.
-- On windows: `idle_inhibitors`, `inhibit_idle`, `max_render_time`, `allow_tearing`, `tag` and
-  `sandbox_*`.
+- On windows: `max_render_time`, `allow_tearing`, `tag` and `sandbox_*`.
 
 ### Poise's own events
 
@@ -278,6 +278,12 @@ focus takes it along; one that opens fullscreen on another output does not take 
   that is in use: while a button is down, something is dragged, or an app with the focus has locked
   or confined it. So a binding for a mouse button does not move it, and one for the wheel does. A
   window that closes moves it only if it had the focus.
+
+### Idle
+
+On a screen that `output ... power off` turned off, a window is not in sight. So neither an app there
+that asks for the screen to stay on nor `inhibit_idle fullscreen` or `visible` keeps the session awake.
+In sway they do.
 
 ### Other layouts
 

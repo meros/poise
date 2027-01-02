@@ -7,6 +7,7 @@ pub mod effect;
 pub mod font;
 pub mod glass;
 pub mod id;
+pub mod idle;
 pub mod input;
 pub mod layer;
 pub mod look;
@@ -28,6 +29,7 @@ pub use glass::{
     FillKey, GlassSurfaceKind, LayerEffects, LayerEffectsError, parse_hex_rgb, parse_hex_rgba,
 };
 pub use id::{OutputId, SurfaceId, WindowId};
+pub use idle::InhibitIdle;
 pub use layer::{
     LayerAnchor, LayerArrangement, LayerExclusiveZone, LayerKeyboardInteractivity, LayerMargins,
     LayerPlane, LayerSpec, arrange_layers,

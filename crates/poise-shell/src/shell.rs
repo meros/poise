@@ -387,6 +387,10 @@ pub trait Engine {
     fn input_devices(&mut self) -> Vec<InputDeviceInfo> {
         Vec::new()
     }
+    /// The windows whose app asks that the screen stay on, also those that nobody sees.
+    fn idle_inhibitors(&self) -> BTreeSet<WindowId> {
+        BTreeSet::new()
+    }
     /// Whether `poise-host` relays the shell's IPC socket: its clients connect to the host,
     /// which keeps them over a live switch and connects here for each. The shell then listens
     /// at [`ipc_relay_socket`] of its IPC socket. Known when [`Shell::start`] runs.

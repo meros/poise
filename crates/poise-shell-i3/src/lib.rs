@@ -518,6 +518,8 @@ impl ShellI3 {
         let resizing = self.resizing_window();
         for (window, wp) in &mut self.plan.windows {
             wp.states.resizing = Some(*window) == resizing;
+            // A screen that goes dark changes this, and not the desktop.
+            wp.keeps_awake = self.wm.keeps_awake(*window);
         }
         self.plan.focused_output = self.wm.focused_output;
         // Until the user lets go, no window has the keyboard ([`window_switcher`]).

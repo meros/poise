@@ -199,6 +199,7 @@ impl WmState {
             snap: self.snap.clone(),
             active_binding_trigger: self.active_binding_trigger.clone(),
             input_devices: self.input_devices.clone(),
+            idle_facts: self.idle_facts.clone(),
             binding_modes: self.binding_modes.clone(),
             config_check: self.config_check.clone(),
             seat_name: self.seat_name.clone(),

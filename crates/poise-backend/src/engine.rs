@@ -108,6 +108,10 @@ impl Engine for PoiseState {
         self.input_device_infos()
     }
 
+    fn idle_inhibitors(&self) -> BTreeSet<WindowId> {
+        self.windows_with_idle_inhibitors()
+    }
+
     fn fd_watch(&self) -> Option<FdWatch> {
         Some(self.fd_watch.clone())
     }

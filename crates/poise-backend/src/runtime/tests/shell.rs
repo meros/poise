@@ -90,6 +90,7 @@ impl Shell for TestShell {
                 frame,
                 shown_scale: 1.0,
                 private: Default::default(),
+                keeps_awake: false,
             };
             self.plan.windows.insert(window, plan);
         }

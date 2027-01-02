@@ -127,7 +127,7 @@ pub struct SessionFacts {
 /// the backend.
 pub trait IpcHost {
     fn wm(&mut self) -> &mut WmState;
-    /// Also brings `WmState::input_devices` up to date.
+    /// Also brings `WmState::input_devices` and `WmState::idle_facts` up to date.
     fn session_facts(&mut self) -> SessionFacts;
     /// What became of the config when it was last read.
     fn config_report(&self) -> &poise_types::ConfigReport;

@@ -90,7 +90,7 @@ keeps what you changed with commands since the config was last read:
 | `output`: `bg`, `mode`, `scale`, `position`, `transform`, `adaptive_sync`, `sdr_brightness`, `overlays`, `hdr off`, `enable`, `disable`, `power` | Yes, also when a program such as kanshi set them |
 | `output ... hdr on` | Over a switch. After a crash or a fallback HDR starts off, even if the config turns it on, and a box on the screen says so. A `reload` turns it on again. One hang does not turn it off if HDR had worked for 10 seconds; a second hang within 10 minutes does |
 | Other settings, such as `input`, `gaps`, `corner_radius`, `poise_look`, `client.*`, `for_window` and `layer_effects` | Yes |
-| `blur`, `shadows`, `poise_window_scale`, `poise_window_zoom`, `border`, `title_format`, marks | Yes, with the window |
+| `blur`, `shadows`, `poise_window_scale`, `poise_window_zoom`, `border`, `title_format`, `inhibit_idle`, marks | Yes, with the window |
 
 A `reload` goes back to the config, with [a few exceptions](SETTINGS.md#what-a-reload-keeps).
 

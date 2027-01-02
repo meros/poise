@@ -462,12 +462,12 @@ mod tests {
         let path = std::env::temp_dir().join(format!("poise-noted-{}.sock", std::process::id()));
         let mut server = IpcServer::bind(&path).expect("bind");
         assert!(!server.note_without_effect("border none; opacity 0.5"));
-        assert!(server.note_without_effect("[app_id=x] inhibit_idle open"));
+        assert!(server.note_without_effect("[app_id=x] allow_tearing yes"));
         assert!(
-            !server.note_without_effect("inhibit_idle focus"),
+            !server.note_without_effect("allow_tearing no"),
             "said before"
         );
-        assert!(server.note_without_effect("inhibit_idle open, border csd"));
+        assert!(server.note_without_effect("allow_tearing yes, border csd"));
         assert_eq!(server.without_effect.len(), 2);
         drop(server);
         let _ = std::fs::remove_file(path);

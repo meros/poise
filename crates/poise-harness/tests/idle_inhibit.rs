@@ -1,10 +1,11 @@
 //! Tier 3: an idle inhibitor (`zwp_idle_inhibitor_v1`, what a browser tab playing video or a
 //! video call uses) keeps the screen awake only while its surface is visible on an output that is
-//! on, as in sway. A hidden tab must not keep the screen awake.
+//! on, as in sway. A hidden tab must not keep the screen awake. And the user's rules
+//! (`inhibit_idle`) for apps that do not ask.
 
 use std::os::unix::net::UnixStream;
 
-use poise_harness::common::still_config;
+use poise_harness::common::{find_app, still_config};
 use poise_harness::shm::{shm_buffer, solid};
 use poise_harness::{HeadlessCompositor, wait};
 use serde_json::Value;
@@ -153,6 +154,125 @@ fn while_locked_only_a_lock_surface_inhibitor_counts() {
     locker.unlock();
     let v = wait_inhibited(&comp, true);
     assert_eq!(v["visible"], 1, "unlocked: the video counts again: {v}");
+}
+
+/// What `get_tree` says of the window `app`: `inhibit_idle`, and the two `idle_inhibitors`.
+fn told(comp: &HeadlessCompositor, app: &str) -> (bool, String, String) {
+    let node = find_app(&comp.get_tree(), app).expect("the window").clone();
+    let by = node.idle_inhibitors.expect("idle_inhibitors");
+    (
+        node.inhibit_idle.expect("inhibit_idle"),
+        by.user,
+        by.application,
+    )
+}
+
+/// `inhibit_idle`: each of its modes, as in sway's `sway_idle_inhibit_v1_is_active`. The app itself
+/// asks for nothing.
+#[test]
+fn a_rule_keeps_the_screen_awake_as_it_says() {
+    let comp = HeadlessCompositor::start_with_config(640, 360, still_config());
+    run(
+        &comp,
+        "for_window [app_id=game] inhibit_idle fullscreen; workspace 1",
+    );
+    let mut game = Client::connect(&comp.wayland_socket);
+    game.open_toplevel("game");
+    let mut other = Client::connect(&comp.wayland_socket);
+    other.open_toplevel("other");
+    let is = |want: bool, mode: &str, when: &str| {
+        let v = wait_inhibited(&comp, want);
+        assert_eq!(v["by_rule"], i32::from(want), "{mode}, {when}: {v}");
+        let want = (want, mode.to_string(), "none".to_string());
+        assert_eq!(told(&comp, "game"), want, "{mode}, {when}");
+    };
+    is(false, "fullscreen", "a tile");
+    run(&comp, "[app_id=game] fullscreen enable");
+    is(true, "fullscreen", "fullscreen");
+    run(&comp, "workspace 2");
+    is(false, "fullscreen", "on a workspace that is not shown");
+    run(&comp, "workspace 1");
+    is(true, "fullscreen", "back");
+    run(&comp, "output * power off");
+    is(false, "fullscreen", "the screen is off");
+    run(&comp, "output * power on; [app_id=game] fullscreen disable");
+    is(false, "fullscreen", "a tile again");
+
+    run(&comp, "[app_id=game] inhibit_idle visible");
+    is(true, "visible", "beside the other");
+    run(&comp, "workspace 2");
+    is(false, "visible", "on a workspace that is not shown");
+
+    run(&comp, "[app_id=game] inhibit_idle focus");
+    is(false, "focus", "on a workspace that is not shown");
+    run(&comp, "[app_id=game] focus");
+    is(true, "focus", "focused");
+    run(&comp, "[app_id=other] focus");
+    is(false, "focus", "visible, without the focus");
+
+    run(&comp, "[app_id=game] inhibit_idle open");
+    is(true, "open", "visible");
+    run(&comp, "workspace 2");
+    is(true, "open", "on a workspace that is not shown");
+    run(&comp, "[app_id=game] move scratchpad");
+    is(true, "open", "in the scratchpad");
+    run(&comp, "[app_id=game] inhibit_idle none");
+    is(false, "none", "in the scratchpad");
+    // No layout changes there, and it counts at once.
+    run(&comp, "[app_id=game] inhibit_idle open");
+    is(true, "open", "in the scratchpad again");
+    drop(game);
+    wait_inhibited(&comp, false);
+}
+
+/// An app that asks and a rule are told apart, and either is enough.
+#[test]
+fn an_app_and_a_rule_each_count() {
+    let comp = HeadlessCompositor::start_with_config(640, 360, still_config());
+    let mut video = Client::connect(&comp.wayland_socket);
+    video.open_toplevel("video");
+    let of = |user: &str, application: &str| (true, user.to_string(), application.to_string());
+    video.inhibit_idle();
+    wait_inhibited(&comp, true);
+    assert_eq!(told(&comp, "video"), of("none", "enabled"));
+    run(&comp, "[app_id=video] inhibit_idle visible");
+    assert_eq!(told(&comp, "video"), of("visible", "enabled"));
+    run(&comp, "[app_id=video] inhibit_idle none");
+    assert_eq!(wait_inhibited(&comp, true)["by_rule"], 0, "the app asks");
+    run(&comp, "workspace 2");
+    wait_inhibited(&comp, false);
+    let hidden = (false, "none".to_string(), "enabled".to_string());
+    assert_eq!(told(&comp, "video"), hidden);
+}
+
+/// No rule keeps a locked session awake, from the request to lock on, and not one that is made
+/// while it is locked.
+#[test]
+fn no_rule_keeps_a_locked_session_awake() {
+    for mode in ["focus", "fullscreen", "open", "visible"] {
+        let comp = HeadlessCompositor::start_with_config(640, 360, still_config());
+        let mut game = Client::connect(&comp.wayland_socket);
+        game.open_toplevel("game");
+        run(&comp, "fullscreen enable");
+        run(&comp, &format!("[app_id=game] inhibit_idle {mode}"));
+        wait_inhibited(&comp, true);
+
+        let mut locker = Client::connect(&comp.wayland_socket);
+        locker.lock();
+        let v = wait_inhibited(&comp, false);
+        assert_eq!(v["by_rule"], 0, "{mode}: {v}");
+        let asleep = (false, mode.to_string(), "none".to_string());
+        assert_eq!(told(&comp, "game"), asleep);
+        locker.map_lock_surface();
+        run(
+            &comp,
+            &format!("[app_id=game] inhibit_idle none; [app_id=game] inhibit_idle {mode}"),
+        );
+        let v = idle(&comp);
+        assert_eq!(v["inhibited"], false, "{mode}, set while locked: {v}");
+        locker.unlock();
+        wait_inhibited(&comp, true);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

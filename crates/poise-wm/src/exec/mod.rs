@@ -210,6 +210,19 @@ impl WmState {
             WmCommand::SetWindowDim(amount) => {
                 self.edit_window(target, |meta| meta.dim_inactive = Some(amount))
             }
+            WmCommand::SetInhibitIdle(mode) => {
+                // As in sway, not for all that is in a container.
+                let leaf = |id: NodeId| self.containers.get(&id)?.as_leaf();
+                let Some(window) = target.container.and_then(leaf).map(|meta| meta.window) else {
+                    return Err(CommandError::Invalid(
+                        "Only views can have idle inhibitors".to_string(),
+                    ));
+                };
+                self.edit_window(target, |meta| meta.inhibit_idle = mode)?;
+                // It may be out of sight, where no layout changes.
+                events.push(WmEvent::WindowMetadataChanged { window });
+                Ok(())
+            }
             WmCommand::SetPrivate(private) => {
                 let now = self.first_window(target).map(|meta| meta.private);
                 let next = private.unwrap_or(match now.unwrap_or_default() {

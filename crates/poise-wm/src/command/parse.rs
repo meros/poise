@@ -3,7 +3,8 @@
 use poise_shell::input_settings::{InputChange, InputProblem};
 use poise_types::setting::{border_width, number};
 use poise_types::{
-    BadValue, Border, HideCursor, LookKind, PartStyles, Privacy, Setting, TitleClass, TitleColors,
+    BadValue, Border, HideCursor, InhibitIdle, LookKind, PartStyles, Privacy, Setting, TitleClass,
+    TitleColors,
 };
 
 use super::elsewhere::{CONFIG_ONLY, config_only, is_word_of_sway_only};
@@ -185,6 +186,13 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             _ => Err(expected("poise_private on|always|off|toggle")),
         }
         .map(WmCommand::SetPrivate),
+        "inhibit_idle" => match rest.as_slice() {
+            ["none"] => Some(None),
+            [word] => InhibitIdle::parse(word).map(Some),
+            _ => None,
+        }
+        .map(WmCommand::SetInhibitIdle)
+        .ok_or_else(|| expected("inhibit_idle focus|fullscreen|open|none|visible")),
         "poise_private_layer" => parse_private_layer(&rest)
             .map(|(namespace, private)| WmCommand::SetPrivateLayer { namespace, private })
             .ok_or_else(|| expected("poise_private_layer <namespace> on|off|auto")),

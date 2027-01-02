@@ -24,6 +24,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **Programs such as `wlopm` turn screens off and on:** Poise now has the protocol that they use
   (`wlr-output-power-management`), beside `output <name> power off`. They also hear when a command or the lid turns a
   screen off.
+- **A window can keep the screen awake although its app does not ask for it:** `for_window [app_id=".*"] inhibit_idle
+  fullscreen` in the config works as in sway, for games and players. `focus`, `visible` and `open` work too. While the
+  session is locked no rule counts. `get_tree` tells of it with `inhibit_idle` and `idle_inhibitors`.
 - **Input methods:** When an app started, the app in front could hear a second time that you type into it. Now it hears
   so once. Poise is now tested with a real fcitx5, in Japanese and Chinese. A key that the input method took is not
   held for the window you go to next, and when the input method ends, no window hears that key come up. When an app

@@ -12,30 +12,47 @@
 //! an inhibitor on a mapped lock surface counts, as in sway 1.12 (`sway_idle_inhibit_v1_is_active`):
 //! a video playing behind the lock screen must not keep the screen lit.
 //!
+//! The user can have a window keep the screen awake too, with a rule (`inhibit_idle`). The shell says
+//! which ones do now ([`poise_shell::WindowPlan::keeps_awake`]). They never count while the session
+//! is locked.
+//!
 //! Visibility changes with the tree, so `refresh_idle_inhibit` runs at the end of every
 //! `sync_scene`: after workspace switches, closes, scratchpad moves, tab changes, fullscreen,
 //! output power changes, lock, unlock and commits (a lock surface getting its buffer). It only
 //! tells the idle notifier when the answer changes.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
-use poise_types::{OutputId, SurfaceId};
+use poise_types::{OutputId, SurfaceId, WindowId};
 use serde_json::{Value, json};
 use smithay::reexports::wayland_server::Resource;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::get_parent;
 use tracing::info;
 
 use crate::state::PoiseState;
 
+/// The window or layer surface that `surface` belongs to: a subsurface counts as that.
+fn root_of(surface: &WlSurface) -> WlSurface {
+    std::iter::successors(Some(surface.clone()), get_parent)
+        .last()
+        .expect("it starts with one")
+}
+
 impl PoiseState {
     /// Tell the idle notifier whether a visible inhibitor exists, if that changed.
     pub(crate) fn refresh_idle_inhibit(&mut self) {
         let active = self.active_idle_inhibitors();
-        let inhibited = active > 0;
+        let by_rule = self.kept_awake_by_rule();
+        let inhibited = active + by_rule > 0;
         if inhibited != self.idle_inhibited {
             self.idle_inhibited = inhibited;
             let inhibitors = self.clients.idle_inhibitors().count();
-            info!(inhibited, active, inhibitors, "idle inhibition changed");
+            info!(
+                inhibited,
+                active, by_rule, inhibitors, "idle inhibition changed"
+            );
             self.clients.keep_awake(inhibited, self.now_ms());
         }
     }
@@ -65,16 +82,30 @@ impl PoiseState {
             .count()
     }
 
+    /// How many windows keep the screen awake by rule.
+    fn kept_awake_by_rule(&self) -> usize {
+        if self.is_session_locked() {
+            return 0;
+        }
+        let windows = self.plan.windows.values();
+        windows.filter(|plan| plan.keeps_awake).count()
+    }
+
+    pub(crate) fn windows_with_idle_inhibitors(&self) -> BTreeSet<WindowId> {
+        let surfaces = self.clients.idle_inhibitors();
+        let objects = surfaces.filter_map(|id| self.clients.surfaces.object(id));
+        objects
+            .filter(|surface| surface.is_alive())
+            .filter_map(|surface| self.window_of(&root_of(surface)))
+            .collect()
+    }
+
     fn idle_inhibitor_counts(&self, surface: SurfaceId) -> bool {
         let surface = self.clients.surfaces.object(surface);
         let Some(surface) = surface.filter(|s| s.is_alive()) else {
             return false;
         };
-        // Subsurfaces count as their root: the window or layer surface they belong to.
-        let mut root = surface.clone();
-        while let Some(parent) = get_parent(&root) {
-            root = parent;
-        }
+        let root = root_of(surface);
         if self.is_session_locked() {
             let root = self.clients.surfaces.id(&root);
             return root
@@ -103,6 +134,7 @@ impl PoiseState {
             "inhibited": self.idle_inhibited,
             "inhibitors": self.clients.idle_inhibitors().count(),
             "visible": self.active_idle_inhibitors(),
+            "by_rule": self.kept_awake_by_rule(),
         })
     }
 }

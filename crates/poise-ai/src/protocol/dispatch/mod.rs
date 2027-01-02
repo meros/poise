@@ -239,6 +239,8 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::SetWorkspaceTitle { .. }
         | WmCommand::Pin(_)
         | WmCommand::PutAwayMarks { .. }
+        // The session would not lock by itself.
+        | WmCommand::SetInhibitIdle(_)
         | WmCommand::ReloadConfig
         | WmCommand::LayerEffects { .. }
         | WmCommand::Undo
