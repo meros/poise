@@ -165,6 +165,7 @@ protocols! {
     keyboard { } keeps keyboard: Keyboard;
     lock { ExtSessionLockManagerV1 } keeps locks: Locks;
     output_management { ZwlrOutputManagerV1 } keeps output_management: OutputManagement;
+    output_power { ZwlrOutputPowerManagerV1 } keeps output_powers: Powers for each screen;
     pen { ZwpTabletManagerV2 } keeps pens: Pens;
     presentation { WpPresentation } keeps feedbacks: Feedbacks;
     screens { ZxdgOutputManagerV1 };

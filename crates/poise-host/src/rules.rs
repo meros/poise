@@ -61,6 +61,8 @@ const ONCE: &[(&str, &[&str])] = &[
         ],
     ),
     ("zwp_tablet_tool_v2", &["set_cursor"]),
+    // The next Poise knows which screens are off, also those that somebody else changed since.
+    ("zwlr_output_power_v1", &["set_mode"]),
 ];
 
 const EACH: &[(&str, &[&str])] = &[
@@ -127,6 +129,7 @@ const ENDS: &[(&str, &[&str])] = &[
     ("ext_session_lock_v1", &["finished"]),
     ("zwlr_layer_surface_v1", &["closed"]),
     ("zwlr_gamma_control_v1", &["failed"]),
+    ("zwlr_output_power_v1", &["failed"]),
     ("wl_data_source", &["cancelled", "dnd_finished"]),
     ("zwp_primary_selection_source_v1", &["cancelled"]),
     ("zwlr_data_control_source_v1", &["cancelled"]),

@@ -312,6 +312,9 @@ pub enum ScreenEvent {
         screen: OutputId,
         table: Option<Vec<u16>>,
     },
+    /// An app wants `screen` on or off. It hears of the change when the screen is so:
+    /// [`ScreenInfo::lit`](crate::ScreenInfo::lit).
+    PowerAsked { screen: OutputId, on: bool },
 }
 
 impl From<ScreenEvent> for ClientEvent {

@@ -77,6 +77,7 @@ the next login.
 | Animations | Jump to their end |
 | Screen recording and sharing | Stop. Start them again in the app |
 | Night light (`wlr-gamma-control`) | Stays |
+| Screens that are off | Stay off |
 | Undo history, sessions of AI agents | Lost. Clients of `POISE_AI_SOCK` connect again |
 
 ### Settings

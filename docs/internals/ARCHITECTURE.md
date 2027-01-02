@@ -277,7 +277,7 @@ switching on a virtual screen.
 - **Wayland, in `poise-wayland`.** Protocols move there one after the other
   ([#265](https://github.com/meros/poise/issues/265)). There are `xdg-activation`, content type,
   fractional scale, idle inhibit, idle notify, presentation time, security context, the screens (`wl_output`,
-  `xdg-output`, output management, gamma control), capture (`wlr-screencopy`, `ext-image-copy-capture`), the
+  `xdg-output`, output management, output power, gamma control), capture (`wlr-screencopy`, `ext-image-copy-capture`), the
   list of windows (`ext-foreign-toplevel-list`), window control for bars (`wlr-foreign-toplevel-management`),
   panels (`wlr-layer-shell`), colours (colour management, colour representation), the alpha modifier,
   tearing control, blur and glass (`ext-background-effect` and the shapes for it), and the virtual pointer.
@@ -299,7 +299,7 @@ switching on a virtual screen.
   `Clients` and a host that writes down what it hears; each takes a few milliseconds and starts no Poise.
 - **Wayland, the rest.** The adapters are in `poise-backend/src/protocols/` and `poise-backend/src/state/`. A
   client from a sandbox (`wp-security-context-v1`) does not see the protocols for capture, injected
-  input and window lists. `ext-workspace`, `xdg-foreign`, `fifo` and `commit-timing` are not
+  input, window lists and the settings of the screens. `ext-workspace`, `xdg-foreign`, `fifo` and `commit-timing` are not
   implemented.
 - **`SWAYSOCK`** speaks sway's IPC, so `swaymsg`, bars and scripts work.
 - **`POISE_AI_SOCK`** is JSON-RPC for agents ([AI_AGENTS.md](../AI_AGENTS.md)). A program that connects

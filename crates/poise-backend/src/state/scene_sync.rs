@@ -40,8 +40,12 @@ impl PoiseState {
             let screens: Vec<Rect> = self.world.outputs().map(|(_, o)| o.rect).collect();
             self.scene.damage.add_rects(screens);
         }
+        let power_changes = self.plan.outputs_off != plan.outputs_off;
         self.plan.clone_from(plan);
         self.plan_rev += 1;
+        if power_changes {
+            self.tell_screens();
+        }
         true
     }
 

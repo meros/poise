@@ -168,6 +168,12 @@ pub enum Event {
         frame_us: u64,
         direct_scanout: bool,
     },
+    /// A program asks that the display of `output` go on or off. A shell that does so says it in
+    /// [`crate::Plan::outputs_off`], and with [`crate::Effect::OutputPower`].
+    OutputPowerAsked {
+        output: OutputId,
+        on: bool,
+    },
     /// The display of `output` took a power change or refused it (`power`: it is lit): what
     /// the shell reports may need correcting.
     OutputPowered {

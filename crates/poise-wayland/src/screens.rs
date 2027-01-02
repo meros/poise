@@ -43,6 +43,8 @@ pub struct ScreenInfo {
     pub colors: ColorDescription,
     /// Entries in each of its three gamma ramps. 0: it has none.
     pub gamma_size: u32,
+    /// It is on. A screen that is off is still there, and apps keep their place on it.
+    pub lit: bool,
 }
 
 impl ScreenInfo {
@@ -261,6 +263,7 @@ impl Screens {
         };
         old.colors.clone_from(&screen.info.colors);
         old.gamma_size = screen.info.gamma_size;
+        old.lit = screen.info.lit;
         if *old != screen.info {
             screen.send_changes(&old);
         }
