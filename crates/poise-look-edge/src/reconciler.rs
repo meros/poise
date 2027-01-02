@@ -354,6 +354,15 @@ impl SceneReconciler {
         self.resize_crossfades.contains_key(&window)
     }
 
+    /// Whether `window` still cross-fades to another size at `now_ms`. One that is over may not have
+    /// been taken away yet: that takes a pass that draws the window.
+    pub(crate) fn still_resizes(&self, window: WindowId, scene: &SceneGraph, now_ms: u64) -> bool {
+        self.resize_crossfades.get(&window).is_some_and(|rc| {
+            let group = self.group_node_for_window(window);
+            rc.fade(now_ms) < 1.0 || group.is_some_and(|g| scene.frame_moves(g))
+        })
+    }
+
     #[must_use]
     pub fn has_active_open_anim(&self, window: WindowId) -> bool {
         self.open_anims.contains_key(&window)
@@ -817,7 +826,7 @@ impl SceneReconciler {
         }
         self.step_journeys(desktop, scene, now_ms);
         self.loosen_windows(desktop, scene);
-        self.step_passages(desktop, world, around.held, scene);
+        self.step_passages(desktop, world, around.held, scene, now_ms);
 
         // Settle: the engine's held windows and the tiled windows of their spaces keep their old
         // rects; new windows wait until they are let go and have content.
