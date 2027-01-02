@@ -129,6 +129,7 @@ impl SceneReconciler {
         world: &World,
         held: &BTreeSet<WindowId>,
         scene: &SceneGraph,
+        now_ms: u64,
     ) {
         let mut passages = std::mem::take(&mut self.passages);
         let before = passages.spaces.len();
@@ -145,7 +146,7 @@ impl SceneReconciler {
                 Part::Sinks => is_plain(space) && !space.view.is_visible(),
                 Part::Travels | Part::Rises => shows_plainly(space),
             };
-            holds && !(p.runs && self.has_arrived(desktop, *id, p.part, scene))
+            holds && !(p.runs && self.has_arrived(desktop, *id, p.part, scene, now_ms))
         });
         passages.ended = passages.spaces.len() < before;
         if moves {
@@ -243,7 +244,14 @@ impl SceneReconciler {
     }
 
     /// Whether nothing of a passage that runs moves any more.
-    fn has_arrived(&self, desktop: &Desktop, id: SpaceId, part: Part, scene: &SceneGraph) -> bool {
+    fn has_arrived(
+        &self,
+        desktop: &Desktop,
+        id: SpaceId,
+        part: Part,
+        scene: &SceneGraph,
+        now_ms: u64,
+    ) -> bool {
         self.space_settled(id, scene)
             && self
                 .space_clip(id)
@@ -255,7 +263,7 @@ impl SceneReconciler {
                     .all(|p| {
                         self.group_node_for_window(p.window)
                             .is_none_or(|group| !scene.frame_moves(group))
-                            && !self.has_active_resize_crossfade(p.window)
+                            && !self.still_resizes(p.window, scene, now_ms)
                     }))
     }
 }

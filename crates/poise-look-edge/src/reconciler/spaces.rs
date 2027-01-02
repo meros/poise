@@ -82,8 +82,9 @@ impl SceneReconciler {
     }
 
     /// What has faded out since the last frame was not seen any more when the news came, and what
-    /// has come to rest was there, however long ago that frame was.
-    pub(super) fn catch_up(&mut self, scene: &SceneGraph, now_ms: u64) {
+    /// has come to rest was there, however long ago that frame was. What something fullscreen
+    /// covers is in its place, also when the news is that it waits.
+    pub(super) fn catch_up(&mut self, scene: &mut SceneGraph, now_ms: u64) {
         for (&window, seen) in &mut self.window_visuals {
             if !seen.last_visible {
                 continue;
@@ -97,6 +98,10 @@ impl SceneReconciler {
             }
             if self.covers.has_faded(window, now_ms) {
                 (seen.last_visible, seen.under_cover) = (false, true);
+                if let Some(nodes) = self.window_nodes.get(&window).filter(|n| !n.loose) {
+                    let corner = self.config.corner_exponent;
+                    scene.move_frame(nodes.group_node, seen.goal, None, corner, Transition::Jump);
+                }
             }
         }
         let nodes = &self.window_nodes;
@@ -312,12 +317,12 @@ impl SceneReconciler {
                 let on = (desktop, world);
                 let transition =
                     self.enter(on, (space, target), (group, new), transition, scene, now_ms);
-                // A strip is scrolled together with its windows, so it waits when they do. What
-                // fingers let go of does not: it goes back from where they had it.
+                // A strip is scrolled together with its windows, so it waits when they do, also
+                // while its workspace comes into sight or goes to another output. What fingers let
+                // go of does not: it goes back from where they had it.
                 let stays = waits
                     || self.settle.holds(Some(space.id))
                         && !scene.view_held(group)
-                        && part.is_none()
                         && matches!(target.motion, Motion::Settle | Motion::SettleFast)
                         && passage::shows_plainly(space)
                         && seen.is_some_and(|s| s.plain.is_some());

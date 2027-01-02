@@ -4,10 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_desktop::{Desktop, Motion};
+use poise_desktop::{Desktop, Item, Motion};
 use poise_look_edge::{ReconcilerConfig, Surroundings};
 use poise_math::Rect;
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId};
+use poise_shell::Edges;
 use poise_testkit::{LookRig, world_of};
 use poise_types::OutputTransform;
 use poise_types::WindowId;
@@ -57,6 +58,15 @@ const STEPS: &[&str] = &[
     "poise_engine dwindle",
     "poise_engine scrolling",
     "poise_engine manual-tree",
+];
+
+/// The steps that lay out a workspace anew.
+const LAYOUTS: &[&str] = &[
+    "poise_engine master-stack",
+    "poise_engine dwindle",
+    "poise_engine scrolling",
+    "poise_engine manual-tree",
+    "layout toggle split",
 ];
 
 /// The place, the size and the scroll each rest within a quarter of a pixel of their goals.
@@ -465,6 +475,111 @@ fn a_resize_key_after_a_move_is_as_fast_at_any_frame_rate() {
     other_frames(&script, &[0.05; 4]).expect("the same");
 }
 
+/// A window that something fullscreen covers is in its place at once. It does not go on gliding
+/// there when it has to wait before a frame has shown it covered.
+#[test]
+fn a_window_covered_on_its_way_is_in_its_place_at_any_frame_rate() {
+    let script = script(&[
+        ("move left", 0, 0, 0.25),
+        ("[title=%] fullscreen toggle", 3, 12, 2.061_154_6),
+        ("[title=%] focus", 2, 0, 2.304_33),
+    ]);
+    other_frames(&script, &[0.05; 4]).expect("the same");
+}
+
+/// A strip waits for its clients, whether or not its workspace has just arrived on another output.
+#[test]
+fn a_strip_waits_after_a_move_to_another_output_at_any_frame_rate() {
+    let script = script(&[
+        ("move workspace to output right", 0, 60, 0.25),
+        ("poise_engine scrolling", 0, 0, 2.4),
+    ]);
+    other_frames(&script, &[0.05; 4]).expect("the same");
+}
+
+/// What floats waits for the tiles only while their workspace goes to another output. That is over
+/// when the last cross-fade is, also when no frame has shown its end yet.
+#[test]
+fn a_move_to_another_output_is_over_at_any_frame_rate() {
+    // How far it goes in the frame after a key that comes `key` ms after the move.
+    let goes_left = |key: u32, frame: f64| {
+        let mut desk = Desk::new();
+        desk.wm.run_commands("floating toggle");
+        desk.look();
+        desk.rest();
+        let floats = (desk.desktop.placements())
+            .find(|p| p.plan.states.tiled == Edges::NONE)
+            .map(|p| p.window)
+            .expect("it floats");
+        desk.wm.run_commands("move workspace to output right");
+        desk.look();
+        let run = |desk: &mut Desk, ms: f64| {
+            for _ in 0..(ms / frame).round() as u32 {
+                desk.frame(frame / 1000.0);
+            }
+        };
+        let key = f64::from(key);
+        let last = (key / frame).floor() * frame;
+        run(&mut desk, last);
+        desk.scene.begins_after((key - last) / 1000.0);
+        desk.held = desk.windows.iter().copied().collect();
+        desk.held.remove(&floats);
+        let before = desk.drawn()[&floats].rect.x;
+        desk.wm.run_commands("move left 200 px");
+        desk.look();
+        run(&mut desk, (key / 50.0).ceil() * 50.0 + 50.0 - last);
+        before - desk.drawn()[&floats].rect.x
+    };
+    for key in (505..700).step_by(10) {
+        let (smooth, slow) = (goes_left(key, 50.0 / 12.0), goes_left(key, 50.0));
+        assert!(
+            (smooth - slow).abs() < 1.0,
+            "{key} ms: {smooth} and {slow} px"
+        );
+    }
+}
+
+/// The windows of a workspace wait for their clients while it goes to another output or comes into
+/// sight. Its strip is not scrolled away with them meanwhile.
+#[test]
+fn a_strip_waits_for_its_clients_also_while_its_workspace_moves() {
+    for (from, to) in [
+        ("workspace 1", "move workspace to output right"),
+        ("workspace 2", "workspace 1"),
+    ] {
+        for frames in [1, 6, 12, 24] {
+            let mut desk = Desk::new();
+            desk.wm.run_commands(from);
+            desk.look();
+            desk.rest();
+            desk.wm.run_commands(to);
+            for _ in 0..frames {
+                desk.frame(1.0 / 60.0);
+            }
+            let laid_out: Vec<_> = (desk.desktop.placements())
+                .filter(|p| desk.desktop.is_visible(&Item::Window((*p).clone())))
+                .map(|p| (p.window, p.outer))
+                .collect();
+            desk.held = desk.windows.iter().copied().collect();
+            desk.wm.run_commands("poise_engine scrolling");
+            for _ in 0..90 {
+                desk.frame(1.0 / 60.0);
+            }
+            let drawn = desk.drawn();
+            for (window, place) in laid_out {
+                let now = drawn.get(&window).map(|d| d.rect);
+                assert!(
+                    now.is_some_and(|r| r.approx_eq(place, 1.0)),
+                    "{to}, {frames} frames: {window:?} waits at {now:?}, not {place:?}"
+                );
+            }
+            desk.held.clear();
+            desk.look();
+            desk.rest();
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(cases(48)))]
 
@@ -487,6 +602,32 @@ proptest! {
         desk.held.clear();
         desk.look();
         desk.rest();
+    }
+
+    /// While the clients wait, another layout changes nothing: what is drawn goes on as if it had
+    /// not been told. What is fullscreen is left out: it does not wait.
+    #[test]
+    fn a_layout_that_waits_moves_nothing(
+        script in steps(8),
+        layout in prop::sample::select(LAYOUTS),
+    ) {
+        let (mut told, mut not_told) = (Desk::new(), Desk::new());
+        for desk in [&mut told, &mut not_told] {
+            for step in script.iter().filter(|s| !STEPS[s.0].contains("fullscreen")) {
+                desk.step(*step);
+                for _ in 0..step.2 {
+                    desk.frame(1.0 / 60.0);
+                }
+            }
+            desk.held = desk.windows.iter().copied().collect();
+            desk.look();
+        }
+        told.wm.run_commands(layout);
+        for _ in 0..40 {
+            told.frame(1.0 / 60.0);
+            not_told.frame(1.0 / 60.0);
+            same(&not_told.drawn(), &told.drawn(), &BTreeSet::new(), 0.6, layout)?;
+        }
     }
 
     /// From rest, every edge of a window that stays under its node goes straight to its goal.

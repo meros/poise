@@ -337,7 +337,7 @@ impl SceneReconciler {
                 there &= place.is_some_and(reached);
                 rests &= place.is_some_and(|d| reached(d) && d.settled)
                     && !covers.crossings.contains_key(&p.window)
-                    && !self.has_active_resize_crossfade(p.window);
+                    && !self.still_resizes(p.window, scene, now_ms);
                 lets_through |= self.lets_through(p.window, scene);
             }
             if !there {
