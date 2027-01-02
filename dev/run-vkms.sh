@@ -514,8 +514,7 @@ cp "$OUT/dump.json" "$OUT/dump-power.json"
 check_errors "no flip timeouts or present errors after power changes"
 
 # Dark for so long that the screens' buffers and the windows' textures are freed (10 s), and shorter.
-# The first frame after the first long one fails, as if there were no memory: the screen must light
-# a moment later. Every window is back at once, and as it was.
+# Every window is back at once, and as it was.
 dark_cycle() { # dark_cycle <seconds dark> <command while dark, or :>; sets LIT_MS
     ipc 'output * power off'
     sleep "$1"

@@ -2,7 +2,9 @@
 
 use drm::control::{PlaneType, RawResourceHandle, from_u32};
 use poise_buffer::{Format, FormatSet, Fourcc, Modifier};
+use rustix::io::Errno;
 
+use super::{Attempt, Seen, SeenLayer};
 use crate::properties::{Kind, Objects, Plane, Property};
 
 /// Two screens, a primary, an overlay and a cursor plane for each, and two connectors.
@@ -12,6 +14,47 @@ pub enum Model {
     Vkms,
     /// One with every property that Poise uses, and overlays that can be on either screen.
     Full,
+}
+
+/// What one kind of driver is known to refuse, or to leave out (docs/internals/QUIRKS.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Driver {
+    /// An older Intel: the screens share too little bandwidth for packed layouts on both, or for one
+    /// more layer on top of that.
+    LittleBandwidth,
+    /// NVIDIA's own: a commit with a fence is wrong, and no flip has a number.
+    NoFences,
+    /// virtio: one layer, which covers its screen.
+    OnlyWholeScreens,
+}
+
+impl Driver {
+    pub const ALL: [Self; 3] = [
+        Self::LittleBandwidth,
+        Self::NoFences,
+        Self::OnlyWholeScreens,
+    ];
+
+    pub(super) fn refuses(self, attempt: &Attempt) -> Option<Errno> {
+        let mut screens = attempt.screens.iter();
+        match self {
+            Self::LittleBandwidth => {
+                let layers = screens.flat_map(|s| &s.layers);
+                let big = layers.filter(|l| l.buffer.0 > 256);
+                let cost = |l: &SeenLayer| 1 + u32::from(l.format.modifier != Modifier::Linear);
+                (big.map(cost).sum::<u32>() > 3).then_some(Errno::NOSPC)
+            }
+            Self::NoFences => attempt.sets("IN_FENCE_FD").then_some(Errno::INVAL),
+            Self::OnlyWholeScreens => {
+                let whole = |s: &Seen| {
+                    let of_screen = [0, 0, s.size.0 as i32, s.size.1 as i32];
+                    let mut layers = s.layers.iter().filter(|l| l.buffer.0 > 256);
+                    layers.next().is_none_or(|l| l.place == of_screen) && layers.next().is_none()
+                };
+                (!screens.all(whole)).then_some(Errno::INVAL)
+            }
+        }
+    }
 }
 
 type Row = (&'static str, Kind, u64);

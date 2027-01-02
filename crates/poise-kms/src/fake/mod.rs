@@ -23,8 +23,8 @@ use crate::plan::LINK_GOOD;
 use crate::ports::{About, Port};
 use crate::properties::{Kind, Objects, Property, named};
 use crate::request::Request;
-pub use models::Model;
 use models::object;
+pub use models::{Driver, Model};
 pub use monitor::Monitor;
 
 /// The card and its handle in one: clones are the same card.
@@ -59,6 +59,8 @@ struct Inner {
     framebuffers: Things<Buffer>,
     /// Linux 6.8 or later.
     closes: bool,
+    /// A flip says which refresh it was.
+    numbers_flips: bool,
     calls: Calls,
 }
 
@@ -192,6 +194,7 @@ impl FakeCard {
             blobs: Things::default(),
             framebuffers: Things::default(),
             closes: true,
+            numbers_flips: true,
             calls: Calls::default(),
         })))
     }
@@ -223,6 +226,14 @@ impl FakeCard {
     /// The next commit that is no test gets this answer. More than one: those after it.
     pub fn refuse_next(&self, errno: Errno) {
         self.inner().refuse.push_back(errno);
+    }
+
+    /// [`Model::Full`] with this driver.
+    pub fn with_driver(driver: Driver) -> Self {
+        let card = Self::new(Model::Full);
+        card.rule(move |attempt| driver.refuses(attempt));
+        card.inner().numbers_flips = driver != Driver::NoFences;
+        card
     }
 
     /// From now on the driver asks this too, for tests and commits.
@@ -525,7 +536,7 @@ impl Inner {
                 } else {
                     at
                 },
-                sequence: if odd == Some(Odd::NoSequence) {
+                sequence: if odd == Some(Odd::NoSequence) || !self.numbers_flips {
                     0
                 } else {
                     next
