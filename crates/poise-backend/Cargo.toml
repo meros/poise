@@ -37,8 +37,10 @@ tracing = { workspace = true }
 winit = { workspace = true }
 
 [dev-dependencies]
+poise-backend = { path = ".", features = ["fake"] }
 drm-ffi = { workspace = true }
 poise-kms = { workspace = true, features = ["fake"] }
 rustix = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
+poise-same-features = { workspace = true }

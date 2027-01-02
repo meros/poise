@@ -327,7 +327,13 @@
             doInstallCargoArtifacts = false;
             pnameSuffix = "-bench-features";
             nativeBuildInputs = [ pkgs.python3 ];
-            buildPhaseCargoCommand = "python3 ${./dev/check-bench-features.py}";
+            # The second one looks for the manifests beside its folder.
+            buildPhaseCargoCommand = ''
+              python3 ${./dev/check-bench-features.py}
+              mkdir -p dev
+              cp ${./dev/check-features.py} dev/check-features.py
+              python3 dev/check-features.py
+            '';
             installPhaseCommand = "touch $out";
           });
 

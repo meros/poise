@@ -22,6 +22,8 @@ rustix = { workspace = true, features = ["event", "time"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+poise-kms = { path = ".", features = ["fake"] }
 poise-buffer = { workspace = true, features = ["fake"] }
 proptest = { workspace = true }
 tempfile = { workspace = true }
+poise-same-features = { workspace = true }

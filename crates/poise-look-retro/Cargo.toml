@@ -22,4 +22,5 @@ poise-render = { workspace = true, features = ["gles", "vulkan"] }
 poise-wm = { workspace = true, features = ["test-support"] }
 poise-golden = { workspace = true }
 # For poise-render's tests/support/mirror.rs.
-poise-buffer = { workspace = true }
+poise-buffer = { workspace = true, features = ["fake"] }
+poise-same-features = { workspace = true }

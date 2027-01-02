@@ -29,4 +29,7 @@ tracing-journald = "0.3"
 tracing-appender = "0.2"
 
 [dev-dependencies]
+poise-backend = { workspace = true, features = ["fake"] }
+poise-wm = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }
+poise-same-features = { workspace = true }

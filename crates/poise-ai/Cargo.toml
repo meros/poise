@@ -18,3 +18,4 @@ thiserror = { workspace = true }
 [dev-dependencies]
 poise-wm = { workspace = true, features = ["test-support"] }
 proptest = { workspace = true }
+poise-same-features = { workspace = true }

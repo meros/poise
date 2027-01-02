@@ -35,11 +35,15 @@ libloading = { workspace = true, optional = true }
 gl_generator = { workspace = true, optional = true }
 
 [dev-dependencies]
+poise-buffer = { workspace = true, features = ["fake"] }
+poise-render = { path = ".", features = ["gles", "vulkan"] }
 libc = { workspace = true }
 poise-golden = { workspace = true }
 proptest = { workspace = true }
 
 # One program for all test files: see tests/main.rs.
+poise-same-features = { workspace = true }
+
 [[test]]
 name = "render"
 path = "tests/main.rs"

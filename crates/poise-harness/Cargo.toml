@@ -43,6 +43,7 @@ tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
+poise-backend = { workspace = true, features = ["fake"] }
 xkbcommon = { workspace = true }
 poise-devices = { workspace = true }
 ash = { workspace = true }
@@ -50,6 +51,8 @@ poise-wm = { workspace = true, features = ["test-support"] }
 x11rb = { workspace = true, features = ["render", "xfixes"] }
 
 # One program for all test files: see tests/main.rs.
+poise-same-features = { workspace = true }
+
 [[test]]
 name = "harness"
 path = "tests/main.rs"

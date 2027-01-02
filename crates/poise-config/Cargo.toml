@@ -21,4 +21,6 @@ thiserror = { workspace = true }
 serde_ignored = "0.1"
 
 [dev-dependencies]
+poise-wm = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }
+poise-same-features = { workspace = true }

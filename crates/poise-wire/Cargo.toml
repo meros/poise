@@ -18,3 +18,7 @@ describe = ["dep:wayland-backend"]
 libc = { workspace = true }
 serde = { workspace = true }
 wayland-backend = { workspace = true, optional = true }
+
+[dev-dependencies]
+poise-wire = { path = ".", features = ["describe"] }
+poise-same-features = { workspace = true }

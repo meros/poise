@@ -67,9 +67,12 @@ MAY["fussy"] = {"poise-wire"}
 TESTS_MAY = {
     # Its client can say what no library would.
     "poise-wayland": {"fussy"},
-    "poise-tiny": {"fussy"},
+    # poise-buffer only for its features, as in the whole workspace (dev/check-features.py).
+    "poise-tiny": {"fussy", "poise-buffer"},
     "poise-render": {"poise-golden"},
 }
+# Libraries from outside, and no code: the tests of every crate have it (dev/check-features.py).
+SAME_FEATURES = "poise-same-features"
 WM = {"poise-wm", "poise-wm-i3"}
 LOOK = {"poise-look-edge", "poise-look-retro"}
 OTHER = {
@@ -90,6 +93,7 @@ OTHER = {
     # Reads pictures and compares them with the golden ones, for tests.
     "poise-golden",
     "poise-testkit",
+    SAME_FEATURES,
     "fussy",
     # What WLCS loads to test Poise (dev/run-wlcs.sh). Not in the package.
     "poise-wlcs",
@@ -145,7 +149,7 @@ def violations(edges, test_edges):
         may = MAY[crate] | {SMITHAY}
         for dep in sorted(edges[crate] - may):
             found[crate, dep] = "MAY in dev/check-crate-deps.py does not name it"
-        may = MAY[crate] | TESTS_MAY.get(crate, set()) | {crate} | ({SMITHAY} if crate in USES_SMITHAY else set())
+        may = MAY[crate] | TESTS_MAY.get(crate, set()) | {crate, SAME_FEATURES} | ({SMITHAY} if crate in USES_SMITHAY else set())
         for dep in sorted(test_edges[crate] - may):
             found[crate, f"{dep} (tests)"] = "the tests of a crate lean on no more than the crate"
     for starts, goals in ((WM, LOOK), (LOOK, WM)):
