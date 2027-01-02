@@ -16,7 +16,7 @@ const ON_BOX: (u32, u32) = (500, 24);
 
 const GOOD: &str = "xwayland disable\ngaps inner 10\npoise_edge tone dark\n";
 /// Lines of sway's without an effect here, too.
-const BAD: &str = "xwayland disable\ngaps inner 30\npoise_edge tone dark\nno_focus [app_id=\"x\"]\n\
+const BAD: &str = "xwayland disable\ngaps inner 30\npoise_edge tone dark\ntiling_drag disable\n\
                    bogus_word 1\nbindsym Mod4+nokey kill\nmode \"resize\" {\nbindsym x kill\n}\n";
 
 struct Desk {
@@ -113,7 +113,10 @@ fn an_error_at_the_start_is_on_the_screen_and_a_right_file_takes_it_away() {
     assert!(!said.contains("keeping"), "{said}");
     assert!(said.contains("config:5: bogus_word: no setting"), "{said}");
     assert!(said.contains("config:6: bindsym: "), "{said}");
-    assert!(!said.contains("no_focus"), "a warning is no reason: {said}");
+    assert!(
+        !said.contains("tiling_drag"),
+        "a warning is no reason: {said}"
+    );
     assert!(desk.shows_box());
 
     desk.write(GOOD);

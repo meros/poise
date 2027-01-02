@@ -71,7 +71,7 @@ of them you can drag tiles, resize them with the mouse, and
 Poise reads `~/.config/sway/config` if it has no config of its own, and answers on `SWAYSOCK`, so
 `swaymsg` and most scripts work unchanged.
 
-Not every line counts. Poise ignores some settings, such as `no_focus`, and has a few
+Not every line counts. Poise ignores some settings, such as `show_marks`, and has a few
 defaults of its own. `poise --check-config` names your mistakes and what has no
 effect. A command that Poise cannot carry out fails and says why, and one that it carries out only in
 part answers with a warning.

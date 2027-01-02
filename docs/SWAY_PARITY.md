@@ -17,8 +17,8 @@ window tree, what Poise does differently and why, and the programs that work. Th
 
 In short:
 
-- **Works:** the window tree, criteria, marks, modes, the scratchpad, `for_window`, `assign`, outputs, input
-  devices, and the IPC that Waybar and most scripts use.
+- **Works:** the window tree, criteria, marks, modes, the scratchpad, `for_window`, `assign`, `no_focus`,
+  outputs, input devices, and the IPC that Waybar and most scripts use.
 - **Ignored:** a list of [settings](SETTINGS.md#read-but-without-effect), such as `bar` blocks.
 - **Differs:** a few [defaults and corner cases](#deliberate-differences).
 
@@ -338,7 +338,7 @@ with `none`. You stand behind it when the token that the app shows was made by:
 
 A token is good for one window, once, for 10 seconds. `swaymsg '[...] focus'` and taskbars do not
 ask: they give the focus at once. A new window on the workspace in front of you gets the focus, as
-in sway.
+in sway, unless a `no_focus` rule is about it.
 
 **If a clicked link only marks the browser urgent,** the terminal sends no token. Alacritty is such
 a terminal, foot is not. Let the terminal open links with a script that first takes a token from

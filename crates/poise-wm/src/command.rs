@@ -23,7 +23,7 @@ pub(crate) use parse::parse_commands_with_text;
 pub use parse::{
     parse_command_list, parse_private_layer, parse_sway_commands, parse_workspace_num,
 };
-pub use rules::{parse_assign_rule, parse_for_window_rule};
+pub use rules::{parse_assign_rule, parse_for_window_rule, parse_no_focus_rule};
 pub(crate) use words::{parse_criteria_prefix, split_shell_tokens, split_unquoted};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

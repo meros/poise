@@ -160,7 +160,9 @@ fn dropped_seat_settings_warn() {
 fn other_dropped_directives_warn() {
     for src in [
         "font pango:",
-        "no_focus [app_id=\"a\"]",
+        "no_focus",
+        "no_focus [instance=\"a\"]",
+        "popup_during_fullscreen smart",
         "client.urgent #cc241d #cc241d",
         "titlebar_padding wide",
         "title_align middle",

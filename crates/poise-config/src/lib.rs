@@ -32,7 +32,7 @@ pub use poise_shell::config::{
 };
 use poise_wm::{
     BoundWorkspace, LayerEffects, LayoutMode, OwnGaps, SideGaps, SmartGaps, WindowAssignRule,
-    WindowRule, WorkspaceAssignment,
+    WindowCriteria, WindowRule, WorkspaceAssignment,
 };
 pub use report::{ConfigError, ConfigWarning, config_report};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -300,6 +300,8 @@ pub struct PoiseConfig {
     pub window_rules: Vec<WindowRule>,
     /// Sway `assign [criteria] [→] [number] <workspace>` rules, in config order.
     pub window_assigns: Vec<WindowAssignRule>,
+    /// Sway `no_focus [criteria]`: new windows that do not get the focus.
+    pub no_focus: Vec<WindowCriteria>,
     /// Sway `workspace <name> output <outputs...>`, in config order.
     pub workspace_outputs: Vec<WorkspaceAssignment>,
     /// Sway `workspace <name> gaps <kind> <n>`, by name.
@@ -396,6 +398,7 @@ impl Default for PoiseConfig {
             outputs: Vec::new(),
             window_rules: Vec::new(),
             window_assigns: Vec::new(),
+            no_focus: Vec::new(),
             workspace_outputs: Vec::new(),
             workspace_gaps: BTreeMap::new(),
             layer_effects: BTreeMap::new(),

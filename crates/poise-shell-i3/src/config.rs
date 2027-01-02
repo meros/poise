@@ -278,6 +278,7 @@ pub(crate) fn give_wm(wm: &mut WmState, config: &PoiseConfig, keymap: &Keymap) -
     wm.layer_effects.clone_from(&config.layer_effects);
     wm.config_private_layers.clone_from(&config.private_layers);
     wm.set_window_assigns(&config.window_assigns);
+    wm.set_no_focus(&config.no_focus);
     if wm.window_rules == config.window_rules {
         return Vec::new();
     }

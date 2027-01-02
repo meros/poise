@@ -6,8 +6,8 @@ use poise_types::{LookKind, Setting, TitleClass, TitleColors};
 use poise_wm::{
     BORDER_CSD, BORDER_NORMAL, FocusWrapping, HideEdgeBorders, LayoutMode, NoEffect,
     ParseCommandError, SmartBorders, SmartGaps, WorkspaceAssignment, is_word_of_sway_only,
-    parse_assign_rule, parse_for_window_rule, parse_gap, parse_private_layer, parse_sway_commands,
-    set_gap,
+    parse_assign_rule, parse_for_window_rule, parse_gap, parse_no_focus_rule, parse_private_layer,
+    parse_sway_commands, set_gap,
 };
 
 use super::words::strip_exec_prefix;
@@ -55,6 +55,9 @@ impl ParseCtx {
             "include" => self.handle_include(d.args, base_dir, d.at),
             "assign" => self.rule(d, parse_assign_rule(d.line), |c, rule| {
                 c.window_assigns.push(rule);
+            }),
+            "no_focus" => self.rule(d, parse_no_focus_rule(d.line), |c, criteria| {
+                c.no_focus.push(criteria);
             }),
             "for_window" => self.rule(d, parse_for_window_rule(d.line), |c, rule| {
                 c.window_rules.push(rule);

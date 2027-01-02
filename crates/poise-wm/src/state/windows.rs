@@ -60,8 +60,25 @@ impl WmState {
         app_id: impl Into<String>,
         options: OpenWindowOptions,
     ) -> Vec<WmEvent> {
+        let (mut events, waits) = self.put_new_window(window, title.into(), app_id.into(), options);
+        if waits {
+            self.focus_unless_told_not_to(window, &mut events);
+        }
+        events
+    }
+
+    /// The first half of [`Self::open_window_with_options`]. `true`: the window would get the
+    /// focus, but there are `no_focus` rules. They are about the window as it is once it is placed,
+    /// so [`Self::focus_unless_told_not_to`] comes after that.
+    pub(crate) fn put_new_window(
+        &mut self,
+        window: WindowId,
+        title: String,
+        app_id: String,
+        options: OpenWindowOptions,
+    ) -> (Vec<WmEvent>, bool) {
         if self.window_to_node.contains_key(&window) {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let mut events = Vec::new();
         let active_ws_id = match self.active_workspace_id() {
@@ -73,9 +90,6 @@ impl WmState {
                 self.active_workspace_id().expect("just created output")
             }
         };
-
-        let title = title.into();
-        let app_id = app_id.into();
 
         let mut meta = self.new_window_meta(window, title, app_id);
         let window_id = meta.window;
@@ -114,7 +128,8 @@ impl WmState {
         }
 
         let should_focus = ws_id == active_ws_id && !options.skip_focus && carried.is_none();
-        if should_focus {
+        let waits = should_focus && !self.no_focus.is_empty();
+        if should_focus && !waits {
             self.focus_new_window(node_id, &mut events);
         } else {
             self.set_focus_inactive(node_id);
@@ -132,7 +147,24 @@ impl WmState {
         }
         self.apply_rules_for_window(window_id, &mut events);
         self.finish_changes(&mut events);
-        events
+        (events, waits)
+    }
+
+    /// Focus the new `window` unless a `no_focus` rule is about it, or a `for_window` rule put it
+    /// out of sight.
+    pub(crate) fn focus_unless_told_not_to(&mut self, window: WindowId, events: &mut Vec<WmEvent>) {
+        let Some(&id) = self.window_to_node.get(&window) else {
+            return;
+        };
+        if self.focused_node == Some(id)
+            || self.is_scratchpad_hidden(id)
+            || self.workspace_of(id) != self.active_workspace_id()
+            || self.opens_without_focus(id)
+        {
+            return;
+        }
+        self.focus_new_window(id, events);
+        self.finish_changes(events);
     }
 
     /// Open a new window directly on a specific workspace.
@@ -450,6 +482,7 @@ impl WmState {
         if covered.is_some()
             && self.obstructing_fullscreen(id).is_none()
             && self.workspace_of(id) == self.active_workspace_id()
+            && !self.opens_without_focus(id)
         {
             self.set_focus(id, events);
             events.push(WmEvent::POINTER_FOLLOWS);

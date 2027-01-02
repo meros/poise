@@ -117,16 +117,19 @@ const TITLE_SANDBOX: NoEffect = NoEffect {
     instead: "Poise does not know the sandbox of an app, so nothing stands there",
 };
 
-/// What in `commands` (a command list, also with `for_window` or `assign` before it) has no
-/// effect.
+/// What in `commands` (a command list, also with `for_window`, `assign` or `no_focus` before it)
+/// has no effect.
 #[must_use]
 pub fn without_effect(commands: &str) -> Vec<NoEffect> {
     let mut found = Vec::new();
     for group in split_unquoted(commands, ';') {
         let group = group.trim();
         let (keyword, after) = group.split_once(char::is_whitespace).unwrap_or((group, ""));
-        let assign = keyword.eq_ignore_ascii_case("assign");
-        let group = if assign || keyword.eq_ignore_ascii_case("for_window") {
+        // No commands follow these.
+        let bare = ["assign", "no_focus"]
+            .iter()
+            .any(|word| keyword.eq_ignore_ascii_case(word));
+        let group = if bare || keyword.eq_ignore_ascii_case("for_window") {
             after
         } else {
             group
@@ -141,7 +144,7 @@ pub fn without_effect(commands: &str) -> Vec<NoEffect> {
             Ok(None) => group,
             Err(_) => continue,
         };
-        if !assign {
+        if !bare {
             let of = |segment: &str| nothing_of(segment).or_else(|| part_of(segment));
             found.extend(split_unquoted(rest, ',').into_iter().filter_map(of));
         }
@@ -288,6 +291,7 @@ mod tests {
             assert_eq!(whats(line), [what], "{line}");
         }
         assert_eq!(whats("assign [instance=y] 3"), ["[instance] and [id]"]);
+        assert_eq!(whats("no_focus [instance=y]"), ["[instance] and [id]"]);
     }
 
     #[test]

@@ -45,8 +45,8 @@ pub use command::{
     Amount, Asked, Beyond, CommandError, CommandOutcome, CursorWarp, Direction, FocusLayer,
     LayoutChoice, LayoutToggle, NotShown, OutputPowerAction, ParseCommandError, PositionTarget,
     ResizeEdge, SplitOrientation, SwapTarget, Unit, WindowRow, WmCommand, is_word_of_sway_only,
-    parse_assign_rule, parse_command_list, parse_for_window_rule, parse_private_layer,
-    parse_sway_commands, parse_workspace_num,
+    parse_assign_rule, parse_command_list, parse_for_window_rule, parse_no_focus_rule,
+    parse_private_layer, parse_sway_commands, parse_workspace_num,
 };
 pub use criteria::{UrgentPick, WindowCriteria, pattern_matches};
 pub use exec::{FLOATING_MIN, FocusWrapping, Grab};

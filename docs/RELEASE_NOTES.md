@@ -19,6 +19,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **A window can open without taking the keyboard:** `no_focus [app_id="^signal$"]` in the config works as in sway: the
+  windows that match open without the focus, so a chat that comes up does not get what you type elsewhere.
 - **Input methods:** When an app started, the app in front could hear a second time that you type into it. Now it hears
   so once. Poise is now tested with a real fcitx5, in Japanese and Chinese. A key that the input method took is not
   held for the window you go to next, and when the input method ends, no window hears that key come up. When an app

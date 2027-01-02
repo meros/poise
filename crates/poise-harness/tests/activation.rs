@@ -636,6 +636,42 @@ fn an_assign_rule_wins() {
     assert_eq!(desk.workspace(), "2");
 }
 
+/// `no_focus` is about the opening alone. The name may come at any time before the first picture,
+/// and the window comes forward for who may bring it.
+#[test]
+fn a_window_that_opens_without_the_focus_gets_it_when_you_ask() {
+    let mut config = config(FocusOnWindowActivation::Smart);
+    let rule = poise_wm::parse_no_focus_rule("no_focus [app_id=\"^quiet$\"]");
+    config.no_focus.push(rule.expect("rule"));
+    let desk = Desk(HeadlessCompositor::start_with_config(1000, 1000, config));
+    let mut editor = desk.app("editor");
+    let mut quiet = desk.starting();
+    let shell = quiet.c.global("xdg_wm_base");
+    let surface = quiet.c.surface();
+    let xdg = quiet.c.call(shell, "get_xdg_surface", vec![A::O(surface)]);
+    let role = quiet.c.call(xdg, "get_toplevel", vec![]);
+    quiet.c.call(surface, "commit", vec![]);
+    quiet.c.expect(xdg, "configure");
+    quiet.c.call(role, "set_app_id", vec![A::S("quiet")]);
+    quiet.c.draw(surface, 1000, 1000, 0xff33_66aa);
+    quiet.c.roundtrip();
+    quiet.w = Some(Window { surface, xdg, role });
+    assert_eq!(desk.focused(), "editor");
+
+    desk.run("poise_click 200 500");
+    let serial = editor.clicked();
+    let token = quiet.token(None);
+    quiet.activate(&token);
+    assert_eq!(desk.focused(), "editor", "it asks by itself");
+    let token = editor.token(Some(serial));
+    quiet.activate(&token);
+    assert_eq!(desk.focused(), "quiet", "a clicked link");
+    desk.run("poise_click 200 500");
+    assert_eq!(desk.focused(), "editor");
+    desk.run("poise_click 800 500");
+    assert_eq!(desk.focused(), "quiet", "a click");
+}
+
 /// A click in a panel that starts an app itself, with a token of its own.
 #[test]
 fn a_token_that_a_client_made_says_where_too() {

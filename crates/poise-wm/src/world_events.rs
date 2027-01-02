@@ -87,9 +87,12 @@ impl WmState {
         options.carried = (info.carried).map(|(x, y)| Point::new(x as f32, y as f32));
         let own = info.fixed_size().or(nonzero(info.size));
         options.size = own.map(|(w, h)| Size::new(w as f32, h as f32));
-        let mut events =
-            self.open_window_with_options(window, info.title.clone(), info.app_id.clone(), options);
+        let (title, app_id) = (info.title.clone(), info.app_id.clone());
+        let (mut events, waits) = self.put_new_window(window, title, app_id, options);
         events.extend(self.place_opened_window(world, window));
+        if waits {
+            self.focus_unless_told_not_to(window, &mut events);
+        }
         events
     }
 
