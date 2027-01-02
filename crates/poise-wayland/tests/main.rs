@@ -37,3 +37,4 @@ mod window_control;
 mod window_list;
 mod window_view;
 mod windows;
+mod workspaces;

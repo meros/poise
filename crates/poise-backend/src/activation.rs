@@ -244,6 +244,11 @@ impl PoiseState {
             }
             ShellEvent::Activate { surface, token } => self.activate(surface, token),
             ShellEvent::WindowWished { window, wish } => self.window_wished(window, wish),
+            ShellEvent::WorkspacesAsked(all) => {
+                for workspace in all {
+                    self.deliver(&poise_shell::Event::WorkspaceAsked { workspace });
+                }
+            }
             ShellEvent::ShortcutsAsked {
                 session,
                 app,

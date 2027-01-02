@@ -459,6 +459,41 @@ impl ShellI3 {
         }
     }
 
+    /// What bars show of the workspaces.
+    fn refresh_workspaces(&mut self) {
+        let wm = &self.wm;
+        let facts = |ws: &poise_wm::Workspace| {
+            let output = ws.output.and_then(|o| wm.outputs.get(&o));
+            let shown = output.is_some_and(|o| o.active_workspace == ws.id);
+            (
+                ws.num,
+                output.map(|o| o.id),
+                shown,
+                wm.is_workspace_urgent(ws.id),
+            )
+        };
+        let same = self.plan.workspaces.len() == wm.workspaces.len()
+            && (self.plan.workspaces.iter().zip(wm.workspaces.values())).all(|(told, ws)| {
+                told.id.raw() == ws.id.raw()
+                    && told.name == ws.name
+                    && (told.num, told.output, told.shown, told.urgent) == facts(ws)
+            });
+        if !same {
+            let now = wm.workspaces.values().map(|ws| {
+                let (num, output, shown, urgent) = facts(ws);
+                poise_types::WorkspaceInfo {
+                    id: poise_types::WorkspaceKey(ws.id.raw()),
+                    name: ws.name.clone(),
+                    num,
+                    output,
+                    shown,
+                    urgent,
+                }
+            });
+            self.plan.workspaces = now.collect();
+        }
+    }
+
     /// The WM asked to configure `window`: its plan gets a new serial, so the engine sends a
     /// configure even when nothing in it changed.
     pub fn request_configure(&mut self, window: WindowId) {
@@ -511,8 +546,10 @@ impl ShellI3 {
             plan.hidden_panels = std::mem::take(&mut self.plan.hidden_panels);
             plan.panels_under = std::mem::take(&mut self.plan.panels_under);
             plan.private_layers = std::mem::take(&mut self.plan.private_layers);
+            plan.workspaces = std::mem::take(&mut self.plan.workspaces);
             self.plan = plan;
         }
+        self.refresh_workspaces();
         // None of these is in the desktop: kept up to date on every call, allocating nothing
         // while they stay the same.
         let resizing = self.resizing_window();

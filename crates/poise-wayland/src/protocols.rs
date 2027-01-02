@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 use poise_types::OutputId;
 use wayland_server::backend::GlobalId;
 use wayland_server::backend::protocol::Interface as WaylandInterface;
+use wayland_server::protocol::wl_output::WlOutput;
 use wayland_server::{DisplayHandle, Resource};
 
 // The files that the list names.
@@ -26,6 +27,8 @@ pub(crate) trait ForEachScreen {
     /// It was `old`. The apps have not heard yet what is new of the screen itself.
     fn screen_changed(&mut self, _now: &ScreenInfo, _old: &ScreenInfo) {}
     fn screen_gone(&mut self, screen: OutputId);
+    /// An app has the global of `screen` now, as `object`.
+    fn screen_bound(&mut self, _screen: OutputId, _object: &WlOutput) {}
 }
 
 /// A line is the file of the protocol, its globals, and what it keeps: the field of [`Clients`] and its type.
@@ -120,6 +123,10 @@ macro_rules! protocols {
             pub(crate) fn screen_gone(&mut self, screen: OutputId) {
                 $($(protocols!(@ $($screen)* { self.$field.screen_gone(screen) });)?)*
             }
+
+            pub(crate) fn screen_bound(&mut self, screen: OutputId, object: &WlOutput) {
+                $($(protocols!(@ $($screen)* { self.$field.screen_bound(screen, object) });)?)*
+            }
         }
 
         /// The interface of every global of Poise, at the newest version that the protocol crates know,
@@ -191,6 +198,7 @@ protocols! {
     window_control { ZwlrForeignToplevelManagerV1 } keeps window_control: WindowControl;
     window_list { ExtForeignToplevelListV1 } keeps window_list: WindowList;
     window_view { PoiseWindowViewManagerV1 } keeps views: Views;
+    workspaces { ExtWorkspaceManagerV1 } keeps workspaces: Workspaces for each screen;
 
     // The host announces these itself. A step of #265 that takes one over makes it a line above.
     + of the copy {

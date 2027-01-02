@@ -324,6 +324,11 @@ fn window_list() {
 }
 
 #[test]
+fn workspace_list() {
+    passes("workspace-list");
+}
+
+#[test]
 fn sandbox() {
     passes("sandbox");
 }
@@ -377,7 +382,6 @@ fn every_case_is_tested_here() {
         "pointer-warp",
         "window-icon",
         "foreign-parent",
-        "workspace-list",
         // Somebody has to allow it.
         "global-shortcuts",
         // They need a shell, and most of them a person: `fussy/tests/`.

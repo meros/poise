@@ -1484,6 +1484,7 @@ mod tests {
         // Keys without focus. Sandboxed apps go through the portal, which says who they are.
         "poise_global_shortcuts_manager_v1",
         "ext_foreign_toplevel_list_v1",
+        "ext_workspace_manager_v1",
         "zwlr_foreign_toplevel_manager_v1",
         "zwlr_data_control_manager_v1",
         "ext_data_control_manager_v1",

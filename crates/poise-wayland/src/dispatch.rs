@@ -18,6 +18,8 @@ pub type OfSurface = poise_types::SurfaceId;
 pub type OfScreen = poise_types::OutputId;
 /// The data of an object that belongs to a window. The window may be gone before it.
 pub type OfWindow = poise_types::WindowId;
+/// The data of an object that belongs to a workspace. The workspace may be gone before it.
+pub type OfWorkspace = poise_types::WorkspaceKey;
 
 /// What the Wayland library keeps with an object: its [`Interface::Data`].
 ///
@@ -260,5 +262,7 @@ pub fn bind_screen<H: Host>(
     new: &mut DataInit<'_, H>,
 ) {
     let object = H::init(new, object, screen.0);
-    host.clients().bound_screen(client, object, screen.0);
+    host.clients()
+        .bound_screen(client, object.clone(), screen.0);
+    host.clients().screen_bound(screen.0, &object);
 }

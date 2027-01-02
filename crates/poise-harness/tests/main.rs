@@ -38,6 +38,7 @@ mod dwindle;
 mod edge_shot;
 mod edge_values;
 mod explicit_sync;
+mod ext_workspace;
 mod fcitx5;
 mod first_run;
 mod floating_snap;

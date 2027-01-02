@@ -87,6 +87,7 @@ mod virtual_pointer;
 mod window_control;
 mod window_list;
 mod window_view;
+mod workspaces;
 
 pub use activation::Token;
 pub use capture::{

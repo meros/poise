@@ -21,6 +21,7 @@ pub mod text;
 pub mod title_bar;
 pub mod wallpaper;
 pub mod window_effects;
+pub mod workspace;
 
 pub use config_report::{ConfigProblem, ConfigReport, InForce};
 pub use effect::{EffectShape, InputRegionOp, MAX_EFFECT_SHAPES};
@@ -51,3 +52,4 @@ pub use text::{FontFamily, TextFont, TextMeasure, TextRender};
 pub use title_bar::{TitleAlign, TitleBars, TitleClass, TitleColors};
 pub use wallpaper::Wallpaper;
 pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowDim, WindowShadow};
+pub use workspace::{WorkspaceInfo, WorkspaceKey};
