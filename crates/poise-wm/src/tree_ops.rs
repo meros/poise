@@ -15,6 +15,8 @@
 //!
 //! Primitives record what they touched in [`PendingChanges`]; the layout runs once per command.
 
+mod arrival;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_math::Rect;
@@ -22,6 +24,8 @@ use poise_math::Rect;
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::state::WmState;
 use crate::tree::{Container, ContainerKind, FullscreenMode, LayoutMode};
+
+pub(crate) use arrival::Way;
 
 /// Work that tree changes leave for the end of a command (see `WmState::finish_changes`).
 #[derive(Debug, Clone, Default)]
@@ -493,7 +497,7 @@ impl WmState {
     }
 
     /// Put `id` on top of the floating containers of `ws`.
-    pub(crate) fn add_floating(&mut self, ws: WorkspaceId, id: NodeId) {
+    fn add_floating(&mut self, ws: WorkspaceId, id: NodeId) {
         self.insert_floating(ws, id, usize::MAX);
     }
 
@@ -532,7 +536,7 @@ impl WmState {
 
     /// Insert `id` directly below the workspace. With `workspace_layout tabbed|stacking` it goes
     /// into a new container of that layout, which is then what is returned.
-    pub(crate) fn insert_tiling(&mut self, ws: WorkspaceId, id: NodeId, index: usize) -> NodeId {
+    fn insert_tiling(&mut self, ws: WorkspaceId, id: NodeId, index: usize) -> NodeId {
         let Some(root) = self.root_of(ws) else {
             return id;
         };
@@ -542,10 +546,6 @@ impl WmState {
         } else {
             self.wrap(id, self.default_layout)
         }
-    }
-
-    pub(crate) fn add_tiling(&mut self, ws: WorkspaceId, id: NodeId) -> NodeId {
-        self.insert_tiling(ws, id, usize::MAX)
     }
 
     fn place_of(&self, id: NodeId) -> Place {

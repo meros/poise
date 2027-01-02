@@ -10,6 +10,7 @@ use std::cmp::Reverse;
 use crate::id::{NodeId, OutputId, WorkspaceId};
 use crate::state::{ContainerChange, WmEvent, WmState};
 use crate::tree::{Container, ContainerKind, FullscreenMode, LayoutMode};
+use crate::tree_ops::Way;
 use poise_types::WindowId;
 
 impl WmState {
@@ -318,7 +319,7 @@ impl WmState {
             .unwrap_or_default();
         for id in floating {
             if self.is_sticky(id) {
-                self.add_floating(to, id);
+                self.arrive(id, to, Way::AsItIs);
             }
         }
     }

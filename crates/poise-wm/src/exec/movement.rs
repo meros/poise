@@ -8,6 +8,7 @@ use crate::id::{NodeId, OutputId, WorkspaceId};
 use crate::layout::Put;
 use crate::state::{ContainerChange, WmEvent, WmState};
 use crate::tree::{FullscreenMode, LayoutMode};
+use crate::tree_ops::Way;
 
 const STICKY_STAYS: &str = "Can't move sticky container to another workspace on the same output";
 
@@ -99,7 +100,7 @@ impl WmState {
             Direction::Down => (0.0, px),
         };
         let rect = Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h);
-        self.place_floating(id, rect, events);
+        self.place_floating(id, rect, rect.center(), events);
         Ok(())
     }
 
@@ -227,15 +228,6 @@ impl WmState {
         Put::Done
     }
 
-    /// Insert below a branch, or below a workspace if `parent` is its root.
-    fn insert_into(&mut self, parent: NodeId, ws: WorkspaceId, id: NodeId, index: usize) {
-        if self.is_workspace_root(parent) {
-            self.insert_tiling(ws, id, index);
-        } else {
-            self.insert_child(parent, id, index);
-        }
-    }
-
     /// Move `id` into or past `neighbour`, which is the next container in direction `dir`.
     fn move_next_to(&mut self, id: NodeId, neighbour: NodeId, dir: Direction) {
         let Some(ws) = self.workspace_of(neighbour) else {
@@ -291,16 +283,14 @@ impl WmState {
         let Some(ws) = ws else {
             return false;
         };
-        match self.fullscreen_mode(id) {
-            FullscreenMode::None => {
-                // To the end of what lies along `dir` already, tabs too.
-                let along = (self.root_of(ws).and_then(|root| self.layout_of(root)))
-                    .is_some_and(|l| l.is_parallel_to(dir));
-                self.enter(id, ws, dir, beyond != Beyond::Output && !along);
-            }
-            FullscreenMode::Workspace => self.move_to_workspace_node(id, ws),
-            FullscreenMode::Global => return false,
+        if self.fullscreen_mode(id) == FullscreenMode::Global {
+            return false;
         }
+        // To the end of what lies along `dir` already, tabs too.
+        let along = (self.root_of(ws).and_then(|root| self.layout_of(root)))
+            .is_some_and(|l| l.is_parallel_to(dir));
+        let beside_all = beyond != Beyond::Output && !along;
+        self.arrive(id, ws, Way::Going { dir, beside_all });
         true
     }
 
@@ -313,63 +303,12 @@ impl WmState {
         self.reset_size(id);
         if self.layout_of(root).is_some_and(|l| l.is_parallel_to(dir)) {
             let index = if dir.is_forward() { 0 } else { usize::MAX };
-            self.insert_tiling(ws, id, index);
+            self.insert_into(root, ws, id, index);
             return;
         }
         match self.focus_inactive_layer(ws, false) {
             Some(inside) => self.move_next_to(id, self.toplevel(inside), dir),
-            None => {
-                self.add_tiling(ws, id);
-            }
-        }
-    }
-
-    /// Sway `container_move_to_workspace`: to the end of `ws`, or on top of its floating ones.
-    pub(crate) fn move_to_workspace_node(&mut self, id: NodeId, ws: WorkspaceId) {
-        let Some(from) = self.workspace_of(id).filter(|from| *from != ws) else {
-            return;
-        };
-        let floats = self.floats_at(id, ws);
-        if floats && !self.is_floating_toplevel(id) {
-            self.float_on(ws, id, None);
-            return;
-        }
-        if floats {
-            let (old, new) = (self.workspace_area(from), self.workspace_area(ws));
-            self.add_floating(ws, id);
-            if old != new && !self.fullscreen_mode(id).is_fullscreen() {
-                self.carry_over(id, old, new);
-            }
-            return;
-        }
-        self.detach(id);
-        if self.is_workspace_empty(ws) && !self.is_window(id) {
-            self.unwrap_children(ws, id);
-            self.reap_empty(id);
-        } else {
-            self.reset_size(id);
-            self.add_tiling(ws, id);
-        }
-    }
-
-    fn move_to_container(&mut self, id: NodeId, destination: NodeId) {
-        if id == destination || self.has_ancestor(destination, id) {
-            return;
-        }
-        let Some(ws) = self.workspace_of(destination) else {
-            return;
-        };
-        if self.is_floating_toplevel(id) || self.floats_at(id, ws) {
-            self.move_to_workspace_node(id, ws);
-            return;
-        }
-        self.reset_size(id);
-        if self.is_window(destination) && self.is_floating_toplevel(destination) {
-            self.float_beside(destination, id);
-        } else if self.is_window(destination) {
-            self.add_sibling(destination, id, true);
-        } else {
-            self.add_child(destination, id);
+            None => self.come_to(id, ws, usize::MAX),
         }
     }
 
@@ -521,11 +460,7 @@ impl WmState {
         if was_hidden {
             self.show_from_scratchpad(id, events);
         }
-        if self.is_workspace_root(destination) {
-            self.move_to_workspace_node(id, ws);
-        } else {
-            self.move_to_container(id, destination);
-        }
+        self.arrive_beside(id, destination);
 
         // Focus stays where it was: on the last used neighbour of what left.
         let left = focus
@@ -633,7 +568,7 @@ impl WmState {
             }
         };
         let rect = Rect::new(origin.x, origin.y, size.w, size.h);
-        self.place_floating(id, rect, events);
+        self.place_floating(id, rect, rect.center(), events);
         Ok(())
     }
 }

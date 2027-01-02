@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use poise_math::{Point, Rect};
 use poise_wm::{
-    ALL_LAYOUTS, FloatReason, LayoutEngineKind, NodeId, OutputId, WindowId, WmCommand, WmEvent,
-    WmSnapshot, WmState,
+    ALL_LAYOUTS, Beyond, Direction, FloatReason, LayoutEngineKind, NodeId, OutputId, WindowId,
+    WmCommand, WmEvent, WmSnapshot, WmState,
 };
 use proptest::prelude::*;
 
@@ -314,6 +314,72 @@ proptest! {
         prop_assert!(goes_to(&mut wm, back, from));
         prop_assert!(goes_to(&mut wm, way, there));
         prop_assert_eq!(wm.focused_window(), Some(window));
+    }
+
+    /// Law 12: whether a window is a tile or floats after it came to a workspace depends on the window and
+    /// on the workspace, and not on how it came.
+    #[test]
+    fn how_a_window_comes_does_not_say_what_it_is(
+        desk in desks(&ALL_LAYOUTS),
+        desktop in any::<bool>(),
+        at in (0.0f32..1000.0, 0.0f32..500.0),
+    ) {
+        let desk = desk.build();
+        let Some(window) = desk.focused_window() else { return Ok(()) };
+        let id = desk.window_to_node[&window];
+        let here = desk.containers[&id].workspace;
+        let from = desk.workspaces[&here].output.expect("an output");
+        let (way, name) = if from == output(&desk, "O0") { ("right", "O1") } else { ("left", "O0") };
+        let there = desk.outputs[&output(&desk, name)].active_workspace;
+        let screen = desk.outputs[&output(&desk, name)].rect;
+        for how in 0..4 {
+            let mut wm = desk.clone();
+            wm.run_commands(&format!("focus output {name}"));
+            let engine = if desktop { "floating" } else { "manual" };
+            wm.run_commands(&format!("poise_engine {engine}"));
+            wm.apply(WmCommand::FocusWindow(window));
+            let c = &wm.containers[&id];
+            if wm.is_floating(id) && !c.floating {
+                // A part of a floating group.
+                return Ok(());
+            }
+            let asked = c.floating && (c.float_reason == FloatReason::Asked || c.sticky);
+            match how {
+                0 => {
+                    // Through the tiles that are beside it, if any.
+                    for _ in 0..12 {
+                        if wm.window_workspace(window) == Some(here) {
+                            wm.run_commands(&format!("move {way} 200 px"));
+                        }
+                    }
+                }
+                1 => {
+                    let name = wm.workspaces[&there].name.clone();
+                    wm.run_commands(&format!("move container to workspace {name}"));
+                }
+                2 => {
+                    let px = 200.0;
+                    let direction = if way == "right" { Direction::Right } else { Direction::Left };
+                    let beyond = Beyond::Workspace(there);
+                    for _ in 0..12 {
+                        if wm.window_workspace(window) == Some(here) {
+                            wm.apply(WmCommand::MoveDirectionBy { direction, px, beyond });
+                        }
+                    }
+                }
+                _ => {
+                    let to = Point::new(screen.x + at.0, at.1);
+                    if let Some(to) = wm.drop_target_on(window, there, to) {
+                        wm.apply(WmCommand::DropWindow { window, to });
+                    }
+                }
+            }
+            wm.check_invariants().expect("a sound tree");
+            if wm.window_workspace(window) != Some(there) {
+                continue;
+            }
+            prop_assert_eq!(wm.is_floating(id), asked || desktop, "way {}", how);
+        }
     }
 
     /// Law 5: in a flat layout a step and the step back bring everything back, where no edge was met.

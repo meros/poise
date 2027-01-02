@@ -12,6 +12,7 @@ use crate::history::{
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::session::SessionOutput;
 use crate::tree::{Container, FullscreenMode, Workspace};
+use crate::tree_ops::Way;
 
 impl WmState {
     /// Evaluate `commands` against an isolated clone of `self` without mutating live state,
@@ -347,14 +348,9 @@ impl WmState {
             if now.scratchpad.contains(&now.toplevel(id)) {
                 self.scratchpad.push(id);
             }
-            if floats && now.is_hidden(id) {
-                // It stays in the scratchpad.
-            } else if !self.floats_at(id, ws) {
-                self.add_tiling(ws, id);
-            } else if floats {
-                self.add_floating(ws, id);
-            } else {
-                self.float_on(ws, id, None);
+            // Or it stays in the scratchpad.
+            if !(floats && now.is_hidden(id)) {
+                self.arrive(id, ws, Way::Sent);
             }
             kept.push(id);
         }
