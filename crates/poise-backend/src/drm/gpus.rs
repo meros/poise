@@ -18,7 +18,7 @@ use poise_buffer::{
     Allocator, CardAllocator, CardFile, DrmNode, Fence, FormatSet, GbmAllocator, GbmBufferFlags,
     GbmDevice, Layouts, Modifier, NodeType,
 };
-use poise_kms::pretend::{PretendHdr, PretendRefusals, Refusals};
+use poise_kms::pretend::{PretendRefusals, Refusals};
 use poise_kms::{Card, DrmCard, Kernel};
 use poise_render::gles::{GlDevice, GlesRenderer, WallpaperWaker};
 use poise_render::{RendererPreference, RendererSelectionReport, VulkanDevicePreference};
@@ -432,13 +432,9 @@ impl DrmRuntime {
         // Only on a seat for tests.
         let refusals = self.test_session_switches.then(Refusals::default);
         let card = DrmCard::new(drm_fd.clone()).and_then(|kernel| {
-            let kernel: Box<dyn Kernel> = match (self.pretend_hdr, refusals.clone()) {
-                (None, None) => Box::new(kernel),
-                (None, Some(refusals)) => Box::new(PretendRefusals::new(kernel, refusals)),
-                (Some(answer), refusals) => {
-                    let card = PretendRefusals::new(kernel, refusals.unwrap_or_default());
-                    Box::new(PretendHdr::new(card, answer))
-                }
+            let kernel: Box<dyn Kernel> = match refusals.clone() {
+                None => Box::new(kernel),
+                Some(refusals) => Box::new(PretendRefusals::new(kernel, refusals)),
             };
             if !hosted {
                 return Card::new(kernel);

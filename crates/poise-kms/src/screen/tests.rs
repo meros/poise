@@ -14,6 +14,7 @@ const ONE_COMMIT: Calls = Calls {
     tests: 0,
     commits: 1,
     framebuffers: 0,
+    signals: 0,
 };
 
 /// The gate for the cost of a frame in the kernel.

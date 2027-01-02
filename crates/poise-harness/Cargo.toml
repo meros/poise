@@ -30,6 +30,7 @@ poise-shell-i3 = { workspace = true, features = ["ai"] }
 poise-wayland = { workspace = true }
 poise-wm = { workspace = true }
 libc = { workspace = true }
+rustix = { workspace = true }
 smithay = { workspace = true }
 wayland-client = { workspace = true }
 wayland-scanner = { workspace = true }

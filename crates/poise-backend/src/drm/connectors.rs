@@ -13,7 +13,7 @@ use tracing::{info, warn};
 use super::{DrmRuntime, backlight, edid};
 use crate::clock;
 use crate::drm::backlight::NitsBacklight;
-use crate::drm::hdr::{DEFAULT_SDR_WHITE_NITS, DisplayHdr, PRETENDED, ScreenHdr};
+use crate::drm::hdr::{DEFAULT_SDR_WHITE_NITS, DisplayHdr, ScreenHdr};
 use crate::drm::link::LinkFix;
 use crate::drm::output::{
     ModeCandidate, mode_refresh_mhz, resolve_output_scale, select_mode_index,
@@ -493,11 +493,9 @@ impl DrmRuntime {
             presenter.set_transform(p.transform);
         }
         let meta = gpu.connectors.get(&conn);
-        let (display, ten_bit) = match self.pretend_hdr {
-            Some(_) => (Some(PRETENDED), true),
-            None => (meta.and_then(|m| m.hdr), presenter.has_10bit_format()),
-        };
-        presenter.hdr = ScreenHdr::new(display.filter(|_| ten_bit && gpu.card.sends_hdr10(conn)));
+        let display = meta.and_then(|m| m.hdr);
+        let sends = presenter.has_10bit_format() && gpu.card.sends_hdr10(conn);
+        presenter.hdr = ScreenHdr::new(display.filter(|_| sends));
         configure_hdr(
             &mut presenter,
             state,

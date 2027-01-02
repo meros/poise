@@ -270,8 +270,8 @@ primaries come from the EDID.
 - **Before its own VT switch** Poise turns a screen in HDR off and has its connector carry SDR. After a
   crash the connector stays in PQ until the next compositor sets it.
 
-Which hardware this works on is in [HARDWARE.md](../HARDWARE.md). `dev/run-vkms-hdr.sh` tests the
-switching on a virtual screen.
+Which hardware this works on is in [HARDWARE.md](../HARDWARE.md). The switching is tested
+on a fake card: `poise-harness/tests/hdr_on_card.rs`.
 
 ## Protocols and sockets
 

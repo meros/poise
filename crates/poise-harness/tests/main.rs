@@ -48,6 +48,7 @@ mod fussy_cases;
 mod get_config;
 mod global_shortcuts;
 mod gone_objects;
+mod hdr_on_card;
 mod host_relay;
 mod i3_in_the_loop;
 mod idle_inhibit;

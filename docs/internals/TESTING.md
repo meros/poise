@@ -191,14 +191,13 @@ dev/run-vkms.sh                        # start, check, take pictures, stop; exit
 dev/run-vkms.sh --keep                 # leave it running and print its sockets
 dev/run-vkms.sh -- --exec alacritty    # arguments for poise
 dev/run-vkms-hosted.sh                 # under poise-host: crashes, switches, the lock
-dev/run-vkms-hdr.sh                    # the switching of HDR, with a pretended HDR screen
 dev/vkms-vm.sh run-vkms-devices <folder>   # keyboards, mice, pens: only in a virtual machine
 ```
 
 First it asks the virtual card and the fake one of `poise-kms` the same questions (`kms-check`). Where they differ,
 the fake is wrong, and with it the tests that use it.
 
-Without such a card, `dev/vkms-vm.sh run-vkms <folder>` does the same in a virtual machine. GitHub runs all four
+Without such a card, `dev/vkms-vm.sh run-vkms <folder>` does the same in a virtual machine. GitHub runs all three
 scripts that way for each commit on `main`.
 
 It checks that each screen has its own CRTC and shows frames, that the pointer alone draws new ones, and that
@@ -304,4 +303,4 @@ These are environment variables. What a user can set is in [SETTINGS.md](../SETT
 | `POISE_GLES_NO_FETCH=1` | GLES blends without reading the picture back, as on a card that cannot |
 | `POISE_VK_ALLOC_SITES=1` | Logs at the end which code asked for Vulkan memory |
 | `POISE_TEST_SLOW_SEAT=<ms>` | For `poise-host` with `LIBSEAT_BACKEND=noop`: each answer of the seat takes so long, as from a slow logind |
-| `POISE_TEST_HDR`, `POISE_TEST_LIGHT_FAILURES`, `POISE_TEST_GPU_RESTORE_DELAY_MS` | A pretended HDR screen, frames that fail, and a slow return of graphics memory. The scripts for virtual screens set them |
+| `POISE_TEST_LIGHT_FAILURES`, `POISE_TEST_GPU_RESTORE_DELAY_MS` | Frames that fail, and a slow return of graphics memory. The scripts for virtual screens set them |
