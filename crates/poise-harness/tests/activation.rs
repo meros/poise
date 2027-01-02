@@ -668,8 +668,12 @@ fn a_window_that_opens_without_the_focus_gets_it_when_you_ask() {
     assert_eq!(desk.focused(), "quiet", "a clicked link");
     desk.run("poise_click 200 500");
     assert_eq!(desk.focused(), "editor");
-    desk.run("poise_click 800 500");
-    assert_eq!(desk.focused(), "quiet", "a click");
+    // An app that says its name this late is asked for another size, and is not in its place
+    // before it answers or Poise stops waiting.
+    wait::wait_for("a click to focus the window", || {
+        desk.run("poise_click 800 500");
+        desk.focused() == "quiet"
+    });
 }
 
 /// A click in a panel that starts an app itself, with a token of its own.
