@@ -629,3 +629,26 @@ fn the_objects_go_in_any_order() {
     assert!(heard.len() == 2 && heard.contains(&w.closed()), "{heard:?}");
     desk.is_as_new();
 }
+
+/// A surface that is gone becomes no window and no menu: the app is refused, and the host goes on.
+#[test]
+fn a_surface_that_is_gone_becomes_no_window() {
+    let mut desk = Desk::new();
+    for what in ["get_toplevel", "get_popup"] {
+        let mut app = desk.app();
+        let shell = app.global("xdg_wm_base");
+        let rules = app.call(shell, "create_positioner", vec![]);
+        let surface = app.surface();
+        let xdg = xdg_surface(&mut app, surface);
+        app.call(surface, "destroy", vec![]);
+        let args = match what {
+            "get_popup" => vec![A::O(0), A::O(rules)],
+            _ => vec![],
+        };
+        app.call(xdg, what, args);
+        desk.refuses(&mut app, "xdg_wm_base error 0");
+        desk.crash(app);
+        assert_eq!(desk.heard(), []);
+        desk.is_as_new();
+    }
+}

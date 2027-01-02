@@ -295,8 +295,16 @@ impl Interface for wire::XdgSurface {
         use wire::xdg_wm_base::Error as ShellError;
         let OfXdgSurface { surface, shell } = call.data;
         let surface = *surface;
-        // The app may have destroyed the surface first.
-        let object = call.clients.surfaces.object(surface)?.clone();
+        let Some(object) = call.clients.surfaces.object(surface).cloned() else {
+            // The app destroyed the surface first. Each new object needs data, or an error.
+            if matches!(
+                request,
+                Request::GetToplevel { .. } | Request::GetPopup { .. }
+            ) {
+                shell.post_error(ShellError::Role, "the surface is gone");
+            }
+            return None;
+        };
         match request {
             Request::GetToplevel { id } => {
                 if give_role(&object, TOPLEVEL).is_err() {
