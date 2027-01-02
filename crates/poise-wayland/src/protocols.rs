@@ -29,11 +29,12 @@ pub(crate) trait ForEachScreen {
 }
 
 /// A line is the file of the protocol, its globals, and what it keeps: the field of [`Clients`] and its type.
+/// What apps get from another protocol has no global.
 /// `for each screen` is for those that are [`ForEachScreen`].
 macro_rules! protocols {
     (
         $(
-            $file:ident { $($global:ident),+ }
+            $file:ident { $($global:ident),* }
             $(keeps $field:ident: $state:ident $($screen:ident)*)?;
         )*
         + of the copy { $($copy:path,)* }
@@ -58,21 +59,21 @@ macro_rules! protocols {
         /// The screens are not here: each has a global of its own from [`Clients::set_screens`].
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum Offer {
-            $($($global,)+)*
+            $($($global,)*)*
         }
 
         impl Offer {
-            pub const ALL: &[Self] = &[$($(Self::$global,)+)*];
+            pub const ALL: &[Self] = &[$($(Self::$global,)*)*];
 
             fn interface(self) -> &'static WaylandInterface {
                 match self {
-                    $($(Self::$global => $file::wire::$global::interface(),)+)*
+                    $($(Self::$global => $file::wire::$global::interface(),)*)*
                 }
             }
 
             fn announce<H: Host>(self, display: &DisplayHandle) -> GlobalId {
                 match self {
-                    $($(Self::$global => H::announce::<$file::wire::$global>(display),)+)*
+                    $($(Self::$global => H::announce::<$file::wire::$global>(display),)*)*
                 }
             }
         }
@@ -160,6 +161,8 @@ protocols! {
     global_shortcuts { PoiseGlobalShortcutsManagerV1 } keeps shortcuts: Shortcuts;
     idle_inhibit { ZwpIdleInhibitManagerV1 } keeps inhibitors: Inhibitors;
     idle_notify { ExtIdleNotifierV1 } keeps idle_notify: IdleNotify;
+    input_method { ZwpInputMethodManagerV2 } keeps input_method: InputMethod;
+    keyboard { } keeps keyboard: Keyboard;
     lock { ExtSessionLockManagerV1 } keeps locks: Locks;
     output_management { ZwlrOutputManagerV1 } keeps output_management: OutputManagement;
     pen { ZwpTabletManagerV2 } keeps pens: Pens;
@@ -181,6 +184,7 @@ protocols! {
     } keeps shells: Shells;
     shortcuts_inhibit { ZwpKeyboardShortcutsInhibitManagerV1 } keeps shortcut_askers: ShortcutAskers;
     tearing_control { WpTearingControlManagerV1 };
+    text_input { ZwpTextInputManagerV3 } keeps text_fields: TextFields;
     virtual_pointer { ZwlrVirtualPointerManagerV1 } keeps virtual_pointers: VirtualPointers;
     window_control { ZwlrForeignToplevelManagerV1 } keeps window_control: WindowControl;
     window_list { ExtForeignToplevelListV1 } keeps window_list: WindowList;
@@ -194,9 +198,7 @@ protocols! {
         wayland_protocols::wp::pointer_gestures::zv1::server::zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
         wayland_protocols::wp::relative_pointer::zv1::server::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
         wayland_protocols::wp::single_pixel_buffer::v1::server::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
-        wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
         wayland_protocols::wp::viewporter::server::wp_viewporter::WpViewporter,
-        wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
         wayland_protocols_misc::zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
         wayland_server::protocol::wl_compositor::WlCompositor,
         // Ours, but there is one for each screen.

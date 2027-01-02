@@ -114,6 +114,14 @@ pub enum InputEvent {
     ShortcutsWanted(SurfaceId),
     /// It does so no more, or is gone.
     ShortcutsGivenBack(SurfaceId),
+    /// The text cursor is somewhere else ([`Clients::text_cursor`](crate::Clients::text_cursor)). It can
+    /// also move with the keyboard, which the host says itself.
+    TextCursorMoved,
+    /// A surface shows what the input method has to choose from
+    /// ([`Clients::choosers`](crate::Clients::choosers)).
+    ChooserOpened(SurfaceId),
+    /// It does so no more. The surface can be gone.
+    ChooserClosed(SurfaceId),
 }
 
 impl From<InputEvent> for ClientEvent {

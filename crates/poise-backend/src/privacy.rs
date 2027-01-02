@@ -203,10 +203,11 @@ impl PoiseState {
                 self.cover(surface, covers);
             }
         }
-        for popup in self.input_protocols.ime_popups.values() {
-            let window = self.window_of(&self.root_surface(popup.surface.wl_surface()));
+        for &chooser in self.input_protocols.choosers.keys() {
+            let surface = self.clients.surfaces.object(chooser);
+            let window = surface.and_then(|s| self.window_of(&self.root_surface(s)));
             if window.is_some_and(|w| private.contains(&w)) {
-                self.collect_surface_with_subsurfaces(popup.surface_id, &mut covers.left_out);
+                self.collect_surface_with_subsurfaces(chooser, &mut covers.left_out);
             }
         }
         if let Some((icon, owner)) = self.dnd_icon.as_ref().and_then(|i| i.owner()) {

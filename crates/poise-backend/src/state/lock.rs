@@ -251,10 +251,9 @@ impl PoiseState {
     fn set_lock_keyboard_focus(&mut self, surface: Option<WlSurface>) {
         let serial = SERIAL_COUNTER.next_serial();
         if let Some(keyboard) = self.seat.get_keyboard() {
-            keyboard.set_focus(self, surface, serial);
+            keyboard.set_focus(self, surface.clone(), serial);
         }
-        // No lock screen hears what is copied.
-        self.keyboard_went_to(None, serial);
+        self.keyboard_went_to(surface.as_ref(), serial);
     }
 
     pub(crate) fn lock_surface_focus_at(

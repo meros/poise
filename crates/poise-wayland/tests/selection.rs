@@ -4,7 +4,8 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 
 use fussy::client::{A, RawClient};
-use poise_wayland::{ClientId, Serial};
+use poise_types::SurfaceId;
+use poise_wayland::Serial;
 
 use crate::support::Desk;
 
@@ -37,7 +38,7 @@ const WLR: Names = Names(
 /// An app with a device of one protocol.
 struct App {
     c: RawClient,
-    id: ClientId,
+    surface: SurfaceId,
     names: Names,
     manager: u32,
     device: u32,
@@ -50,10 +51,11 @@ impl App {
         let manager = c.global(names.0);
         let seat = c.global("wl_seat");
         let device = c.call(manager, names.2, vec![A::O(seat)]);
+        let surface = c.surface();
         desk.roundtrip(&mut c);
         Self {
             c,
-            id,
+            surface: desk.number(&id, surface),
             names,
             manager,
             device,
@@ -94,8 +96,8 @@ impl App {
 
 fn focus(desk: &mut Desk, app: Option<&App>) -> Serial {
     let serial = Serial::next();
-    let app = app.map(|app| app.id.clone());
-    (desk.host.clients).focus_keyboard(app, serial, desk.host.now);
+    let surface = app.map(|app| app.surface);
+    (desk.host.clients).focus_keyboard(surface, serial, desk.host.now);
     serial
 }
 

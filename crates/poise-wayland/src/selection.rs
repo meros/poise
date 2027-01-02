@@ -149,9 +149,10 @@ impl Selections {
 }
 
 impl<H: Host> Clients<H> {
-    /// The keyboard went to `app`, or nowhere. `from` is the number that the app hears with it: what
-    /// carries that one or a later one comes from an app with the keyboard.
-    pub fn focus_keyboard(&mut self, app: Option<ClientId>, from: Serial, now_ms: u64) {
+    /// Who has the keyboard may copy, and hears what is copied. That is `app` now, or nobody. `from` is the
+    /// number that the app hears with it: what carries that one or a later one comes from an app with the
+    /// keyboard.
+    pub(crate) fn focus_copies(&mut self, app: Option<ClientId>, from: Serial, now_ms: u64) {
         if self.selections.boards.focus(app, from, now_ms) {
             for board in [Board::Clipboard, Board::Primary] {
                 self.tell_of_copy(board, |device| !device.is_manager());

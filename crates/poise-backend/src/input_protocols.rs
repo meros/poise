@@ -1,7 +1,7 @@
 //! Dogfood input protocols, kept out of `state.rs`:
 //!
-//! - `zwp_text_input_v3` + `zwp_input_method_v2` (IME: fcitx5, ibus) — Smithay routes text-input
-//!   focus with keyboard focus; input-method keyboard grabs see every forwarded key.
+//! - Input methods (fcitx5, ibus): where the surface shows that they let the user choose from. Who writes to
+//!   whom is in `poise-wayland`.
 //! - `zwp_virtual_keyboard_v1` (on-screen keyboards, IME key passthrough, wtype).
 //! - `zwlr_virtual_pointer_v1` (wayvnc, ydotool, wlrctl).
 //! - `zwp_relative_pointer_v1` + `zwp_pointer_constraints_v1` (games, VMs, remote desktops):
@@ -29,20 +29,14 @@ use poise_wayland::{InputEvent, Scroll};
 use serde_json::json;
 use smithay::backend::input::Axis;
 use smithay::input::pointer::{AxisFrame, CursorImageStatus};
-use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::wayland::input_method::InputMethodManagerState;
 use smithay::wayland::pointer_constraints::PointerConstraintsState;
 use smithay::wayland::pointer_gestures::PointerGesturesState;
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
-use smithay::wayland::text_input::TextInputManagerState;
 use smithay::wayland::virtual_keyboard::{
     VirtualKeyboardManagerGlobalData, VirtualKeyboardManagerState,
 };
-use smithay::{
-    delegate_input_method_manager, delegate_pointer_constraints, delegate_pointer_gestures,
-    delegate_relative_pointer, delegate_text_input_manager,
-};
+use smithay::{delegate_pointer_constraints, delegate_pointer_gestures, delegate_relative_pointer};
 use tracing::info;
 
 use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
@@ -53,12 +47,10 @@ use crate::take_input::key_state;
 
 pub use constraints::{ActiveConstraint, ConstraintKind};
 pub use gestures::GestureOwner;
-pub use ime::{TrackedImePopup, place_ime_popup};
+pub use ime::{Chooser, place_ime_popup};
 
 /// Protocol globals and runtime state for the dogfood input protocols.
 pub struct InputProtocolState {
-    pub text_input: TextInputManagerState,
-    pub input_method: InputMethodManagerState,
     pub virtual_keyboard: VirtualKeyboardManagerState,
     pub pointer_constraints: PointerConstraintsState,
     pub relative_pointer: RelativePointerManagerState,
@@ -81,7 +73,7 @@ pub struct InputProtocolState {
     /// The gesture in progress: its kind, and who has it. Updates and the end go where the
     /// begin went.
     pub gesture: Option<(GestureKind, GestureOwner)>,
-    pub ime_popups: HashMap<ObjectId, TrackedImePopup>,
+    pub choosers: HashMap<SurfaceId, Chooser>,
     /// Bumped whenever input config changes so backends can re-apply libinput settings.
     pub input_config_generation: u64,
     /// The input settings the engine last applied: the seat keyboard, libinput devices, the
@@ -95,12 +87,7 @@ impl InputProtocolState {
         input: &InputConfig,
     ) -> Self {
         Self {
-            text_input: TextInputManagerState::new::<PoiseState>(display),
             // Input injection is privileged: hidden from sandboxed (Flatpak) clients.
-            input_method: InputMethodManagerState::new::<PoiseState, _>(
-                display,
-                crate::desktop_compat::is_unsandboxed,
-            ),
             virtual_keyboard: VirtualKeyboardManagerState::new::<PoiseState, _>(
                 display,
                 crate::desktop_compat::is_unsandboxed,
@@ -114,7 +101,7 @@ impl InputProtocolState {
             keyboard_focus: None,
             suspended_inhibitors: HashSet::new(),
             gesture: None,
-            ime_popups: HashMap::new(),
+            choosers: HashMap::new(),
             input_config_generation: 0,
             applied_input: input.clone(),
         }
@@ -149,6 +136,9 @@ impl PoiseState {
             InputEvent::ShortcutsGivenBack(surface) => {
                 self.input_protocols.suspended_inhibitors.remove(&surface);
             }
+            InputEvent::TextCursorMoved => self.place_choosers(),
+            InputEvent::ChooserOpened(surface) => self.chooser_opened(surface),
+            InputEvent::ChooserClosed(surface) => self.chooser_closed(surface),
             InputEvent::PointerMoved { dx, dy, time_ms } => {
                 let time_us = u64::from(time_ms) * 1000;
                 self.forward_relative_pointer_motion(dx, dy, dx, dy, time_us);
@@ -396,12 +386,12 @@ impl PoiseState {
             .map(|sid| sid.0);
         let mut ime_popup_rects: Vec<_> = self
             .input_protocols
-            .ime_popups
-            .values()
-            .filter_map(|p| {
-                let node = self.scene.get(p.scene_node)?;
+            .choosers
+            .iter()
+            .filter_map(|(surface, chooser)| {
+                let node = self.scene.get(chooser.scene_node)?;
                 Some(json!({
-                    "surface_id": p.surface_id.0,
+                    "surface_id": surface.0,
                     "visible": node.visible,
                     "x": node.local_rect.x,
                     "y": node.local_rect.y,
@@ -426,7 +416,7 @@ impl PoiseState {
             },
             "held": self.keys.held_json(),
             "gesture_claimed": self.input_protocols.gesture.as_ref().is_some_and(|(_, o)| *o == GestureOwner::Shell),
-            "ime_popups": self.input_protocols.ime_popups.len(),
+            "ime_popups": self.input_protocols.choosers.len(),
             "ime_popup_rects": ime_popup_rects,
             "input_config_generation": self.input_protocols.input_config_generation,
             "xkb_layout": self.input_protocols.applied_input.xkb_layout,
@@ -457,8 +447,6 @@ fn gesture_update(dx: f64, dy: f64, scale: f64, rotation: f64) -> GesturePhase {
 // Smithay handler impls + delegates.
 // -------------------------------------------------------------------------------------------
 
-delegate_text_input_manager!(PoiseState);
-delegate_input_method_manager!(PoiseState);
 // Not `delegate_virtual_keyboard_manager!`: `crate::keys` handles the keyboards themselves.
 smithay::reexports::wayland_server::delegate_global_dispatch!(PoiseState: [
     ZwpVirtualKeyboardManagerV1: VirtualKeyboardManagerGlobalData

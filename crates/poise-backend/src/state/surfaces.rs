@@ -109,7 +109,7 @@ impl PoiseState {
                     || self.layer_surfaces.contains_key(&sid)
                     || self.subsurfaces.contains_key(&sid)
                     || self.popups.scene_node_for(sid).is_some()
-                    || self.ime_popup_scene_node_for(obj_id).is_some()
+                    || self.chooser_scene_node_for(sid).is_some()
                     || self.lock_screens.shows(sid)
                     || cursor_key.as_ref() == Some(obj_id)
                     || self.is_drawn_dnd_icon(obj_id);
@@ -245,7 +245,7 @@ impl PoiseState {
         for _ in 0..64 {
             let Some(parent) = get_parent(&root)
                 .or_else(|| self.popup_parent(&root))
-                .or_else(|| self.ime_popup_parent_of(&root.id()))
+                .or_else(|| self.chooser_parent(&root))
             else {
                 break;
             };
@@ -493,8 +493,8 @@ impl CompositorHandler for PoiseState {
         self.callbacks_may_have_changed();
         if let Some(id) = self.clients.surfaces.id(surface) {
             self.lock_surface_gone(id);
+            self.chooser_closed(id);
         }
-        self.forget_ime_popup_surface(surface);
         self.forget_surface(&surface.id());
     }
 
@@ -607,8 +607,8 @@ impl CompositorHandler for PoiseState {
             root_surface = parent;
         }
         self.sync_subsurface_tree(&root_surface);
-        if self.input_protocols.ime_popups.contains_key(&surface.id()) {
-            self.sync_ime_popup_rects();
+        if self.input_protocols.choosers.contains_key(&sid) {
+            self.place_choosers();
             world_changed = true;
         }
         if self.popups.scene_node_for(sid).is_some() {

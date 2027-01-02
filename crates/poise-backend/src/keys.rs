@@ -16,8 +16,9 @@ use poise_shell::{Effects, Event, Handled, Inhibitor, KeyId, KeyReadings, KeySou
 use emergency::EmergencyChord;
 use serde_json::json;
 use poise_types::input::DeviceId;
+use poise_wayland::Serial;
 use smithay::backend::input::{KeyState, Keycode};
-use smithay::input::keyboard::{FilterResult, Keysym, xkb};
+use smithay::input::keyboard::{KeyboardHandle, Keysym, xkb};
 use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_v1::{
     self, ZwpVirtualKeyboardV1,
 };
@@ -163,17 +164,11 @@ impl PoiseState {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
-        let serial = SERIAL_COUNTER.next_serial();
         let pressed = state == KeyState::Pressed;
         let to = keyboard.current_focus();
 
-        let kept = keyboard.input::<(), _>(
-            self,
-            keycode,
-            state,
-            serial,
-            time_msec,
-            |poise, mods, handle| {
+        let (forward, modifiers_changed) =
+            keyboard.input_intercept(self, keycode, state, |poise, mods, handle| {
                 let after = Modifiers {
                     super_key: mods.logo,
                     alt: mods.alt,
@@ -194,18 +189,35 @@ impl PoiseState {
                     };
                     read_key(xkb_state, keycode, held)
                 };
-                if poise.route_key(KeyId::seat(keycode.raw()), &readings, pressed) {
-                    FilterResult::Forward
-                } else {
-                    FilterResult::Intercept(())
-                }
-            },
-        );
-        if pressed && kept.is_none() {
-            self.user_acted_on(to.as_ref(), serial);
+                poise.route_key(KeyId::seat(keycode.raw()), &readings, pressed)
+            });
+        if forward {
+            let serial = self.key_to_app(&keyboard, keycode, state, time_msec, modifiers_changed);
+            if pressed {
+                self.user_acted_on(to.as_ref(), serial.raw().into());
+            }
         }
+        self.tell_modifiers();
         self.finish_key();
         self.tell_layout_switch();
+    }
+
+    /// A key is for the app with the keyboard, or for the input method that reads what is typed there.
+    fn key_to_app(
+        &mut self,
+        keyboard: &KeyboardHandle<Self>,
+        keycode: Keycode,
+        state: KeyState,
+        time_msec: u32,
+        modifiers_changed: bool,
+    ) -> Serial {
+        let serial = Serial::next();
+        let (key, pressed) = (keycode.raw() - 8, state == KeyState::Pressed);
+        if !(self.clients).key_to_input_method(key, pressed, serial, time_msec) {
+            let serial = serial.raw().into();
+            keyboard.input_forward(self, keycode, state, serial, time_msec, modifiers_changed);
+        }
+        serial
     }
 
     /// A key that a client sent as a command (`poise_key`). The shell hears that nobody pressed it.
@@ -306,21 +318,19 @@ impl PoiseState {
         let time = self.now_ms() as u32;
         for keycode in keyboard.pressed_keys() {
             let forward = !self.keys.intercepted.remove(&KeyId::seat(keycode.raw()));
-            keyboard.input::<(), _>(
-                self,
-                keycode,
-                KeyState::Released,
-                SERIAL_COUNTER.next_serial(),
-                time,
-                |_, _, _| {
-                    if forward {
-                        FilterResult::Forward
-                    } else {
-                        FilterResult::Intercept(())
-                    }
-                },
-            );
+            let (_, modifiers_changed) =
+                keyboard.input_intercept(self, keycode, KeyState::Released, |_, _, _| ());
+            if forward {
+                self.key_to_app(
+                    &keyboard,
+                    keycode,
+                    KeyState::Released,
+                    time,
+                    modifiers_changed,
+                );
+            }
         }
+        self.tell_modifiers();
         self.current_modifiers = Modifiers::NONE;
     }
 
@@ -665,13 +675,12 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for PoiseStat
 
 impl PoiseState {
     /// What has the seat keyboard, for `poisectl debug dump`: `keyboard_focus` names the surface
-    /// keys go to (a window, a layer surface, a lock surface, a popup), `keyboard_grab` a grab
-    /// that decides that instead of Poise.
-    pub(crate) fn keyboard_debug_json(&self) -> (serde_json::Value, serde_json::Value) {
+    /// keys go to (a window, a layer surface, a lock surface, a popup).
+    pub(crate) fn keyboard_debug_json(&self) -> serde_json::Value {
         let Some(keyboard) = self.seat.get_keyboard() else {
-            return (serde_json::Value::Null, serde_json::Value::Null);
+            return serde_json::Value::Null;
         };
-        let focus = keyboard.current_focus().map_or(serde_json::Value::Null, |surface| {
+        keyboard.current_focus().map_or(serde_json::Value::Null, |surface| {
             let id = self.clients.surfaces.id(&surface);
             if let Some(window) = self.window_of(&surface) {
                 json!({ "kind": "window", "window": window.raw(), "alive": surface.is_alive() })
@@ -692,15 +701,6 @@ impl PoiseState {
             } else {
                 json!({ "kind": "other", "alive": surface.is_alive() })
             }
-        });
-        let grab = keyboard
-            .with_grab(|serial, grab| {
-                json!({
-                    "serial": u32::from(serial),
-                    "start_focus_alive": grab.start_data().focus.as_ref().map(|s| s.is_alive()),
-                })
-            })
-            .unwrap_or(serde_json::Value::Null);
-        (focus, grab)
+        })
     }
 }

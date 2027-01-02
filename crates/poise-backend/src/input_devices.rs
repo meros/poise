@@ -13,6 +13,7 @@ use poise_shell::input_settings::{
 };
 use poise_shell::{DeviceSettings, Event, InputEvent};
 use poise_types::input::{Device, DeviceId, DeviceType, Scroll, ScrollSource};
+use poise_wayland::KeyModifiers;
 use smithay::backend::input::{Axis, AxisSource};
 use smithay::input::keyboard::{KeyboardHandle, KeyboardTarget, Layout, XkbConfig, xkb};
 use smithay::input::pointer::AxisFrame;
@@ -324,6 +325,7 @@ impl PoiseState {
         if repeat != self.input_devices.repeat {
             self.input_devices.repeat = repeat;
             keyboard.change_repeat_info(repeat.0, repeat.1);
+            self.clients.set_repeat(repeat.0, repeat.1);
         }
         let keymap = set.keymap();
         if keymap != self.input_devices.keymap {
@@ -341,6 +343,9 @@ impl PoiseState {
             self.input_devices.keymap.file = None;
             self.set_seat_keymap(&keyboard, keymap);
         }
+        let (rate, delay) = self.input_devices.repeat;
+        self.clients.set_repeat(rate, delay);
+        self.tell_keymap();
     }
 
     fn set_seat_keymap(&mut self, keyboard: &KeyboardHandle<Self>, keymap: KeymapSettings) {
@@ -363,6 +368,7 @@ impl PoiseState {
         }
         info!(layout = %keymap.layout, file = ?keymap.file, "keymap changed");
         self.input_devices.keymap = keymap;
+        self.tell_keymap();
         let active = self.keymap_of_seat().active as u32;
         if active > 0 {
             keyboard.with_xkb_state(self, |mut xkb| xkb.set_layout(Layout(active)));
@@ -371,6 +377,33 @@ impl PoiseState {
         mods.caps_lock = locks.caps_lock;
         mods.num_lock = locks.num_lock;
         self.set_keyboard_locks(keyboard, mods);
+    }
+
+    /// Until the keyboard is in `poise-wayland` (#289), what it has to know of this one.
+    pub(crate) fn tell_keymap(&mut self) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        let keymap = keyboard.with_xkb_state(self, |xkb| {
+            let xkb = xkb.xkb().lock().expect("xkb lock");
+            // SAFETY: it is only read, while its lock is held.
+            unsafe { xkb.keymap() }.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)
+        });
+        self.clients.set_keymap(&keymap);
+        self.tell_modifiers();
+    }
+
+    /// The same for the modifiers that are on.
+    pub(crate) fn tell_modifiers(&mut self) {
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            let now = keyboard.modifier_state().serialized;
+            self.clients.modifiers(KeyModifiers {
+                held: now.depressed,
+                latched: now.latched,
+                locked: now.locked,
+                layout: now.layout_effective,
+            });
+        }
     }
 
     /// Where the seat's keymap is remembered, with its layouts.
@@ -462,6 +495,7 @@ impl PoiseState {
             {
                 let layout = Layout(next as u32);
                 keyboard.with_xkb_state(self, |mut xkb| xkb.set_layout(layout));
+                self.tell_modifiers();
             }
             self.layout_news(&settings);
         }
@@ -548,6 +582,7 @@ impl PoiseState {
             focus.modifiers(&seat, self, mods, SERIAL_COUNTER.next_serial());
         }
         self.note_keyboard_leds(keyboard.led_state());
+        self.tell_modifiers();
     }
 }
 

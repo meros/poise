@@ -123,6 +123,7 @@ impl PoiseState {
         mods.num_lock = num.unwrap_or(mods.num_lock);
         if keyboard.set_modifier_state(mods) != 0 {
             self.keyboard_leds.set(keyboard.led_state());
+            self.tell_modifiers();
         }
     }
 

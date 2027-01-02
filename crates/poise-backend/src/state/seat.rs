@@ -5,7 +5,6 @@ use poise_types::{LayerKeyboardInteractivity, LayerPlane};
 use poise_wayland::{ClientId, CursorLook, CursorOf, CursorWish, Serial};
 use smithay::input::pointer::{CursorImageAttributes, CursorImageStatus, CursorImageSurfaceData};
 use smithay::input::{Seat, SeatHandler, SeatState};
-use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::compositor::with_states;
@@ -87,19 +86,20 @@ impl PoiseState {
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, target_surface.clone(), serial);
         }
-        let app = target_surface.and_then(|s| Some(s.client()?.id()));
-        self.keyboard_went_to(app, serial);
+        self.keyboard_went_to(target_surface.as_ref(), serial);
     }
 
-    /// Who has the keyboard may copy, and hears what is copied. `serial`: what it heard with the
+    /// Who has the keyboard may copy and write, and hears what is copied. `serial`: what it heard with the
     /// keyboard.
     pub(super) fn keyboard_went_to(
         &mut self,
-        app: Option<ClientId>,
+        surface: Option<&WlSurface>,
         serial: smithay::utils::Serial,
     ) {
         if let Some(serial) = Serial::new(serial.into()) {
-            self.clients.focus_keyboard(app, serial, self.now_ms());
+            let surface = surface.map(|s| self.clients.surfaces.name(s));
+            self.clients.focus_keyboard(surface, serial, self.now_ms());
+            self.place_choosers();
         }
     }
 
