@@ -325,7 +325,7 @@ impl SceneReconciler {
                 }
                 None => None,
             };
-            let mut stands = target.offset;
+            let mut stands = space.view.offset;
             if let Some(group) = group {
                 let new = before.is_none();
                 let on = (desktop, world);
@@ -334,6 +334,7 @@ impl SceneReconciler {
                 // A strip is scrolled together with its windows, so it waits when they do, also
                 // while its workspace comes into sight or goes to another output. What fingers let
                 // go of does not: it goes back from where they had it.
+                // Only the scroll waits: a workspace that comes into sight is seen, and whole.
                 let stays = waits
                     || self.settle.holds(Some(space.id))
                         && !scene.view_held(group)
@@ -342,7 +343,10 @@ impl SceneReconciler {
                         && seen.is_some_and(|s| s.plain.is_some());
                 if stays {
                     stands = seen.map_or(stands, |s| s.stands);
-                } else {
+                }
+                if !waits {
+                    let offset = if stays { stands } else { to.offset };
+                    let to = NodeView { offset, ..to };
                     scene.move_view(group, to, space.pivot, transition, now_ms);
                 }
                 // Nobody means what goes away.
@@ -392,8 +396,8 @@ impl SceneReconciler {
                     plain: passage::shows_plainly(space).then_some(space.view.offset),
                     stands,
                     still_to_go: poise_math::Point::new(
-                        target.offset.x - stands.x,
-                        target.offset.y - stands.y,
+                        space.view.offset.x - stands.x,
+                        space.view.offset.y - stands.y,
                     ),
                     to: target,
                 },

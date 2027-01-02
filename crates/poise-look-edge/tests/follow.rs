@@ -487,6 +487,45 @@ fn a_window_covered_on_its_way_is_in_its_place_at_any_frame_rate() {
     other_frames(&script, &[0.05; 4]).expect("the same");
 }
 
+/// What shows when a workspace has left the screen grows into sight, also while its own windows
+/// wait for their clients. It neither stays small and unseen nor is there at once.
+#[test]
+fn a_workspace_comes_into_sight_while_its_windows_wait() {
+    let mut desk = Desk::new();
+    let shows = desk.windows[2];
+    desk.wm.run_commands("workspace 2");
+    desk.open();
+    desk.rest();
+    let travels = desk.windows[desk.windows.len() - 1];
+    desk.held = desk.windows.iter().copied().collect();
+    desk.wm.run_commands("move workspace to output right");
+    for _ in 0..10 {
+        desk.frame(1.0 / 60.0);
+    }
+    // Only what went away has answered.
+    desk.held.remove(&travels);
+    let mut grows = Vec::new();
+    for _ in 0..60 {
+        desk.frame(1.0 / 60.0);
+        grows.extend(desk.drawn().get(&shows).map(|d| d.scale));
+    }
+    let between = grows.iter().filter(|s| (0.945..0.995).contains(*s)).count();
+    assert!(between > 4 && grows.ends_with(&[1.0]), "{grows:?}");
+}
+
+/// The same, as the random test found it: a window leaves such a workspace at its full size.
+#[test]
+fn a_window_leaves_a_workspace_that_has_come_into_sight_at_any_frame_rate() {
+    let script = script(&[
+        ("workspace 2", 0, 0, 0.25),
+        ("[title=%] move container to workspace 2", 0, 6, 0.25),
+        ("move workspace to output right", 0, 12, 2.574_188_2),
+        ("move left", 0, 18, 0.25),
+        ("[title=%] move container to workspace 2", 2, 0, 0.25),
+    ]);
+    other_frames(&script, &[0.05; 4]).expect("the same");
+}
+
 /// A strip waits for its clients, whether or not its workspace has just arrived on another output.
 #[test]
 fn a_strip_waits_after_a_move_to_another_output_at_any_frame_rate() {
