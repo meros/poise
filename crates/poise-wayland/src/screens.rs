@@ -254,9 +254,9 @@ impl Screens {
         News::Came
     }
 
-    /// The apps hear how `screen` differs from `old`, if it is something that is said here.
-    pub(crate) fn say_changes(&self, screen: OutputId, mut old: Box<ScreenInfo>) {
-        let Some(screen) = self.all.get(&screen) else {
+    /// The apps hear how the screen differs from `old`, if it is something that is said here.
+    pub(crate) fn say_changes(&self, mut old: Box<ScreenInfo>) {
+        let Some(screen) = self.all.get(&old.id) else {
             return;
         };
         old.colors.clone_from(&screen.info.colors);

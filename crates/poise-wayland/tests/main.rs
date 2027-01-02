@@ -17,6 +17,7 @@ mod idle_notify;
 mod layer_shell;
 mod lock;
 mod menus;
+mod offers;
 mod output_management;
 mod pens;
 mod presentation;

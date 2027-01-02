@@ -17,7 +17,7 @@ use poise_scene::SceneGraph;
 use poise_shell::{Focus, Shell};
 use poise_types::input::Switch;
 use poise_types::{OutputId, SurfaceId, Wallpaper, WindowId};
-use poise_wayland::Clients;
+use poise_wayland::{Clients, Offer};
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatState};
@@ -429,7 +429,7 @@ impl PoiseState {
         let dmabuf_state = DmabufState::new();
         let single_pixel_buffer_state = SinglePixelBufferState::new::<Self>(&display_handle);
         let viewporter_state = ViewporterState::new::<Self>(&display_handle);
-        let clients = Clients::new(&display_handle);
+        let clients = Clients::new(&display_handle, Offer::ALL);
         let fd_watch = crate::engine::LoopWatch::shared(loop_handle.clone());
         let mut seat_state = SeatState::new();
         let input_protocols = InputProtocolState::new(&display_handle, &config.input);
