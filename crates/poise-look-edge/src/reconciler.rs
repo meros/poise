@@ -163,6 +163,8 @@ struct WindowVisualState {
     outer: Rect,
     content: Rect,
     goal: Geometry,
+    /// How far that is beside its place, as its strip waits ([`SceneReconciler::still_to_go`]).
+    beside: Point,
     space: Option<SpaceId>,
     /// The desktop said that it is fullscreen, also while it waits where it was drawn.
     told_full: bool,
@@ -189,6 +191,11 @@ struct WindowVisualState {
     last_framed: bool,
     /// Not drawn only because something fullscreen covers it.
     under_cover: bool,
+}
+
+/// `rect` where it is seen `by` farther on.
+pub(crate) fn shifted(rect: Rect, by: Point) -> Rect {
+    rect.translate(by.x, by.y)
 }
 
 /// Draws a [`Desktop`] into `poise-scene`: frames, rings, shadows, blur, titles, agent tags,
@@ -361,6 +368,12 @@ impl SceneReconciler {
             let group = self.group_node_for_window(window);
             rc.fade(now_ms) < 1.0 || group.is_some_and(|g| scene.frame_moves(g))
         })
+    }
+
+    /// Whether `window` stays where it was drawn, as clients are waited for.
+    #[must_use]
+    pub fn is_held(&self, window: WindowId) -> bool {
+        self.settle.is_held(window)
     }
 
     #[must_use]
@@ -612,9 +625,10 @@ impl SceneReconciler {
             .get(&window)
             .filter(|v| v.last_visible)?;
         let node = self.window_nodes.get(&window)?.group_node;
+        let in_strip = |rect: Rect| rect.translate(-seen.beside.x, -seen.beside.y);
         Some(DrawnPlace {
-            drawn: scene.frame(node)?.rect(),
-            goal: seen.goal.rect(),
+            drawn: in_strip(scene.frame(node)?.rect()),
+            goal: in_strip(seen.goal.rect()),
             settled: !scene.frame_moves(node),
         })
     }

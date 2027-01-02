@@ -14,7 +14,7 @@ use poise_types::{SurfaceId, WindowId};
 
 use super::nodes::{WindowNodes, shadow_part, update_node_if_changed, write_part};
 use super::resize::{ResizeCrossfadeAnim, ResizeKind};
-use super::{Coming, OpenAnim, Pop, SceneReconciler, WindowVisualState, started};
+use super::{Coming, OpenAnim, Pop, SceneReconciler, WindowVisualState, shifted, started};
 use crate::edge::{EdgeFrame, Place};
 
 /// The content of a window, and what is as large as it.
@@ -49,6 +49,7 @@ struct WindowStep {
     outer: Rect,
     content: Rect,
     goal: Geometry,
+    beside: Point,
     base_z: i32,
     visible: bool,
     /// How much of it shows, below something fullscreen that comes or goes.
@@ -176,8 +177,10 @@ impl SceneReconciler {
         // Input is where the window goes, and what is covered has none.
         let covered = p.shown == Shown::Covered;
         let sheet = self.passages.travels(p.space) && step.parent == scene.root;
-        let ahead = (!covered && (self.covers.is_crossing(win) || sheet))
-            .then(|| self.geometry(p, p.outer, p.content));
+        let ahead = (!covered && (self.covers.is_crossing(win) || sheet)).then(|| {
+            let at = |rect| shifted(rect, step.beside);
+            self.geometry(p, at(p.outer), at(p.content))
+        });
         scene.hit_frame_at(group, entry.surface_node, ahead);
         if ahead.is_none() {
             scene.set_hit_place(entry.surface_node, covered.then_some(Rect::ZERO));
@@ -191,6 +194,7 @@ impl SceneReconciler {
                 outer: step.outer,
                 content: step.content,
                 goal: step.goal,
+                beside: step.beside,
                 space: p.space,
                 told_full: step.is_fullscreen,
                 carried: p.carried.is_some(),
@@ -343,7 +347,13 @@ impl SceneReconciler {
         let (outer, content) = prev_vis
             .filter(|_| held)
             .map_or((p.outer, p.content), |pv| (pv.outer, pv.content));
-        let goal = self.geometry(p, outer, content);
+        // The strip waits, and this does not: it goes to its place on screen.
+        let beside = match prev_vis {
+            Some(pv) if held => pv.beside,
+            _ if p.carried.is_some() => Point::ZERO,
+            _ => self.still_to_go(p.space),
+        };
+        let goal = self.geometry(p, shifted(outer, beside), shifted(content, beside));
         let goal = match prev_vis {
             // Its ring says what has the focus or asks, and that does not wait.
             Some(pv) if held && p.carried.is_none() => Geometry {
@@ -447,6 +457,7 @@ impl SceneReconciler {
             outer,
             content,
             goal,
+            beside,
             base_z,
             visible,
             shows,

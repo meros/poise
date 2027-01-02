@@ -14,7 +14,7 @@ use super::fade::Fade;
 use super::palette::fill;
 use super::{STATE_MS, STRIP_GAP, STRIP_INSET, badge_dot};
 use crate::SceneReconciler;
-use crate::reconciler::remove_aux_node;
+use crate::reconciler::{remove_aux_node, shifted};
 
 /// Room beside the title in a pill.
 pub(super) const PILL_PAD: f32 = 12.0;
@@ -146,7 +146,7 @@ impl SceneReconciler {
             // It goes together with its windows, so it waits when they do.
             let mut windows = g.slots.iter().filter_map(|slot| slot.window);
             if fresh || !windows.any(|w| self.settle.is_held(w)) {
-                strip.bar = bar_of(g);
+                strip.bar = shifted(bar_of(g), self.still_to_go(g.space));
             }
             let bar = strip.bar;
             let spring = match self.spring_for(g.motion) {
