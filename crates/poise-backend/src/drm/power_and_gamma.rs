@@ -1,12 +1,11 @@
 //! Screens off and on, and the colour ramps that a night light sets.
 
-use std::time::Instant;
-
 use smithay::reexports::drm::control::crtc;
 use tracing::{error, info, warn};
 
 use super::DrmRuntime;
 use super::scanout::NightRamp;
+use crate::clock;
 use crate::drm::gpu_restore::GpuMemory;
 use crate::outputs::HdrSwitch;
 use crate::state::PoiseState;
@@ -40,7 +39,7 @@ impl DrmRuntime {
                 );
             }
         }
-        let now = Instant::now();
+        let now = clock::now();
         for p in self.presenters_mut() {
             p.needs_redraw |= p.hdr.sdr_first_is_over(now);
         }
@@ -117,7 +116,7 @@ impl DrmRuntime {
         // IPC tells the truth, so whatever wakes the screens asks again for one that stayed dark.
         state.report_output_power(oid, lit);
         if !lit {
-            let wait = p.power.power_on_failed(Instant::now());
+            let wait = p.power.power_on_failed(clock::now());
             warn!(output = %p.name, retry_in_s = wait.as_secs(), "output did not light up");
             return;
         }

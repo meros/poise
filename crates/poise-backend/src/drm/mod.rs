@@ -66,6 +66,7 @@ use tracing::{debug, info, warn};
 
 use crate::auto_renderer::Guard;
 use crate::capture::service_captures;
+use crate::clock;
 use crate::drm::gpu_restore::{GpuRestore, RESTORE_LIMIT, VulkanWaker};
 use crate::drm::health::FLIP_TIMEOUT;
 use crate::drm::host_session::HostSession;
@@ -268,9 +269,9 @@ impl BackendLoopHooks for DrmHooks {
     /// reply after 3 s and its session ends with it. Sway, too, lights its outputs before it
     /// runs `exec`.
     fn on_start(&mut self, state: &mut PoiseState) {
-        let start = Instant::now();
+        let start = clock::now();
         self.rt.borrow_mut().post_dispatch(state);
-        let ms = start.elapsed().as_millis();
+        let ms = clock::since(start).as_millis();
         if self.rt.borrow().presenters().any(|p| p.power.lit()) {
             info!(ms, "first frame drawn; starting the session");
         } else {
@@ -433,7 +434,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         session_pauses: 0,
         drm_errors: 0,
         ignored_secondary_gpus: HashSet::new(),
-        last_health_log: Instant::now(),
+        last_health_log: clock::now(),
         input_recorder,
         applied_input_generation: 0,
         applied_led_generation: 0,
@@ -726,7 +727,7 @@ impl DrmRuntime {
             return;
         }
         if let Some((restore, _)) = &mut self.gpu_restore
-            && restore.give_up(Instant::now())
+            && restore.give_up(clock::now())
         {
             warn!(
                 limit_s = RESTORE_LIMIT.as_secs(),
@@ -787,7 +788,7 @@ impl DrmRuntime {
         }
 
         let due = self.take_due_frames();
-        let read = (!due.is_empty()).then(crate::desktop_compat::monotonic_now);
+        let read = (!due.is_empty()).then(clock::monotonic_now);
         // However often the mouse reports, what it holds moves once a frame.
         if !self.held_frame_comes(state) {
             let dt = if state.motion_runs() {
@@ -797,7 +798,7 @@ impl DrmRuntime {
             };
             if dt == 0.0 {
                 // It is drawn at the next refresh, on its way since now.
-                let since = self.springs.since(crate::desktop_compat::monotonic_now());
+                let since = self.springs.since(clock::monotonic_now());
                 state.scene.begins_after(since.as_secs_f64());
             }
             state.sync_scene(dt);
@@ -856,10 +857,10 @@ impl DrmRuntime {
         }
         // A lock is confirmed in the end even if an output never flips.
         if let Some(since) = state.session_locking_since() {
-            let left = LOCK_CONFIRM_TIMEOUT.saturating_sub(since.elapsed());
+            let left = LOCK_CONFIRM_TIMEOUT.saturating_sub(clock::since(since));
             wakeup = Some(wakeup.map_or(left, |cur| cur.min(left)));
         }
-        let now = Instant::now();
+        let now = clock::now();
         // A lock client that stops in the middle of its fade does not leave the desktop shown.
         wakeup = wakeup.into_iter().chain(state.lock_fade_wakeup(now)).min();
         if let Some((restore, _)) = &self.gpu_restore {
@@ -895,10 +896,10 @@ impl DrmRuntime {
 
     /// Every 30 s (checked only when already awake), log a one-line health summary per output.
     fn log_health_periodically(&mut self) {
-        if self.last_health_log.elapsed() < Duration::from_secs(30) {
+        if clock::since(self.last_health_log) < Duration::from_secs(30) {
             return;
         }
-        self.last_health_log = Instant::now();
+        self.last_health_log = clock::now();
         for gpu in self.gpus.values_mut() {
             for p in gpu.outputs.values_mut() {
                 // The interval part says what happened in the last 30 s; the totals since start

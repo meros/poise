@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use calloop::{LoopHandle, RegistrationToken};
 use tracing::{debug, info, warn};
@@ -14,6 +14,7 @@ use poise_render::Renderer as _;
 
 use super::gpus::GpuDevice;
 use super::{DrmRuntime, gpu_restore, hidden_release};
+use crate::clock;
 use crate::drm::gpu_restore::{GpuMemory, GpuRestore, Outcome, RESTORE_LIMIT, VulkanWaker};
 use crate::state::PoiseState;
 
@@ -25,7 +26,7 @@ impl DrmRuntime {
         state.cut_lock_fade("the session is paused");
         // Keys and buttons down now are released for clients, and new input waits for drawing.
         state.hold_input();
-        self.paused_at = Some(Instant::now());
+        self.paused_at = Some(clock::now());
         self.emergency.reset();
         self.release_gpu_memory(state);
         if let Some((restore, _)) = &mut self.gpu_restore {
@@ -37,15 +38,15 @@ impl DrmRuntime {
         let paused_for_ms = self
             .paused_at
             .take()
-            .map(|t| t.elapsed().as_millis() as u64);
+            .map(|t| clock::since(t).as_millis() as u64);
         info!(?paused_for_ms, "the session is back");
         self.emergency.reset();
-        let started = Instant::now();
-        self.springs.restart(crate::desktop_compat::monotonic_now());
+        let started = clock::now();
+        self.springs.restart(clock::monotonic_now());
         let (mut devices, mut scan) = (Duration::ZERO, Duration::ZERO);
         let dev_ids: Vec<libc::dev_t> = self.gpus.keys().copied().collect();
         for dev_id in &dev_ids {
-            let t = Instant::now();
+            let t = clock::now();
             if let Some(gpu) = self.gpus.get_mut(dev_id) {
                 // The other session may have left anything there.
                 for &crtc in gpu.outputs.keys() {
@@ -61,20 +62,20 @@ impl DrmRuntime {
                     presenter.reset_after_vt_switch(&gpu.card);
                 }
             }
-            let t2 = Instant::now();
+            let t2 = clock::now();
             devices += t2 - t;
             self.scan_gpu_connectors(state, *dev_id);
-            scan += t2.elapsed();
+            scan += clock::since(t2);
         }
-        let t = Instant::now();
+        let t = clock::now();
         self.apply_output_power(state);
-        let power = t.elapsed();
+        let power = clock::since(t);
         let memory = self.primary_gpu_memory();
         info!(
             devices_ms = devices.as_millis() as u64,
             scan_ms = scan.as_millis() as u64,
             power_ms = power.as_millis() as u64,
-            total_ms = started.elapsed().as_millis() as u64,
+            total_ms = clock::since(started).as_millis() as u64,
             gpu_total_kib = memory.map(|m| m.total_kib),
             gpu_purgeable_kib = memory.map(|m| m.purgeable_kib),
             gpu_evicted_kib = memory.map(GpuMemory::evicted_kib),
@@ -82,7 +83,7 @@ impl DrmRuntime {
         );
         // The first GPU work brings back every buffer the kernel pushed out, which can block for
         // seconds. The helper does it; the screens stay dark and input waits until it is done.
-        let now = Instant::now();
+        let now = clock::now();
         match self.gpu_restore.as_mut().map(|(r, _)| r.begin(now)) {
             Some(true) => {
                 info!(
@@ -144,7 +145,7 @@ impl DrmRuntime {
     /// nothing is on screen). `None` when there is no GPU to free on.
     fn free_rebuildable(&mut self, state: &mut PoiseState, swapchains: bool) -> Option<Duration> {
         let gpu = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id))?;
-        let started = Instant::now();
+        let started = clock::now();
         // The GPU brings back every buffer it knows before it draws anything, also those of windows
         // that the next frame does not show.
         state.forget_dmabuf_textures();
@@ -160,7 +161,7 @@ impl DrmRuntime {
             // The kernel keeps a buffer for as long as it has a framebuffer.
             gpu.card.sweep();
         }
-        Some(started.elapsed())
+        Some(clock::since(started))
     }
 
     /// Whether nothing shows the desktop: the lock covers every screen at rest (confirmed, no
@@ -176,7 +177,7 @@ impl DrmRuntime {
             return;
         }
         let hidden = self.desktop_hidden(state);
-        match self.hidden_release.step(hidden, Instant::now()) {
+        match self.hidden_release.step(hidden, clock::now()) {
             hidden_release::Step::Nothing => {}
             hidden_release::Step::Release => {
                 let before = self.primary_gpu_memory();
@@ -242,7 +243,7 @@ impl DrmRuntime {
     /// two trims follow here as well.
     fn step_dark_release(&mut self, state: &mut PoiseState) {
         let dark = !self.presenters().any(|p| p.power.lit());
-        match self.dark_release.step(dark, Instant::now()) {
+        match self.dark_release.step(dark, clock::now()) {
             hidden_release::Step::Release => {
                 if let Some(took) = self.free_rebuildable(state, true) {
                     info!(
@@ -312,7 +313,7 @@ impl DrmRuntime {
         let Some((restore, _)) = &mut self.gpu_restore else {
             return;
         };
-        match restore.finish(finished, Instant::now()) {
+        match restore.finish(finished, clock::now()) {
             None => return,
             Some(Outcome::Restored(took)) => {
                 let memory = self.primary_gpu_memory();

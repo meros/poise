@@ -8,6 +8,10 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# A whole Poise on a card of a test, in a time that the test moves. Never in the installed Poise.
+fake = ["poise-buffer/fake", "poise-kms/fake"]
+
 [dependencies]
 poise-math = { workspace = true }
 poise-types = { workspace = true }

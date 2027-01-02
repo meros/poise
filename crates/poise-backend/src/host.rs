@@ -29,6 +29,7 @@ use smithay::utils::SERIAL_COUNTER;
 use tracing::{debug, error, info, warn};
 use wayland_server::Resource;
 
+use crate::clock;
 use crate::outputs::GammaChange;
 use crate::runtime_settings::EngineSettings;
 use crate::state::{PoiseClientState, PoiseState};
@@ -263,9 +264,7 @@ impl PoiseState {
         let HostConnection { channel, welcome } = host;
         // Event times and serials go on rising for the apps.
         let uptime = Duration::from_millis(welcome.uptime_ms);
-        self.start_time = Instant::now()
-            .checked_sub(uptime)
-            .unwrap_or(self.start_time);
+        self.start_time = clock::now().checked_sub(uptime).unwrap_or(self.start_time);
         let behind = welcome.serial.wrapping_sub(next_serial());
         if behind < u32::MAX / 2 {
             for _ in 0..behind {
@@ -283,7 +282,7 @@ impl PoiseState {
             self.clients.inherit_lock(welcome.lock == Lock::Locked);
             self.sync_world_lock();
         }
-        let now = Instant::now();
+        let now = clock::now();
         let mut link = HostLink {
             first: welcome.first,
             x_display: welcome.x_display,
@@ -387,7 +386,7 @@ impl PoiseState {
             return None;
         }
         HOLD_LIMIT
-            .checked_sub(host.since.elapsed())
+            .checked_sub(clock::since(host.since))
             .filter(|d| !d.is_zero())
     }
 
@@ -494,7 +493,7 @@ impl PoiseState {
     /// The window that `surface` was in the last Poise.
     pub(crate) fn take_returning_window(&mut self, surface: &WlSurface) -> Option<WindowId> {
         let id = host_info(&surface.client()?)?.id;
-        let until = Instant::now() + Duration::from_secs(1);
+        let until = clock::now() + Duration::from_secs(1);
         loop {
             let host = self.host.as_mut()?;
             if host.windows.is_empty() || host.settled {
@@ -522,7 +521,7 @@ impl PoiseState {
         host.settled = true;
         self.clients.all_are_back();
         let lost = host.windows.drain().count();
-        let took = host.since.elapsed();
+        let took = clock::since(host.since);
         info!(
             lost_windows = lost,
             took_ms = took.as_millis(),
@@ -610,7 +609,7 @@ impl PoiseState {
                 .borrow_mut()
                 .send(&FromPoise::Locked { locked });
         }
-        host.look_again = !new_touchscreen && host.looked.elapsed() < SNAPSHOT_EVERY;
+        host.look_again = !new_touchscreen && clock::since(host.looked) < SNAPSHOT_EVERY;
         if !host.look_again {
             self.send_snapshot(false);
         }
@@ -644,8 +643,8 @@ impl PoiseState {
             return false;
         };
         if on {
-            let since = *host.hdr_since.get_or_insert_with(Instant::now);
-            host.hdr_proven |= since.elapsed() >= HDR_PROVEN;
+            let since = *host.hdr_since.get_or_insert_with(clock::now);
+            host.hdr_proven |= clock::since(since) >= HDR_PROVEN;
         } else {
             host.hdr_since = None;
         }
@@ -700,7 +699,7 @@ impl PoiseState {
         snapshot.windows.sort_unstable_by_key(|(w, ..)| *w);
         let dh = self.display_handle.backend_handle();
         let Some(host) = &mut self.host else { return };
-        host.looked = Instant::now();
+        host.looked = clock::now();
         if let Some(old) = &host.last {
             if *old == snapshot {
                 return;
@@ -708,7 +707,7 @@ impl PoiseState {
             let pointer = std::mem::replace(&mut snapshot.pointer, old.pointer);
             let only_pointer = *old == snapshot;
             snapshot.pointer = pointer;
-            if only_pointer && !last && host.moved.elapsed() < POINTER_EVERY {
+            if only_pointer && !last && clock::since(host.moved) < POINTER_EVERY {
                 host.look_again = true;
                 return;
             }
@@ -741,7 +740,7 @@ impl PoiseState {
         }
         drop(channel);
         host.look_again
-            .then(|| SNAPSHOT_EVERY.saturating_sub(host.looked.elapsed()))
+            .then(|| SNAPSHOT_EVERY.saturating_sub(clock::since(host.looked)))
     }
 
     /// Whether the host has everything up to the last turn of the event loop: a Poise that is killed
@@ -766,7 +765,7 @@ impl PoiseState {
         if quit {
             channel.send(&FromPoise::Quit);
         }
-        let until = Instant::now() + Duration::from_secs(1);
+        let until = clock::now() + Duration::from_secs(1);
         while channel.conn.queued() > 0 && matches!(wait(&mut channel.conn, until), Ok(Link::Open))
         {
         }

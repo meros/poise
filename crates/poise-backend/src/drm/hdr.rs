@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use poise_kms::{HdrMetadata, Signal, SignalColors};
 use poise_math::{Chromaticity, ColorDescription, ColorPrimaries, TransferFunction};
 
+use crate::clock;
 use crate::drm::edid::EdidHdr;
 use crate::outputs::HDR_BY_DEFAULT;
 
@@ -205,7 +206,7 @@ impl ScreenHdr {
     /// The output's colours as they should be now: HDR10, or `None` for SDR.
     #[must_use]
     pub fn target(&self) -> Option<ColorDescription> {
-        let leaving = self.leaves_for(Instant::now()).is_some();
+        let leaving = self.leaves_for(clock::now()).is_some();
         let wanted = self.setting.unwrap_or(HDR_BY_DEFAULT);
         if !wanted || self.refused.is_some() || leaving || self.sdr_first.is_some() {
             return None;
@@ -216,7 +217,7 @@ impl ScreenHdr {
     /// Whether the presenter must look at [`Self::target`] again.
     #[must_use]
     pub fn take_dirty(&mut self) -> bool {
-        if self.left_at.is_some() && self.leaves_for(Instant::now()).is_none() {
+        if self.left_at.is_some() && self.leaves_for(clock::now()).is_none() {
             self.left_at = None;
             self.dirty = true;
         }
@@ -294,7 +295,7 @@ impl ScreenHdr {
     /// no switch came.
     pub fn leave(&mut self) {
         self.sdr_first = None;
-        self.left_at = Some(Instant::now());
+        self.left_at = Some(clock::now());
         self.dirty = true;
     }
 
@@ -314,7 +315,7 @@ impl ScreenHdr {
     pub fn frame_shown(&mut self) -> bool {
         // One from before the sleep does not count: nobody has looked since.
         if self.sdr_first == Some(SdrFirst::Waiting) && !self.on && !self.dirty {
-            self.sdr_first = Some(SdrFirst::Until(Instant::now() + SDR_AFTER_SLEEP));
+            self.sdr_first = Some(SdrFirst::Until(clock::now() + SDR_AFTER_SLEEP));
         }
         let first = self.on() && !self.ever_shown;
         self.shown = true;

@@ -1,5 +1,6 @@
 //! The program `xwayland-satellite` with its X display: starting it, and when it may be started again.
 
+use crate::clock;
 use std::io;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
@@ -65,7 +66,7 @@ impl Satellite {
             .spawn()
             .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", self.bin.display())))?;
         self.pid = Some(child.id());
-        self.starts.began(Instant::now());
+        self.starts.began(clock::now());
         let waits = std::thread::Builder::new().name("poise-xwayland-wait".into());
         let waits = waits.spawn(move || {
             if let Ok(status) = child.wait() {
@@ -81,7 +82,7 @@ impl Satellite {
     /// It is gone. Gives how long to wait before the next X11 app may start it, `None`: not at all.
     pub(super) fn ended(&mut self) -> Option<Duration> {
         self.pid = None;
-        self.starts.ended(Instant::now())
+        self.starts.ended(clock::now())
     }
 
     /// How often in a row it ended right after its start.

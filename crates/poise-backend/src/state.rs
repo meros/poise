@@ -32,6 +32,7 @@ use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
 use smithay::wayland::viewporter::ViewporterState;
 use tracing::{debug, info, warn};
 
+use crate::clock;
 use crate::desktop_compat::DesktopCompatState;
 use crate::input_protocols::InputProtocolState;
 
@@ -471,7 +472,7 @@ impl PoiseState {
         }
 
         Self {
-            start_time: Instant::now(),
+            start_time: clock::now(),
             manual_clock_ms: None,
             running: true,
             display_handle,
@@ -656,22 +657,22 @@ impl PoiseState {
     #[must_use]
     pub fn now_ms(&self) -> u64 {
         self.manual_clock_ms
-            .unwrap_or_else(|| self.start_time.elapsed().as_millis() as u64)
+            .unwrap_or_else(|| clock::since(self.start_time).as_millis() as u64)
     }
 
     /// A frame of `output` that was begun at `began` is on its way, for [`crate::resize_times`].
     pub(crate) fn note_frame(&self, output: Option<OutputId>, began: std::time::Duration) {
         let mut times = self.resize_times.borrow_mut();
         if !times.is_idle() {
-            let now = crate::desktop_compat::monotonic_now();
+            let now = clock::monotonic_now();
             times.submitted(output, (began, now), |w| self.transactions.waits_for(w));
         }
     }
 
     /// The same where a frame is on the screen as soon as it is drawn.
     pub(crate) fn note_shown_frame(&self, began: std::time::Instant) {
-        let now = crate::desktop_compat::monotonic_now();
-        self.note_frame(None, now.saturating_sub(began.elapsed()));
+        let now = clock::monotonic_now();
+        self.note_frame(None, now.saturating_sub(clock::since(began)));
         self.resize_times.borrow_mut().shown(None, now);
     }
 

@@ -18,7 +18,7 @@ use winit::platform::x11::ActiveEventLoopExtX11;
 use winit::window::{Window, WindowId};
 
 use super::events::{Translate, WindowEvent};
-use crate::desktop_compat::monotonic_now;
+use crate::clock::monotonic_now;
 
 /// The window that Poise is in.
 pub(crate) struct HostWindow {

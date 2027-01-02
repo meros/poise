@@ -7,12 +7,11 @@
 //! after it, with the shell in place again (a command may send input that the shell handles),
 //! in order, each with `Event::EngineReply`.
 
-use std::time::Instant;
-
 use poise_render::{PrimaryPlanePlan, RenderGraph};
 use poise_shell::Event;
 use serde_json::{Value, json};
 
+use crate::clock;
 use crate::renderer::AnyScene;
 use crate::state::PoiseState;
 
@@ -149,13 +148,15 @@ impl EngineCommands<'_> {
         offscreen.flush_uploads(state);
         state.sync_scene(0.0);
         let out_rect = state.output_rect();
-        let frame_start = Instant::now();
+        let frame_start = clock::now();
         let graph = RenderGraph::compile(&state.scene, out_rect, vec![out_rect]);
         offscreen.import_dmabufs(state, &graph);
         let drawn = offscreen.picture(&graph);
         match drawn {
             Ok((stats, frame)) => {
-                let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+                let frame_us = clock::since(frame_start)
+                    .as_micros()
+                    .min(u128::from(u64::MAX)) as u64;
                 state.record_frame(frame_us, stats.direct_scanout);
                 let saved = if path.ends_with(".rgba") {
                     std::fs::write(path, &frame.data).map_err(Into::into)

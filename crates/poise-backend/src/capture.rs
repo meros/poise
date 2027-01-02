@@ -39,7 +39,7 @@ use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use tracing::{debug, warn};
 
-use crate::desktop_compat::monotonic_now;
+use crate::clock::monotonic_now;
 use crate::renderer::AnyScene;
 use crate::state::PoiseState;
 use draw::{DMABUF_FOURCCS, compile_capture, render_into_buffer, validate_buffer};

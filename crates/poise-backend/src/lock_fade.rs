@@ -35,6 +35,7 @@ use serde_json::json;
 use smithay::wayland::compositor::get_parent;
 use tracing::info;
 
+use crate::clock;
 use crate::state::PoiseState;
 
 /// How long `lock_fade on` waits for its lock request.
@@ -83,7 +84,7 @@ impl LockFade {
 
     fn enter(&mut self, phase: Phase, outputs: Vec<OutputId>) {
         self.phase = phase;
-        self.until = self.runs().then(|| Instant::now() + self.limit);
+        self.until = self.runs().then(|| clock::now() + self.limit);
         self.first_frame_by = None;
         self.outputs = outputs;
     }
@@ -134,7 +135,7 @@ impl PoiseState {
     pub(crate) fn lock_fade_command(&mut self, args: &str) -> String {
         match parse(args) {
             Ok(limit) => {
-                self.lock_fade.armed = limit.map(|l| (Instant::now(), l));
+                self.lock_fade.armed = limit.map(|l| (clock::now(), l));
                 json!([{ "success": true }]).to_string()
             }
             Err(error) => {
@@ -198,14 +199,14 @@ impl PoiseState {
             return;
         };
         let lit = self.lit_outputs();
-        if at.elapsed() > ARM_VALID || lit.is_empty() {
+        if clock::since(at) > ARM_VALID || lit.is_empty() {
             return;
         }
         self.lock_fade.limit = limit;
         self.lock_fade.enter(Phase::In, lit);
         let first_frame = self.lock_fade.first_frame_limit;
         let first_frame = first_frame.unwrap_or(FIRST_FRAME_LIMIT).min(limit);
-        self.lock_fade.first_frame_by = Some(Instant::now() + first_frame);
+        self.lock_fade.first_frame_by = Some(clock::now() + first_frame);
     }
 
     /// Hide the desktop now if a fade shows it.
@@ -220,7 +221,7 @@ impl PoiseState {
         self.lock_fade.enter(phase, outputs);
         // Frames from before this may have the desktop on them: a lock not yet confirmed waits
         // for later ones.
-        self.lock_screens.since = Instant::now();
+        self.lock_screens.since = clock::now();
         self.scene.damage.mark_full();
     }
 
@@ -242,7 +243,7 @@ impl PoiseState {
             .collect();
         let drawn = !lit.is_empty() && alphas.iter().all(Option::is_some);
         let opaque = drawn && alphas.iter().flatten().all(|&a| a >= 1.0);
-        let now = Instant::now();
+        let now = clock::now();
         match self.lock_fade.phase {
             Phase::In | Phase::Out | Phase::Cut if opaque => {
                 let was_shown = self.lock_fade.runs();

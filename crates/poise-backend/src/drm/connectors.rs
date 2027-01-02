@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::Instant;
 
 use calloop::LoopHandle;
 use poise_kms::pretend::Refusals;
@@ -12,6 +11,7 @@ use smithay::reexports::drm::control::{Mode, PlaneType, connector, crtc};
 use tracing::{info, warn};
 
 use super::{DrmRuntime, backlight, edid};
+use crate::clock;
 use crate::drm::backlight::NitsBacklight;
 use crate::drm::hdr::{DEFAULT_SDR_WHITE_NITS, DisplayHdr, PRETENDED, ScreenHdr};
 use crate::drm::link::LinkFix;
@@ -206,7 +206,7 @@ impl DrmRuntime {
             return;
         };
         let mode = mode_info(&presenter.show.screen.mode);
-        match presenter.link.went_bad(Instant::now()) {
+        match presenter.link.went_bad(clock::now()) {
             None => return,
             Some(LinkFix::SetAgain) => {
                 warn!(output = %presenter.name, "the link of the screen went bad; its mode is set again");

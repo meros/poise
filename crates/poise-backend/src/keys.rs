@@ -30,7 +30,7 @@ use smithay::wayland::virtual_keyboard::{
 };
 use tracing::{debug, warn};
 
-use crate::desktop_compat::monotonic_now;
+use crate::clock::monotonic_now;
 use crate::state::PoiseState;
 use crate::take_input::key_state;
 
