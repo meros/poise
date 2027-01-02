@@ -24,6 +24,7 @@ mod said;
 mod screens;
 mod security_context;
 mod selection;
+mod shortcuts_inhibit;
 mod support;
 mod surfaces;
 mod tearing_control;

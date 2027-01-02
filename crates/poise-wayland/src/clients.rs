@@ -21,6 +21,7 @@ use crate::seat::pen::{self, Pens};
 use crate::security_context::Sandboxes;
 use crate::selection::Selections;
 use crate::shell::Shells;
+use crate::shortcuts_inhibit::ShortcutAskers;
 use crate::virtual_pointer::VirtualPointers;
 use crate::window_control::WindowControl;
 use crate::window_list::WindowList;
@@ -30,7 +31,8 @@ use crate::{
     activation, alpha_modifier, background_effect, capture, color_management, color_representation,
     content_type, cursor_shape, effect_shape, fractional_scale, gamma_control, global_shortcuts,
     idle_inhibit, idle_notify, lock, output_management, presentation, screens, security_context,
-    selection, shell, tearing_control, virtual_pointer, window_control, window_list, window_view,
+    selection, shell, shortcuts_inhibit, tearing_control, virtual_pointer, window_control,
+    window_list, window_view,
 };
 
 /// What Poise holds for an app that does not read, before it closes the connection. As much as
@@ -74,6 +76,7 @@ pub struct Clients<H> {
     pub(crate) colors: Colors,
     pub(crate) shortcuts: Shortcuts,
     pub(crate) pens: Pens,
+    pub(crate) shortcut_askers: ShortcutAskers,
     pub(crate) virtual_pointers: VirtualPointers,
     pub(crate) views: Views,
     pub(crate) window_control: WindowControl,
@@ -127,6 +130,7 @@ impl<H: Host> Clients<H> {
         H::announce::<capture::wire::ZwlrScreencopyManagerV1>(display);
         H::announce::<virtual_pointer::wire::ZwlrVirtualPointerManagerV1>(display);
         H::announce::<idle_inhibit::wire::ZwpIdleInhibitManagerV1>(display);
+        H::announce::<shortcuts_inhibit::wire::ZwpKeyboardShortcutsInhibitManagerV1>(display);
         H::announce::<selection::wire::ZwpPrimarySelectionDeviceManagerV1>(display);
         H::announce::<pen::wire::ZwpTabletManagerV2>(display);
         H::announce::<shell::wire::ZxdgDecorationManagerV1>(display);
@@ -144,6 +148,7 @@ impl<H: Host> Clients<H> {
             colors: Colors::default(),
             shortcuts: Shortcuts::default(),
             pens: Pens::default(),
+            shortcut_askers: ShortcutAskers::default(),
             virtual_pointers: VirtualPointers::default(),
             views: Views::default(),
             window_control: WindowControl::default(),

@@ -51,7 +51,6 @@ pub mod dmabuf;
 #[cfg(feature = "backend_drm")]
 pub mod drm_syncobj;
 pub mod input_method;
-pub mod keyboard_shortcuts_inhibit;
 pub mod pointer_constraints;
 pub mod pointer_gestures;
 pub mod relative_pointer;

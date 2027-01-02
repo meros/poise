@@ -183,8 +183,8 @@ it needs of them it uses from there:
   card (`DrmDeviceFd`, now `CardFile`). What waits for a dmabuf's fences is in `wayland::dmabuf::blocker`.
 - `crates/poise-kms`: all of `backend::drm`. Upstream's fixes to that file tree need no answer here any more.
 - `crates/poise-wayland`: `xdg_activation`, `content_type`, `fractional_scale`, `idle_inhibit`, `idle_notify`,
-  `presentation`, `security_context`, `session_lock`, `cursor_shape` and `tablet_manager` of `wayland`; `output`, both
-  what a screen is and its protocols;
+  `presentation`, `security_context`, `session_lock`, `cursor_shape`, `tablet_manager` and `keyboard_shortcuts_inhibit`
+  of `wayland`; `output`, both what a screen is and its protocols;
   `shell`: xdg-shell, who draws the title bar, and dialogs.
 - `crates/poise-render/src/gles/egl` and `gles/device`: all of `backend::egl` and `backend::renderer::gles`, and
   the traits of `backend::renderer`. What tells a buffer's size and kind, and `renderer::utils`, stay for now
