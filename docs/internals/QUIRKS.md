@@ -39,6 +39,7 @@ code for screens, graphics, devices or a protocol.
 
 | What goes wrong | Where it was seen | What holds it |
 | --- | --- | --- |
+| A card has fewer CRTCs than connectors, so with one monitor too many not all can be lit | Most cards: two to four CRTCs, and docks with more ports | Those that are lit stay, and the last in line stays dark until one goes: `three_monitors_on_two_crtcs_light_two` (`poise-harness/tests/plugs_on_card.rs`) |
 | No picture after a cable or dock lost its link, until a mode is set again | [The kernel's rule for `link-status`](https://docs.kernel.org/gpu/drm-kms.html#standard-connector-properties), [KWin](https://github.com/KDE/kwin/commit/6d8f78b2c579cada21e795a9c386068dd0168ac8) | `drm/link.rs` sets the mode again, and a lower one if the link fails again soon. `dev/run-vkms.sh`. Test on the fake card with [#276](https://github.com/meros/poise/issues/276) |
 | A VR headset becomes a screen | [`non-desktop`](https://docs.kernel.org/gpu/drm-kms.html#standard-connector-properties) | Issue [#301](https://github.com/meros/poise/issues/301) |
 | Poise is sideways on a panel that is mounted turned | [`panel orientation`](https://docs.kernel.org/gpu/drm-kms.html#standard-connector-properties) | Issue [#302](https://github.com/meros/poise/issues/302) |

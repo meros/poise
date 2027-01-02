@@ -57,6 +57,7 @@ impl DrmRuntime {
         // What refused a mode may be gone now: another screen that took the bandwidth, a dock that
         // was not ready.
         state.try_refused_modes_again();
+        state.output_mgmt.most_lit = Some(gpu.card.screens().count());
         let mut connected_now = HashSet::new();
         let mut new_heads = Vec::new();
         let mut found = Vec::new();
@@ -272,7 +273,6 @@ impl DrmRuntime {
         test_only: bool,
         strict: bool,
     ) -> Result<(), String> {
-        let mut needs_crtc: HashMap<libc::dev_t, usize> = HashMap::new();
         let mut modes = HashMap::new();
         for p in plan.iter().filter(|p| p.enabled) {
             let (dev, conn) = self
@@ -282,24 +282,6 @@ impl DrmRuntime {
                 .find_drm_mode(dev, conn, p)
                 .ok_or_else(|| format!("{}: mode not available", p.name))?;
             modes.insert(p.name.clone(), (dev, conn, mode));
-            let gpu = &self.gpus[&dev];
-            match gpu.connector_to_crtc.get(&conn) {
-                Some(_) => {}
-                None => *needs_crtc.entry(dev).or_default() += 1,
-            }
-        }
-        for (dev, count) in &needs_crtc {
-            let gpu = &self.gpus[dev];
-            let freed = plan
-                .iter()
-                .filter(|p| !p.enabled)
-                .filter_map(|p| self.locate_connector(&p.name))
-                .filter(|(d, c)| d == dev && gpu.connector_to_crtc.contains_key(c))
-                .count();
-            let free = gpu.card.screens().count() - gpu.outputs.len() + freed;
-            if *count > free {
-                return Err(format!("not enough CRTCs ({count} needed, {free} free)"));
-            }
         }
         for p in plan.iter().filter(|p| p.enabled) {
             let (dev, conn, _) = modes[&p.name];

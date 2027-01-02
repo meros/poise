@@ -104,6 +104,7 @@ mod part_styles;
 mod pen_messages;
 mod per_output_scale;
 mod pins;
+mod plugs_on_card;
 mod pointer_during_drag;
 mod pointer_follows_focus;
 mod pointer_hides;

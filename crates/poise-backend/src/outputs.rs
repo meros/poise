@@ -97,6 +97,19 @@ impl RequestOrigin {
     fn is_strict(&self) -> bool {
         !matches!(self, Self::Reconcile | Self::Reload { .. })
     }
+
+    /// Whether it wants this output on, beside all that was asked before.
+    fn asks_to_light(&self, output: &str) -> bool {
+        match self {
+            Self::Reconcile | Self::Reload { .. } => false,
+            Self::Ipc { names, directives } => {
+                let lights = |d| matches!(d, &OutputDirective::Enable | &OutputDirective::Toggle);
+                names.iter().any(|n| n == output) && directives.iter().any(lights)
+            }
+            // It names all of them, and those that are off too.
+            Self::Protocol { names, .. } => names.iter().any(|n| n == output),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -190,6 +203,10 @@ pub struct OutputManagement {
     pub hdr_switch: HdrSwitch,
     /// [`hold_hdr_off`] did something, and nobody has asked for HDR since.
     pub(crate) hdr_held: bool,
+    /// The card has so many CRTCs, and so many screens can be lit. `None`: any number.
+    pub most_lit: Option<usize>,
+    /// The heads that stay dark for that, as the log has them.
+    left_out: Vec<String>,
     /// Lid switch state as last reported (`lid:on` = closed).
     pub lid_closed: Option<bool>,
     /// By port ([`TestRefusal`]).
@@ -553,12 +570,20 @@ impl PoiseState {
             });
         }
         let strict = request.origin.is_strict();
-        let plan = resolve_plan(
+        let mut plan = resolve_plan(
             &self.engine_config,
             &request.candidate,
             &self.output_mgmt.heads,
             strict,
+            self.output_mgmt.most_lit,
         );
+        if let Ok(heads) = &plan {
+            let mut left_out = heads.iter().filter(|p| p.left_out);
+            match left_out.find(|p| request.origin.asks_to_light(&p.name)) {
+                Some(p) => plan = Err(format!("{}: {}", p.name, plan::NO_SCREEN_LEFT)),
+                None => self.tell_of_left_out(heads),
+            }
+        }
         let changes = plan
             .iter()
             .flatten()
@@ -572,6 +597,17 @@ impl PoiseState {
             plan,
             changes,
         })
+    }
+
+    fn tell_of_left_out(&mut self, plan: &[HeadPlan]) {
+        let names = plan.iter().filter(|p| p.left_out).map(|p| p.name.clone());
+        let names: Vec<_> = names.collect();
+        if self.output_mgmt.left_out != names {
+            if !names.is_empty() {
+                warn!(outputs = ?names, "stay dark: {}", plan::NO_SCREEN_LEFT);
+            }
+            self.output_mgmt.left_out = names;
+        }
     }
 
     fn time_hdr_try(&mut self, name: &str, id: u64) -> Result<(), String> {
