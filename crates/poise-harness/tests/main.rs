@@ -94,6 +94,7 @@ mod on_card;
 mod open_settle;
 mod output_enter_leave;
 mod output_management;
+mod output_power;
 mod overview;
 mod overview_drag;
 mod overview_moves;

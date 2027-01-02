@@ -113,6 +113,7 @@ fn a_change_is_said_in_one_piece_and_nothing_else_is() {
     change(|_| (), &[]);
     // Who wants to know asks for the ramps.
     change(|s| s.gamma_size = 256, &[]);
+    change(|s| s.lit = false, &[]);
     change(
         |s| s.refresh_mhz = 50_000,
         &["mode(1 1000 500 50000)", "done()"],

@@ -1488,6 +1488,7 @@ mod tests {
         "ext_data_control_manager_v1",
         // Display control.
         "zwlr_output_manager_v1",
+        "zwlr_output_power_manager_v1",
         "zwlr_gamma_control_manager_v1",
         // Nested security contexts.
         "wp_security_context_manager_v1",

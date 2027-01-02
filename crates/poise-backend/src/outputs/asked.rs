@@ -1,5 +1,5 @@
 //! What apps ask of the screens: another layout (`kanshi`, `wdisplays`), other gamma ramps
-//! (`gammastep`).
+//! (`gammastep`), a screen on or off (`wlopm`).
 
 use poise_shell::config::{OutputConfig, OutputModeConfig};
 use poise_wayland::{Head, HeadState, HeadWish, LayoutId, LayoutResult, ScreenEvent};
@@ -39,6 +39,10 @@ impl PoiseState {
                 let output = screen;
                 let change = GammaChange { output, table };
                 self.output_mgmt.pending_gamma.push(change);
+            }
+            ScreenEvent::PowerAsked { screen, on } => {
+                let output = screen;
+                self.deliver(&poise_shell::Event::OutputPowerAsked { output, on });
             }
         }
     }

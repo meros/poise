@@ -66,6 +66,7 @@ mod idle_inhibit;
 mod idle_notify;
 mod lock;
 mod output_management;
+mod output_power;
 mod own;
 mod presentation;
 mod protocols;

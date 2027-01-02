@@ -329,6 +329,11 @@ fn outputs_test() {
 }
 
 #[test]
+fn output_power() {
+    passes("output-power");
+}
+
+#[test]
 fn night_colours() {
     passes("night-colours");
 }
@@ -369,7 +374,6 @@ fn every_case_is_tested_here() {
         "window-icon",
         "foreign-parent",
         "workspace-list",
-        "output-power",
         // Somebody has to allow it.
         "global-shortcuts",
         // They need a shell, and most of them a person: `fussy/tests/`.

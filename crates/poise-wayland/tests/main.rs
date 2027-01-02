@@ -20,6 +20,7 @@ mod lock;
 mod menus;
 mod offers;
 mod output_management;
+mod output_power;
 mod pens;
 mod presentation;
 mod said;

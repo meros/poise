@@ -286,6 +286,21 @@ impl ShellI3 {
                 self.world_event(eng, ev, fx);
                 Handled::No
             }
+            Event::OutputPowerAsked { output, on } => {
+                if let Some(out) = self.wm.outputs.get(output) {
+                    let command = poise_wm::WmCommand::OutputPower {
+                        target: out.name.clone(),
+                        action: if *on {
+                            poise_wm::OutputPowerAction::On
+                        } else {
+                            poise_wm::OutputPowerAction::Off
+                        },
+                    };
+                    let events = self.wm.apply(command);
+                    self.handle_wm_events(eng, events, fx);
+                }
+                Handled::No
+            }
             Event::OutputPowered { output, power } => {
                 if let Some(out) = self.wm.outputs.get_mut(output)
                     && out.power != *power

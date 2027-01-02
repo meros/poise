@@ -25,6 +25,7 @@ pub fn screen(id: u64) -> ScreenInfo {
         transform: OutputTransform::Normal,
         colors: ColorDescription::srgb(),
         gamma_size: 0,
+        lit: true,
     }
 }
 
