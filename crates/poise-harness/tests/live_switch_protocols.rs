@@ -221,7 +221,7 @@ fn keys_and_pointer_are_let_go_and_come_back() {
         let words = |e: &Event| (e.word(0), e.word(1));
         assert_eq!(words(repeat.last().unwrap()), words(repeat[0]));
         assert!(words(repeat[0]).0 > 0);
-        assert_eq!(app.of(keys, "enter").last().unwrap().list(2), []);
+        assert!(app.of(keys, "enter").last().unwrap().list(2).is_empty());
         let at = app.of(pointer, "enter").last().unwrap();
         assert_eq!(
             (at.word(1), at.word(2), at.word(3)),

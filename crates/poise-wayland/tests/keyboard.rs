@@ -275,8 +275,8 @@ fn apps_share_the_file_of_the_keymap() {
         let seat = c.bind("wl_seat", name, version);
         let keyboard = c.call(seat, "get_keyboard", vec![]);
         desk.roundtrip(&mut c);
-        let file = File::from(c.of(keyboard, "keymap").next().expect("keymap").file(1));
-        file
+        let keymap = c.of(keyboard, "keymap").next();
+        File::from(keymap.expect("keymap").file(1))
     };
     let (one, two, old) = (file(9), file(7), file(6));
     let number = |file: &File| file.metadata().unwrap().ino();
