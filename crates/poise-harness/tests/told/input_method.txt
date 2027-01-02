@@ -1,9 +1,9 @@
 an app with a text field
     mail: keyboard.keymap of English (US)
     mail: keyboard.repeat_info 40 200
+    mail: clipboard.selection
     mail: keyboard.enter window []
     mail: keyboard.modifiers 0 0 0 0
-    mail: clipboard.selection
 it turns it on before anybody can type into it
 an input method comes
     mail: field.enter window
@@ -45,9 +45,9 @@ another app opens a window
     mail: field.leave window
     chat: keyboard.keymap of English (US)
     chat: keyboard.repeat_info 40 200
+    chat: clipboard.selection
     chat: keyboard.enter window []
     chat: keyboard.modifiers 0 0 0 0
-    chat: clipboard.selection
     method: input method.deactivate
     method: input method.done
 key 30 down
@@ -64,10 +64,10 @@ it turns one on
     method: input method.done
 so does the app without the keyboard
 focus left
+    mail: clipboard.selection
     mail: keyboard.enter window []
     mail: keyboard.modifiers 0 0 0 0
     mail: field.enter window
-    mail: clipboard.selection
     chat: keyboard.leave window
     chat: field.leave window
     chat: unused field.leave window
@@ -97,11 +97,11 @@ the field goes
     method: input method.done
 focus right
     mail: keyboard.leave window
+    chat: clipboard.selection
     chat: keyboard.enter window []
     chat: keyboard.modifiers 0 0 0 0
     chat: field.enter window
     chat: unused field.enter window
-    chat: clipboard.selection
 the other field is on
     method: input method.activate
     method: input method.surrounding_text "some" 4 2

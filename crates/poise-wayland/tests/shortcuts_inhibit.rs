@@ -83,6 +83,7 @@ fn the_objects_go_in_any_order() {
             desk.roundtrip(&mut app);
         }
         assert_eq!(desk.heard(), [given_back(id)]);
+        desk.crash(app);
         desk.is_as_new();
     }
 }
