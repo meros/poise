@@ -7,7 +7,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::time::Duration;
 
 use ash::vk;
-use poise_buffer::{Dmabuf, Fence, Format, Fourcc, dmabuf};
+use poise_buffer::{Dmabuf, Fence, Format, Fourcc, Modifier, dmabuf};
 use poise_math::YuvCoding;
 
 use super::device::{COLOR_RANGE, Device, Image, ImageKind, ImageState, Plane};
@@ -189,6 +189,23 @@ pub(super) unsafe fn probe(
     out
 }
 
+/// The linear ones of `formats` once more, without the name, to draw into: planes that name no layouts
+/// show such buffers, and the kernel made them linear. An app's could have any layout, so none is read.
+pub(super) fn unnamed(formats: &[Importable]) -> Vec<Importable> {
+    let linear = formats
+        .iter()
+        .filter(|f| f.target && f.format.modifier == Modifier::Linear);
+    let unnamed = linear.map(|f| Importable {
+        format: Format {
+            modifier: Modifier::Invalid,
+            ..f.format
+        },
+        sampled: false,
+        ..*f
+    });
+    unnamed.collect()
+}
+
 /// The modifiers the driver knows for `format`, with what each can do.
 ///
 /// # Safety
@@ -271,6 +288,11 @@ pub(super) fn import(
     let offered = (dev.dmabuf_formats.iter())
         .find(|f| f.format == dmabuf.format())
         .ok_or_else(|| refuse("the device does not offer it"))?;
+    // Only software offers a layout without a name ([`unnamed`]).
+    let modifier = match modifier {
+        Modifier::Invalid => Modifier::Linear,
+        named => named,
+    };
     if target && !offered.target {
         return Err(refuse("the driver only reads it"));
     }

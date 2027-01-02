@@ -90,7 +90,7 @@ else
         PLAIN=1
         # Poise ran and did not get anywhere. The renderer may be why, and no host is left that
         # would end a Poise that hangs.
-        ((STATUS == 2)) || SAFE=(--renderer gles)
+        ((STATUS == 2)) || SAFE=(--renderer software)
     fi
 fi
 

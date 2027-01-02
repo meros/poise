@@ -34,6 +34,7 @@ pub mod privacy;
 pub mod programs;
 mod protocols;
 mod quirks;
+mod recovery;
 pub mod renderer;
 mod resize_times;
 pub mod runtime;

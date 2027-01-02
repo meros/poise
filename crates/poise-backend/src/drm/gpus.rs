@@ -1,7 +1,8 @@
 //! The graphics cards of the seat: opened, given a renderer, and let go.
 //!
-//! One card draws every screen, the primary one. GLES can always draw; Vulkan does when it is asked
-//! for and proves that it can. When Vulkan fails, a new device takes over, or GLES does.
+//! One card draws every screen, the primary one. Its own Vulkan does once it has proved that it can;
+//! else, and when it fails, Vulkan on the processor draws into buffers that this card shows
+//! ([`recovery`]).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -10,16 +11,16 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use calloop::generic::Generic;
 use calloop::{Interest, Mode as PollMode, PostAction, RegistrationToken};
 use poise_buffer::{
-    Allocator, CardAllocator, CardFile, DrmNode, Fence, FormatSet, GbmAllocator, GbmBufferFlags,
-    GbmDevice, Layouts, Modifier, NodeType,
+    Allocator, CardAllocator, CardFile, DrmNode, DumbAllocator, Fence, FormatSet, GbmAllocator,
+    GbmBufferFlags, GbmDevice, Layouts, Modifier, NodeType,
 };
 use poise_kms::pretend::{PretendRefusals, Refusals};
 use poise_kms::{Card, DrmCard, Kernel};
+use poise_render::card_reader::CardReader;
 use poise_render::gles::{GlDevice, GlesRenderer, WallpaperWaker};
 use poise_render::{RendererPreference, RendererSelectionReport, VulkanDevicePreference};
 use smithay::reexports::drm::control::{PlaneType, connector, crtc};
@@ -33,13 +34,12 @@ use crate::clock;
 use crate::drm::card_retry::Tried;
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::quirks::{CardQuirks, driver_of, is_software_gl};
-use crate::renderer::{AnyScene, GlesScene, VulkanScene, report_gles, start_vulkan};
+use crate::recovery::{self, Draws, Event};
+use crate::renderer::{
+    AnyScene, GlesScene, VulkanScene, auto_takes_software, report_gles, report_vulkan,
+};
 use crate::safety;
 use crate::state::PoiseState;
-
-/// A Vulkan renderer that fails is made again, but not when the last one failed this recently: then
-/// GLES draws until Poise ends.
-const VULKAN_RETRY_AFTER: Duration = Duration::from_secs(60);
 
 pub(super) struct GpuDevice {
     /// None for the card of a test.
@@ -55,10 +55,13 @@ pub(super) struct GpuDevice {
     /// Makes the screens' buffers, on Poise's own file, where the renderer is too. The card's may be
     /// shared with `poise-host`, where a driver screen would outlive a killed Poise.
     pub(super) allocator: CardAllocator,
+    /// The card's driver, for buffers in its own memory. None for the card of a test.
+    gbm: Option<GbmDevice>,
     pub(super) gles: Spare,
-    /// Draws the screens and captures when `auto` or `--renderer vulkan` leads to it. GLES
-    /// stays ready to take over.
+    /// Draws the screens and captures, but for `--renderer gles`.
     pub(super) vulkan: Option<Box<VulkanScene>>,
+    /// Which of them draws, and on what.
+    pub(super) drawing: Draws,
     /// Called when a wallpaper is ready to be drawn.
     wallpaper_waker: Option<WallpaperWaker>,
     /// What GLES can read, and what it can draw into. Some drivers read more than they draw.
@@ -83,6 +86,7 @@ pub(super) struct Opened {
     /// A file of this process, for the timelines of apps.
     pub(super) own_file: Option<CardFile>,
     pub(super) allocator: CardAllocator,
+    pub(super) gbm: Option<GbmDevice>,
     pub(super) gles: Spare,
     pub(super) reads: FormatSet,
     pub(super) draws: FormatSet,
@@ -144,50 +148,88 @@ impl GpuDevice {
         drawing(&mut self.vulkan, &mut self.gles)
     }
 
-    /// Starts Vulkan on this GPU when it is asked for, and has it draw into buffers made as the
-    /// screens' are. Without it GLES draws, and the answer says why.
-    fn start_vulkan(&mut self, requested: RendererPreference) -> RendererSelectionReport {
+    /// Whether the card's own Vulkan is worth a look when `asked_for` allows it.
+    fn has_gpu(&self, asked_for: RendererPreference) -> bool {
+        // A virtual machine's card has a render node, but no GPU behind it.
+        auto_takes_software()
+            || (self.render_node.is_some()
+                && (asked_for == RendererPreference::Vulkan || self.renders()))
+    }
+
+    /// Apps can draw on this card.
+    fn renders(&self) -> bool {
+        self.quirks.renders && !is_software_gl(self.gles.renderer.device_name())
+    }
+
+    /// Lets `with` draw the screens from now on, if it works: it has drawn into a buffer of every kind
+    /// that a screen of this card may get. `because` is why it is not what was asked for.
+    fn draw_with(
+        &mut self,
+        with: Draws,
+        asked_for: RendererPreference,
+        because: Option<&str>,
+    ) -> Result<RendererSelectionReport, String> {
         self.vulkan = None;
-        let gl_name = self.gles.renderer.device_name().to_string();
-        let gl_is_software = is_software_gl(&gl_name);
-        // Any other GPU could not read these buffers, or only by way of the CPU.
-        let device = match self.render_node {
-            // A virtual machine's card has a render node but no GPU behind it: nothing to look for.
-            Some(_) if requested == RendererPreference::Auto && gl_is_software => {
-                VulkanDevicePreference::Software
-            }
-            Some(node) => VulkanDevicePreference::RenderNode(node.dev_id()),
-            None if gl_is_software => VulkanDevicePreference::Software,
-            None => {
-                let why = (requested != RendererPreference::Gles)
-                    .then(|| "the GPU has no render node".to_string());
-                if let Some(why) = &why {
-                    warn!("Vulkan cannot draw here, using GLES: {why}");
-                }
-                return report_gles(requested, &gl_name, why);
-            }
-        };
-        let (scene, mut report) = start_vulkan(requested, device);
-        let Some(mut scene) = scene else {
-            report.device_name = gl_name;
-            return report;
-        };
-        if let Err(why) = self.prove_vulkan(&mut scene) {
-            warn!("Vulkan cannot draw the screens, using GLES: {why}");
-            return report_gles(requested, &gl_name, Some(why));
+        let because = because.map(str::to_string);
+        // The card of a test keeps its own.
+        if let Some(gbm) = &self.gbm {
+            self.allocator = on_the_card(gbm);
         }
+        let mut scene = match with {
+            Draws::Gles => {
+                self.drawing = with;
+                let name = self.gles.renderer.device_name();
+                return Ok(report_gles(asked_for, name, because));
+            }
+            Draws::Card => {
+                // Any other GPU could not read these buffers, or only by way of the CPU.
+                let device = match self.render_node {
+                    Some(node) if !auto_takes_software() || self.renders() => {
+                        VulkanDevicePreference::RenderNode(node.dev_id())
+                    }
+                    _ => VulkanDevicePreference::Software,
+                };
+                let scene = VulkanScene::start(device)?;
+                let caps = scene.renderer.capabilities();
+                if asked_for == RendererPreference::Auto
+                    && (caps.is_software || caps.is_virtual)
+                    && !auto_takes_software()
+                {
+                    return Err(format!("{} is not a real GPU", caps.device_name));
+                }
+                scene
+            }
+            Draws::Software => {
+                let mut scene = VulkanScene::start_software()?;
+                let node = self.node.as_ref().ok_or("the card has no node")?;
+                match open_render_file(node, &self.file, false) {
+                    Ok((file, _)) => {
+                        self.allocator = CardAllocator::Dumb(DumbAllocator::new(file));
+                    }
+                    Err(err) => warn!("the card's own driver makes the screens' buffers: {err}"),
+                }
+                if self.renders() {
+                    scene.reader = self.gbm.clone().and_then(CardReader::new);
+                    if scene.reader.is_none() {
+                        warn!("what apps draw on the card cannot be read; they get no GPU buffers");
+                    }
+                }
+                scene
+            }
+        };
+        self.prove_vulkan(&mut scene)?;
         if let Some(waker) = &self.wallpaper_waker {
             scene.set_wallpaper_waker(waker.clone());
         }
+        let report = report_vulkan(asked_for, &scene, because);
         self.vulkan = Some(Box::new(scene));
-        report
+        self.drawing = with;
+        Ok(report)
     }
 
     /// Draws into one buffer of every kind that a screen of this GPU may get.
     fn prove_vulkan(&self, scene: &mut VulkanScene) -> Result<(), String> {
-        let formats = self
-            .draws
-            .intersection(&scene.renderer.dmabuf_render_formats());
+        let formats = scene.renderer.dmabuf_render_formats();
         let mut kinds = Vec::new();
         for plane in self.card.planes().filter(|p| p.kind == PlaneType::Primary) {
             let sdr = Layouts::for_screen(&plane.formats, &formats);
@@ -201,7 +243,9 @@ impl GpuDevice {
         let mut allocator = self.allocator.clone();
         for layouts in kinds {
             let (fourcc, modifiers) = (layouts.fourcc(), &layouts.steps()[0]);
-            if modifiers.contains(&Modifier::Invalid) {
+            if modifiers.contains(&Modifier::Invalid)
+                && !formats.iter().any(|f| f.modifier == Modifier::Invalid)
+            {
                 return Err(format!(
                     "no layout of {fourcc} that Vulkan and the screen share"
                 ));
@@ -217,21 +261,37 @@ impl GpuDevice {
         Ok(())
     }
 
-    /// What a screen's buffers may be: GLES can draw into all of them, so that it can take over.
+    /// What a screen's buffers may be.
     pub(super) fn screen_formats(&self) -> FormatSet {
         match &self.vulkan {
-            Some(scene) => self
-                .draws
-                .intersection(&scene.renderer.dmabuf_render_formats()),
+            Some(scene) => scene.renderer.dmabuf_render_formats(),
             None => self.draws.clone(),
         }
     }
 
-    /// What clients may send, by the same rule.
-    fn client_formats(&self) -> FormatSet {
-        match &self.vulkan {
-            Some(scene) => self.reads.intersection(&scene.renderer.dmabuf_formats()),
-            None => self.reads.clone(),
+    /// What clients may send. On a real card software reads it through the card's driver, and without
+    /// that they get no buffers on the card at all.
+    pub(super) fn client_formats(&self) -> FormatSet {
+        let Some(scene) = &self.vulkan else {
+            return self.reads.clone();
+        };
+        match &scene.reader {
+            Some(_) => {
+                let known = self.reads.iter().filter(|f| CardReader::knows(f.code));
+                known.copied().collect()
+            }
+            None if self.drawing == Draws::Software && self.renders() => FormatSet::default(),
+            None => scene.renderer.dmabuf_formats(),
+        }
+    }
+
+    /// The buffers that apps may hand over for their captures. Software on a real card gives the
+    /// pictures in shared memory: nothing says that the processor can write to every card's memory.
+    fn capture_formats(&self) -> FormatSet {
+        if self.drawing == Draws::Software && self.renders() {
+            FormatSet::default()
+        } else {
+            self.screen_formats()
         }
     }
 }
@@ -308,6 +368,7 @@ impl DrmRuntime {
             file,
             own_file,
             allocator,
+            gbm,
             mut gles,
             reads,
             draws,
@@ -372,8 +433,10 @@ impl DrmRuntime {
             file,
             quirks: CardQuirks::of(&about.driver),
             allocator,
+            gbm,
             gles,
             vulkan: None,
+            drawing: Draws::Gles,
             last_drawn: None,
             wallpaper_waker,
             reads,
@@ -477,7 +540,6 @@ impl DrmRuntime {
 
         let reads = gl.dmabuf_formats();
         let draws = gl.dmabuf_render_formats();
-        let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
         Ok(Some(Opened {
             render_node: node.node_with_type(NodeType::Render).and_then(Result::ok),
             node: Some(node),
@@ -485,7 +547,8 @@ impl DrmRuntime {
             card,
             file: drm_fd,
             own_file: Some(own_file),
-            allocator: CardAllocator::Gbm(GbmAllocator::new(gbm, flags)),
+            allocator: on_the_card(&gbm),
+            gbm: Some(gbm),
             gles: Spare::Gles(Box::new(GlesScene::new(GlesRenderer::on(gl)))),
             reads,
             draws,
@@ -494,53 +557,102 @@ impl DrmRuntime {
 
     /// Starts what draws the screens of a GPU, and reports what that is.
     fn start_renderer(&mut self, state: &mut PoiseState, dev_id: libc::dev_t) {
-        // Before the driver is loaded: what it does to this process, the next one must know.
-        let mut refused = None;
-        if self.renderer == RendererPreference::Auto
-            && self.vulkan_guard.is_none()
-            && crate::auto_renderer::forbidden_by_file().is_none()
-        {
-            let cold = self.takeover.is_none();
-            match Guard::start(&safety::state_dir(), &self.seat_name, cold) {
-                Ok(guard) => self.vulkan_guard = Some(guard),
-                Err(why) => refused = Some(why),
-            }
-        }
-        let Some(gpu) = self.gpus.get_mut(&dev_id) else {
+        if self.gpus.get(&dev_id).is_some_and(|gpu| gpu.gbm.is_none()) {
+            // The card of a test brings what draws on it.
+            self.draw_from_now_on(state, dev_id, Some(Draws::Gles), None);
             return;
-        };
-        state.renderer = Some(match refused {
-            Some(why) => {
-                warn!("drawing with GLES: {why}");
-                gpu.vulkan = None;
-                report_gles(self.renderer, gpu.gles.renderer.device_name(), Some(why))
+        }
+        let mut warned = None;
+        if self.renderer == RendererPreference::Auto {
+            warned = crate::auto_renderer::forbidden_by_file();
+            if warned.is_none() && self.vulkan_guard.is_none() {
+                // Before the driver is loaded: what it does to this process, the next must know.
+                let cold = self.takeover.is_none();
+                match Guard::start(&safety::state_dir(), &self.seat_name, cold) {
+                    Ok(guard) => self.vulkan_guard = Some(guard),
+                    Err(why) => warned = Some(why),
+                }
             }
-            None => gpu.start_vulkan(self.renderer),
-        });
-        if gpu.vulkan.is_none() {
-            self.vulkan_guard = self.vulkan_guard.take().and_then(Guard::not_used);
         }
         let Some(gpu) = self.gpus.get(&dev_id) else {
             return;
         };
-        self.vulkan_waker
-            .set(gpu.vulkan.as_ref().map(|scene| scene.renderer.waker()));
+        let asked_for = self.renderer;
+        let gpu = gpu.has_gpu(asked_for);
+        let first = recovery::next(Event::Start {
+            asked_for,
+            gpu,
+            warned: warned.is_some(),
+        });
+        let because = warned.or_else(|| {
+            let asked = matches!(
+                asked_for,
+                RendererPreference::Software | RendererPreference::Gles
+            );
+            (!gpu && !asked).then(|| "no GPU here".to_string())
+        });
+        self.draw_from_now_on(state, dev_id, first, because);
     }
 
-    /// GLES draws, or Poise ends as it should.
+    /// Lets `draws` draw, or what stands in for it if it does not start. `because` is why it is not
+    /// what was asked for. When nothing can draw, [`Self::fatal`] says why, and Poise ends.
+    fn draw_from_now_on(
+        &mut self,
+        state: &mut PoiseState,
+        dev_id: libc::dev_t,
+        mut draws: Option<Draws>,
+        mut because: Option<String>,
+    ) {
+        let Some(gpu) = self.gpus.get_mut(&dev_id) else {
+            return;
+        };
+        while let Some(with) = draws {
+            if with != Draws::Card
+                && let Some(why) = &because
+            {
+                warn!(?with, "the card's Vulkan does not draw: {why}");
+            }
+            let err = match gpu.draw_with(with, self.renderer, because.as_deref()) {
+                Ok(report) => {
+                    state.renderer = Some(report);
+                    break;
+                }
+                Err(err) => err,
+            };
+            warn!(?with, "it cannot draw: {err}");
+            because = Some(match because {
+                Some(before) => format!("{before}; {err}"),
+                None => err,
+            });
+            draws = recovery::next(Event::NotStarted(with));
+        }
+        if draws.is_none() {
+            let why = because.unwrap_or_default();
+            error!("nothing can draw the screens: {why}");
+            self.fatal = Some(format!("nothing can draw the screens: {why}"));
+        }
+        let waker = gpu.vulkan.as_ref().map(|scene| scene.renderer.waker());
+        self.vulkan_waker.set(waker);
+        if draws != Some(Draws::Card) {
+            self.vulkan_guard = self.vulkan_guard.take().and_then(Guard::not_used);
+        }
+    }
+
+    /// The card's Vulkan is not in use any more: Poise ends as it should.
     pub(super) fn vulkan_ended(&mut self) {
         if let Some(guard) = self.vulkan_guard.take() {
             guard.ended();
         }
     }
 
-    /// Vulkan could not draw a frame: the device is lost, or out of memory. A new one takes over
-    /// with the buffers that the clients show now, and when that fails soon too, GLES does.
+    /// Vulkan could not draw a frame: the device is lost, or out of memory. What [`recovery`] says takes
+    /// over, with the buffers that the clients show now.
     pub(super) fn replace_vulkan(&mut self, state: &mut PoiseState, dev_id: libc::dev_t) {
         let Some(gpu) = self.gpus.get_mut(&dev_id) else {
             return;
         };
         let started = clock::now();
+        let failed = gpu.drawing;
         let why = gpu
             .vulkan
             .take()
@@ -548,42 +660,46 @@ impl DrmRuntime {
             .unwrap_or_default();
         self.vulkan_waker.set(None);
         self.vulkan_failures += 1;
-        let last = self.vulkan_failed_at.replace(started);
-        if last.is_some_and(|t| started.saturating_duration_since(t) < VULKAN_RETRY_AFTER) {
-            error!("Vulkan failed again, GLES draws from now on: {why}");
-            let name = gpu.gles.renderer.device_name();
-            state.renderer = Some(report_gles(self.renderer, name, Some(why)));
-            self.vulkan_ended();
-        } else {
-            error!("Vulkan failed, starting it again: {why}");
-            self.start_renderer(state, dev_id);
-        }
+        let before = self.vulkan_failed_at.replace((failed, started));
+        let since = before
+            .filter(|(who, _)| *who == failed)
+            .map(|(_, at)| started.saturating_duration_since(at));
+        let next = recovery::next(Event::Failed(failed, since));
+        error!(?failed, ?next, "Vulkan failed while it drew: {why}");
+        // A device that comes back is what was asked for.
+        let because = (next != Some(failed)).then_some(why);
+        self.draw_from_now_on(state, dev_id, next, because);
         state.upload_client_buffers_again();
-        for presenter in self.presenters_mut() {
-            presenter.renderer_changed();
+        let Some(gpu) = self.gpus.get_mut(&dev_id) else {
+            return;
+        };
+        let (formats, now) = (gpu.screen_formats(), gpu.drawing);
+        for presenter in gpu.outputs.values_mut() {
+            presenter.renderer_changed(&gpu.card, gpu.allocator.clone(), &formats);
+        }
+        if now != failed && self.fatal.is_none() {
+            self.offer_buffers(state, dev_id);
         }
         warn!(
             took_ms = clock::since(started).as_millis() as u64,
-            vulkan = self
-                .gpus
-                .get(&dev_id)
-                .is_some_and(|gpu| gpu.vulkan.is_some()),
+            ?now,
             "a new renderer draws the screens"
         );
     }
 
-    fn configure_primary_gpu_protocols(
-        &mut self,
-        state: &mut PoiseState,
-        dev_id: libc::dev_t,
-        own_file: Option<CardFile>,
-    ) {
+    /// Tells apps which buffers on the card they may send: those that what draws now can read.
+    fn offer_buffers(&mut self, state: &mut PoiseState, dev_id: libc::dev_t) {
         let Some(gpu) = self.gpus.get(&dev_id) else {
             return;
         };
         let main_node = gpu.render_node.or(gpu.node);
         let main_dev = main_node.map_or(dev_id, |node| node.dev_id());
         let client_formats = gpu.client_formats();
+        state.captures_into(main_dev, &gpu.capture_formats());
+        if client_formats.iter().next().is_none() {
+            state.withdraw_dmabufs();
+            return;
+        }
 
         // Collect primary-plane scanout formats across CRTCs.
         let mut scanout_formats = Vec::new();
@@ -594,15 +710,19 @@ impl DrmRuntime {
             }
         }
 
-        match state.init_dmabuf_for_card(main_dev, &client_formats, scanout_formats) {
-            Ok(()) => {
-                state.captures_into(main_dev, &gpu.screen_formats());
-            }
-            Err(err) => {
-                warn!("failed to build dmabuf feedback ({err}); falling back to v3 dmabuf global");
-                state.init_dmabuf_v3(client_formats);
-            }
+        if let Err(err) = state.init_dmabuf_for_card(main_dev, &client_formats, scanout_formats) {
+            warn!("failed to build dmabuf feedback ({err}); falling back to v3 dmabuf global");
+            state.init_dmabuf_v3(client_formats);
         }
+    }
+
+    fn configure_primary_gpu_protocols(
+        &mut self,
+        state: &mut PoiseState,
+        dev_id: libc::dev_t,
+        own_file: Option<CardFile>,
+    ) {
+        self.offer_buffers(state, dev_id);
 
         // Enable `linux-drm-syncobj-v1` explicit sync on the primary GPU. Client timelines are
         // imported into Poise's own file, so a killed Poise leaves none on the shared one.
@@ -639,11 +759,21 @@ impl DrmRuntime {
         }
         if self.primary_gpu_id == Some(dev_id) {
             self.primary_gpu_id = self.gpus.keys().next().copied();
+            if let Some(other) = self.primary_gpu_id {
+                self.start_renderer(state, other);
+                self.offer_buffers(state, other);
+            }
         }
         state.request_output_reconcile();
         self.process_output_requests(state);
         info!(?dev_id, "removed DRM GPU device");
     }
+}
+
+/// Buffers that the card's driver makes.
+fn on_the_card(gbm: &GbmDevice) -> CardAllocator {
+    let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
+    CardAllocator::Gbm(GbmAllocator::new(gbm.clone(), flags))
 }
 
 /// Why a card is passed over, for the log and the console.

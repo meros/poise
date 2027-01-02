@@ -75,6 +75,7 @@ use crate::drm::scanout::KmsOutputPresenter;
 use crate::host::Pretend;
 use crate::keys::emergency::EmergencyChord;
 use crate::outputs::TestMonitor;
+use crate::recovery::Draws;
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
@@ -198,8 +199,10 @@ struct DrmRuntime {
     /// The Vulkan device that `gpu_restore` brings back too.
     vulkan_waker: VulkanWaker,
     /// When Vulkan last failed while it drew, and how often it did.
-    vulkan_failed_at: Option<Instant>,
+    vulkan_failed_at: Option<(Draws, Instant)>,
     vulkan_failures: u64,
+    /// Nothing can draw the screens, and why: Poise ends, and the login screen comes back.
+    fatal: Option<String>,
     /// Notes how Vulkan runs when `auto` chose it, for the next start.
     vulkan_guard: Option<Guard>,
     seat_name: String,
@@ -328,9 +331,12 @@ impl BackendLoopHooks for DrmHooks {
         }
     }
 
-    #[cfg(any(test, feature = "fake"))]
     fn should_stop(&self) -> bool {
-        self.stage.as_ref().is_some_and(stage::Stage::stops)
+        #[cfg(any(test, feature = "fake"))]
+        if self.stage.as_ref().is_some_and(stage::Stage::stops) {
+            return true;
+        }
+        self.rt.borrow().fatal.is_some()
     }
 }
 
@@ -597,6 +603,7 @@ fn run_at(
         vulkan_waker: VulkanWaker::default(),
         vulkan_failed_at: None,
         vulkan_failures: 0,
+        fatal: None,
         vulkan_guard: None,
         seat_name: seat_name.clone(),
         // The host refuses itself when its seat is a real one.
@@ -676,6 +683,9 @@ fn run_at(
         if let Some(why) = no_card(rt_ref.gpus.len(), &rt_ref.unusable_cards) {
             return Err(why.into());
         }
+        if let Some(why) = &rt_ref.fatal {
+            return Err(why.clone().into());
+        }
         if rt_ref.gpus.is_empty() {
             if !rt_ref.device_allowlist.is_empty() {
                 return Err(format!(
@@ -715,6 +725,8 @@ fn run_at(
     if run_result.is_ok() {
         drm_rt.borrow_mut().vulkan_ended();
     }
+    let fatal = drm_rt.borrow_mut().fatal.take();
+    let run_result = run_result.and_then(|()| fatal.map_or(Ok(()), |why| Err(why.into())));
 
     if safety::shutdown_requested() {
         info!(

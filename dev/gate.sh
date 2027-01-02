@@ -103,6 +103,7 @@ main() {
         step old-switch "${TESTS[@]}" -E 'test(/^live_switch_old_build::/)' --run-ignored all || ok=0
     fi
     step run-vkms dev/run-vkms.sh || ok=0
+    step run-vkms-renderers dev/run-vkms-renderers.sh || ok=0
     # Crashes, switches and the lock under poise-host, and first the switch from the older build.
     local from=()
     [[ -z "${POISE_OLD:-}" ]] || from=(--from "$(dirname "$(dirname "$POISE_OLD")")")

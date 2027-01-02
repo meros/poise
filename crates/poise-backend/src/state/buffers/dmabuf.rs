@@ -61,6 +61,14 @@ impl PoiseState {
         Ok(())
     }
 
+    /// What draws now reads no buffers on the card. Apps then draw into shared memory.
+    pub(crate) fn withdraw_dmabufs(&mut self) {
+        if let Some(old) = self.dmabuf_global.take() {
+            self.dmabuf_state
+                .destroy_global::<Self>(&self.display_handle, old);
+        }
+    }
+
     /// Advertise `zwp-linux-dmabuf-v1` with the formats that the renderer reads. A window that shows
     /// its frames through a `presenter` may have to draw the clients' buffers with that one day, so
     /// only what both can read is offered.

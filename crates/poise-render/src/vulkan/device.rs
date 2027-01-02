@@ -13,6 +13,7 @@ use poise_math::YuvCoding;
 use tracing::warn;
 
 use super::dmabuf::{self, Importable};
+use super::lavapipe::Lavapipe;
 use super::{VulkanCapabilities, VulkanDevicePreference, vk_err};
 use crate::backend::RenderError;
 use crate::driver_time::driver_call;
@@ -111,7 +112,11 @@ impl Device {
         // SAFETY: the loader is a normal library; nothing else of this process unloads it.
         let entry = unsafe { ash::Entry::load() }
             .map_err(|e| RenderError::Backend(format!("no Vulkan loader: {e}")))?;
-        let (instance, messenger, log) = create_instance(&entry, validation)?;
+        let alone = match pref {
+            VulkanDevicePreference::Software => Lavapipe::open(),
+            _ => None,
+        };
+        let (instance, messenger, log) = create_instance(&entry, alone.as_ref(), validation)?;
         let made = Self::open(&instance, pref);
         let (raw, chosen) = match made {
             Ok(v) => v,
@@ -134,12 +139,15 @@ impl Device {
             memory_fd: khr::external_memory_fd::Device::new(&instance, &raw),
             semaphore_fd: khr::external_semaphore_fd::Device::new(&instance, &raw),
         });
-        let dmabuf_formats = if chosen.dmabufs {
+        let mut dmabuf_formats = if chosen.dmabufs {
             // SAFETY: the device has the extensions.
             unsafe { dmabuf::probe(&instance, chosen.physical) }
         } else {
             Vec::new()
         };
+        if chosen.capabilities.is_software {
+            dmabuf_formats.extend(dmabuf::unnamed(&dmabuf_formats));
+        }
         let mut this = Self {
             push: khr::push_descriptor::Device::new(&instance, &raw),
             raw,
@@ -977,7 +985,12 @@ impl Buffer {
 type OpenInstance = (ash::Instance, Option<Messenger>, Option<Box<ValidationLog>>);
 type Messenger = (ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT);
 
-fn create_instance(entry: &ash::Entry, validation: bool) -> Result<OpenInstance, RenderError> {
+/// With `alone` the loader gets this driver and opens no other.
+fn create_instance(
+    entry: &ash::Entry,
+    alone: Option<&Lavapipe>,
+    validation: bool,
+) -> Result<OpenInstance, RenderError> {
     // SAFETY: plain queries on the loader.
     let version = unsafe { entry.try_enumerate_instance_version() }
         .map_err(|e| vk_err("vkEnumerateInstanceVersion", e))?
@@ -1005,19 +1018,34 @@ fn create_instance(entry: &ash::Entry, validation: bool) -> Result<OpenInstance,
         .engine_name(c"poise-render")
         .api_version(vk::API_VERSION_1_3);
     let layers = [VALIDATION_LAYER.as_ptr()];
-    let extensions = [ash::ext::debug_utils::NAME.as_ptr()];
+    let mut extensions = Vec::new();
+    extensions.extend(validation.then_some(ash::ext::debug_utils::NAME.as_ptr()));
+    extensions.extend(alone.map(|_| ash::lunarg::direct_driver_loading::NAME.as_ptr()));
+    let drivers: Vec<_> = alone.map(Lavapipe::info).into_iter().collect();
+    let mut list = vk::DirectDriverLoadingListLUNARG::default()
+        .mode(vk::DirectDriverLoadingModeLUNARG::EXCLUSIVE)
+        .drivers(&drivers);
     let checks = [vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION];
     let mut features = vk::ValidationFeaturesEXT::default().enabled_validation_features(&checks);
-    let mut info = vk::InstanceCreateInfo::default().application_info(&app);
+    let mut info = vk::InstanceCreateInfo::default()
+        .application_info(&app)
+        .enabled_extension_names(&extensions);
     if validation {
-        info = info
-            .enabled_layer_names(&layers)
-            .enabled_extension_names(&extensions)
-            .push_next(&mut features);
+        info = info.enabled_layer_names(&layers).push_next(&mut features);
     }
-    // SAFETY: the layer and its extension were found above.
-    let instance =
-        unsafe { entry.create_instance(&info, None) }.map_err(|e| vk_err("vkCreateInstance", e))?;
+    if alone.is_some() {
+        info = info.push_next(&mut list);
+    }
+    // SAFETY: the layer and its extension were found above. The driver in the list stays loaded.
+    let instance = match unsafe { entry.create_instance(&info, None) } {
+        Ok(instance) => instance,
+        // Asking first would load every driver. This loader is older than 1.3.237.
+        Err(vk::Result::ERROR_EXTENSION_NOT_PRESENT) if alone.is_some() => {
+            warn!("the Vulkan loader cannot load one driver alone, so it loads them all");
+            return create_instance(entry, None, validation);
+        }
+        Err(e) => return Err(vk_err("vkCreateInstance", e)),
+    };
     if !validation {
         return Ok((instance, None, None));
     }
@@ -1090,13 +1118,8 @@ fn candidate(
         let software = props.device_type == vk::PhysicalDeviceType::CPU;
         let score = match pref {
             VulkanDevicePreference::HardwareOnly if software => return None,
-            VulkanDevicePreference::Software => {
-                if software {
-                    100
-                } else {
-                    10
-                }
-            }
+            VulkanDevicePreference::Software if !software => return None,
+            VulkanDevicePreference::Software => 100,
             VulkanDevicePreference::Auto
             | VulkanDevicePreference::HardwareOnly
             | VulkanDevicePreference::RenderNode(_) => match props.device_type {

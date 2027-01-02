@@ -35,6 +35,8 @@ mod one_renderer;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod region_targets;
 mod scene_formats;
+#[cfg(feature = "vulkan")]
+mod software_on_a_card;
 mod support;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod tile_backdrop;

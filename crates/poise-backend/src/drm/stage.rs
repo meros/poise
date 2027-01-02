@@ -246,6 +246,7 @@ impl Stage {
             allocator: CardAllocator::Memory(self.0.memory.clone()),
             reads: scene.renderer.dmabuf_formats(),
             draws: scene.renderer.dmabuf_render_formats(),
+            gbm: None,
             gles: Spare::Test(scene),
         })
     }

@@ -11,15 +11,15 @@ use crate::png::RgbaFrame;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RendererPreference {
-    /// Automatically choose the best available renderer (prefers hardware Vulkan 1.3 when HDR
-    /// is active or Vulkan hardware is available, falling back seamlessly to GLES3).
+    /// Vulkan on the graphics card where that works, else on the processor.
     #[default]
     Auto,
-    /// Force the Stage 1 GLES3 linear-`F16` renderer.
+    /// OpenGL ES.
     Gles,
-    /// Prefer the Stage 2 Vulkan 1.3 linear-`F16`/HDR renderer (falling back to GLES3 if Vulkan
-    /// cannot be initialized).
+    /// Vulkan on the graphics card, also when the last starts speak against it.
     Vulkan,
+    /// Vulkan on the processor (Mesa's Lavapipe).
+    Software,
 }
 
 impl RendererPreference {
@@ -29,6 +29,7 @@ impl RendererPreference {
             "auto" => Some(Self::Auto),
             "gles" | "gles3" | "gl" => Some(Self::Gles),
             "vulkan" | "vk" => Some(Self::Vulkan),
+            "software" => Some(Self::Software),
             _ => None,
         }
     }
@@ -39,6 +40,7 @@ impl RendererPreference {
             Self::Auto => "auto",
             Self::Gles => "gles",
             Self::Vulkan => "vulkan",
+            Self::Software => "software",
         }
     }
 }

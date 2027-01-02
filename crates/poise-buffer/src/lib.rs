@@ -6,6 +6,7 @@
 //! - [`card`]: an open card
 //! - [`dmabuf`]: a buffer that goes between programs, cards and renderers
 //! - [`allocator`]: who makes buffers
+//! - [`dumb`]: makes them on a card for a renderer on the processor
 //! - [`gbm`]: makes them on a card, and `fake`, behind the feature of that name, in memory for tests
 //! - [`swapchain`]: the buffers that a screen is drawn into in turn
 //! - [`fence`]: when a card is done with a piece of work
@@ -16,6 +17,7 @@
 pub mod allocator;
 pub mod card;
 pub mod dmabuf;
+pub mod dumb;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod fence;
@@ -30,6 +32,7 @@ pub use card::{CardFile, WeakCardFile};
 pub use dmabuf::{Dmabuf, WeakDmabuf};
 pub use drm::node::{DrmNode, NodeType};
 pub use drm_fourcc::{DrmFormat as Format, DrmFourcc as Fourcc, DrmModifier as Modifier};
+pub use dumb::DumbAllocator;
 pub use fence::Fence;
 pub use format::FormatSet;
 pub use gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};

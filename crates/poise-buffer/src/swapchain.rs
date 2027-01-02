@@ -197,6 +197,11 @@ impl<A: Allocator> Swapchain<A> {
     }
 
     #[must_use]
+    pub const fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    #[must_use]
     pub const fn fourcc(&self) -> Fourcc {
         self.layouts.fourcc()
     }

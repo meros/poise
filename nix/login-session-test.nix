@@ -70,6 +70,8 @@ let
         POISE_VULKAN_FAIL="$(cat "$HOME/vulkan-fail")"
         export POISE_VULKAN_FAIL
       fi
+      # A computer without any Vulkan driver.
+      [ ! -e "$HOME/no-driver" ] || export VK_DRIVER_FILES=/var/empty/none.json
       exec ${pkgs.systemd}/bin/systemd-cat -t poise-session poise-session
     fi
     exec ${pkgs.systemd}/bin/systemd-cat -t sway sway
@@ -255,12 +257,12 @@ let
           plain_poise("poise-host ended with status 137; starting Poise without it")
 
       # `auto` starts with Vulkan. A driver that hangs or crashes says nothing, so what the last
-      # start wrote down must bring the next one up with GLES.
-      def ends_in_gles(how):
-          # Without a GPU it is GLES from the start. The late crash must have come twice.
+      # start wrote down must bring the next one up with Vulkan on the processor.
+      def ends_in_software(how):
+          # Without a GPU it is that from the start. The late crash must have come twice.
           why = {"crash": "drew no picture", "hang": "drew no picture", "crash-late": "twice"}[how.split(",")[0]]
           machine.wait_until_succeeds(
-              user(dump) + f" | jq -e '.backend.renderer | .active == \"gles\" and (.asked_for == \"gles\" or (.why_not // \"\" | contains(\"{why}\")))'", timeout=guard(60)
+              user(dump) + f" | jq -e '.backend.renderer | .active == \"vulkan\" and .software and (.asked_for == \"software\" or (.why_not // \"\" | contains(\"{why}\")))'", timeout=guard(60)
           )
           session_up(POISE)
           shows_a_picture()
@@ -270,25 +272,32 @@ let
           assert machine.succeed(f"pgrep -u alice -f '{POISE}'").split() == pid, f"{how}: Poise started again"
           shows_a_picture()
           renderer = json.loads(machine.succeed(user(dump)))["backend"]["renderer"]
-          assert renderer["active"] == "gles", (how, renderer)
+          assert renderer["active"] == "vulkan" and renderer["software"], (how, renderer)
           print(f"{how}: {renderer}")
           return renderer
 
       for how in ["crash", "hang", "crash-late"]:
-          with subtest(f"a login whose Vulkan fails with '{how}' ends in GLES, and so does the next"):
+          with subtest(f"a login whose Vulkan fails with '{how}' ends in software, and so does the next"):
               machine.succeed("rm -f /home/alice/.local/state/poise/vulkan-*.json")
               machine.succeed(f"echo {how} > /home/alice/vulkan-fail")
               if how == "hang":
                   machine.succeed("echo 30 > /home/alice/start-limit")
               login()
-              ends_in_gles(how)
+              ends_in_software(how)
               log_out(POISE)
               login()
-              renderer = ends_in_gles(f"{how}, next login")
+              renderer = ends_in_software(f"{how}, next login")
               # Asked for `auto` again, and refused by what the last start wrote down.
               assert renderer["asked_for"] == "auto" and renderer["why_not"], renderer
               log_out(POISE)
               machine.succeed("rm -f /home/alice/start-limit /home/alice/vulkan-fail")
+
+      with subtest("without any Vulkan driver the greeter comes back, and the log says why"):
+          machine.succeed("touch /home/alice/no-driver")
+          login()
+          machine.wait_until_succeeds("journalctl -t poise-session -b | grep -F 'nothing can draw the screens'", timeout=guard(60))
+          session_down(POISE)
+          machine.succeed("rm /home/alice/no-driver")
 
       with subtest("the opt-out file keeps the host out"):
           machine.succeed(f"touch {no_host}")

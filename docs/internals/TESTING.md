@@ -191,6 +191,7 @@ dev/run-vkms.sh                        # start, check, take pictures, stop; exit
 dev/run-vkms.sh --keep                 # leave it running and print its sockets
 dev/run-vkms.sh -- --exec alacritty    # arguments for poise
 dev/run-vkms-hosted.sh                 # under poise-host: crashes, switches, the lock
+dev/run-vkms-renderers.sh              # what draws when Vulkan fails
 dev/vkms-vm.sh run-vkms-devices <folder>   # keyboards, mice, pens: only in a virtual machine
 ```
 
@@ -298,8 +299,8 @@ These are environment variables. What a user can set is in [SETTINGS.md](../SETT
 
 | Variable | What it does |
 | --- | --- |
-| `POISE_VULKAN_FAIL=start\|frame\|lost\|crash\|hang\|crash-late` | Vulkan fails in this way |
-| `POISE_TEST_AUTO_SOFTWARE=1` | `auto` may take a Vulkan that draws in software |
+| `POISE_VULKAN_FAIL=start\|frame\|lost\|crash\|hang\|crash-late` | The card's Vulkan fails in this way; the one on the processor does not |
+| `POISE_TEST_AUTO_SOFTWARE=1` | Software plays the card's Vulkan |
 | `POISE_GLES_NO_FETCH=1` | GLES blends without reading the picture back, as on a card that cannot |
 | `POISE_VK_ALLOC_SITES=1` | Logs at the end which code asked for Vulkan memory |
 | `POISE_TEST_SLOW_SEAT=<ms>` | For `poise-host` with `LIBSEAT_BACKEND=noop`: each answer of the seat takes so long, as from a slow logind |

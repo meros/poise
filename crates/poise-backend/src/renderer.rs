@@ -5,7 +5,8 @@
 //! still wanted.
 //!
 //! `auto` is Vulkan on a real GPU, unless something speaks against it ([`crate::auto_renderer`]).
-//! Vulkan is used only after it has drawn a frame. Otherwise GLES draws, and the log and the debug
+//! Vulkan is used only after it has drawn a frame. On a screen [`crate::recovery`] says what draws
+//! otherwise; without one GLES does, and the log and the debug
 //! dump say why ([`start_vulkan`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use poise_buffer::{Dmabuf, Fence, Fourcc};
 use poise_math::{LinearRgba, Rect};
+use poise_render::card_reader::CardReader;
 use poise_render::gles::{DEFAULT_CLEAR_LINEAR, GlesRenderer};
 use poise_render::wallpaper::{WallpaperSource, WallpaperWaker};
 use poise_render::{
@@ -41,7 +43,7 @@ pub(crate) const FAIL_VARIABLE: &str = "POISE_VULKAN_FAIL";
 const AUTO_SOFTWARE_VARIABLE: &str = "POISE_TEST_AUTO_SOFTWARE";
 
 /// With `POISE_VULKAN_FAIL=lost` every renderer loses its device in this frame of a screen: the
-/// first loss makes a new one, the second goes over to GLES.
+/// first loss makes a new one, the second goes over to software.
 const LOST_IN_FRAME: u32 = 30;
 
 /// A renderer with the wallpaper, the pointer and the clients' buffers that it draws.
@@ -60,6 +62,8 @@ pub struct Scene<R: ?Sized> {
     until_lost: Option<u32>,
     /// When it last looked for buffers that no frame shows.
     looked_for_unshown: Instant,
+    /// Reads what the apps drew on the card, for a renderer that cannot read it itself.
+    pub(crate) reader: Option<CardReader>,
     pub renderer: R,
 }
 
@@ -96,10 +100,18 @@ pub(crate) struct ScreenFrame<'a> {
 }
 
 impl VulkanScene {
-    /// Opens the device and draws a first frame, so that a driver that cannot do it is found out
-    /// here and not on the screen.
-    fn start(device: VulkanDevicePreference) -> Result<Self, String> {
-        let fail = std::env::var(FAIL_VARIABLE).unwrap_or_default();
+    /// Opens the card's device and draws a first frame, so that a driver that cannot do it is found
+    /// out here and not on the screen.
+    pub(crate) fn start(device: VulkanDevicePreference) -> Result<Self, String> {
+        Self::start_or(device, &std::env::var(FAIL_VARIABLE).unwrap_or_default())
+    }
+
+    /// The same on the processor. This stands in for a card that fails, so no test makes it fail.
+    pub(crate) fn start_software() -> Result<Self, String> {
+        Self::start_or(VulkanDevicePreference::Software, "")
+    }
+
+    fn start_or(device: VulkanDevicePreference, fail: &str) -> Result<Self, String> {
         if fail == "start" {
             return Err(format!("{FAIL_VARIABLE}=start"));
         }
@@ -129,6 +141,7 @@ impl<R> Scene<R> {
             failed: None,
             until_lost: None,
             looked_for_unshown: clock::now(),
+            reader: None,
             renderer,
         }
     }
@@ -235,7 +248,10 @@ impl<R: Renderer + ?Sized> Scene<R> {
                 continue;
             };
             let started = clock::now();
-            let imported = self.renderer.import(id, &dmabuf, coding, opaque);
+            let imported = match &self.reader {
+                Some(card) => card.give(&mut self.renderer, id, &dmabuf, coding, opaque),
+                None => self.renderer.import(id, &dmabuf, coding, opaque),
+            };
             let took = clock::since(started);
             if slowest.is_none_or(|(_, longest)| took > longest) {
                 slowest = Some((id, took));
@@ -469,6 +485,7 @@ pub(crate) fn start_vulkan(
     let device = match requested {
         RendererPreference::Gles => return (None, report),
         RendererPreference::Vulkan => device,
+        RendererPreference::Software => VulkanDevicePreference::Software,
         RendererPreference::Auto => {
             if let Some(why) = auto_refuses(device) {
                 info!("drawing with GLES: {why}");
@@ -493,11 +510,7 @@ pub(crate) fn start_vulkan(
     });
     match started {
         Ok(scene) => {
-            let caps = scene.renderer.capabilities();
-            report.active = ActiveRendererKind::Vulkan;
-            report.device_name.clone_from(&caps.device_name);
-            report.supports_hdr10 = caps.supports_hdr10_format;
-            info!(device = %report.device_name, "drawing with Vulkan");
+            let report = report_vulkan(requested, &scene, None);
             (Some(scene), report)
         }
         Err(err) => {
@@ -505,6 +518,24 @@ pub(crate) fn start_vulkan(
             report.fallback_reason = Some(err);
             (None, report)
         }
+    }
+}
+
+/// The report of `scene`, which draws. `why` when it is not what was asked for.
+pub(crate) fn report_vulkan(
+    requested: RendererPreference,
+    scene: &VulkanScene,
+    why: Option<String>,
+) -> RendererSelectionReport {
+    let caps = scene.renderer.capabilities();
+    info!(device = %caps.device_name, software = caps.is_software, "drawing with Vulkan");
+    RendererSelectionReport {
+        requested,
+        active: ActiveRendererKind::Vulkan,
+        device_name: caps.device_name.clone(),
+        software: caps.is_software,
+        fallback_reason: why,
+        supports_hdr10: caps.supports_hdr10_format,
     }
 }
 
@@ -518,6 +549,7 @@ pub(crate) fn report_gles(
         requested,
         active: ActiveRendererKind::Gles,
         device_name: device_name.to_string(),
+        software: crate::quirks::is_software_gl(device_name),
         fallback_reason: why,
         supports_hdr10: false,
     }

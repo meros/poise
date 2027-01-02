@@ -52,6 +52,21 @@ impl Drawing {
         }
     }
 
+    /// Another renderer draws from here on, into new buffers from `allocator`. They are for HDR when the
+    /// last ones were, if there are such.
+    pub fn renderer_changed(
+        &mut self,
+        allocator: CardAllocator,
+        sdr: Layouts,
+        hdr: Option<Layouts>,
+    ) {
+        let in_hdr = self.hdr.as_ref().map(Layouts::fourcc) == Some(self.swapchain.fourcc());
+        let size = self.swapchain.size();
+        let first = hdr.as_ref().filter(|_| in_hdr).unwrap_or(&sdr).clone();
+        self.swapchain = Swapchain::new(allocator.clone(), size, first);
+        (self.allocator, self.sdr, self.hdr) = (allocator, sdr, hdr);
+    }
+
     /// Whether the screen and the renderer share a format with 10 bits.
     #[must_use]
     pub const fn has_10bit_format(&self) -> bool {

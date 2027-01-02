@@ -37,8 +37,25 @@ and NVIDIA's `nvidia-drm` with `modeset=1` do; the `radeon` driver for old AMD c
 passed over. If no other card works, Poise ends, says why on the console and in the log, and the login
 screen comes back. To check yours: `nix run nixpkgs#drm_info | grep ATOMIC`.
 
-Poise needs a driver with OpenGL ES 3. It draws with Vulkan 1.3 where the card can do everything
-Poise asks for, and with OpenGL ES elsewhere.
+Poise draws with Vulkan 1.3 where the card can do everything Poise asks for, and [on the
+processor](#choose-the-renderer) elsewhere. For now it also needs a driver with OpenGL ES 3.
+
+| Card | Vulkan on the card |
+| --- | --- |
+| Intel from Skylake (2015) | Mesa 24.3 or later |
+| Intel Broadwell, Haswell and Ivy Bridge | No: their driver lacks `VK_KHR_dynamic_rendering_local_read`, and the older two Vulkan 1.3 |
+| AMD from Vega | Mesa 24.2 or later |
+| AMD GCN up to Polaris, on `amdgpu` | Mesa 26.3 and Linux 7.3 or later: before, their buffers had no named layouts |
+| AMD older than GCN | No: there is no Vulkan driver |
+| NVIDIA from the second Maxwell (GTX 900) on | NVIDIA's driver 550 or later, or Mesa's NVK from 25.1 |
+| NVIDIA's first Maxwell (GTX 750 and many 800M and 900M) | Only with NVK: no report of NVIDIA's driver has `VK_EXT_queue_family_foreign` |
+| NVIDIA Kepler (GTX 600 and 700) and older | No: Vulkan 1.2 at most |
+| Raspberry Pi 4 and 5 | No: their driver lacks `VK_KHR_push_descriptor` and `dynamic_rendering_local_read` |
+| The card of a virtual machine | Never taken by `auto` |
+
+This is from the source and the release notes of Mesa and Linux, and for NVIDIA from the
+[reports of its driver](https://vulkan.gpuinfo.org/listdevicescoverage.php?extension=VK_KHR_dynamic_rendering_local_read&platform=linux),
+as of January 2027. It was not tried on each card.
 
 ## Screens, modes and docks
 
@@ -126,31 +143,31 @@ with another screen. It has what the kernel says: the link, colours and HDR of e
 
 ## Choose the renderer
 
-Poise can draw with Vulkan or with OpenGL ES (GLES). Both draw the same picture from the same shader
-sources. By default Poise uses Vulkan on a real graphics card that can do all it needs, and GLES
-elsewhere: with software Vulkan, for example, or with a card passed on by a virtual machine.
+Poise draws with Vulkan. By default that is the graphics card's own, if it can do all that Poise needs. If
+not, as in most virtual machines, Mesa's Vulkan on the processor ("software") draws the same picture: slower,
+and with more work for the processor.
 
-If something is drawn wrong, or the screen stays black after login, choose GLES with a file:
+If something is drawn wrong, or the screen stays black after login, choose software with a file:
 
 ```sh
-mkdir -p ~/.config/poise && touch ~/.config/poise/no-vulkan    # GLES
-rm ~/.config/poise/no-vulkan                                   # Vulkan again
+mkdir -p ~/.config/poise && touch ~/.config/poise/no-vulkan    # software
+rm ~/.config/poise/no-vulkan                                   # the card again
 ```
 
 What is in the file does not matter. Poise looks for it at every start, so it counts from the next
 login, or at once with `poise-host ctl switch`, which keeps your apps open. If the picture is black,
 make the file on a text console (Ctrl+Alt+F2).
 
-`renderer = "vulkan"` in `config.toml` and `poise --renderer` win over the file. Don't create a
+`renderer = "vulkan"` (the card) or `"software"` in `config.toml` and `poise --renderer` win over the file. Don't create a
 `config.toml` only to set the renderer: Poise would then read it **instead of** your sway config.
 
 ### Automatic fallback
 
-Poise goes to GLES by itself when Vulkan fails:
+Poise goes to software by itself when the card's Vulkan fails:
 
-| What happened | GLES draws |
+| What happened | Software draws |
 | --- | --- |
-| Vulkan cannot start | From that start |
+| The card's Vulkan cannot start | From that start |
 | Vulkan fails while drawing. Poise restarts it once; a second failure within a minute counts | Until Poise ends |
 | A start with Vulkan drew no picture, or Poise ended unexpectedly twice within 10 minutes | Until the computer restarts or Poise is upgraded |
 | A start with Vulkan froze the whole computer | For the whole next boot |
@@ -160,10 +177,18 @@ Poise keeps a note of failed starts in `~/.local/state/poise/vulkan-<seat>.json`
 `vulkan-seat0.json`. Delete it to have the next start try Vulkan again.
 
 `poisectl debug dump` shows which renderer draws, under `backend.renderer`: `asked_for`, `active`,
-`device`, and `why_not` when GLES draws in place of Vulkan.
+`device`, `software`, and `why_not` when something else draws than what was asked for.
 
-A graphics reset is repaired by that restart of Vulkan. With `--renderer gles` it is not repaired,
-and Poise has to be started again.
+While software draws, the apps go on with the graphics card, and Poise copies each of their pictures through
+the card's driver. A fullscreen window can still go straight to the screen.
+
+Software needs Mesa's Lavapipe, which the Nix package brings where the system has none. If software fails
+too, Poise ends, says why on the console and in the log, and the login screen comes back.
+
+A graphics reset is repaired by that restart of Vulkan.
+
+`renderer = "gles"` still draws with OpenGL ES, which is on its way out. A graphics reset is not repaired
+with it.
 
 ## Fullscreen without drawing
 

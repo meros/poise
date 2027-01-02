@@ -13,6 +13,7 @@ mod device;
 mod dmabuf;
 mod frame;
 mod geometry;
+mod lavapipe;
 mod memory_target;
 mod pipelines;
 mod pool;
@@ -97,7 +98,7 @@ pub enum VulkanDevicePreference {
     Auto,
     /// Only a GPU.
     HardwareOnly,
-    /// Lavapipe, for tests that must not depend on the machine.
+    /// Lavapipe, and no other driver is touched.
     Software,
     /// The GPU with this DRM render node, by its device number.
     RenderNode(u64),
