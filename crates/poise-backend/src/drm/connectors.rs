@@ -7,7 +7,7 @@ use calloop::LoopHandle;
 use poise_kms::pretend::Refusals;
 use poise_kms::{Card, Port};
 use poise_types::{AdaptiveSync, OutputModeInfo, OutputTransform};
-use smithay::reexports::drm::control::{Mode, PlaneType, connector, crtc};
+use smithay::reexports::drm::control::{Mode, ModeFlags, PlaneType, connector, crtc};
 use tracing::{info, warn};
 
 use super::{DrmRuntime, backlight, edid};
@@ -75,12 +75,7 @@ impl DrmRuntime {
                 bad_links.push(conn_handle);
             }
             let pretend = self.test_monitors.get(&name);
-            let modes: Vec<Mode> = port
-                .modes
-                .iter()
-                .filter(|m| pretend.is_none_or(|p| p.has_size(m.size())))
-                .copied()
-                .collect();
+            let modes = offered_modes(&port, |size| pretend.is_none_or(|p| p.has_size(size)));
             if modes.is_empty() {
                 // One that was read before keeps what it had: a dock may still be waking up.
                 warn!(output = %name, "connected output reported no usable DRM modes");
@@ -639,6 +634,15 @@ fn watch_backlight(loop_handle: &LoopHandle<'static, PoiseState>, name: &str, pa
     }
 }
 
+/// The modes of a monitor that Poise offers, of those with a size that `has_size`. Interlaced ones only
+/// where there is no other: text flickers on them.
+fn offered_modes(port: &Port, has_size: impl Fn((u16, u16)) -> bool) -> Vec<Mode> {
+    let all = port.modes.iter().filter(|m| has_size(m.size())).copied();
+    let (interlaced, whole): (Vec<_>, Vec<_>) =
+        all.partition(|m| m.flags().contains(ModeFlags::INTERLACE));
+    if whole.is_empty() { interlaced } else { whole }
+}
+
 /// The timing on the connector for a mode of the plan.
 fn find_kms_mode(modes: &[Mode], want: &OutputModeInfo) -> Option<Mode> {
     modes
@@ -774,5 +778,27 @@ mod tests {
         }
         let laptop = head(&[(3840, 2160, 60)], (309, 174));
         assert_eq!((laptop.physical_mm, laptop.auto_scale), ((309, 174), 2.0));
+    }
+
+    #[test]
+    fn interlaced_modes_are_offered_only_where_there_is_no_other() {
+        let interlaced = |mode: Mode| {
+            let mut mode = drm_ffi::drm_mode_modeinfo::from(mode);
+            mode.flags |= drm_ffi::DRM_MODE_FLAG_INTERLACE;
+            Mode::from(mode)
+        };
+        // 1080i is what the TV likes best.
+        let sizes = [(1920, 1080, 30), (1920, 1080, 25), (1280, 720, 60)];
+        let (card, mut port) = plugged(Monitor::with_modes(&sizes));
+        for mode in &mut port.modes[..2] {
+            *mode = interlaced(*mode);
+        }
+        let modes = offered_modes(&port, |_| true);
+        assert_eq!(modes, port.modes[2..]);
+        let head = describe_port(&card, &port, &modes);
+        assert_eq!((head.modes.len(), head.modes[0].height), (1, 720));
+
+        port.modes.truncate(2);
+        assert_eq!(offered_modes(&port, |_| true), port.modes, "no other");
     }
 }
