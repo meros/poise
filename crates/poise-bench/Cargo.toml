@@ -18,6 +18,12 @@ serde_json = { workspace = true }
 poise-backend = { workspace = true }
 poise-config = { workspace = true }
 poise-ipc = { workspace = true }
+# The scene `tiny`.
+fussy = { workspace = true }
+poise-math = { workspace = true }
+poise-tiny = { workspace = true }
+poise-types = { workspace = true }
+poise-wayland = { workspace = true }
 # With what the installed Poise has: dev/check-bench-features.py.
 poise-shell-i3 = { workspace = true, features = ["ai"] }
 libc = { workspace = true }

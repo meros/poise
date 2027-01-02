@@ -54,6 +54,7 @@ baseline.
 | `pin_video` | [A panel shows](ENGINE_AND_SHELL.md#windows-in-a-panel) a hidden window live, and the window has a new picture |
 | `pin_videos` | The same with ten windows, each with a new picture |
 | `pinned`, `pinned_ten` | The same two with a [pin](../PINS.md) of Poise's own in place of the panel |
+| `tiny_commit`, `tiny_motion` | A commit with its frame, and a motion of the pointer, in [`poise-tiny`](ARCHITECTURE.md). There is no desktop around them, so a count that grows comes from the parts |
 | `idle` | Nothing happens for 30 s |
 
 For each step it counts instructions, allocations, how often the look drew the desktop, frames, configures and

@@ -11,6 +11,7 @@ mod client;
 mod gpu;
 mod probe;
 mod row;
+mod tiny;
 mod window_view;
 
 use std::collections::BTreeMap;
@@ -1069,6 +1070,22 @@ fn measure_once(options: Options) -> Metrics {
             }
         }
         return metrics;
+    }
+    if recording && options.windows.is_none_or(|windows| windows == 1) {
+        // On a thread of its own, as the counts are of a thread.
+        let counted = std::thread::spawn(|| {
+            let mut counts = Metrics::new();
+            let done = attempt(|| tiny::measure(&mut counts));
+            (counts, done)
+        });
+        let (counts, done) = counted.join().expect("it catches what fails");
+        metrics.extend(counts);
+        if let Err(why) = done {
+            fail(&mut metrics, tiny::NAME, &why);
+        }
+        if ONLY.get().is_some_and(|only| only.starts_with(tiny::NAME)) {
+            return metrics;
+        }
     }
     for &renderer in options.renderers {
         for grid in options.grids() {

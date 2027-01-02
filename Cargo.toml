@@ -19,6 +19,7 @@ members = [
     "crates/poise-presence",
     "crates/poise-shell-i3",
     "crates/poise-shell-float",
+    "crates/poise-tiny",
     "crates/poise-render",
     "crates/poise-wayland",
     "crates/poise-backend",
@@ -85,6 +86,7 @@ poise-backend = { path = "crates/poise-backend" }
 poise-golden = { path = "crates/poise-golden" }
 poise-testkit = { path = "crates/poise-testkit" }
 poise-shell-float = { path = "crates/poise-shell-float" }
+poise-tiny = { path = "crates/poise-tiny" }
 
 # Lightweight pure-Rust dependencies
 serde = { version = "1", features = ["derive"] }
