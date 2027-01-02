@@ -27,6 +27,8 @@ STUBS = {
     # Real, but only for the processes whose names are in the file.
     "pgrep": 'grep -sqxE -- "${!#}" "$T/processes"',
     "busctl": "",
+    # The time is what the file says, when there is one.
+    "date": f'if [ "$*" = +%s ] && [ -e "$T/clock" ]; then cat "$T/clock"; else {shutil.which("date")} "$@"; fi',
     "notify-send": 'echo "$*" >>"$T/told"',
     "nix": """
 case "$*" in
@@ -387,6 +389,213 @@ class AutoLive(unittest.TestCase):
         self.write("home/.local/state/poise/auto-live/ready", f"{self.new} {self.new}\n")
         self.status()
         self.assertEqual(self.look()[1], self.both(self.new))
+
+    def hours(self, hours, at=0):
+        """Prepares one commit in so many hours. It is now `at` hours after the start."""
+        (self.t / "home/.config/poise/dev-live.conf").write_text(f"POISE_LIVE_HOURS={hours}\n")
+        self.clock(at)
+
+    def clock(self, hours):
+        self.write("clock", f"{1_800_000_000 + int(hours * 3600)}\n")
+
+    def newer(self, subject="newer", passed=True):
+        """One more commit on main, which has passed on GitHub or runs there still."""
+        sha = self.commit(subject)
+        self.push()
+        runs = json.loads((self.t / "runs").read_text())
+        before = {run["headSha"]: run["conclusion"] for run in runs if run["workflowName"] == "Main"}
+        self.runs(before | {sha: "success" if passed else ""})
+        return sha
+
+    def test_prepares_one_commit_in_so_many_hours(self):
+        self.hours(12)
+        self.assertEqual(self.look()[1], self.both(self.new))
+        self.newer()
+        for at in (0, 1, 11.9):
+            self.clock(at)
+            output, calls = self.look()
+            self.assertEqual(calls, [], f"after {at} hours")
+            self.assertIn("the next commit is prepared after", output)
+        newest = self.newer("newest")
+        # The time passed while the computer slept: nobody looked at it go by.
+        self.clock(12)
+        self.assertEqual(self.look()[1], self.both(newest))
+
+    def test_without_the_setting_each_commit_is_prepared(self):
+        self.clock(0)
+        self.assertEqual(self.look()[1], self.both(self.new))
+        newer = self.newer()
+        self.assertEqual(self.look()[1], self.both(newer))
+
+    def test_a_setting_that_is_no_number_sets_no_limit(self):
+        self.hours("twice")
+        self.assertEqual(self.look()[1], self.both(self.new))
+        newer = self.newer()
+        output, calls = self.look()
+        self.assertEqual(calls, self.both(newer))
+        self.assertIn("POISE_LIVE_HOURS", output)
+
+    def test_the_ready_one_waits_for_the_unlock_and_no_newer_one_is_prepared(self):
+        self.hours(12)
+        self.status(locked=True, lock="locked")
+        self.assertEqual(self.look()[1], [f"--stage {self.new}"])
+        newer = self.newer()
+        self.clock(11)
+        self.assertEqual(self.look()[1], [])
+        self.status()
+        self.assertEqual(self.look()[1], [self.new])
+        self.clock(12)
+        self.assertEqual(self.look()[1], self.both(newer))
+
+    def test_one_that_could_not_be_installed_keeps_its_turn(self):
+        """Ready no more, and main has moved. It must not wait for hours, nor give way to each newer one."""
+        self.hours(12)
+        self.write("install", "2")
+        self.assertEqual(self.look()[1], self.both(self.new))
+        newer = self.newer()
+        self.clock(6)
+        self.assertEqual(self.look()[1], self.both(self.new))
+        # Nor does it begin the hours anew.
+        self.clock(12)
+        self.assertEqual(self.look()[1], self.both(newer))
+
+    def test_a_failed_one_gives_its_turn_to_the_next_after_an_hour(self):
+        self.hours(12)
+        self.write("stage", "1")
+        self.assertEqual(self.look()[1], [f"--stage {self.new}"])
+        newer = self.newer()
+        self.assertEqual(self.look()[1], [f"--stage {self.new}"], "its second attempt")
+        self.assertEqual(self.look()[1], [], "not each commit of a main that fails here")
+        self.clock(1)
+        self.write("stage", "0")
+        self.assertEqual(self.look()[1], self.both(newer))
+
+    def test_a_ready_one_is_installed_after_a_newer_one_failed(self):
+        self.hours(12)
+        self.status(locked=True, lock="locked")
+        self.look()
+        self.newer()
+        self.clock(12)
+        self.write("stage", "1")
+        self.look()
+        self.look()
+        self.newer("newest")
+        self.status()
+        self.assertEqual(self.look()[1], [self.new])
+
+    def test_a_refused_preparation_takes_no_turn(self):
+        self.hours(12)
+        self.write("stage", "2")
+        self.look()
+        newer = self.newer()
+        self.write("stage", "0")
+        self.assertEqual(self.look()[1], self.both(newer))
+
+    def test_a_refusal_after_the_tests_takes_the_turn(self):
+        """Such as a copy that failed: else each newer commit would be tested."""
+        self.hours(12)
+        self.write("stage", "2")
+        passed = self.repo / ".git/poise-passed-here"
+        passed.mkdir()
+        (passed / self.new).touch()
+        self.look()
+        self.newer()
+        self.write("stage", "0")
+        self.assertEqual(self.look()[1], self.both(self.new))
+
+    def test_a_clock_that_was_set_back_does_not_stretch_the_hours(self):
+        self.hours(12, at=1000)
+        self.look()
+        newer = self.newer()
+        self.clock(0)
+        self.assertEqual(self.look()[1], self.both(newer))
+        self.newer("newest")
+        self.assertEqual(self.look()[1], [], "and then they count as always")
+
+    def test_now_prepares_the_newest_whatever_the_clock_says(self):
+        self.hours(12)
+        self.look()
+        newer = self.newer()
+        self.assertEqual(self.look("--now")[1], [], "it only leaves a mark")
+        self.assertEqual(self.look()[1], self.both(newer))
+        self.newer("newest")
+        self.assertEqual(self.look()[1], [], "once")
+        # Those hours began with the one that was asked for.
+        self.clock(11.9)
+        self.assertEqual(self.look()[1], [])
+
+    def test_now_waits_until_the_commit_has_passed(self):
+        self.hours(12)
+        self.look()
+        self.newer("before the fix")
+        fix = self.newer("the fix", passed=False)
+        self.look("--now", fix[:12])
+        for _ in range(2):
+            self.assertEqual(self.look()[1], [])
+        # A later one that passed has the fix too.
+        after = self.newer("after the fix")
+        self.assertEqual(self.look()[1], self.both(after))
+        self.newer("newest")
+        self.assertEqual(self.look()[1], [])
+
+    def test_now_knows_a_commit_that_only_github_has(self):
+        self.hours(12)
+        self.look()
+        fix = self.newer("the fix")
+        self.git("reset", "-q", "--hard", self.new)
+        self.git("update-ref", "refs/remotes/origin/main", self.new)
+        self.look("--now", fix)
+        self.assertEqual(self.look()[1], self.both(fix))
+
+    def test_now_refuses_a_commit_that_is_not_on_main(self):
+        self.git("checkout", "-q", "-b", "trial")
+        trial = self.commit("trial")
+        for commit in (trial, "nothing"):
+            run = self.start("--now", commit)
+            output = run.communicate(timeout=20)[0]
+            self.assertEqual(run.returncode, 2, output)
+            self.assertIn("not on main", output)
+
+    def test_now_for_a_commit_that_the_ready_one_has_prepares_no_newer_one(self):
+        self.hours(12)
+        self.status(locked=True, lock="locked")
+        self.look()
+        self.newer()
+        self.look("--now", self.new)
+        self.assertEqual(self.look()[1], [])
+
+    def test_now_for_an_installed_commit_is_done(self):
+        self.hours(12)
+        self.look()
+        self.look("--now", self.new)
+        self.look()
+        self.newer()
+        self.assertEqual(self.look()[1], [])
+
+    def test_now_holds_when_an_unlock_stops_the_preparation(self):
+        self.hours(12)
+        self.status(locked=True, lock="locked")
+        self.look()
+        newer = self.newer()
+        (self.t / f"slow-{newer}").touch()
+        self.look("--now")
+        self.write("calls", "")
+        run = self.start()
+        self.wait_for(run, f"{self.new[:12]} is ready; waiting until")
+        self.status()
+        output = run.communicate(timeout=20)[0]
+        self.assertEqual(self.calls(), [f"--stage {newer}", self.new], output)
+        (self.t / f"slow-{newer}").unlink()
+        self.assertEqual(self.look()[1], self.both(newer))
+
+    def test_now_does_not_repeat_what_failed(self):
+        self.hours(12)
+        self.write("stage", "1")
+        self.look("--now")
+        self.look()
+        self.look()
+        self.newer()
+        self.assertEqual(self.look()[1], [])
 
     def test_waits_until_the_memory_recovers(self):
         self.pressure(13.17)
