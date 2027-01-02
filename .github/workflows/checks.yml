@@ -95,8 +95,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env: &env
-      # Fail instead of skipping when satellite or Xwayland is missing.
+      # Fail instead of skipping when satellite or Xwayland is missing, or fcitx5.
       POISE_REQUIRE_XWAYLAND: "1"
+      POISE_REQUIRE_FCITX5: "1"
       # Slower than a laptop: more time before a wait counts as a hang.
       POISE_TEST_TIMEOUT_SCALE: "2"
       # Tests run beside each other, so each draws on the one thread it has.

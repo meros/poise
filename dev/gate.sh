@@ -176,7 +176,7 @@ debug_builds() {
 }
 
 all_tests() {
-    POISE_REQUIRE_XWAYLAND=1 in_shell "${TESTS[@]}" "$@" --no-fail-fast --success-output final 2>&1 \
+    POISE_REQUIRE_XWAYLAND=1 POISE_REQUIRE_FCITX5=1 in_shell "${TESTS[@]}" "$@" --no-fail-fast --success-output final 2>&1 \
         | tee "$LOGS/tests-output.log" || return
     # The tests of the graphics card pass when they find none. In a gate that is a failure.
     if grep -E 'skipping: no |render-node half of this test did not run' "$LOGS/tests-output.log"; then

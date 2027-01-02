@@ -68,6 +68,7 @@ Put a test on the lowest level that can show the bug.
 - **What apps are told.** `poise-harness/tests/shell_messages.rs` compares every message about windows, menus and
   panels with the lists in `poise-harness/tests/told/`, and each mistake with the error that it ends in. Apps rely
   on more than the protocols promise, so explain each line that changes ([real apps](#what-real-apps-are-told)).
+- **A real input method.** `poise-harness/tests/fcitx5.rs` writes Japanese and Chinese with fcitx5.
 - **The conformance suite.** `dev/run-wlcs.sh` runs [WLCS](#wlcs), which others wrote to test any compositor.
 - **Against sway.** `dev/run-sway-parity.sh` sends the same commands to Poise and to a real sway and compares the
   trees ([SWAY_PARITY.md](../SWAY_PARITY.md)).
@@ -262,6 +263,7 @@ These are environment variables. What a user can set is in [SETTINGS.md](../SETT
 | `POISE_TEST_RENDERER=vulkan` | The harness draws with Vulkan |
 | `POISE_TEST_TIMEOUT_SCALE=<n>` | Longer limits, for a slow computer |
 | `POISE_REQUIRE_XWAYLAND=1` | Fails instead of skipping where Xwayland is missing |
+| `POISE_REQUIRE_FCITX5=1` | Fails instead of skipping where `POISE_FCITX5` does not name fcitx5. The dev shell sets that |
 | `PROPTEST_CASES=<n>` | Longer runs of the random tests |
 
 **For one test**
