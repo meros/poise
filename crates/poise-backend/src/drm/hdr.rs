@@ -108,14 +108,6 @@ impl DisplayHdr {
     }
 }
 
-/// The screen for `POISE_TEST_HDR`, where the card only pretends HDR.
-pub const PRETENDED: DisplayHdr = DisplayHdr {
-    peak_nits: 993.0,
-    frame_average_nits: Some(497.0),
-    min_nits: 0.000_2,
-    primaries: ColorPrimaries::DISPLAY_P3,
-};
-
 /// How long a VT switch may take to pause the session before HDR comes back.
 const LEAVE_LIMIT: Duration = Duration::from_secs(2);
 /// How long a screen shows an SDR picture after a sleep before HDR comes on. After a console switch,
@@ -364,8 +356,16 @@ impl ScreenHdr {
 mod tests {
     use super::*;
 
+    /// An OLED panel.
+    const OLED: DisplayHdr = DisplayHdr {
+        peak_nits: 993.0,
+        frame_average_nits: Some(497.0),
+        min_nits: 0.000_2,
+        primaries: ColorPrimaries::DISPLAY_P3,
+    };
+
     fn oled() -> ScreenHdr {
-        let mut hdr = ScreenHdr::new(Some(PRETENDED));
+        let mut hdr = ScreenHdr::new(Some(OLED));
         hdr.set_setting(Some(true));
         hdr.set_sdr_white(496.0);
         hdr
@@ -389,7 +389,7 @@ mod tests {
 
     #[test]
     fn hdr_waits_for_the_setting_and_needs_support() {
-        let mut unset = ScreenHdr::new(Some(PRETENDED));
+        let mut unset = ScreenHdr::new(Some(OLED));
         assert!(unset.target().is_none(), "SDR until `hdr on`");
         unset.set_setting(Some(true));
         assert!(unset.target().is_some());
@@ -569,7 +569,7 @@ mod tests {
 
     #[test]
     fn the_signal_has_what_the_screen_says_of_itself() {
-        let of = signal(Some(&PRETENDED.description(496.0)));
+        let of = signal(Some(&OLED.description(496.0)));
         let hdr = of.hdr.expect("HDR10");
         assert_eq!(of.colors, SignalColors::Bt2020Rgb);
         assert_eq!(

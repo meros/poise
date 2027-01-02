@@ -1839,6 +1839,7 @@ dependencies = [
  "poise-types",
  "poise-wayland",
  "poise-wm",
+ "rustix 1.1.6",
  "serde_json",
  "tempfile",
  "tracing-subscriber",

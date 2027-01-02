@@ -60,7 +60,6 @@ use poise_devices::libinput::LibinputReader;
 use poise_devices::opener::place_in_sys;
 use poise_devices::recording::Recorder;
 use poise_devices::{Devices, LibSeat, Opener, Reader, SharedSession};
-use poise_kms::pretend;
 use poise_render::{Renderer, RendererPreference};
 use serde_json::json;
 use smithay::reexports::drm::control::PlaneType;
@@ -177,8 +176,6 @@ struct DrmRuntime {
     applied_led_generation: u64,
     /// `DrmConfig::devices`, canonicalized. Empty: every card on the seat.
     device_allowlist: Vec<PathBuf>,
-    /// `POISE_TEST_HDR`, only on a seat of its own.
-    pretend_hdr: Option<pretend::Hdr>,
     /// Brings the primary GPU's memory back after a return, off the main loop. `None` without a
     /// second GL context: then a return draws directly, and may block.
     gpu_restore: Option<(GpuRestore, RegistrationToken)>,
@@ -579,16 +576,6 @@ fn run_at(
         applied_input_generation: 0,
         applied_led_generation: 0,
         device_allowlist: plan.device_allowlist,
-        pretend_hdr: std::env::var("LIBSEAT_BACKEND")
-            .is_ok_and(|b| b == "noop")
-            .then(|| std::env::var("POISE_TEST_HDR").ok())
-            .flatten()
-            .and_then(|answer| match answer.as_str() {
-                "accept" => Some(pretend::Hdr::Accept),
-                "refuse-test" => Some(pretend::Hdr::RefuseTest),
-                "refuse-frame" => Some(pretend::Hdr::RefuseFrame),
-                _ => None,
-            }),
         gpu_restore: None,
         hidden_release: hidden_release::HiddenRelease::default(),
         dark_release: hidden_release::HiddenRelease::default(),

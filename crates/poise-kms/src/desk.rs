@@ -154,6 +154,7 @@ impl Desk {
             tests: after.tests - before.tests,
             commits: after.commits - before.commits,
             framebuffers: after.framebuffers - before.framebuffers,
+            signals: after.signals - before.signals,
         };
         (calls, result)
     }

@@ -103,11 +103,15 @@ pub struct Calls {
     pub tests: u32,
     pub commits: u32,
     pub framebuffers: u32,
+    /// Connectors that changed between SDR and HDR colours, which makes a real screen black for a moment.
+    pub signals: u32,
 }
 
 /// A commit, for a rule.
 #[derive(Debug)]
 pub struct Attempt {
+    /// It is only asked whether it would work.
+    pub test: bool,
     /// The names of the properties it sets, to anything but "none".
     pub sets: Vec<String>,
     /// All lit screens, as they would be.
@@ -613,6 +617,7 @@ impl Inner {
         }
         let screens = next.crtcs.iter().filter_map(|c| self.see(&next, c.0));
         let attempt = Attempt {
+            test: flags.contains(Flags::TEST_ONLY),
             sets,
             screens: screens.collect(),
         };
@@ -769,6 +774,13 @@ impl Inner {
             return Err(Errno::BUSY);
         }
         let old = std::mem::replace(&mut self.objects, next);
+        let signal = |objects: &Objects| -> Vec<(connector::Handle, u64)> {
+            let all = objects.connectors.iter();
+            all.map(|(id, all)| (*id, value(all, "Colorspace")))
+                .collect()
+        };
+        let (was, is) = (signal(&old), signal(&self.objects));
+        self.calls.signals += was.iter().zip(&is).filter(|(was, is)| was != is).count() as u32;
         // The kernel forgets these after each commit.
         for (_, all) in &mut self.objects.planes {
             for property in all {

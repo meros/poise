@@ -7,7 +7,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::fake::{FakeCard, Model, Odd, Seen};
-use crate::pretend::{Hdr, PretendHdr, PretendRefusals, Refusals, RefuseModes, When};
+use crate::pretend::{PretendRefusals, Refusals, RefuseModes, When};
 use crate::state::{Crop, Gamma, Layer, Lit, Place, Signal, SignalColors};
 use crate::testing::{BUFFER, Draft, HDR, allocations, draft, mode};
 
@@ -1091,47 +1091,6 @@ fn whoever_comes_next_gets_an_sdr_screen() {
     }
 }
 
-#[test]
-fn a_card_that_pretends_hdr_keeps_it_from_the_kernel() {
-    let lights = |answer: Hdr, signal: Signal| {
-        let mut desk = desk();
-        for cable in desk.connectors.clone() {
-            desk.fake.meddle(cable, "Colorspace", 5);
-        }
-        let pretend = PretendHdr::new(desk.fake.clone(), answer);
-        desk.card = Card::new(Box::new(pretend)).expect("a card");
-        let signal = Signal {
-            max_bpc: None,
-            ..signal
-        };
-        let cable = desk.connectors[0];
-        assert!(desk.card.sends_hdr10(cable));
-        let new = Lit {
-            signal,
-            ..desk.next(0)
-        };
-        let state = OutputState::On(new.clone());
-        let screen = desk.screens[0];
-        let test = desk.card.test(&[(screen, &state)], &[], Way::Modeset);
-        let shown = desk.commit(0, new, Way::Modeset);
-        assert_eq!(desk.colors(0), (false, 5), "the kernel heard nothing");
-        if shown.is_ok() {
-            desk.after(FRAME);
-            desk.card.forget().expect("it is there");
-            let carried = desk.card.carries(cable).expect("known");
-            assert!(!carried.becomes(&signal));
-            desk.card.hand_over(screen, cable).expect("off");
-        }
-        (test.is_ok(), shown.is_ok())
-    };
-    assert_eq!(lights(Hdr::Accept, HDR10), (true, true));
-    assert_eq!(lights(Hdr::RefuseTest, HDR10), (false, true));
-    assert_eq!(lights(Hdr::RefuseFrame, HDR10), (true, false));
-    let sdr = Signal::default();
-    assert_eq!(lights(Hdr::RefuseTest, sdr), (true, true));
-    assert_eq!(lights(Hdr::RefuseFrame, sdr), (true, true));
-}
-
 /// A desk whose card takes no more than 800x600 on the first screen.
 fn small_desk(when: When) -> (Desk, Refusals) {
     let mut desk = desk();
@@ -1221,30 +1180,6 @@ fn another_buffer_may_pass_where_the_first_did_not() {
         let other = desk.next(0);
         desk.commit(0, other, Way::Modeset).expect("another buffer");
     }
-}
-
-#[test]
-fn a_card_that_pretends_hdr_keeps_what_is_set() {
-    let desk = desk();
-    let pretend = PretendHdr::new(desk.fake.clone(), Hdr::Accept);
-    let cable = desk.connectors[0];
-    let metadata = |pretend: &PretendHdr<_>| {
-        let objects = pretend.objects().expect("the card's parts");
-        let all = objects.connectors.iter().find(|c| c.0 == cable);
-        let mut all = all.expect("the cable").1.iter();
-        let hdr = all.find(|p| p.name == "HDR_OUTPUT_METADATA");
-        hdr.map(|p| (p.id, p.value)).expect("HDR")
-    };
-    let blob = pretend.create_blob(&[7; 32]).expect("a blob");
-    let mut request = Request::default();
-    request.set(cable, metadata(&pretend).0, blob);
-    let sent = pretend.commit(&request, Flags::empty(), 0);
-    sent.expect("HDR");
-    // The kernel has never heard of it, so its number is free for the next blob.
-    pretend.destroy_blob(blob).expect("no longer needed");
-    let (_, set) = metadata(&pretend);
-    assert_ne!(set, blob);
-    assert_eq!(pretend.blob(set).expect("still set"), [7; 32]);
 }
 
 #[test]
