@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -20,7 +21,7 @@ use poise_buffer::{
 use poise_kms::pretend::{PretendHdr, PretendRefusals, Refusals};
 use poise_kms::{Card, DrmCard, Kernel};
 use poise_render::gles::{GlDevice, GlesRenderer, WallpaperWaker};
-use poise_render::{Renderer, RendererPreference, RendererSelectionReport, VulkanDevicePreference};
+use poise_render::{RendererPreference, RendererSelectionReport, VulkanDevicePreference};
 use smithay::reexports::drm::control::{PlaneType, connector, crtc};
 use tracing::{debug, error, info, warn};
 
@@ -41,7 +42,8 @@ use crate::state::PoiseState;
 const VULKAN_RETRY_AFTER: Duration = Duration::from_secs(60);
 
 pub(super) struct GpuDevice {
-    pub(super) node: DrmNode,
+    /// None for the card of a test.
+    pub(super) node: Option<DrmNode>,
     pub(super) render_node: Option<DrmNode>,
     /// What `card` pretends to refuse, on a seat for tests.
     pub(super) refusals: Option<Refusals>,
@@ -53,8 +55,7 @@ pub(super) struct GpuDevice {
     /// Makes the screens' buffers, on Poise's own file, where the renderer is too. The card's may be
     /// shared with `poise-host`, where a driver screen would outlive a killed Poise.
     pub(super) allocator: CardAllocator,
-    /// Draws with the device that [`Self::gl`] gives, unless Vulkan does.
-    pub(super) gles: GlesScene,
+    pub(super) gles: Spare,
     /// Draws the screens and captures when `auto` or `--renderer vulkan` leads to it. GLES
     /// stays ready to take over.
     pub(super) vulkan: Option<Box<VulkanScene>>,
@@ -72,10 +73,65 @@ pub(super) struct GpuDevice {
     pub(super) last_drawn: Option<Fence>,
 }
 
+/// A card that was opened, and all that draws and shows on it.
+pub(super) struct Opened {
+    pub(super) node: Option<DrmNode>,
+    pub(super) render_node: Option<DrmNode>,
+    pub(super) refusals: Option<Refusals>,
+    pub(super) card: Card,
+    pub(super) file: CardFile,
+    /// A file of this process, for the timelines of apps.
+    pub(super) own_file: Option<CardFile>,
+    pub(super) allocator: CardAllocator,
+    pub(super) gles: Spare,
+    pub(super) reads: FormatSet,
+    pub(super) draws: FormatSet,
+}
+
+/// What draws unless Vulkan does.
+pub(super) enum Spare {
+    Gles(Box<GlesScene>),
+    #[cfg(any(test, feature = "fake"))]
+    Test(Box<AnyScene>),
+}
+
+impl Spare {
+    /// Only a real card has GL.
+    pub(super) fn gl(&mut self) -> Option<&mut GlDevice> {
+        match self {
+            Self::Gles(scene) => Some(&mut scene.renderer.device),
+            #[cfg(any(test, feature = "fake"))]
+            Self::Test(_) => None,
+        }
+    }
+}
+
+impl Deref for Spare {
+    type Target = AnyScene;
+
+    fn deref(&self) -> &AnyScene {
+        match self {
+            Self::Gles(scene) => &**scene,
+            #[cfg(any(test, feature = "fake"))]
+            Self::Test(scene) => scene,
+        }
+    }
+}
+
+impl DerefMut for Spare {
+    fn deref_mut(&mut self) -> &mut AnyScene {
+        match self {
+            Self::Gles(scene) => &mut **scene,
+            #[cfg(any(test, feature = "fake"))]
+            Self::Test(scene) => scene,
+        }
+    }
+}
+
 /// Which of them draws the screens and captures.
 pub(super) fn drawing<'a>(
     vulkan: &'a mut Option<Box<VulkanScene>>,
-    gles: &'a mut GlesScene,
+    gles: &'a mut Spare,
 ) -> &'a mut AnyScene {
     match vulkan {
         Some(vulkan) => &mut **vulkan,
@@ -86,11 +142,6 @@ pub(super) fn drawing<'a>(
 impl GpuDevice {
     pub(super) fn scene(&mut self) -> &mut AnyScene {
         drawing(&mut self.vulkan, &mut self.gles)
-    }
-
-    /// The card's GL, also while Vulkan draws.
-    pub(super) fn gl(&mut self) -> &mut GlDevice {
-        &mut self.gles.renderer.device
     }
 
     /// Starts Vulkan on this GPU when it is asked for, and has it draw into buffers made as the
@@ -239,50 +290,28 @@ impl DrmRuntime {
             info!(path = %path.display(), "skipping DRM device not in --drm-device list");
             return Ok(());
         }
-        let node = DrmNode::from_path(path).map_err(|err| format!("no DRM node: {err}"))?;
-        let opened = rt.session.borrow_mut().open(path);
-        let fd = opened.map_err(|err| format!("the seat does not open it: {err}"))?;
-        rt.opened_cards.insert(dev_id, path.to_path_buf());
-        let drm_fd = CardFile::new(fd);
-        {
-            // A new card's first opener has the lock already, and logind and seatd see to it themselves.
-            let mut session = rt.session.borrow_mut();
-            if let Err(err) = session.take_card(drm_fd.as_fd())
-                && !session.has_card(drm_fd.as_fd())
-            {
-                warn!(path = %path.display(), "another program decides what this card shows: {err}");
-            }
-        }
-        let hosted = rt.host.is_some();
-
-        // Only on a seat for tests.
-        let refusals = rt.test_session_switches.then(Refusals::default);
-        let card = DrmCard::new(drm_fd.clone()).and_then(|kernel| {
-            let kernel: Box<dyn Kernel> = match (rt.pretend_hdr, refusals.clone()) {
-                (None, None) => Box::new(kernel),
-                (None, Some(refusals)) => Box::new(PretendRefusals::new(kernel, refusals)),
-                (Some(answer), refusals) => {
-                    let card = PretendRefusals::new(kernel, refusals.unwrap_or_default());
-                    Box::new(PretendHdr::new(card, answer))
-                }
-            };
-            if !hosted {
-                return Card::new(kernel);
-            }
-            // The host makes no framebuffers, so any on the shared file are the last Poise's.
-            let (card, left) = Card::taking_over(kernel)?;
-            takeover::tell(path, left);
-            Ok(card)
-        });
-        let mut card = match card {
-            Ok(card) => card,
-            Err(err) => {
-                let why = no_use(path, &driver_of(&drm_fd), &err);
-                warn!("{why}");
-                rt.unusable_cards.push(why);
-                return Ok(());
-            }
+        #[cfg(any(test, feature = "fake"))]
+        let opened = match &rt.stage {
+            Some(stage) => stage.open().map(Some).map_err(|err| err.to_string()),
+            None => rt.open_card(dev_id, path),
         };
+        #[cfg(not(any(test, feature = "fake")))]
+        let opened = rt.open_card(dev_id, path);
+        let Some(opened) = opened? else {
+            return Ok(());
+        };
+        let Opened {
+            node,
+            render_node,
+            refusals,
+            mut card,
+            file,
+            own_file,
+            allocator,
+            mut gles,
+            reads,
+            draws,
+        } = opened;
         // A takeover keeps the screens lit with the last Poise's frame until the first flip. After
         // another program the screens start dark.
         if rt.takeover.is_none()
@@ -290,32 +319,6 @@ impl DrmRuntime {
         {
             warn!(path = %path.display(), "the screens cannot be turned off first: {err}");
         }
-
-        // Everything that renders lives on a file of this process, so the kernel frees it when Poise
-        // dies; the card's file only gets framebuffers.
-        let opened =
-            open_render_file(&node, &drm_fd, true).and_then(|(own_file, on_render_node)| {
-                let (gbm, gl) = open_gles(&own_file)?;
-                if !on_render_node || !is_software_gl(gl.name()) {
-                    return Ok((own_file, gbm, gl));
-                }
-                // Mesa then draws into the card's dumb buffers, which a render node does not give
-                // out: a virtual machine without 3D.
-                drop((gl, gbm));
-                let (own_file, _) = open_render_file(&node, &drm_fd, false)?;
-                open_gles(&own_file).map(|(gbm, gl)| (own_file, gbm, gl))
-            });
-        let (own_file, gbm, gl) = match opened {
-            Ok(opened) => opened,
-            Err(err) => {
-                warn!(path = %path.display(), "cannot draw on this card: {err}");
-                return Ok(());
-            }
-        };
-
-        let reads = gl.dmabuf_formats();
-        let draws = gl.dmabuf_render_formats();
-        let render_node = node.node_with_type(NodeType::Render).and_then(Result::ok);
 
         let rt_weak = Rc::downgrade(self_rc);
         let events = card.news().map_err(|err| err.to_string()).and_then(|news| {
@@ -343,11 +346,10 @@ impl DrmRuntime {
             cursor_w = about.pointer.0,
             cursor_h = about.pointer.1,
             formats = reads.len(),
-            "initialized DRM/KMS + GBM + GLES3 GPU device"
+            "initialized the graphics card"
         );
 
         // A wallpaper picture is decoded off the loop; when it is ready, draw again.
-        let mut gles = GlesScene::new(GlesRenderer::on(gl));
         let mut wallpaper_waker: Option<WallpaperWaker> = None;
         match calloop::ping::make_ping() {
             Ok((ping, ready)) => {
@@ -362,15 +364,14 @@ impl DrmRuntime {
             Err(err) => warn!("no wake-up for a loaded wallpaper: {err}"),
         }
 
-        let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
         let gpu = GpuDevice {
             node,
             render_node,
             refusals,
             card,
-            file: drm_fd,
+            file,
             quirks: CardQuirks::of(&about.driver),
-            allocator: CardAllocator::Gbm(GbmAllocator::new(gbm, flags)),
+            allocator,
             gles,
             vulkan: None,
             last_drawn: None,
@@ -395,12 +396,11 @@ impl DrmRuntime {
                     state.resume_input();
                 }
             }
-            rt.gpu_restore = Self::spawn_gpu_restore(
-                self_rc,
-                &rt.loop_handle,
-                &rt.gpus[&dev_id],
-                rt.vulkan_waker.clone(),
-            );
+            let rt = &mut *rt;
+            if let Some(gpu) = rt.gpus.get_mut(&dev_id) {
+                let waker = rt.vulkan_waker.clone();
+                rt.gpu_restore = Self::spawn_gpu_restore(self_rc, &rt.loop_handle, gpu, waker);
+            }
         }
 
         rt.scan_gpu_connectors(state, dev_id);
@@ -408,6 +408,92 @@ impl DrmRuntime {
             rt.release_unused_crtcs(dev_id);
         }
         Ok(())
+    }
+
+    /// Opens the card at `path` and makes what draws on it. `Err` as in [`Self::add_gpu_device`]; `None`
+    /// when it is of no use, which is logged here.
+    fn open_card(&mut self, dev_id: libc::dev_t, path: &Path) -> Result<Option<Opened>, String> {
+        let node = DrmNode::from_path(path).map_err(|err| format!("no DRM node: {err}"))?;
+        let opened = self.session.borrow_mut().open(path);
+        let fd = opened.map_err(|err| format!("the seat does not open it: {err}"))?;
+        self.opened_cards.insert(dev_id, path.to_path_buf());
+        let drm_fd = CardFile::new(fd);
+        {
+            // A new card's first opener has the lock already, and logind and seatd see to it themselves.
+            let mut session = self.session.borrow_mut();
+            if let Err(err) = session.take_card(drm_fd.as_fd())
+                && !session.has_card(drm_fd.as_fd())
+            {
+                warn!(path = %path.display(), "another program decides what this card shows: {err}");
+            }
+        }
+        let hosted = self.host.is_some();
+
+        // Only on a seat for tests.
+        let refusals = self.test_session_switches.then(Refusals::default);
+        let card = DrmCard::new(drm_fd.clone()).and_then(|kernel| {
+            let kernel: Box<dyn Kernel> = match (self.pretend_hdr, refusals.clone()) {
+                (None, None) => Box::new(kernel),
+                (None, Some(refusals)) => Box::new(PretendRefusals::new(kernel, refusals)),
+                (Some(answer), refusals) => {
+                    let card = PretendRefusals::new(kernel, refusals.unwrap_or_default());
+                    Box::new(PretendHdr::new(card, answer))
+                }
+            };
+            if !hosted {
+                return Card::new(kernel);
+            }
+            // The host makes no framebuffers, so any on the shared file are the last Poise's.
+            let (card, left) = Card::taking_over(kernel)?;
+            takeover::tell(path, left);
+            Ok(card)
+        });
+        let card = match card {
+            Ok(card) => card,
+            Err(err) => {
+                let why = no_use(path, &driver_of(&drm_fd), &err);
+                warn!("{why}");
+                self.unusable_cards.push(why);
+                return Ok(None);
+            }
+        };
+        // Everything that renders lives on a file of this process, so the kernel frees it when Poise
+        // dies; the card's file only gets framebuffers.
+        let opened =
+            open_render_file(&node, &drm_fd, true).and_then(|(own_file, on_render_node)| {
+                let (gbm, gl) = open_gles(&own_file)?;
+                if !on_render_node || !is_software_gl(gl.name()) {
+                    return Ok((own_file, gbm, gl));
+                }
+                // Mesa then draws into the card's dumb buffers, which a render node does not give
+                // out: a virtual machine without 3D.
+                drop((gl, gbm));
+                let (own_file, _) = open_render_file(&node, &drm_fd, false)?;
+                open_gles(&own_file).map(|(gbm, gl)| (own_file, gbm, gl))
+            });
+        let (own_file, gbm, gl) = match opened {
+            Ok(opened) => opened,
+            Err(err) => {
+                warn!(path = %path.display(), "cannot draw on this card: {err}");
+                return Ok(None);
+            }
+        };
+
+        let reads = gl.dmabuf_formats();
+        let draws = gl.dmabuf_render_formats();
+        let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
+        Ok(Some(Opened {
+            render_node: node.node_with_type(NodeType::Render).and_then(Result::ok),
+            node: Some(node),
+            refusals,
+            card,
+            file: drm_fd,
+            own_file: Some(own_file),
+            allocator: CardAllocator::Gbm(GbmAllocator::new(gbm, flags)),
+            gles: Spare::Gles(Box::new(GlesScene::new(GlesRenderer::on(gl)))),
+            reads,
+            draws,
+        }))
     }
 
     /// Starts what draws the screens of a GPU, and reports what that is.
@@ -494,12 +580,13 @@ impl DrmRuntime {
         &mut self,
         state: &mut PoiseState,
         dev_id: libc::dev_t,
-        drm_fd: CardFile,
+        own_file: Option<CardFile>,
     ) {
         let Some(gpu) = self.gpus.get(&dev_id) else {
             return;
         };
-        let main_node = gpu.render_node.unwrap_or(gpu.node);
+        let main_node = gpu.render_node.or(gpu.node);
+        let main_dev = main_node.map_or(dev_id, |node| node.dev_id());
         let client_formats = gpu.client_formats();
 
         // Collect primary-plane scanout formats across CRTCs.
@@ -511,9 +598,9 @@ impl DrmRuntime {
             }
         }
 
-        match state.init_dmabuf_for_card(main_node.dev_id(), &client_formats, scanout_formats) {
+        match state.init_dmabuf_for_card(main_dev, &client_formats, scanout_formats) {
             Ok(()) => {
-                state.captures_into(main_node.dev_id(), &gpu.screen_formats());
+                state.captures_into(main_dev, &gpu.screen_formats());
             }
             Err(err) => {
                 warn!("failed to build dmabuf feedback ({err}); falling back to v3 dmabuf global");
@@ -523,7 +610,9 @@ impl DrmRuntime {
 
         // Enable `linux-drm-syncobj-v1` explicit sync on the primary GPU. Client timelines are
         // imported into Poise's own file, so a killed Poise leaves none on the shared one.
-        let _ = state.init_drm_syncobj(drm_fd);
+        if let Some(own_file) = own_file {
+            let _ = state.init_drm_syncobj(own_file);
+        }
     }
 
     pub(super) fn remove_gpu_device(&mut self, state: &mut PoiseState, dev_id: libc::dev_t) {

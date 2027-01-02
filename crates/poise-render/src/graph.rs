@@ -238,6 +238,47 @@ pub struct RenderGraph {
     pub sdr_ramp: Option<Arc<[u16]>>,
 }
 
+impl RenderGraph {
+    /// The apps' buffers that it draws or shows, each as often as it does.
+    pub fn collect_buffer_ids(&self, out: &mut Vec<u64>) {
+        for pass in &self.passes {
+            match &pass.kind {
+                PassKind::MipmapDownscale { buffer, .. }
+                | PassKind::DirectScanout { buffer, .. } => {
+                    out.push(buffer.id);
+                }
+                PassKind::MainComposite { ops } | PassKind::OffscreenGroup { ops, .. } => {
+                    for op in ops {
+                        match op {
+                            DrawOp::Surface { buffer, .. } => out.push(buffer.id),
+                            DrawOp::CrossfadeSurface {
+                                old_buffer,
+                                new_buffer,
+                                ..
+                            } => {
+                                out.push(old_buffer.id);
+                                out.push(new_buffer.id);
+                            }
+                            DrawOp::LiquidGlassOverlay {
+                                surface_buffer: Some(b),
+                                ..
+                            } => out.push(b.id),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let CursorPlanePlan::SoftwareComposite {
+            buffer: Some(b), ..
+        } = self.kms_plan.cursor
+        {
+            out.push(b.id);
+        }
+    }
+}
+
 /// How colours are held in the scene of one frame. Both renderers take their surface transforms
 /// from here.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -59,6 +59,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 
 pub mod hosted;
 pub mod input_client;
+pub mod on_card;
 pub mod raw_client;
 pub mod shortcuts;
 pub mod taker;
@@ -135,9 +136,18 @@ pub struct HeadlessCompositor {
     pub wayland_socket: PathBuf,
     pub ipc_socket: PathBuf,
     pub ai_socket: PathBuf,
-    stop: Arc<AtomicBool>,
+    stop: Box<dyn Fn() + Send + Sync>,
     handle: Option<JoinHandle<()>>,
 }
+
+/// The sockets of a Poise that starts.
+struct Sockets {
+    wayland_socket: PathBuf,
+    ipc_socket: PathBuf,
+    ai_socket: PathBuf,
+}
+
+type Ended = Result<(), Box<dyn std::error::Error>>;
 
 impl HeadlessCompositor {
     pub fn start(width: u32, height: u32) -> Self {
@@ -444,6 +454,37 @@ impl HeadlessCompositor {
     }
 
     fn start_at(cfg: HeadlessConfig, ai_socket_given: bool) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        // Any test that draws can be run on the Vulkan renderer: POISE_TEST_RENDERER=vulkan.
+        let renderer = std::env::var("POISE_TEST_RENDERER")
+            .ok()
+            .and_then(|name| RendererPreference::parse(&name))
+            .unwrap_or(cfg.renderer);
+        let stop_flag = Some(stop.clone());
+        let run = move |sockets: Sockets, ready: Box<dyn FnOnce()>| {
+            let cfg = HeadlessConfig {
+                renderer,
+                wayland_socket_path: Some(sockets.wayland_socket),
+                ipc_socket: sockets.ipc_socket,
+                ai_socket: ai_socket_given.then_some(sockets.ai_socket),
+                stop_flag,
+                ..cfg
+            };
+            run_headless_with_ready(cfg, |_, _| ready())
+        };
+        Self::start_thread(
+            run,
+            move || stop.store(true, Ordering::Relaxed),
+            ai_socket_given,
+        )
+    }
+
+    /// Runs Poise on a thread of its own, and waits until it says that it is ready. `stop` ends it.
+    fn start_thread(
+        run: impl FnOnce(Sockets, Box<dyn FnOnce()>) -> Ended + Send + 'static,
+        stop: impl Fn() + Send + Sync + 'static,
+        ai_socket_given: bool,
+    ) -> Self {
         let tmp = TempDir::new().expect("create temp runtime dir");
         let wayland_socket = tmp.path().join("wayland-poise-test");
         let ipc_socket = tmp.path().join("swaysock-poise-test");
@@ -452,27 +493,17 @@ impl HeadlessCompositor {
         } else {
             poise_shell::default_ai_socket(&ipc_socket)
         };
-        let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
-
-        // Any test that draws can be run on the Vulkan renderer: POISE_TEST_RENDERER=vulkan.
-        let renderer = std::env::var("POISE_TEST_RENDERER")
-            .ok()
-            .and_then(|name| RendererPreference::parse(&name))
-            .unwrap_or(cfg.renderer);
-        let cfg = HeadlessConfig {
-            renderer,
-            wayland_socket_path: Some(wayland_socket.clone()),
+        let sockets = Sockets {
+            wayland_socket: wayland_socket.clone(),
             ipc_socket: ipc_socket.clone(),
-            ai_socket: ai_socket_given.then(|| ai_socket.clone()),
-            stop_flag: Some(stop.clone()),
-            ..cfg
+            ai_socket: ai_socket.clone(),
         };
-
         let handle = std::thread::spawn(move || {
-            if let Err(err) = run_headless_with_ready(cfg, |_, _| {
+            let ready = Box::new(move || {
                 let _ = ready_tx.send(());
-            }) {
+            });
+            if let Err(err) = run(sockets, ready) {
                 eprintln!("headless poise compositor exited with error: {err}");
             }
         });
@@ -484,7 +515,7 @@ impl HeadlessCompositor {
             wayland_socket,
             ipc_socket,
             ai_socket,
-            stop,
+            stop: Box::new(stop),
             handle: Some(handle),
         }
     }
@@ -586,7 +617,7 @@ impl HeadlessCompositor {
 
 impl Drop for HeadlessCompositor {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        (self.stop)();
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }

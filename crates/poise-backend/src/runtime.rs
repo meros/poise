@@ -94,6 +94,11 @@ pub trait BackendLoopHooks {
         None
     }
 
+    /// The loop is about to wait for `timeout` at most. Returns how long it may.
+    fn wait(&self, timeout: Option<Duration>) -> Option<Duration> {
+        timeout
+    }
+
     /// The loop has been quiet for [`HEAP_TRIM_AFTER`]. Called once, until something happens again:
     /// the time to give back memory that a next frame would have freed.
     fn on_quiet(&mut self) {}
@@ -357,7 +362,7 @@ impl SharedRuntime {
         while state.running && !safety::shutdown_requested() && !hooks.should_stop() {
             let holding = (!started).then(|| state.hold_frames().unwrap_or_default());
             let wakeup = holding.or_else(|| hooks.next_wakeup(state));
-            let mut timeout = self.compute_next_wakeup(state, wakeup);
+            let mut timeout = hooks.wait(self.compute_next_wakeup(state, wakeup));
             // About to sleep until something happens. Once the loop has been quiet for
             // HEAP_TRIM_AFTER, give freed memory back to the system: at most one wakeup after
             // activity stops, and none again until something else happens.

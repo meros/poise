@@ -98,7 +98,8 @@ clippy and `cargo fmt` leave it as upstream has it. Its [UPSTREAM.md](../../vend
 says which version it is, what was left out, and how to work on it. The logic crates
 (`poise-math`, `poise-types`, `poise-scene`, `poise-wm`, `poise-input`, `poise-ipc`, `poise-config`,
 `poise-ai`) use none of them, so they build in moments and their tests need no screen. Nor do those of
-`poise-kms`, which talk to a fake card.
+`poise-kms`, which talk to a fake card. A whole Poise can run on that card too:
+`poise-backend/src/drm/stage.rs`, behind the feature `fake`.
 
 ## From a key to a picture
 

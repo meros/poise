@@ -37,6 +37,8 @@ mod power_and_gamma;
 mod priority;
 pub mod scanout;
 mod sleep;
+#[cfg(any(test, feature = "fake"))]
+pub mod stage;
 mod stall_watch;
 mod takeover;
 mod turns;
@@ -215,10 +217,17 @@ struct DrmRuntime {
     /// Not the first Poise under `poise-host`: the screens show the last one's frames, and are
     /// taken over as they are (no outputs turned off, no modeset when the mode is the same).
     takeover: Option<Takeover>,
+    /// Gives the card of a test.
+    #[cfg(any(test, feature = "fake"))]
+    stage: Option<stage::Stage>,
 }
 
 struct DrmHooks {
     rt: Rc<RefCell<DrmRuntime>>,
+    /// Start and stop the user's systemd services that belong to the session.
+    services: bool,
+    #[cfg(any(test, feature = "fake"))]
+    stage: Option<stage::Stage>,
     /// Run the config's `exec`/`exec_always` lines once the first frame is out.
     run_startup: bool,
     /// `--exec`, run with the startup lines.
@@ -241,7 +250,7 @@ impl BackendLoopHooks for DrmHooks {
                 .map(|gpu| match &gpu.vulkan {
                     Some(scene) => {
                         let mut memory = json!(scene.renderer.memory());
-                        memory["gles_beside"] = json!(gpu.gles.renderer.backend.gpu_memory());
+                        memory["gles_beside"] = json!(gpu.gles.renderer.memory().renderer);
                         memory
                     }
                     None => json!(gpu.gles.renderer.memory()),
@@ -277,7 +286,9 @@ impl BackendLoopHooks for DrmHooks {
         } else {
             warn!(ms, "no screen shows a picture yet; starting the session");
         }
-        state.start_systemd_session();
+        if self.services {
+            state.start_systemd_session();
+        }
         if self.run_startup {
             state.run_startup_commands();
         } else {
@@ -311,6 +322,51 @@ impl BackendLoopHooks for DrmHooks {
     fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
         self.rt.borrow().next_wakeup(state)
     }
+
+    #[cfg(any(test, feature = "fake"))]
+    fn wait(&self, timeout: Option<Duration>) -> Option<Duration> {
+        match &self.stage {
+            Some(stage) => stage.instead_of_waiting(timeout),
+            None => timeout,
+        }
+    }
+
+    #[cfg(any(test, feature = "fake"))]
+    fn should_stop(&self) -> bool {
+        self.stage.as_ref().is_some_and(stage::Stage::stops)
+    }
+}
+
+/// A socket that wakes the loop, and what reads it.
+type Socket = (OwnedFd, Box<dyn FnMut()>);
+
+/// What Poise finds where it starts: its seat, the input devices and the graphics cards.
+struct Place {
+    session: SharedSession,
+    /// The same session, when `poise-host` has the seat.
+    host: Option<HostSession>,
+    takeover: Option<Takeover>,
+    seat_name: String,
+    /// The seat, when it is ours. Under the host its word comes over the control socket, and is
+    /// taken in `post_dispatch`.
+    seat_news: Option<Socket>,
+    devices: Devices,
+    input_socket: Option<OwnedFd>,
+    cards: Vec<(libc::dev_t, PathBuf)>,
+    /// The one that draws, if it is there.
+    first_card: Option<PathBuf>,
+    card_socket: OwnedFd,
+    card_news: Box<dyn FnMut() -> Vec<CardNews>>,
+    #[cfg(any(test, feature = "fake"))]
+    stage: Option<stage::Stage>,
+}
+
+/// What Poise does there.
+struct Plan {
+    wayland: WaylandSocketSpec,
+    shell: Box<dyn poise_shell::Shell>,
+    input_recorder: Option<Recorder>,
+    device_allowlist: Vec<PathBuf>,
 }
 
 /// Launch Poise on bare-metal hardware using `poise-kms`, `udev` + `libinput` + `libseat`.
@@ -334,36 +390,43 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     // Under `poise-host --seat` the host holds the seat and its devices, so they outlive this
     // process; a Poise after the first takes over the screens as they are.
-    let (session, host, libseat, takeover): (SharedSession, _, _, _) = match &wayland_spec {
-        WaylandSocketSpec::Host(host) => {
-            let Some(seat) = &host.welcome.seat else {
-                return Err("poise --drm under poise-host needs `poise-host --seat`".into());
-            };
-            if !seat.active {
-                // The host starts the next Poise when the session is back.
-                return Err("the session is not active; poise-host starts Poise on return".into());
+    let (session, host, seat_news, takeover): (SharedSession, _, Option<Socket>, _) =
+        match &wayland_spec {
+            WaylandSocketSpec::Host(host) => {
+                let Some(seat) = &host.welcome.seat else {
+                    return Err("poise --drm under poise-host needs `poise-host --seat`".into());
+                };
+                if !seat.active {
+                    // The host starts the next Poise when the session is back.
+                    return Err(
+                        "the session is not active; poise-host starts Poise on return".into(),
+                    );
+                }
+                let session = HostSession::new(host.channel(), seat);
+                let takeover = (host.welcome.generation > 1).then(|| Takeover {
+                    outputs_off: crate::host::outputs_off(&host.welcome)
+                        .into_iter()
+                        .collect(),
+                });
+                let shared = Rc::new(RefCell::new(session.clone()));
+                (shared, Some(session), None, takeover)
             }
-            let session = HostSession::new(host.channel(), seat);
-            let takeover = (host.welcome.generation > 1).then(|| Takeover {
-                outputs_off: crate::host::outputs_off(&host.welcome)
-                    .into_iter()
-                    .collect(),
-            });
-            let shared = Rc::new(RefCell::new(session.clone()));
-            (shared, Some(session), None, takeover)
-        }
-        _ => {
-            let session = LibSeat::open()
-                .map_err(|e| format!("cannot open the seat (is logind or seatd running?): {e}"))?;
-            let session = Rc::new(RefCell::new(session));
-            (
-                Rc::clone(&session) as SharedSession,
-                None,
-                Some(session),
-                None,
-            )
-        }
-    };
+            _ => {
+                let session = LibSeat::open().map_err(|e| {
+                    format!("cannot open the seat (is logind or seatd running?): {e}")
+                })?;
+                let session = Rc::new(RefCell::new(session));
+                let socket = session.borrow_mut().poll_fd()?;
+                let libseat = Rc::clone(&session);
+                let read = move || libseat.borrow_mut().dispatch();
+                (
+                    session as SharedSession,
+                    None,
+                    Some((socket, Box::new(read))),
+                    None,
+                )
+            }
+        };
     let session_seat = session.borrow().seat();
     let seat_name = cfg.seat.clone().unwrap_or_else(|| session_seat.clone());
     info!(
@@ -400,22 +463,99 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         None => None,
     };
 
-    let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket)?;
+    let place = Place {
+        cards: cards.all(),
+        first_card: primary_card(&seat_name).ok().flatten(),
+        session,
+        host,
+        takeover,
+        seat_name,
+        seat_news,
+        devices,
+        input_socket,
+        card_socket,
+        card_news: Box::new(move || cards.news()),
+        #[cfg(any(test, feature = "fake"))]
+        stage: None,
+    };
+    let plan = Plan {
+        wayland: wayland_spec,
+        shell,
+        input_recorder,
+        device_allowlist,
+    };
+    run_at(place, plan, &cfg, |wayland| {
+        println!(
+            "POISE_READY WAYLAND_DISPLAY={wayland} SWAYSOCK={}",
+            cfg.ipc_socket.display()
+        );
+    })
+}
+
+/// Runs Poise as a test wants it, on the thread that calls this, until [`stage::Stage::stop`].
+/// `ready` is called once the apps can connect.
+#[cfg(any(test, feature = "fake"))]
+pub fn run_on_stage(
+    stage: &stage::Stage,
+    wayland_socket: PathBuf,
+    cfg: &DrmConfig,
+    ready: impl FnOnce(),
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _ended = stage.begin();
+    let args = crate::runtime::shell_args(&cfg.ipc_socket, cfg.ai_socket.as_deref());
+    let plan = Plan {
+        wayland: WaylandSocketSpec::ExplicitPath(wayland_socket),
+        shell: cfg.shell.make(&args),
+        input_recorder: None,
+        device_allowlist: Vec::new(),
+    };
+    let cfg = DrmConfig {
+        run_startup: false,
+        // Its own renderer draws.
+        renderer: RendererPreference::Gles,
+        ..cfg.clone()
+    };
+    run_at(stage.place()?, plan, &cfg, |_| ready())
+}
+
+fn run_at(
+    place: Place,
+    plan: Plan,
+    cfg: &DrmConfig,
+    ready: impl FnOnce(&str),
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Place {
+        session,
+        host,
+        takeover,
+        seat_name,
+        seat_news,
+        devices,
+        input_socket,
+        cards: initial_devices,
+        first_card: preferred_primary,
+        card_socket,
+        mut card_news,
+        #[cfg(any(test, feature = "fake"))]
+        stage,
+    } = place;
+    #[cfg(any(test, feature = "fake"))]
+    let real = stage.is_none();
+    #[cfg(not(any(test, feature = "fake")))]
+    let real = true;
+    let mut runtime = SharedRuntime::new(plan.wayland, &cfg.ipc_socket)?;
     let loop_handle = runtime.loop_handle.clone();
 
     let mut poise = PoiseState::new_bare_metal(
         runtime.display.handle(),
         loop_handle.clone(),
-        shell,
+        plan.shell,
         runtime.wayland_label.clone(),
     );
     // `seat - cursor move|set` goes through the same cursor fast-path as libinput motion.
     poise.defer_pointer_warps = true;
     // Before the screens light up below, so that a takeover needs no modeset.
     runtime.restore_outputs(&mut poise);
-
-    let initial_devices = cards.all();
-    let preferred_primary = primary_card(&seat_name).ok().flatten();
 
     let hosted = host.is_some();
     let drm_rt = Rc::new(RefCell::new(DrmRuntime {
@@ -435,10 +575,10 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         drm_errors: 0,
         ignored_secondary_gpus: HashSet::new(),
         last_health_log: clock::now(),
-        input_recorder,
+        input_recorder: plan.input_recorder,
         applied_input_generation: 0,
         applied_led_generation: 0,
-        device_allowlist,
+        device_allowlist: plan.device_allowlist,
         pretend_hdr: std::env::var("LIBSEAT_BACKEND")
             .is_ok_and(|b| b == "noop")
             .then(|| std::env::var("POISE_TEST_HDR").ok())
@@ -474,21 +614,21 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         seat_name: seat_name.clone(),
         // The host refuses itself when its seat is a real one.
         test_session_switches: hosted
+            || !real
             || std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
         sleep_watch: sleep::SleepWatch::new(),
         test_monitors: HashMap::new(),
         test_bad_links: Vec::new(),
         takeover,
+        #[cfg(any(test, feature = "fake"))]
+        stage: stage.clone(),
     }));
 
-    // The seat, when it is ours. Under the host its word comes over the control socket, and is taken
-    // in `post_dispatch`.
-    let session_token = libseat
-        .map(|libseat| {
-            let socket = libseat.borrow_mut().poll_fd()?;
+    let session_token = seat_news
+        .map(|(socket, mut read)| {
             let weak = Rc::downgrade(&drm_rt);
             wake_for(&loop_handle, socket, move |state| {
-                libseat.borrow_mut().dispatch();
+                read();
                 if let Some(rt) = weak.upgrade() {
                     rt.borrow_mut().take_device_news(state);
                 }
@@ -512,7 +652,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     let weak = Rc::downgrade(&drm_rt);
     let card_token = wake_for(&loop_handle, card_socket, move |state| {
         let Some(rt) = weak.upgrade() else { return };
-        for news in cards.news() {
+        for news in card_news() {
             match news {
                 CardNews::Added { id, node } => DrmRuntime::card_announced(&rt, state, id, &node),
                 CardNews::Changed { id } => rt.borrow_mut().scan_gpu_connectors(state, id),
@@ -567,11 +707,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             "poise bare-metal DRM/KMS compositor ready"
         );
     }
-    println!(
-        "POISE_READY WAYLAND_DISPLAY={} SWAYSOCK={}",
-        runtime.wayland_label,
-        cfg.ipc_socket.display()
-    );
+    ready(&runtime.wayland_label);
 
     // XWayland, or the apps the host hands over. The systemd session, `exec` lines and `--exec`
     // start in `on_start`, after the first frame.
@@ -579,10 +715,15 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut hooks = DrmHooks {
         rt: Rc::clone(&drm_rt),
+        services: real,
+        #[cfg(any(test, feature = "fake"))]
+        stage,
         run_startup: cfg.run_startup,
         exec_on_start: cfg.exec_on_start.clone(),
     };
-    priority::go_first();
+    if real {
+        priority::go_first();
+    }
     let run_result = runtime.run(&mut poise, &mut hooks);
     if run_result.is_ok() {
         drm_rt.borrow_mut().vulkan_ended();
@@ -596,7 +737,9 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         info!("compositor exiting; giving back the cards and the session");
     }
-    poise.stop_systemd_session();
+    if real {
+        poise.stop_systemd_session();
+    }
     // Explicit teardown order: remove loop sources and clear KMS surfaces/GPUs first (while we
     // still hold the libseat session), then drop the session to hand the VT back to logind/seatd.
     for token in session_token.into_iter().chain(input_token) {
@@ -690,7 +833,7 @@ fn drm_debug_snapshot(
                 .collect();
             json!({
                 "dev_id": dev_id,
-                "node": gpu.node.dev_path().map(|p| p.display().to_string()),
+                "node": gpu.node.and_then(|n| n.dev_path()).map(|p| p.display().to_string()),
                 "render_node": gpu
                     .render_node
                     .and_then(|n| n.dev_path())

@@ -10,9 +10,9 @@ autotests = false
 workspace = true
 
 [dependencies]
-poise-buffer = { workspace = true }
+poise-buffer = { workspace = true, features = ["fake"] }
 poise-ai = { workspace = true }
-poise-backend = { workspace = true }
+poise-backend = { workspace = true, features = ["fake"] }
 poise-config = { workspace = true }
 fussy = { workspace = true }
 poise-golden = { workspace = true }

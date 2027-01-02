@@ -106,6 +106,22 @@ working on.
 `start_with_gles` and `start_drawing_in_software_with` draw in software. `start_drawing_on_the_gpu` is for tests of
 the driver, of GPU buffers and of speed.
 
+### With screens
+
+`poise_harness::on_card::OnCard` starts the same Poise on a fake graphics card with two screens. All of it is the
+real code, from the app's socket down to the calls to the kernel; not real are the kernel, the card and the
+renderer, which only notes what it was asked to draw.
+
+- **Time is the test's.** It stands still until `stage.advance`, `refresh` or `until`. Poise then goes from one event
+  to the next, so an hour takes no time, and a busy computer changes nothing. Timers of the event loop itself run
+  on real time: the try of an HDR setting, and pings of apps.
+- **The test has the card in hand** (`stage.card()`): what is on each screen, how often the kernel was asked, and
+  what the card refuses next. `stage.plug`, `switch_away` and `switch_back` act as the cable and the other session.
+- **No pixels.** `drawn` says which windows were drawn and whether one lacked its picture.
+
+The fake answers as `poise_kms::fake::compare` has seen a real card answer. What only a kernel can tell stays on
+[virtual screens](#virtual-screens).
+
 ### Look at pixels cheaply
 
 A test that films a change looks at each pixel of hundreds of pictures. Use `poise_harness::frame` for that: it is

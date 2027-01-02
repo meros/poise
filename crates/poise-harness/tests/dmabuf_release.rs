@@ -15,7 +15,7 @@ use poise_buffer::{Allocator, Dmabuf, Fourcc, GbmAllocator, GbmBufferFlags, GbmD
 use poise_config::{LookKind, PoiseConfig, XwaylandMode};
 use poise_harness::HeadlessCompositor;
 use poise_harness::common::render_node;
-use poise_harness::raw_client::{A, RawClient};
+use poise_harness::raw_client::{A, RawClient, dmabuf as dmabuf_of};
 use poise_render::{RendererPreference, VulkanDevicePreference, VulkanRenderBackend};
 use wayland_client::protocol::{wl_buffer, wl_compositor, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
@@ -202,7 +202,7 @@ fn the_old_picture_of_a_resize_comes_back_while_it_fades() {
         let mut draw = |client: &mut RawClient, w: u32, h: u32| {
             let made = alloc.create_buffer((w, h), Fourcc::Argb8888, &modifiers);
             let dmabuf = made.expect("gbm buffer").export().expect("dmabuf");
-            let buffer = raw_dmabuf(client, &dmabuf);
+            let buffer = dmabuf_of(client, &dmabuf);
             client.call(
                 window.surface,
                 "attach",
@@ -229,30 +229,6 @@ fn the_old_picture_of_a_resize_comes_back_while_it_fades() {
         );
         assert_eq!(client.count(new, "release"), 0, "on the screen");
     }
-}
-
-/// `dmabuf` as a `wl_buffer` of `client`.
-fn raw_dmabuf(client: &mut RawClient, dmabuf: &Dmabuf) -> u32 {
-    let global = client.global("zwp_linux_dmabuf_v1");
-    let params = client.call(global, "create_params", vec![]);
-    let modifier = u64::from(dmabuf.format().modifier);
-    for (n, plane) in dmabuf.planes().iter().enumerate() {
-        let args = vec![
-            A::Fd(plane.fd.try_clone().expect("a copy of the descriptor")),
-            A::U(n as u32),
-            A::U(plane.offset),
-            A::U(plane.stride),
-            A::U((modifier >> 32) as u32),
-            A::U(modifier as u32),
-        ];
-        client.call(params, "add", args);
-    }
-    let (w, h) = dmabuf.size();
-    let format = A::U(dmabuf.format().code as u32);
-    let args = vec![A::I(w as i32), A::I(h as i32), format, A::U(0)];
-    let buffer = client.call(params, "create_immed", args);
-    client.call(params, "destroy", vec![]);
-    buffer
 }
 
 const SIDE: i32 = 64;
