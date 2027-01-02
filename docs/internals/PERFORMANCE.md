@@ -9,6 +9,9 @@ more than 10 % worse. It decides by counts (instructions, allocations, redraws, 
 and never by times. Counts stay the same on a busy computer, while times vary by more
 than most regressions.
 
+`workspace_switcher` and `window_row_open` are an exception. They play an animation, and a very busy computer drops
+some of its frames. Their counts are then too low, never too high.
+
 ## Run it
 
 ```sh
@@ -51,6 +54,9 @@ baseline.
 | `overview_video` | The same, but one window has a new picture |
 | `overview_typed_live`, `overview_typed_video` | The same two while something is typed that finds every window. `--windows 30` measures thirty matches |
 | `overview_drag` | A tile carried over the pictures of the overview |
+| `workspace_swipe` | Four fingers move the workspaces to the side and back, with 10 windows or more |
+| `workspace_switcher` | [The workspace switcher](../OVERVIEW.md#the-workspace-switcher) opens, or is left again, with 10 windows or more |
+| `window_row_open` | The same with [the row of windows](../OVERVIEW.md#the-window-switcher) |
 | `pin_video` | [A panel shows](ENGINE_AND_SHELL.md#windows-in-a-panel) a hidden window live, and the window has a new picture |
 | `pin_videos` | The same with ten windows, each with a new picture |
 | `pinned`, `pinned_ten` | The same two with a [pin](../PINS.md) of Poise's own in place of the panel |
@@ -68,10 +74,11 @@ graphics memory.
 - **Vulkan** has metrics that start with `vulkan_`. `just baseline` does not measure them. `--renderer vulkan`
   does, and its counts then decide like the others.
 
-`--scene window_row` is for a look by hand and not a part of the baseline: it times each frame while the row of
-`Alt+Tab` opens and steps, with eleven windows that fill the screen. `--size 3840x2160` gives any scene another
-screen. Take times only on a computer with nothing else to do. For each frame that came late it says why: the
-work of the CPU, the work of the GPU, and how long Poise was ready to run while other programs had the cores.
+`--scene window_row` is for a look by hand and not a part of the baseline, which has `window_row_open`: it times
+each frame while the row of `Alt+Tab` opens and steps, with eleven windows that fill the screen. `--size
+3840x2160` gives any scene another screen. Take times only on a computer with nothing else to do. For each frame
+that came late it says why: the work of the CPU, the work of the GPU, and how long Poise was ready to run while
+other programs had the cores.
 
 `frame_ms_most` is the longest frame, from its start until the GPU has drawn it. The run fails when that is more than
 the 8.3 ms of a refresh at 120 Hz. The parts of the scene:

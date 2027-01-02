@@ -8,7 +8,7 @@
     "governor": "performance",
     "kernel": "7.3.9",
     "load_average": "0.08 0.29 0.40 1/1555 3491568",
-    "note": "recorded on a calm machine on mains, without a wallpaper: recording and GLES (3 runs), then Vulkan merged (3 runs). Saved with --allow-noisy: a first recording of the same commit was refused for six metrics over 5 % between runs (pointer_1000hz/40 frames, instructions, scene_syncs and allocations; gles_fullscreen_in_out/40/allocations; window_open/1/scene_syncs); in this one only pointer_1000hz/40/frames (8.8 %) was over. latency_open_to_frame is no comparison with earlier files: it often measured its own 2 s timeout before 580fa027.",
+    "note": "recorded on a calm machine on mains, without a wallpaper: recording and GLES (3 runs), then Vulkan merged (3 runs). Saved with --allow-noisy: a first recording of the same commit was refused for six metrics over 5 % between runs (pointer_1000hz/40 frames, instructions, scene_syncs and allocations; gles_fullscreen_in_out/40/allocations; window_open/1/scene_syncs); in this one only pointer_1000hz/40/frames (8.8 %) was over. latency_open_to_frame is no comparison with earlier files: it often measured its own 2 s timeout before 580fa027. workspace_swipe, workspace_switcher and window_row_open were added later, at 30db57fc and with the recording renderer only (5 runs on a busy machine): counts and no times. What varied more than 5 % in them is shown and does not decide until it is recorded on a calm machine.",
     "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13) (built from a source tarball)",
     "vulkan_device": "Intel(R) Graphics (LNL)"
   },
@@ -3514,6 +3514,86 @@
       "spread": 0.017,
       "value": 29.667
     },
+    "window_row_open/10/allocations": {
+      "spread": 0.049,
+      "value": 2834.5
+    },
+    "window_row_open/10/configures": {
+      "spread": 0.0,
+      "value": 1.0
+    },
+    "window_row_open/10/frames": {
+      "spread": 0.093,
+      "value": 9.375
+    },
+    "window_row_open/10/instructions": {
+      "spread": 0.048,
+      "value": 7870567.125
+    },
+    "window_row_open/10/scene_syncs": {
+      "spread": 0.048,
+      "value": 13.0
+    },
+    "window_row_open/40/allocations": {
+      "spread": 0.062,
+      "value": 4962.0
+    },
+    "window_row_open/40/configures": {
+      "spread": 0.0,
+      "value": 1.0
+    },
+    "window_row_open/40/frames": {
+      "spread": 0.096,
+      "value": 9.125
+    },
+    "window_row_open/40/instructions": {
+      "spread": 0.058,
+      "value": 18771485.625
+    },
+    "window_row_open/40/scene_syncs": {
+      "spread": 0.048,
+      "value": 13.0
+    },
+    "workspace_swipe/10/allocations": {
+      "spread": 0.004,
+      "value": 173.183
+    },
+    "workspace_swipe/10/configures": {
+      "spread": 0.0,
+      "value": 0.0
+    },
+    "workspace_swipe/10/frames": {
+      "spread": 0.0,
+      "value": 0.992
+    },
+    "workspace_swipe/10/instructions": {
+      "spread": 0.003,
+      "value": 1066262.158
+    },
+    "workspace_swipe/10/scene_syncs": {
+      "spread": 0.0,
+      "value": 1.0
+    },
+    "workspace_swipe/40/allocations": {
+      "spread": 0.01,
+      "value": 425.825
+    },
+    "workspace_swipe/40/configures": {
+      "spread": 0.0,
+      "value": 0.0
+    },
+    "workspace_swipe/40/frames": {
+      "spread": 0.008,
+      "value": 0.992
+    },
+    "workspace_swipe/40/instructions": {
+      "spread": 0.008,
+      "value": 3330243.758
+    },
+    "workspace_swipe/40/scene_syncs": {
+      "spread": 0.0,
+      "value": 1.0
+    },
     "workspace_switch/1/allocations": {
       "spread": 0.0,
       "value": 330.0
@@ -3609,6 +3689,46 @@
     "workspace_switch/40/scene_syncs": {
       "spread": 0.0,
       "value": 13.0
+    },
+    "workspace_switcher/10/allocations": {
+      "spread": 0.05,
+      "value": 8611.5
+    },
+    "workspace_switcher/10/configures": {
+      "spread": 0.0,
+      "value": 0.0
+    },
+    "workspace_switcher/10/frames": {
+      "spread": 0.058,
+      "value": 32.5
+    },
+    "workspace_switcher/10/instructions": {
+      "spread": 0.056,
+      "value": 30340742.5
+    },
+    "workspace_switcher/10/scene_syncs": {
+      "spread": 0.051,
+      "value": 37.0
+    },
+    "workspace_switcher/40/allocations": {
+      "spread": 0.083,
+      "value": 16367.875
+    },
+    "workspace_switcher/40/configures": {
+      "spread": 0.0,
+      "value": 0.0
+    },
+    "workspace_switcher/40/frames": {
+      "spread": 0.101,
+      "value": 32.25
+    },
+    "workspace_switcher/40/instructions": {
+      "spread": 0.086,
+      "value": 72498753.25
+    },
+    "workspace_switcher/40/scene_syncs": {
+      "spread": 0.088,
+      "value": 36.75
     }
   },
   "runs": 3

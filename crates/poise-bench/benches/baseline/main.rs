@@ -68,17 +68,20 @@ bindsym Mod4+Left focus left
 bindsym Mod4+Right focus right
 bindsym Mod4+o poise_overview
 bindsym Mod1+Tab poise_window_switcher next
+bindsym Mod4+Tab poise_workspace_switcher next
 "#;
 
 // evdev key codes
 const KEY_1: u32 = 2;
 const KEY_2: u32 = 3;
+const KEY_TAB: u32 = 15;
 const KEY_W: u32 = 17;
 const KEY_O: u32 = 24;
 const KEY_S: u32 = 31;
 const KEY_F: u32 = 33;
 const KEY_G: u32 = 34;
 const KEY_X: u32 = 45;
+const KEY_ALT: u32 = 56;
 const KEY_LEFT: u32 = 105;
 const KEY_RIGHT: u32 = 106;
 const KEY_SUPER: u32 = 125;
@@ -872,6 +875,82 @@ impl Scene<'_> {
         settle(self.app);
     }
 
+    /// Four fingers move the workspaces to the side and back, one step for each frame. They never go
+    /// far enough to reach the next one, and lift without a switch.
+    fn workspace_swipe(&mut self, quick: bool) {
+        if self.windows < 10 || !wanted("workspace_swipe") {
+            return;
+        }
+        let scale = if quick { 1 } else { 2 };
+        "workspace_swipe".clone_into(self.current);
+        settle(self.app);
+        self.comp.command("poise_gesture_begin swipe 4");
+        // Until the shell knows that it is its own.
+        self.comp.command("poise_gesture_update -60 0");
+        // One connection for all steps: a new one for each would be a part of what is counted.
+        let socket = self.comp.dir.path().join("sway.sock");
+        let mut ipc = IpcClient::connect(socket).expect("SWAYSOCK");
+        self.cost("workspace_swipe", 60 * scale, FRAME, |_, _, i| {
+            let dx = if i / 15 % 2 == 0 { -8 } else { 8 };
+            ipc.run_command(&format!("poise_gesture_update {dx} 0"))
+                .expect("run_command");
+        });
+        self.expect_frames("workspace_swipe");
+        self.comp.command("poise_gesture_end cancel");
+        settle(self.app);
+    }
+
+    /// Each step opens the switcher, or leaves it with nothing chosen, and waits until all is at rest.
+    fn workspace_switcher(&mut self, quick: bool) {
+        self.row_of("workspace_switcher", KEY_SUPER, quick);
+    }
+
+    /// The same with the row of windows, which has those that somebody worked in: all of them.
+    fn window_row(&mut self, quick: bool) {
+        if self.windows < 10 || !wanted("window_row_open") {
+            return;
+        }
+        for i in (0..self.windows).rev() {
+            self.comp.command(&format!("[title=\"^w{i}$\"] focus"));
+            self.input.key(KEY_X);
+            self.input.sync();
+        }
+        self.row_of("window_row_open", KEY_ALT, quick);
+    }
+
+    fn row_of(&mut self, scene: &str, modifier: u32, quick: bool) {
+        if self.windows < 10 {
+            return;
+        }
+        let comp = self.comp;
+        let scale = if quick { 1 } else { 2 };
+        let rest = Duration::from_millis(800);
+        let key = |key: u32, down: u8| comp.command(&format!("poise_key {key} {down}"));
+        self.cost(scene, 4 * scale, rest, |_, _, i| {
+            if i % 2 == 0 {
+                key(modifier, 1);
+                key(KEY_TAB, 1);
+                key(KEY_TAB, 0);
+            } else {
+                key(KEY_ESC, 1);
+                key(KEY_ESC, 0);
+                key(modifier, 0);
+            }
+        });
+        self.expect_frames(scene);
+        settle(self.app);
+    }
+
+    /// `scene` moved: without, as when a key is not bound, it would measure as very cheap.
+    /// A busy computer drops frames, but not nearly all.
+    fn expect_frames(&mut self, scene: &str) {
+        let key = format!("{}{scene}/{}/frames", self.renderer.prefix(), self.windows);
+        let frames = self.metrics.get(&key).copied();
+        if let Some(frames) = frames.filter(|f| *f <= 0.1) {
+            self.fail(scene, &format!("{frames:.2} frames: nothing moved"));
+        }
+    }
+
     /// From the key to the first frame of the overview, which has every window in sight.
     fn overview_to_frame(&mut self, samples: usize) {
         const TIMEOUT: Duration = Duration::from_secs(2);
@@ -953,6 +1032,9 @@ impl Scene<'_> {
         self.comp.command("[title=\"^w0$\"] focus");
         self.overview(quick);
         self.overview_drag(quick);
+        self.workspace_swipe(quick);
+        self.workspace_switcher(quick);
+        self.window_row(quick);
         self.comp.command("[title=\"^w0$\"] focus");
         self.open_close(3 * scale);
         // The renderer adds nothing to input latency that the recording run does not measure.
@@ -1296,6 +1378,8 @@ fn report(
                 }
                 _ => {}
             }
+        } else if baseline.is_some() && gate_slack(name).is_some() {
+            print!("  (not in the baseline)");
         }
         if bench_save::two_states(name) {
             let values: Vec<_> = runs.iter().filter_map(|r| r.get(name)).collect();
