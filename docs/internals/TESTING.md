@@ -274,7 +274,7 @@ These are environment variables. What a user can set is in [SETTINGS.md](../SETT
 | `POISE_SWAY_BIN`, `POISE_PARITY_RUNS`, `POISE_PARITY_SEED` | The comparison with sway; `dev/run-sway-parity.sh` sets them |
 | `POISE_PARITY_REPORT=1` | Prints how far GLES and Vulkan are apart in each picture, and does not fail |
 | `POISE_OLD`, `POISE_OLD_TEST` | An older `poise` and `test-poise`, for switches from and to an older build |
-| `POISE_GTK_PROBE` | The program made from `tests/clients/gtk-probe.c`, for `live_switch_gtk` |
+| `POISE_GTK_PROBE` | The program made from `tests/clients/gtk-probe.c`, for `live_switch_gtk` and the GTK test of `poise-tiny` |
 | `POISE_BIN`, `POISE_SHOT_DIR` | The `poise` that `vulkan_window_gpu` and the scripts in `dev/` run, and where that test keeps its pictures |
 | `POISE_EDGE_SHOT_*` | Pictures of a sway config: see `tests/edge_shot.rs` |
 | `POISE_LOAD`, `POISE_LOAD_SECS` | A busy graphics card, or frames beside one: see `gpu_load.rs` |

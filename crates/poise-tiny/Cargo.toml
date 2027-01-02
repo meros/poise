@@ -1,0 +1,28 @@
+[package]
+name = "poise-tiny"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+autotests = false
+description = "A very small compositor of Poise's parts, in memory. For tests only: it shows that the parts are parts"
+
+[lints]
+workspace = true
+
+[dependencies]
+poise-types = { workspace = true }
+poise-wayland = { workspace = true }
+# Surfaces, buffers and the seat, until #290, #291 and #292.
+smithay = { workspace = true }
+wayland-server = { workspace = true }
+
+[dev-dependencies]
+fussy = { workspace = true }
+poise-math = { workspace = true }
+rustix = { workspace = true, features = ["event"] }
+tempfile = { workspace = true }
+
+[[test]]
+name = "tiny"
+path = "tests/main.rs"

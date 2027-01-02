@@ -1702,12 +1702,17 @@ dependencies = [
 name = "poise-bench"
 version = "0.10.0"
 dependencies = [
+ "fussy",
  "libc",
  "poise-backend",
  "poise-config",
  "poise-ipc",
+ "poise-math",
  "poise-shell-i3",
  "poise-smithay",
+ "poise-tiny",
+ "poise-types",
+ "poise-wayland",
  "serde_json",
  "tempfile",
  "wayland-client",
@@ -2096,6 +2101,20 @@ dependencies = [
  "poise-shell",
  "poise-types",
  "poise-wm",
+]
+
+[[package]]
+name = "poise-tiny"
+version = "0.10.0"
+dependencies = [
+ "fussy",
+ "poise-math",
+ "poise-smithay",
+ "poise-types",
+ "poise-wayland",
+ "rustix 1.1.6",
+ "tempfile",
+ "wayland-server",
 ]
 
 [[package]]

@@ -16,7 +16,7 @@ use poise_types::input::{
     Device, DeviceId, DeviceType, Input, InputEvent, Pen, PenAction, PenAxes, PenKind, PenTool,
 };
 
-use super::shell_messages::compare;
+use super::shell_messages::script::compare;
 
 const PEN: &str = "1:3:Pen";
 

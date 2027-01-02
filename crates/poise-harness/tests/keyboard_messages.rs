@@ -14,7 +14,7 @@ use poise_harness::raw_client::{A, Event, RawClient, Window};
 use poise_harness::wait::poll_for;
 use xkbcommon::xkb;
 
-use super::shell_messages::compare;
+use super::shell_messages::script::compare;
 
 const A_KEY: u32 = 30;
 const S_KEY: u32 = 31;

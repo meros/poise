@@ -35,6 +35,8 @@ MAY = {
     "poise-devices": COMMON,
     # Every protocol object of the apps, and its state. A test of it starts no Poise.
     "poise-wayland": COMMON | {"poise-buffer"},
+    # A very small compositor for tests, which shows that the parts of the engine are parts (#433). Not in the package.
+    "poise-tiny": COMMON | {"poise-wayland"},
     "poise-scene": COMMON,
     "poise-shell": COMMON | {"poise-scene"},
     "poise-input": COMMON | {"poise-scene", "poise-shell"},
@@ -65,6 +67,7 @@ MAY["fussy"] = {"poise-wire"}
 TESTS_MAY = {
     # Its client can say what no library would.
     "poise-wayland": {"fussy"},
+    "poise-tiny": {"fussy"},
     "poise-render": {"poise-golden"},
 }
 WM = {"poise-wm", "poise-wm-i3"}
@@ -96,7 +99,7 @@ KNOWN = ENGINE | WM | LOOK | OTHER
 # The copy of Smithay (vendor/smithay/UPSTREAM.md) is no workspace crate. Who may use it: the engine's
 # two heavy crates, poise-wayland until the surfaces and the seat are there too, and what tests and measures a whole Poise.
 SMITHAY = "poise-smithay"
-USES_SMITHAY = {"poise-backend", "poise-wayland", "poise-harness", "poise-bench"}
+USES_SMITHAY = {"poise-backend", "poise-wayland", "poise-tiny", "poise-harness", "poise-bench"}
 
 # What a layout may name, but for the other parts of its folder.
 LAYOUT_USES = {

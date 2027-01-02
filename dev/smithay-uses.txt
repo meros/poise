@@ -26,5 +26,14 @@ poise-backend: wayland::virtual_keyboard
 poise-bench: input::keyboard
 poise-harness: input::keyboard
 poise-harness: reexports::drm
+poise-tiny: backend::input
+poise-tiny: input
+poise-tiny: input::keyboard
+poise-tiny: input::pointer
+poise-tiny: utils
+poise-tiny: wayland::buffer
+poise-tiny: wayland::compositor
+poise-tiny: wayland::seat
+poise-tiny: wayland::shm
 poise-wayland: utils
 poise-wayland: wayland::compositor
