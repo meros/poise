@@ -25,7 +25,11 @@ pub struct HeadPlan {
     pub sdr_brightness: Option<f32>,
     /// `overlays on|off`; `None`: on where the driver is not known for trouble.
     pub overlays: Option<bool>,
+    /// It should be on, and the card lights no more screens.
+    pub left_out: bool,
 }
+
+pub(super) const NO_SCREEN_LEFT: &str = "the card cannot light one more screen";
 
 impl HeadPlan {
     /// True when applying this plan would change nothing for `head`.
@@ -108,11 +112,15 @@ fn find_mode(head: &HeadInfo, w: u32, h: u32, refresh: Option<u32>) -> Option<Ou
 ///
 /// `strict` turns per-head problems into an error for the whole request; otherwise the head
 /// keeps its current state and a warning is logged.
+///
+/// `most`: the card lights no more screens than this. Those that are lit go first, then the order of
+/// the heads. The rest are [`HeadPlan::left_out`].
 pub fn resolve_plan(
     config: &EngineConfig,
     candidate: &BTreeMap<String, OutputConfig>,
     heads: &BTreeMap<String, HeadInfo>,
     strict: bool,
+    most: Option<usize>,
 ) -> Result<Vec<HeadPlan>, String> {
     let mut ordered: Vec<&HeadInfo> = heads.values().collect();
     ordered.sort_by_key(|h| h.order);
@@ -156,6 +164,15 @@ pub fn resolve_plan(
             warn!(output = %first.name, "all outputs disabled; keeping this one enabled");
             first.enabled = true;
         }
+    }
+
+    let lit = |p: &HeadPlan| heads.get(&p.name).is_some_and(|h| h.enabled);
+    let mut wanted: Vec<_> = plans.iter_mut().map(|p| &mut p.0).collect();
+    wanted.retain(|p| p.enabled);
+    wanted.sort_by_key(|p| !lit(p));
+    for plan in wanted.into_iter().skip(most.unwrap_or(usize::MAX)) {
+        plan.enabled = false;
+        plan.left_out = true;
     }
 
     // Layout: explicit positions stay; the rest go to the right of everything placed so far.
@@ -265,6 +282,7 @@ fn resolve_head(
             hdr: cfg.and_then(|c| c.hdr),
             sdr_brightness: cfg.and_then(|c| c.sdr_brightness),
             overlays: cfg.and_then(|c| c.overlays),
+            left_out: false,
         },
         explicit.is_some(),
     ))

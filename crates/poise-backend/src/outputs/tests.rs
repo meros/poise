@@ -85,7 +85,14 @@ fn heads() -> BTreeMap<String, HeadInfo> {
 
 #[test]
 fn defaults_enable_preferred_modes_and_tile_left_to_right() {
-    let plan = resolve_plan(&EngineConfig::default(), &BTreeMap::new(), &heads(), true).unwrap();
+    let plan = resolve_plan(
+        &EngineConfig::default(),
+        &BTreeMap::new(),
+        &heads(),
+        true,
+        None,
+    )
+    .unwrap();
     assert_eq!(plan.len(), 2);
     assert_eq!(plan[0].name, "eDP-1");
     assert_eq!(plan[0].mode, mode(2880, 1800, 120_000, true));
@@ -110,7 +117,7 @@ fn config_and_overrides_layer_and_explicit_positions_stick() {
     o.transform = Some(OutputTransform::Rotate90);
     overrides.insert("eDP-1".to_string(), o);
 
-    let plan = resolve_plan(&cfg, &overrides, &heads(), true).unwrap();
+    let plan = resolve_plan(&cfg, &overrides, &heads(), true, None).unwrap();
     let dp = plan.iter().find(|p| p.name == "DP-1").unwrap();
     assert_eq!(dp.mode.refresh_mhz, 143_912);
     assert_eq!(dp.position, (0, 0));
@@ -128,7 +135,7 @@ fn after_a_crash_hdr_is_off_until_it_is_asked_for() {
         ..OutputConfig::named(name)
     };
     let hdr = |cfg: &EngineConfig, ov: &BTreeMap<_, _>| {
-        let plan = resolve_plan(cfg, ov, &heads(), false).unwrap();
+        let plan = resolve_plan(cfg, ov, &heads(), false, None).unwrap();
         let p = plan.iter().find(|p| p.name == "DP-1").unwrap();
         (p.hdr, p.scale)
     };
@@ -160,7 +167,14 @@ fn after_a_crash_hdr_is_off_until_it_is_asked_for() {
 #[test]
 fn the_log_says_what_changes_on_a_lit_head() {
     let mut heads = heads();
-    let plan = resolve_plan(&EngineConfig::default(), &BTreeMap::new(), &heads, true).unwrap();
+    let plan = resolve_plan(
+        &EngineConfig::default(),
+        &BTreeMap::new(),
+        &heads,
+        true,
+        None,
+    )
+    .unwrap();
     let mut plan = plan[0].clone();
     // Turning a head on has its own line.
     assert_eq!(plan.change_for(&heads["eDP-1"]), None);
@@ -181,6 +195,27 @@ fn the_log_says_what_changes_on_a_lit_head() {
     );
 }
 
+/// A card that lights one screen of two.
+#[test]
+fn what_does_not_fit_stays_dark_and_takes_no_place() {
+    let on = |heads: &BTreeMap<_, _>, most| {
+        let config = EngineConfig::default();
+        let plan = resolve_plan(&config, &BTreeMap::new(), heads, true, most).unwrap();
+        let lit = plan.iter().filter(|p| p.enabled);
+        let lit: Vec<_> = lit.map(|p| (p.name.clone(), p.position.0)).collect();
+        let left_out = plan.iter().filter(|p| p.left_out).count();
+        (lit, left_out)
+    };
+    let mut heads = heads();
+    let (first, second) = ("eDP-1".to_owned(), "DP-1".to_owned());
+    assert_eq!(on(&heads, Some(1)), (vec![(first.clone(), 0)], 1));
+    assert_eq!(on(&heads, Some(2)).1, 0);
+    assert_eq!(on(&heads, None).1, 0);
+    // The one that is lit keeps its screen.
+    heads.get_mut(&second).expect("a head").enabled = true;
+    assert_eq!(on(&heads, Some(1)), (vec![(second, 0)], 1));
+}
+
 #[test]
 fn strict_requests_reject_unsupported_and_all_disabled() {
     let mut overrides = BTreeMap::new();
@@ -191,10 +226,10 @@ fn strict_requests_reject_unsupported_and_all_disabled() {
         refresh_mhz: None,
     });
     overrides.insert("DP-1".to_string(), o);
-    let err = resolve_plan(&EngineConfig::default(), &overrides, &heads(), true).unwrap_err();
+    let err = resolve_plan(&EngineConfig::default(), &overrides, &heads(), true, None).unwrap_err();
     assert!(err.contains("not supported"), "{err}");
     // Lenient: DP-1 keeps its preferred mode.
-    let plan = resolve_plan(&EngineConfig::default(), &overrides, &heads(), false).unwrap();
+    let plan = resolve_plan(&EngineConfig::default(), &overrides, &heads(), false, None).unwrap();
     assert_eq!(plan[1].mode.width, 2560);
 
     let mut off = BTreeMap::new();
@@ -203,15 +238,15 @@ fn strict_requests_reject_unsupported_and_all_disabled() {
         c.enabled = Some(false);
         off.insert(n.to_string(), c);
     }
-    assert!(resolve_plan(&EngineConfig::default(), &off, &heads(), true).is_err());
-    let plan = resolve_plan(&EngineConfig::default(), &off, &heads(), false).unwrap();
+    assert!(resolve_plan(&EngineConfig::default(), &off, &heads(), true, None).is_err());
+    let plan = resolve_plan(&EngineConfig::default(), &off, &heads(), false, None).unwrap();
     assert!(plan[0].enabled && !plan[1].enabled);
 
     let mut flip = BTreeMap::new();
     let mut c = OutputConfig::named("DP-1");
     c.transform = Some(OutputTransform::Flipped);
     flip.insert("DP-1".to_string(), c);
-    assert!(resolve_plan(&EngineConfig::default(), &flip, &heads(), true).is_err());
+    assert!(resolve_plan(&EngineConfig::default(), &flip, &heads(), true, None).is_err());
 }
 
 #[test]
@@ -219,7 +254,7 @@ fn adaptive_sync_defaults_to_fullscreen_only_where_supported() {
     let mut heads = heads();
     heads.get_mut("eDP-1").unwrap().caps.adaptive_sync = true;
     let sync = |cfg: &EngineConfig, ov: &BTreeMap<_, _>, heads: &BTreeMap<_, _>, strict| {
-        let plan = resolve_plan(cfg, ov, heads, strict)?;
+        let plan = resolve_plan(cfg, ov, heads, strict, None)?;
         let of = |n: &str| plan.iter().find(|p| p.name == n).unwrap().adaptive_sync;
         Ok::<_, String>((of("eDP-1"), of("DP-1")))
     };
@@ -261,7 +296,7 @@ fn adaptive_sync_defaults_to_fullscreen_only_where_supported() {
             sync(&cfg, &none, &heads, strict),
             Ok((AdaptiveSync::Always, AdaptiveSync::Off))
         );
-        let plan = resolve_plan(&cfg, &none, &heads, strict).unwrap();
+        let plan = resolve_plan(&cfg, &none, &heads, strict, None).unwrap();
         assert!(plan.iter().all(|p| p.scale == 1.5));
     }
 }
@@ -290,7 +325,7 @@ fn lid_close_plan_disables_panel_and_moves_external_to_origin() {
     let mut c = OutputConfig::named("eDP-1");
     c.apply_directive(&OutputDirective::Disable, true);
     overrides.insert("eDP-1".to_string(), c);
-    let plan = resolve_plan(&EngineConfig::default(), &overrides, &heads, true).unwrap();
+    let plan = resolve_plan(&EngineConfig::default(), &overrides, &heads, true, None).unwrap();
     let edp = plan.iter().find(|p| p.name == "eDP-1").unwrap();
     let dp = plan.iter().find(|p| p.name == "DP-1").unwrap();
     assert!(!edp.enabled);
@@ -346,7 +381,7 @@ fn a_plan_leaves_out_refused_modes_also_from_the_config() {
         refresh_mhz: Some(144_000),
     });
     let chosen = |heads: &BTreeMap<_, _>| {
-        let plan = resolve_plan(&cfg, &BTreeMap::new(), heads, false).unwrap();
+        let plan = resolve_plan(&cfg, &BTreeMap::new(), heads, false, None).unwrap();
         (plan[0].mode.refresh_mhz, plan[1].mode.refresh_mhz)
     };
     assert_eq!(chosen(&heads), (120_000, 143_912));
@@ -366,7 +401,7 @@ fn a_mode_the_monitor_lacks_costs_only_the_mode() {
         height: 480,
         refresh_mhz: None,
     });
-    let plan = resolve_plan(&cfg, &BTreeMap::new(), &heads(), false).unwrap();
+    let plan = resolve_plan(&cfg, &BTreeMap::new(), &heads(), false, None).unwrap();
     let dp = &plan[1];
     assert_eq!(
         (dp.mode.width, dp.scale, dp.position),
