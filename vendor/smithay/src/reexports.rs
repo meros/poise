@@ -9,8 +9,6 @@ pub use rustix;
 #[cfg(feature = "wayland_frontend")]
 pub use wayland_protocols;
 #[cfg(feature = "wayland_frontend")]
-pub use wayland_protocols_misc;
-#[cfg(feature = "wayland_frontend")]
 pub use wayland_protocols_wlr;
 #[cfg(feature = "wayland_frontend")]
 pub use wayland_server;

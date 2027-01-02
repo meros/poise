@@ -158,6 +158,16 @@ pub trait Interface: Resource + 'static {
         new: &mut DataInit<'_, H>,
     ) -> Option<ClientEvent>;
 
+    /// Until #290: what the host still has to do itself. Returns what is left for [`Self::request`].
+    fn for_host<H: Host>(
+        _host: &mut H,
+        _client: &Client,
+        request: Self::Request,
+        _new: &mut DataInit<'_, H>,
+    ) -> Option<Self::Request> {
+        Some(request)
+    }
+
     /// Its data. `None`: an object of an app that is gone, or one that this crate did not make.
     fn own_data(&self) -> Option<&Self::Data> {
         Some(&self.data::<Of<Self>>()?.0)
@@ -222,6 +232,9 @@ pub fn request<I: Interface, H: Host>(
     data: &Of<I>,
     new: &mut DataInit<'_, H>,
 ) {
+    let Some(request) = I::for_host(host, client, request, new) else {
+        return;
+    };
     let now_ms = host.now_ms();
     let call = Call {
         clients: host.clients(),

@@ -6,7 +6,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use poise_harness::hosted::HostedDesk;
-use poise_harness::raw_client::{A, RawClient};
+use poise_harness::raw_client::{A, Event, RawClient};
 
 /// Wait until the running Poise has handled everything on every connection.
 fn settle(desk: &HostedDesk, apps: &mut [&mut RawClient]) {
@@ -216,6 +216,12 @@ fn keys_and_pointer_are_let_go_and_come_back() {
         assert!(app.wait(|a| a.count(pointer, "enter") == round + 1));
         assert_eq!(app.count(keys, "leave"), round);
         assert_eq!(app.count(pointer, "leave"), round);
+        // An app repeats a key itself, as it was told to. It goes on so, and with none of the old keys.
+        let repeat: Vec<_> = app.of(keys, "repeat_info").collect();
+        let words = |e: &Event| (e.word(0), e.word(1));
+        assert_eq!(words(repeat.last().unwrap()), words(repeat[0]));
+        assert!(words(repeat[0]).0 > 0);
+        assert!(app.of(keys, "enter").last().unwrap().list(2).is_empty());
         let at = app.of(pointer, "enter").last().unwrap();
         assert_eq!(
             (at.word(1), at.word(2), at.word(3)),

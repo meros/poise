@@ -3,7 +3,6 @@
 
 use poise_math::Point;
 use poise_types::input::{DeviceId, DeviceType, Input, InputEvent};
-use smithay::backend::input::KeyState;
 
 use crate::state::PoiseState;
 
@@ -28,7 +27,7 @@ impl PoiseState {
                 if *pressed {
                     self.typed_on(device);
                 }
-                self.forward_key((code + 8).into(), key_state(*pressed), time);
+                self.forward_key(*code, *pressed, time);
             }
             Input::Motion { by, unaccelerated } => {
                 let us = event.time.as_micros() as u64;
@@ -70,14 +69,5 @@ impl PoiseState {
     /// The mouse or keyboard that stands for the host's.
     pub(crate) fn virtual_input_device(&self, ty: DeviceType) -> Option<DeviceId> {
         self.input_devices.stand_in(ty)
-    }
-}
-
-/// As Smithay's keyboard takes it.
-pub(crate) const fn key_state(pressed: bool) -> KeyState {
-    if pressed {
-        KeyState::Pressed
-    } else {
-        KeyState::Released
     }
 }

@@ -107,7 +107,7 @@ pub use protocols::{Offer, globals};
 pub use region::region_steps;
 pub use said::Said;
 pub use screens::ScreenInfo;
-pub use seat::keyboard::KeyModifiers;
+pub use seat::keyboard::{FOCUS_STEPS, FocusStep, KeyModifiers, KeyStroke, KeyboardId};
 pub use seat::pen::{PenId, PenPart, TabletId};
 pub use seat::text_input::TextCursor;
 pub use security_context::Sandbox;

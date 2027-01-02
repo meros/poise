@@ -38,8 +38,7 @@ impl PoiseState {
     }
 
     /// The escape combo of a shortcuts inhibitor was pressed: suspend the focused surface's
-    /// inhibitor, or resume it. Called from the `forward_key` filter (the keyboard handle is
-    /// locked there).
+    /// inhibitor, or resume it.
     pub fn toggle_focused_inhibitor(&mut self) {
         let Some(focus) = self.keyboard_surface() else {
             return;

@@ -9,8 +9,8 @@ a drag begins
 it is over the right app
     left: keyboard.leave
     left: device.leave
-    right: keyboard.enter
     right: device.selection nothing
+    right: keyboard.enter
     right: device.data_offer offer 1
     right: offer 1.offer "text/plain"
     right: offer 1.offer "text/html"
@@ -36,8 +36,8 @@ a drag begins
 it is over the right app
     left: keyboard.leave
     left: device.leave
-    right: keyboard.enter
     right: device.selection nothing
+    right: keyboard.enter
     right: device.data_offer offer 1
     right: offer 1.offer "text/plain"
     right: offer 1.offer "text/html"
@@ -63,8 +63,8 @@ a drag begins
 it is over the right app
     left: keyboard.leave
     left: device.leave
-    right: keyboard.enter
     right: device.selection nothing
+    right: keyboard.enter
     right: device.data_offer offer 1
     right: offer 1.offer "text/plain"
     right: offer 1.offer "text/html"

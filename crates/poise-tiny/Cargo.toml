@@ -16,6 +16,7 @@ poise-wayland = { workspace = true }
 # Surfaces, buffers and the seat, until #290, #291 and #292.
 smithay = { workspace = true }
 wayland-server = { workspace = true }
+xkbcommon = { workspace = true }
 
 [dev-dependencies]
 fussy = { workspace = true }

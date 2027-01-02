@@ -8,10 +8,8 @@
 
 use poise_shell::{Delivered, InjectRefused, Injection, KeyInjection, KeyMotion, PointerInjection};
 use poise_types::WindowId;
+use poise_wayland::KeyStroke;
 use smithay::reexports::wayland_server::Resource;
-use smithay::reexports::wayland_server::protocol::wl_keyboard::{
-    KeyState as WlKeyState, WlKeyboard,
-};
 use smithay::reexports::wayland_server::protocol::wl_pointer::{
     Axis as WlAxis, AxisSource as WlAxisSource, ButtonState as WlButtonState, WlPointer,
 };
@@ -107,71 +105,29 @@ fn dispatch_pointer_scroll(ptr: &WlPointer, time_ms: u32, dx: f64, dy: f64) -> u
     axes_sent.max(1)
 }
 
-fn dispatch_keyboard_strokes(
-    kbd: &WlKeyboard,
-    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
-    already_focused: bool,
-    prev_mods: Option<smithay::input::keyboard::SerializedMods>,
-    time_ms: u32,
-    strokes: &[KeyInjection],
-) -> usize {
-    if !already_focused {
-        kbd.enter(next_serial_u32(), surface, Vec::new());
-    }
-
-    let mut current_depressed: Option<u32> = None;
-    let mut delivered = 0usize;
-
+/// `strokes` one by one, each at a time of its own.
+fn key_strokes(strokes: &[KeyInjection], time_ms: u32) -> Vec<KeyStroke> {
+    let mut all = Vec::with_capacity(strokes.len() * 2);
     for (idx, stroke) in strokes.iter().enumerate() {
-        let depressed = stroke.depressed_mods;
-        if current_depressed != Some(depressed) {
-            kbd.modifiers(next_serial_u32(), depressed, 0, 0, 0);
-            current_depressed = Some(depressed);
-        }
-        let t = time_ms.wrapping_add((idx as u32).saturating_mul(2));
+        let time = time_ms.wrapping_add((idx as u32).saturating_mul(2));
+        let mut add = |pressed, time_ms| {
+            all.push(KeyStroke {
+                key: stroke.evdev_code,
+                pressed,
+                held: stroke.depressed_mods,
+                time_ms,
+            });
+        };
         match stroke.motion {
-            KeyMotion::Press => {
-                kbd.key(next_serial_u32(), t, stroke.evdev_code, WlKeyState::Pressed);
-                delivered += 1;
-            }
-            KeyMotion::Release => {
-                kbd.key(
-                    next_serial_u32(),
-                    t,
-                    stroke.evdev_code,
-                    WlKeyState::Released,
-                );
-                delivered += 1;
-            }
+            KeyMotion::Press => add(true, time),
+            KeyMotion::Release => add(false, time),
             KeyMotion::Tap => {
-                kbd.key(next_serial_u32(), t, stroke.evdev_code, WlKeyState::Pressed);
-                kbd.key(
-                    next_serial_u32(),
-                    t.wrapping_add(1),
-                    stroke.evdev_code,
-                    WlKeyState::Released,
-                );
-                delivered += 2;
+                add(true, time);
+                add(false, time.wrapping_add(1));
             }
         }
     }
-
-    if !already_focused {
-        if current_depressed.unwrap_or(0) != 0 {
-            kbd.modifiers(next_serial_u32(), 0, 0, 0, 0);
-        }
-        kbd.leave(next_serial_u32(), surface);
-    } else if let Some(prev) = prev_mods {
-        kbd.modifiers(
-            next_serial_u32(),
-            prev.depressed,
-            prev.latched,
-            prev.locked,
-            prev.layout_effective,
-        );
-    }
-
-    delivered
+    all
 }
 
 impl PoiseState {
@@ -230,31 +186,12 @@ impl PoiseState {
                 }
             }
             Injection::Keys(strokes) => {
-                let kbd_handle = self.seat.get_keyboard();
-                let keyboards: Vec<WlKeyboard> = kbd_handle
-                    .as_ref()
-                    .map(|k| k.client_keyboards(&client).collect())
-                    .unwrap_or_default();
-                let already_focused = kbd_handle
-                    .as_ref()
-                    .and_then(|k| k.current_focus())
-                    .is_some_and(|f| f == surface);
-                let prev_mods = kbd_handle.as_ref().map(|k| k.modifier_state().serialized);
-
-                let mut events = 0usize;
-                for kbd in &keyboards {
-                    events += dispatch_keyboard_strokes(
-                        kbd,
-                        &surface,
-                        already_focused,
-                        prev_mods,
-                        time_ms,
-                        strokes,
-                    );
-                }
+                let strokes = key_strokes(strokes, time_ms);
+                let surface = self.clients.surfaces.name(&surface);
+                let keyboards = self.clients.type_into(surface, &strokes);
                 Delivered {
-                    events,
-                    resources: keyboards.len(),
+                    events: keyboards * strokes.len(),
+                    resources: keyboards,
                 }
             }
         };

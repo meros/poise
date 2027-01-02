@@ -89,8 +89,7 @@ fn say(app: &mut RawClient, known: &Known, pick: Pick) {
     };
     let at = |list: &[u32], n: u32| list[n as usize % list.len()];
     let speak = live.iter().filter(|(_, (i, _))| {
-        // The seat of these tests makes pointers and nothing else.
-        known.contains_key(&*i.name) && !["wl_seat", "wl_pointer"].contains(&&*i.name)
+        known.contains_key(&*i.name) && !["wl_pointer", "wl_touch"].contains(&&*i.name)
     });
     let speak: Vec<u32> = speak.map(|(id, _)| *id).collect();
     let object = at(&speak, pick[0]);
@@ -192,8 +191,7 @@ fn anything_goes(offer: Offer, known: &Known) {
     };
     let picks = prop::collection::vec(any::<Pick>(), 1..60);
     let run = TestRunner::new(config).run(&picks, |picks| {
-        let mut desk = Desk::offering(&[offer, Offer::XdgWmBase]);
-        desk.seat();
+        let mut desk = Desk::offering(&[offer, Offer::XdgWmBase, Offer::WlSeat]);
         desk.screens(&[screen(1), screen(2)]);
         desk.host.clients.set_heads(vec![head(1)]);
         let before = desk.state();

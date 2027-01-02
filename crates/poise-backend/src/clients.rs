@@ -4,7 +4,9 @@
 
 use poise_wayland::{ClientEvent, ClientHost, Clients, SurfaceEvent};
 
-use smithay::reexports::wayland_server::Client;
+use smithay::reexports::wayland_server::protocol::{wl_pointer::WlPointer, wl_touch::WlTouch};
+use smithay::reexports::wayland_server::{Client, DataInit, New};
+use smithay::wayland::compositor::CompositorHandler as _;
 
 use crate::desktop_compat::is_unsandboxed;
 use crate::state::PoiseState;
@@ -44,5 +46,15 @@ impl ClientHost for PoiseState {
             ClientEvent::Screen(event) => self.screen_event(event),
             ClientEvent::Capture(event) => self.capture_event(event),
         }
+    }
+
+    fn make_pointer(&mut self, client: &Client, id: New<WlPointer>, new: &mut DataInit<'_, Self>) {
+        let scale = self.client_compositor_state(client).clone_client_scale();
+        let pointer = self.seat.get_pointer().expect("added at the start");
+        pointer.make_wl_pointer(scale, id, new);
+    }
+
+    fn make_touch(&mut self, _: &Client, id: New<WlTouch>, new: &mut DataInit<'_, Self>) {
+        self.create_touch(id, new);
     }
 }

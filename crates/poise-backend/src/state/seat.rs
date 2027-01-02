@@ -2,11 +2,10 @@
 
 use poise_shell::Focus;
 use poise_types::{LayerKeyboardInteractivity, LayerPlane};
-use poise_wayland::{ClientId, CursorLook, CursorOf, CursorWish, Serial};
+use poise_wayland::{ClientId, CursorLook, CursorOf, CursorWish};
 use smithay::input::pointer::{CursorImageAttributes, CursorImageStatus, CursorImageSurfaceData};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::compositor::with_states;
 
 use super::PoiseState;
@@ -82,23 +81,16 @@ impl PoiseState {
             layer_target.or_else(|| focused_window.and_then(|w| self.window_object(w)).cloned());
         let target_surface = target_surface.map(|s| self.keys_go_to(s));
 
-        let serial = SERIAL_COUNTER.next_serial();
-        if let Some(keyboard) = self.seat.get_keyboard() {
-            keyboard.set_focus(self, target_surface.clone(), serial);
-        }
-        self.keyboard_went_to(target_surface.as_ref(), serial);
+        self.give_keyboard(target_surface.as_ref());
     }
 
-    /// Who has the keyboard may copy and write, and hears what is copied. `serial`: what it heard with the
-    /// keyboard.
-    pub(super) fn keyboard_went_to(
-        &mut self,
-        surface: Option<&WlSurface>,
-        serial: smithay::utils::Serial,
-    ) {
-        if let Some(serial) = Serial::new(serial.into()) {
-            let surface = surface.map(|s| self.clients.surfaces.name(s));
-            self.clients.focus_keyboard(surface, serial, self.now_ms());
+    /// `surface` has the keyboard now. It may copy and write, and hears what is copied.
+    pub(super) fn give_keyboard(&mut self, surface: Option<&WlSurface>) {
+        let to = surface.map(|s| self.clients.surfaces.name(s));
+        if self.clients.focus_keyboard(to, self.now_ms()) {
+            if surface.is_some() {
+                self.on_keyboard_focus_changed(surface);
+            }
             self.place_choosers();
         }
     }
@@ -157,48 +149,20 @@ impl PoiseState {
 }
 
 impl SeatHandler for PoiseState {
-    type KeyboardFocus = WlSurface;
     type PointerFocus = WlSurface;
-    type TouchFocus = WlSurface;
 
     fn seat_state(&mut self) -> &mut SeatState<Self> {
         &mut self.seat_state
     }
 
-    fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&WlSurface>) {
-        self.on_keyboard_focus_changed(focused);
-    }
-
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.app_sets_cursor(image);
     }
-
-    fn led_state_changed(
-        &mut self,
-        _seat: &Seat<Self>,
-        led_state: smithay::input::keyboard::LedState,
-    ) {
-        self.on_led_state_changed(led_state);
-    }
 }
 
-// `delegate_seat!`, but `wl_seat` requests go through `crate::seat_requests` first.
-smithay::reexports::wayland_server::delegate_global_dispatch!(PoiseState: [
-    smithay::reexports::wayland_server::protocol::wl_seat::WlSeat: smithay::wayland::seat::SeatGlobalData<PoiseState>
-] => smithay::input::SeatState<PoiseState>);
-
-smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
-    smithay::reexports::wayland_server::protocol::wl_seat::WlSeat: smithay::wayland::seat::SeatUserData<PoiseState>
-] => crate::seat_requests::SeatRequests);
-
+// `wl_seat` is in `poise-wayland`, and makes a pointer here ([`ClientHost::make_pointer`]).
+//
+// [`ClientHost::make_pointer`]: poise_wayland::ClientHost::make_pointer
 smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
     smithay::reexports::wayland_server::protocol::wl_pointer::WlPointer: smithay::wayland::seat::PointerUserData<PoiseState>
-] => smithay::input::SeatState<PoiseState>);
-
-smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
-    smithay::reexports::wayland_server::protocol::wl_keyboard::WlKeyboard: smithay::wayland::seat::KeyboardUserData<PoiseState>
-] => smithay::input::SeatState<PoiseState>);
-
-smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
-    smithay::reexports::wayland_server::protocol::wl_touch::WlTouch: smithay::wayland::seat::TouchUserData<PoiseState>
 ] => smithay::input::SeatState<PoiseState>);

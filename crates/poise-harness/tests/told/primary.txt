@@ -15,18 +15,17 @@ it asks for another device
 another app asks for a device
 it gets the keyboard
     left: keyboard.leave
-    right: keyboard.enter
     right: device.data_offer offer 1
     right: offer 1.offer "text/plain"
     right: offer 1.offer "text/html"
     right: device.selection offer 1
+    right: keyboard.enter
 the keyboard goes to another window of it
     left: pointer.leave
     right: keyboard.leave
     right: keyboard.enter
     right: pointer.enter
 it goes back to the first app
-    left: keyboard.enter
     left: device.data_offer offer 3
     left: offer 3.offer "text/plain"
     left: offer 3.offer "text/html"
@@ -35,6 +34,7 @@ it goes back to the first app
     left: offer 4.offer "text/plain"
     left: offer 4.offer "text/html"
     left: second device.selection offer 4
+    left: keyboard.enter
     right: keyboard.leave
     right: keyboard.enter
     right: keyboard.leave

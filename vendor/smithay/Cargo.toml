@@ -36,26 +36,22 @@ libc = "0.2.103"
 rustix = { version = "1.0.7", features = ["event", "fs", "mm", "net", "pipe", "process", "shm", "time"] }
 rand = "0.9.0"
 tracing = "0.1.37"
-tempfile = { version = "3.0", optional = true }
 thiserror = "2.0.12"
 wayland-protocols = { version = "0.32.8", features = ["unstable", "staging", "server"], optional = true }
 wayland-protocols-wlr = { version = "0.3.8", features = ["server"], optional = true }
-wayland-protocols-misc = { version = "0.3.8", features = ["server"], optional = true }
 wayland-server = { version = "0.31.9", optional = true }
 wayland-sys = { version = "0.31.6", optional = true }
 wayland-backend = { version = "0.3.10", optional = true }
-xkbcommon = { version = "0.8.0", features = ["wayland"]}
 profiling = "1.0.13"
 smallvec = "1.11"
 atomic_float = "1.1.0"
-sha2 = "0.10.9"
 
 [features]
 backend_drm = ["drm"]
 backend_gbm = ["gbm", "backend_drm"]
 use_system_lib = ["wayland_frontend", "wayland-backend/server_system", "wayland-sys", "gbm?/import-wayland"]
 use_bindgen = ["gbm/use_bindgen"]
-wayland_frontend = ["wayland-server", "wayland-protocols", "wayland-protocols-wlr", "wayland-protocols-misc", "tempfile"]
+wayland_frontend = ["wayland-server", "wayland-protocols", "wayland-protocols-wlr"]
 
 # Upstream's own, which cargo shows because the source is here. dead_code stays on: it names what the
 # next removal leaves behind.

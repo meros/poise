@@ -13,13 +13,12 @@ use poise_shell::input_settings::{
 };
 use poise_shell::{DeviceSettings, Event, InputEvent};
 use poise_types::input::{Device, DeviceId, DeviceType, Scroll, ScrollSource};
-use poise_wayland::KeyModifiers;
+use poise_wayland::KeyboardId;
 use smithay::backend::input::{Axis, AxisSource};
-use smithay::input::keyboard::{KeyboardHandle, KeyboardTarget, Layout, XkbConfig, xkb};
 use smithay::input::pointer::AxisFrame;
-use smithay::utils::SERIAL_COUNTER;
 use tracing::{debug, info, warn};
 
+use crate::keys::Keys;
 use crate::state::PoiseState;
 
 struct Known {
@@ -121,14 +120,20 @@ pub(crate) fn repeat_of(keyboard: &DeviceSettings) -> (i32, i32) {
     )
 }
 
-pub(crate) fn xkb_config(keymap: &KeymapSettings) -> XkbConfig<'_> {
-    XkbConfig {
-        rules: &keymap.rules,
-        model: &keymap.model,
-        layout: &keymap.layout,
-        variant: &keymap.variant,
-        options: keymap.options.clone(),
+/// The keyboard that `keymap` describes. `None`: there is none, and the log says why.
+pub(crate) fn keys_of(keymap: &KeymapSettings) -> Option<Keys> {
+    let Some(file) = &keymap.file else {
+        let keys = Keys::from_names(keymap);
+        if keys.is_none() {
+            warn!("XKB does not take {keymap:?}");
+        }
+        return keys;
+    };
+    let keys = Keys::from_text(read_keymap_file(file)?);
+    if keys.is_none() {
+        warn!("the xkb_file {file} is no keymap");
     }
+    keys
 }
 
 fn read_keymap_file(path: &str) -> Option<String> {
@@ -139,23 +144,7 @@ fn read_keymap_file(path: &str) -> Option<String> {
 
 /// The names of the layouts that `keymap` has.
 fn layouts_of(keymap: &KeymapSettings) -> Vec<String> {
-    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-    let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
-    let compiled = match &keymap.file {
-        Some(file) => read_keymap_file(file).and_then(|text| {
-            xkb::Keymap::new_from_string(&context, text, xkb::KEYMAP_FORMAT_TEXT_V1, flags)
-        }),
-        None => xkb::Keymap::new_from_names(
-            &context,
-            &keymap.rules,
-            &keymap.model,
-            &keymap.layout,
-            &keymap.variant,
-            keymap.options.clone(),
-            flags,
-        ),
-    };
-    compiled.map_or_else(Vec::new, |k| k.layouts().map(str::to_owned).collect())
+    keys_of(keymap).map_or_else(Vec::new, |keys| keys.layouts())
 }
 
 impl PoiseState {
@@ -302,8 +291,7 @@ impl PoiseState {
         if self.input_devices.typed_on == Some(id) {
             return;
         }
-        let held = self.seat.get_keyboard();
-        if held.is_none_or(|k| !k.pressed_keys().is_empty()) {
+        if !self.keys.seat.down().is_empty() {
             return;
         }
         self.input_devices.typed_on = Some(id);
@@ -318,92 +306,49 @@ impl PoiseState {
             Some(known) => config.for_device(&known.identifier, "keyboard"),
             None => config.for_device("", "keyboard"),
         };
-        let Some(keyboard) = self.seat.get_keyboard() else {
-            return;
-        };
         let repeat = repeat_of(&set);
         if repeat != self.input_devices.repeat {
             self.input_devices.repeat = repeat;
-            keyboard.change_repeat_info(repeat.0, repeat.1);
             self.clients.set_repeat(repeat.0, repeat.1);
         }
         let keymap = set.keymap();
         if keymap != self.input_devices.keymap {
-            self.set_seat_keymap(&keyboard, keymap);
+            self.set_seat_keymap(keymap);
         }
     }
 
     /// The seat's keyboard was made from the names; a keymap file takes their place here.
     pub(crate) fn load_first_keymap_file(&mut self) {
         let keymap = self.input_devices.keymap.clone();
-        if keymap.file.is_some()
-            && let Some(keyboard) = self.seat.get_keyboard()
-        {
+        if keymap.file.is_some() {
             // Until then the seat has the names, also when the file is no keymap.
             self.input_devices.keymap.file = None;
-            self.set_seat_keymap(&keyboard, keymap);
+            self.set_seat_keymap(keymap);
         }
         let (rate, delay) = self.input_devices.repeat;
         self.clients.set_repeat(rate, delay);
         self.tell_keymap();
     }
 
-    fn set_seat_keymap(&mut self, keyboard: &KeyboardHandle<Self>, keymap: KeymapSettings) {
-        let locks = keyboard.modifier_state();
+    fn set_seat_keymap(&mut self, keymap: KeymapSettings) {
         self.note_layout();
-        let changed = match &keymap.file {
-            Some(file) => read_keymap_file(file).is_some_and(|text| {
-                keyboard
-                    .set_keymap_from_string(self, text)
-                    .inspect_err(|err| warn!("the xkb_file {file} is no keymap: {err}"))
-                    .is_ok()
-            }),
-            None => keyboard
-                .set_xkb_config(self, xkb_config(&keymap))
-                .inspect_err(|err| warn!("XKB does not take {keymap:?}: {err}"))
-                .is_ok(),
-        };
-        if !changed {
+        let Some(keys) = keys_of(&keymap) else {
             return;
-        }
+        };
+        let (caps, num) = self.keys.seat.locks();
+        self.keys.seat.change_to(keys);
         info!(layout = %keymap.layout, file = ?keymap.file, "keymap changed");
         self.input_devices.keymap = keymap;
-        self.tell_keymap();
         let active = self.keymap_of_seat().active as u32;
-        if active > 0 {
-            keyboard.with_xkb_state(self, |mut xkb| xkb.set_layout(Layout(active)));
-        }
-        let mut mods = keyboard.modifier_state();
-        mods.caps_lock = locks.caps_lock;
-        mods.num_lock = locks.num_lock;
-        self.set_keyboard_locks(keyboard, mods);
+        self.keys.seat.set_layout(active);
+        self.keys.seat.set_locks(caps, num);
+        self.note_keyboard_leds();
+        self.tell_keymap();
     }
 
-    /// Until the keyboard is in `poise-wayland` (#289), what it has to know of this one.
-    pub(crate) fn tell_keymap(&mut self) {
-        let Some(keyboard) = self.seat.get_keyboard() else {
-            return;
-        };
-        let keymap = keyboard.with_xkb_state(self, |xkb| {
-            let xkb = xkb.xkb().lock().expect("xkb lock");
-            // SAFETY: it is only read, while its lock is held.
-            unsafe { xkb.keymap() }.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)
-        });
-        self.clients.set_keymap(&keymap);
-        self.tell_modifiers();
-    }
-
-    /// The same for the modifiers that are on.
-    pub(crate) fn tell_modifiers(&mut self) {
-        if let Some(keyboard) = self.seat.get_keyboard() {
-            let now = keyboard.modifier_state().serialized;
-            self.clients.modifiers(KeyModifiers {
-                held: now.depressed,
-                latched: now.latched,
-                locked: now.locked,
-                layout: now.layout_effective,
-            });
-        }
+    fn tell_keymap(&mut self) {
+        let keys = &self.keys.seat;
+        (self.clients).set_keymap(KeyboardId::SEAT, &keys.text(), keys.modifiers());
     }
 
     /// Where the seat's keymap is remembered, with its layouts.
@@ -419,7 +364,7 @@ impl PoiseState {
             return at;
         }
         let layouts = if self.input_devices.keymap == *settings {
-            self.xkb_layout_names().0
+            self.keys.seat.layouts()
         } else {
             layouts_of(settings)
         };
@@ -433,12 +378,7 @@ impl PoiseState {
 
     /// Remember the layout of the seat's keyboard. Returns whether it changed.
     fn note_layout(&mut self) -> bool {
-        let Some(keyboard) = self.seat.get_keyboard() else {
-            return false;
-        };
-        let active = keyboard.with_xkb_state(self, |xkb| {
-            xkb.xkb().lock().expect("xkb lock").active_layout().0 as usize
-        });
+        let active = self.keys.seat.layout() as usize;
         let keymap = self.keymap_of_seat();
         std::mem::replace(&mut keymap.active, active) != active
     }
@@ -490,11 +430,8 @@ impl PoiseState {
                 continue;
             }
             keymap.active = next;
-            if settings == self.input_devices.keymap
-                && let Some(keyboard) = self.seat.get_keyboard()
-            {
-                let layout = Layout(next as u32);
-                keyboard.with_xkb_state(self, |mut xkb| xkb.set_layout(layout));
+            if settings == self.input_devices.keymap {
+                self.keys.seat.set_layout(next as u32);
                 self.tell_modifiers();
             }
             self.layout_news(&settings);
@@ -565,24 +502,6 @@ impl PoiseState {
             let device = Box::new(device);
             self.deliver(&Event::InputChanged { change, device });
         }
-    }
-
-    /// Set the locks and tell the client with the keyboard, which smithay does not.
-    pub(crate) fn set_keyboard_locks(
-        &mut self,
-        keyboard: &KeyboardHandle<Self>,
-        mods: smithay::input::keyboard::ModifiersState,
-    ) {
-        if keyboard.set_modifier_state(mods) == 0 {
-            return;
-        }
-        if let Some(focus) = keyboard.current_focus() {
-            let seat = self.seat.clone();
-            let mods = keyboard.modifier_state();
-            focus.modifiers(&seat, self, mods, SERIAL_COUNTER.next_serial());
-        }
-        self.note_keyboard_leds(keyboard.led_state());
-        self.tell_modifiers();
     }
 }
 

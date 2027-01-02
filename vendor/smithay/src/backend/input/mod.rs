@@ -1,18 +1,7 @@
-//! What the seat says of keys, buttons and scrolling.
-
-pub use xkbcommon::xkb::Keycode;
+//! What the seat says of buttons and scrolling.
 
 #[cfg(feature = "wayland_frontend")]
 use wayland_server::protocol::wl_pointer;
-
-/// State of key on a keyboard. Either pressed or released
-#[derive(Debug, PartialEq, Eq, Clone, Copy, Hash)]
-pub enum KeyState {
-    /// Key is released
-    Released,
-    /// Key is pressed
-    Pressed,
-}
 
 /// State of a button on a pointer device, like mouse or tablet tool. Either pressed or released
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Hash)]

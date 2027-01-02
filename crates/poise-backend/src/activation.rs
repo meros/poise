@@ -126,14 +126,7 @@ impl PoiseState {
         if !serial.is_before(first.serial) {
             return true;
         }
-        let Some(keyboard) = self.seat.get_keyboard() else {
-            return false;
-        };
-        let has_it = keyboard
-            .current_focus()
-            .and_then(|s| s.client())
-            .is_some_and(|c| c.id() == *client);
-        has_it && keyboard.last_enter().map(u32::from) == Some(serial.raw())
+        self.clients.got_keyboard_with(client, serial)
     }
 
     /// Where a new window would open now.

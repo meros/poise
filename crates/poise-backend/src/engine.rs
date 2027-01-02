@@ -97,11 +97,7 @@ impl Engine for PoiseState {
     }
 
     fn settle(&mut self, shell: &mut dyn Shell, fx: &mut Effects) {
-        // Inside the keyboard's filter keyboard focus cannot change: the key's effects wait
-        // for the filter to return.
-        if !self.keys.in_filter {
-            self.finish_shell_call(shell, fx);
-        }
+        self.finish_shell_call(shell, fx);
     }
 
     fn input_devices(&mut self) -> Vec<poise_shell::InputDeviceInfo> {

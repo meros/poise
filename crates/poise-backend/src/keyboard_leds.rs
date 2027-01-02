@@ -1,7 +1,6 @@
 //! Keyboard lights (Caps Lock, Num Lock, Scroll Lock) and `xkb_numlock`.
 //!
-//! Poise has one xkb state for the seat, shared by every physical keyboard. When its locked
-//! modifiers change, smithay calls `SeatHandler::led_state_changed`; the new state is kept here
+//! Poise has one xkb state for the seat, shared by every physical keyboard. What its lights say is kept here
 //! with a generation counter, and the DRM backend tells `poise-devices` when the
 //! generation moves on, which sets them on every keyboard, also on one that is plugged in later, as sway does.
 //! Headless and nested backends have no lights: for them this is only state, shown in
@@ -14,9 +13,9 @@
 
 use poise_devices::Lights;
 use serde_json::{Value, json};
-use smithay::input::keyboard::{KeyboardHandle, LedState};
 use tracing::debug;
 
+use crate::keys::LedState;
 use crate::state::PoiseState;
 
 /// The seat's keyboard lights.
@@ -28,21 +27,10 @@ pub struct KeyboardLeds {
 }
 
 impl KeyboardLeds {
-    /// The lights of a new seat keyboard, with the locks turned on first that are set.
-    pub(crate) fn new(
-        keyboard: Option<&KeyboardHandle<PoiseState>>,
-        numlock: bool,
-        capslock: bool,
-    ) -> Self {
-        let Some(keyboard) = keyboard else {
-            return Self::default();
-        };
-        let mut mods = keyboard.modifier_state();
-        mods.num_lock |= numlock;
-        mods.caps_lock |= capslock;
-        keyboard.set_modifier_state(mods);
+    /// The lights of a new seat keyboard.
+    pub(crate) const fn new(state: LedState) -> Self {
         Self {
-            state: keyboard.led_state(),
+            state,
             // Not 0, so a backend that starts at 0 sets the lights once at start.
             generation: 1,
         }
@@ -78,26 +66,24 @@ pub fn lights(state: LedState) -> Lights {
 }
 
 impl PoiseState {
-    /// Hook for `SeatHandler::led_state_changed`.
-    pub(crate) fn on_led_state_changed(&mut self, state: LedState) {
-        self.keyboard_leds.set(state);
+    /// The lights follow the keys.
+    pub(crate) fn note_keyboard_leds(&mut self) {
+        self.keyboard_leds.set(self.keys.seat.lights());
     }
 
-    pub(crate) fn note_keyboard_leds(&mut self, state: LedState) {
-        self.keyboard_leds.set(state);
+    fn set_keyboard_locks(&mut self, caps: bool, num: bool) {
+        self.keys.seat.set_locks(caps, num);
+        self.note_keyboard_leds();
+        self.tell_modifiers();
     }
 
     /// Hook for new settings, after the keymap was applied: turn on the locks that the settings
     /// want if the keymap was built again or the setting is new. `had` is what was wanted before.
     pub(crate) fn reapply_xkb_locks(&mut self, keymap_rebuilt: bool, had: (bool, bool)) {
         let (num, caps) = self.wanted_locks();
-        let Some(keyboard) = self.seat.get_keyboard() else {
-            return;
-        };
-        let mut mods = keyboard.modifier_state();
-        mods.num_lock |= num && (keymap_rebuilt || !had.0);
-        mods.caps_lock |= caps && !had.1;
-        self.set_keyboard_locks(&keyboard, mods);
+        let (caps_on, num_on) = self.keys.seat.locks();
+        let num = num_on || num && (keymap_rebuilt || !had.0);
+        self.set_keyboard_locks(caps_on || caps && !had.1, num);
     }
 
     /// Num Lock and Caps Lock, as `xkb_numlock` and `xkb_capslock` say.
@@ -115,16 +101,8 @@ impl PoiseState {
     /// Turn on the locks that the last Poise under `poise-host` had. `num` is `None` when it was
     /// as the config says.
     pub(crate) fn restore_keyboard_locks(&mut self, caps: bool, num: Option<bool>) {
-        let Some(keyboard) = self.seat.get_keyboard() else {
-            return;
-        };
-        let mut mods = keyboard.modifier_state();
-        mods.caps_lock = caps;
-        mods.num_lock = num.unwrap_or(mods.num_lock);
-        if keyboard.set_modifier_state(mods) != 0 {
-            self.keyboard_leds.set(keyboard.led_state());
-            self.tell_modifiers();
-        }
+        let (_, num_on) = self.keys.seat.locks();
+        self.set_keyboard_locks(caps, num.unwrap_or(num_on));
     }
 
     /// The lights for `poisectl debug dump`.

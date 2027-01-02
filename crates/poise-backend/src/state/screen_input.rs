@@ -216,10 +216,7 @@ impl PoiseState {
 
     /// Apps may use touch from the start: the last Poise had a touchscreen.
     pub(crate) fn expect_touchscreen(&mut self) {
-        if self.seat.get_touch().is_none() {
-            // For the capability only: `touch.rs` sends the events.
-            self.seat.add_touch();
-        }
+        self.clients.add_touchscreen();
     }
 
     /// End everything fingers and pens hold: the session locks, goes away, or comes back.

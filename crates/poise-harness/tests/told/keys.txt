@@ -4,11 +4,11 @@ an app asks for the keyboard
     left: second keyboard.keymap of English (US)
     left: second keyboard.repeat_info 40 200
 it opens a window
+    left: clipboard.selection
     left: keyboard.enter window []
     left: second keyboard.enter window []
     left: keyboard.modifiers 0 0 0 0
     left: second keyboard.modifiers 0 0 0 0
-    left: clipboard.selection
 key 42 down
     left: keyboard.key 42 1
     left: second keyboard.key 42 1
@@ -33,19 +33,19 @@ another app opens a window
     left: second keyboard.leave window
     right: keyboard.keymap of English (US)
     right: keyboard.repeat_info 40 200
+    right: clipboard.selection
     right: keyboard.enter window [30]
     right: keyboard.modifiers 0 0 0 0
-    right: clipboard.selection
 key 31 down
     right: keyboard.key 31 1
 key 30 up
     right: keyboard.key 30 0
 focus left
+    left: clipboard.selection
     left: keyboard.enter window [31]
     left: second keyboard.enter window [31]
     left: keyboard.modifiers 0 0 0 0
     left: second keyboard.modifiers 0 0 0 0
-    left: clipboard.selection
     right: keyboard.leave window
 key 31 up
     left: keyboard.key 31 0
@@ -58,9 +58,9 @@ key 42 down
 focus right
     left: keyboard.leave window
     left: second keyboard.leave window
+    right: clipboard.selection
     right: keyboard.enter window [42]
     right: keyboard.modifiers 1 0 0 0
-    right: clipboard.selection
 key 42 up
     right: keyboard.key 42 0
     right: keyboard.modifiers 0 0 0 0
@@ -74,9 +74,9 @@ key 125 up
 workspace 2
 key 30 down
 workspace 1
+    right: clipboard.selection
     right: keyboard.enter window [30]
     right: keyboard.modifiers 0 0 0 0
-    right: clipboard.selection
 key 30 up
     right: keyboard.key 30 0
 key 30 down
@@ -98,4 +98,3 @@ input type:keyboard repeat_rate 30
     left: keyboard.repeat_info 30 200
     left: second keyboard.repeat_info 30 200
     right: keyboard.repeat_info 30 200
-    right: keyboard.modifiers 0 0 0 1

@@ -4,7 +4,7 @@
 use fussy::client::{A, RawClient};
 use poise_math::Rect;
 use poise_types::SurfaceId;
-use poise_wayland::{ClientEvent, InputEvent, KeyModifiers, Serial, TextCursor};
+use poise_wayland::{ClientEvent, InputEvent, KeyModifiers, KeyboardId, TextCursor};
 
 use crate::support::{Desk, orders};
 
@@ -44,7 +44,7 @@ impl Mail {
 }
 
 fn focus(desk: &mut Desk, to: Option<SurfaceId>) {
-    (desk.host.clients).focus_keyboard(to, Serial::next(), desk.host.now);
+    (desk.host.clients).focus_keyboard(to, desk.host.now);
 }
 
 fn method(desk: &mut Desk) -> (RawClient, u32) {
@@ -79,8 +79,18 @@ fn writing(desk: &Desk) -> String {
     part("    text_fields: ") + &part("    input_method: ")
 }
 
+/// Whether the input method heard it, and not the app.
 fn key(desk: &mut Desk, key: u32, pressed: bool) -> bool {
-    (desk.host.clients).key_to_input_method(key, pressed, Serial::next(), 7)
+    (desk.host.clients).key(KeyboardId::SEAT, key, pressed, 7);
+    desk.state().contains("to_method: true")
+}
+
+fn keymap(desk: &mut Desk, text: &str, modifiers: KeyModifiers) {
+    (desk.host.clients).set_keymap(KeyboardId::SEAT, text, modifiers);
+}
+
+fn modifiers(desk: &mut Desk, now: KeyModifiers) {
+    desk.host.clients.modifiers(KeyboardId::SEAT, now);
 }
 
 #[test]
@@ -160,20 +170,18 @@ fn who_hears_a_key_go_down_hears_it_come_up() {
 fn it_hears_each_change_of_the_keyboard_once() {
     let mut desk = Desk::new();
     let (mut c, method) = method(&mut desk);
-    desk.host.clients.set_keymap("one");
+    keymap(&mut desk, "one", KeyModifiers::default());
     desk.host.clients.set_repeat(25, 600);
     let keys = c.call(method, "grab_keyboard", vec![]);
     let all = ["repeat_info", "keymap", "modifiers"];
     assert_eq!(told(&mut desk, &mut c, keys, 0), all);
     for _ in 0..2 {
-        desk.host.clients.modifiers(SHIFT);
+        modifiers(&mut desk, SHIFT);
         desk.host.clients.set_repeat(25, 600);
-        desk.host.clients.set_keymap("one");
+        keymap(&mut desk, "one", SHIFT);
     }
     assert_eq!(told(&mut desk, &mut c, keys, 0), ["modifiers"]);
-    desk.host.clients.set_keymap("two");
-    desk.host.clients.modifiers(SHIFT);
-    // A new keymap begins without modifiers.
+    keymap(&mut desk, "two", SHIFT);
     assert_eq!(told(&mut desk, &mut c, keys, 0), ["keymap", "modifiers"]);
     desk.host.clients.set_repeat(30, 600);
     assert_eq!(told(&mut desk, &mut c, keys, 0), ["repeat_info"]);
@@ -193,7 +201,7 @@ fn it_reads_nothing_behind_the_lock() {
     desk.roundtrip(&mut c);
     c.events.clear();
     assert!(!key(&mut desk, 31, true));
-    desk.host.clients.modifiers(SHIFT);
+    modifiers(&mut desk, SHIFT);
     assert!(!key(&mut desk, 31, false));
     assert!(key(&mut desk, 30, false), "it waits for that one");
     assert_eq!(told(&mut desk, &mut c, keys, 0), ["key"]);

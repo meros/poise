@@ -169,6 +169,7 @@ protocols! {
     pen { ZwpTabletManagerV2 } keeps pens: Pens;
     presentation { WpPresentation } keeps feedbacks: Feedbacks;
     screens { ZxdgOutputManagerV1 };
+    seat { WlSeat } keeps seats: Seats;
     security_context { WpSecurityContextManagerV1 } keeps sandboxes: Sandboxes;
     selection {
         ExtDataControlManagerV1,
@@ -186,6 +187,7 @@ protocols! {
     shortcuts_inhibit { ZwpKeyboardShortcutsInhibitManagerV1 } keeps shortcut_askers: ShortcutAskers;
     tearing_control { WpTearingControlManagerV1 };
     text_input { ZwpTextInputManagerV3 } keeps text_fields: TextFields;
+    virtual_keyboard { ZwpVirtualKeyboardManagerV1 } keeps virtual_keyboards: VirtualKeyboards;
     virtual_pointer { ZwlrVirtualPointerManagerV1 } keeps virtual_pointers: VirtualPointers;
     window_control { ZwlrForeignToplevelManagerV1 } keeps window_control: WindowControl;
     window_list { ExtForeignToplevelListV1 } keeps window_list: WindowList;
@@ -200,11 +202,9 @@ protocols! {
         wayland_protocols::wp::relative_pointer::zv1::server::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
         wayland_protocols::wp::single_pixel_buffer::v1::server::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
         wayland_protocols::wp::viewporter::server::wp_viewporter::WpViewporter,
-        wayland_protocols_misc::zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
         wayland_server::protocol::wl_compositor::WlCompositor,
         // Ours, but there is one for each screen.
         wayland_server::protocol::wl_output::WlOutput,
-        wayland_server::protocol::wl_seat::WlSeat,
         wayland_server::protocol::wl_shm::WlShm,
         wayland_server::protocol::wl_subcompositor::WlSubcompositor,
     }

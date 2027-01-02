@@ -139,6 +139,8 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | A layout | `poise-wm/src/layout/` ([how to add one](LAYOUT_ENGINE.md#to-add-a-layout)); sway's tree: `poise-wm/src/tree_layout.rs` |
 | What a command asks of a layout, tree or flat | `poise-wm/src/arrangement.rs`; what moves tiles: `poise-wm/src/arrangement/change.rs` |
 | Which key does what | `poise-shell-i3/src/bindings.rs` (decides), `poise-backend/src/keys.rs` (reads and forwards) |
+| What a key means, and which modifiers are on | `poise-backend/src/keys/xkb.rs` (the only place that asks xkb) |
+| The keyboard: what an app is told | `poise-wayland/src/seat/keyboard.rs`; in which order when the focus changes: `FOCUS_STEPS` there; which keys are down and who hears them come up: `held.rs` beside it; apps that type: `virtual_keyboard.rs` |
 | Shortcuts that apps register | `poise-shell-i3/src/app_shortcuts/` (decides), `poise-wayland/src/global_shortcuts.rs` (the protocol), `poise-portal/src/dbus.rs` (speaks with the portal) |
 | Apps that take the desktop's shortcuts | `poise-wayland/src/shortcuts_inhibit.rs` (who asks), `poise-backend/src/input_protocols/inhibitor.rs` (who has them) |
 | What devices can report | `poise-types/src/input.rs` (the events), `poise-devices/src/libinput.rs` (from libinput), `poise-backend/src/take_input.rs` (where they go) |

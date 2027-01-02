@@ -215,7 +215,7 @@ fn a_new_request_waits_its_turn() {
 /// No socket, virtual keyboard or key repeat answers for the owner.
 #[test]
 fn only_a_device_answers_a_request() {
-    use poise_shell::{KeyId, KeyReading, KeyReadings, Modifiers};
+    use poise_shell::{Effects, KeyId, KeyReading, KeyReadings, Modifiers};
     let (_tmp, _runtime, mut state) = waiting_agent("workspace 7");
     show(&mut state, 600);
     for (code, down) in [(125_u32, 1), (21, 1), (21, 0), (125, 0)] {
@@ -237,8 +237,9 @@ fn only_a_device_answers_a_request() {
             source: 1,
             code: 29,
         };
-        let _ = state.route_key(id, &readings, pressed);
-        state.finish_key();
+        let mut fx = Effects::new();
+        let _ = state.route_key(id, &readings, pressed, &mut fx);
+        state.finish_key(fx);
     }
     assert_eq!(waiting(&mut state), 1, "a virtual keyboard");
 

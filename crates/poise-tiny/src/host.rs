@@ -5,7 +5,9 @@ use poise_wayland::{
     ClientEvent, ClientHost, Clients, DragEvent, Place, PopupEvent, Positioner, SurfaceEvent,
     TitleBar, ToplevelAct, ToplevelEvent,
 };
-use wayland_server::Client;
+use smithay::wayland::compositor::CompositorHandler;
+use wayland_server::protocol::{wl_pointer::WlPointer, wl_touch::WlTouch};
+use wayland_server::{Client, DataInit, New};
 
 use crate::{Shown, Tiny};
 
@@ -37,6 +39,15 @@ impl ClientHost for Tiny {
             ClientEvent::Drag(DragEvent::Asked { .. }) => self.clients.refuse_drag(),
             _ => {}
         }
+    }
+
+    fn make_pointer(&mut self, client: &Client, id: New<WlPointer>, new: &mut DataInit<'_, Self>) {
+        let scale = self.client_compositor_state(client).clone_client_scale();
+        self.pointer.make_wl_pointer(scale, id, new);
+    }
+
+    fn make_touch(&mut self, _: &Client, id: New<WlTouch>, new: &mut DataInit<'_, Self>) {
+        new.init(id, ());
     }
 }
 
