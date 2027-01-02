@@ -221,6 +221,7 @@ Colours are `#rrggbb` or `#rrggbbaa`.
 | `bindgesture`, `unbindgesture` | As sway, with `--exact`. Not for one device. Poise adds `poise_follow`: see [Touchpad gestures](#touchpad-gestures) |
 | `mode` | As sway. `--pango_markup` is read and does nothing |
 | `for_window`, `assign` | As sway. The criteria `window_role`, `window_type`, `tag` and `sandbox_*` are not supported |
+| `no_focus` | As sway: `no_focus [app_id="^signal$"]` opens the windows that match without giving them the focus. Not the first window of a workspace, and not one that opens fullscreen. The criteria are read once, when the window comes up, after `for_window`. A click, a key and an [allowed request](SWAY_PARITY.md#focus-requests-and-where-apps-open) give it the focus later |
 | `workspace` | `workspace <name> output <outputs>` and `workspace <name> gaps <kind> <n>`, as sway |
 | `workspace_layout`, `workspace_auto_back_and_forth` | As sway |
 | `gaps` | As sway: `inner`, `outer`, `horizontal`, `vertical`, `top`, `right`, `bottom`, `left`, up to `500`. All but `inner` may be negative, to take back the inner gap at the edges. Default `gaps inner 4` and `gaps outer 0` |
@@ -240,7 +241,7 @@ Colours are `#rrggbb` or `#rrggbbaa`.
 | `titlebar_padding`, `title_align` | As sway |
 | `input`, `output`, `seat` | See [below](#input-output-and-seat) |
 | `bar` | Ignored with a warning. Start a bar with `exec` |
-| `tiling_drag`, `tiling_drag_threshold`, `popup_during_fullscreen`, `show_marks`, `force_display_urgency_hint`, `no_focus`, `inhibit_idle` | Ignored with a warning |
+| `tiling_drag`, `tiling_drag_threshold`, `popup_during_fullscreen`, `show_marks`, `force_display_urgency_hint`, `inhibit_idle` | Ignored with a warning |
 
 Any other setting gives the warning "unrecognized Sway directive" and changes nothing.
 
@@ -540,7 +541,7 @@ when a command failed, as `swaymsg` does.
 | `--input-device` for `bindsym`, `bindcode` and `bindgesture` | The binding is for every device |
 | The criteria `[instance=...]` and `[id=...]` | They match no window |
 | `shadows`, `blur_xray` and `liquid_glass_debug` in `layer_effects` | Nothing |
-| `bar`, `no_focus`, `tiling_drag`, `tiling_drag_threshold`, `show_marks`, `new_window`, `new_float`, `default_orientation`, `titlebar_separator`, `primary_selection`, `popup_during_fullscreen`, `force_display_urgency_hint`, `force_focus_wrapping`, `swaybg_command`, `swaynag_command`, `create_output`, `client.focused_tab_title`, `allow_tearing`, `scratchpad_minimize`, `shadows_on_csd`, `blur_ignore_transparent` outside `layer_effects` | Nothing. Start a bar with `exec` |
+| `bar`, `tiling_drag`, `tiling_drag_threshold`, `show_marks`, `new_window`, `new_float`, `default_orientation`, `titlebar_separator`, `primary_selection`, `popup_during_fullscreen`, `force_display_urgency_hint`, `force_focus_wrapping`, `swaybg_command`, `swaynag_command`, `create_output`, `client.focused_tab_title`, `allow_tearing`, `scratchpad_minimize`, `shadows_on_csd`, `blur_ignore_transparent` outside `layer_effects` | Nothing. Start a bar with `exec` |
 | `workspace <name>` alone | Poise starts on its first workspace |
 | `tool_mode` and `clickfinger_button_map` in `input` | Nothing |
 | `xkb_numlock` and `xkb_capslock` in `input` for one keyboard | Nothing: all keyboards share their locks |
@@ -566,7 +567,7 @@ file is silent, as in sway. Of `client.focused` and the others, only the colours
 These work in the config file only. As a command they fail and say so; change the file and `reload`
 instead: `seat` (but for `cursor move`, `cursor set` and `hide_cursor`), `workspace <name> output`,
 `set`, `bindsym`, `bindcode`, `bindswitch`, `bindgesture`, `unbindsym`, `unbindcode`,
-`unbindswitch`, `unbindgesture`, `assign`, `include`, `floating_modifier`,
+`unbindswitch`, `unbindgesture`, `assign`, `no_focus`, `include`, `floating_modifier`,
 `floating_minimum_size`, `floating_maximum_size`, `focus_follows_mouse`,
 `focus_wrapping`, `focus_on_window_activation`, `hide_edge_borders`, `mouse_warping`, `smart_gaps`,
 `smart_borders`, `titlebar_border_thickness`, `workspace_layout`, `workspace_auto_back_and_forth`,
@@ -650,6 +651,7 @@ config_error = true
 outputs = []
 window_rules = []
 window_assigns = []
+no_focus = []
 workspace_outputs = []
 custom_keybindings = []
 mouse_bindings = []

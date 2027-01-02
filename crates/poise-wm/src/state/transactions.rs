@@ -184,6 +184,7 @@ impl WmState {
             window_rules: self.window_rules.clone(),
             applied_window_rules: self.applied_window_rules.clone(),
             window_assigns: self.window_assigns.clone(),
+            no_focus: self.no_focus.clone(),
             applied_window_assigns: self.applied_window_assigns.clone(),
             workspace_outputs: self.workspace_outputs.clone(),
             workspace_bindings: self.workspace_bindings.clone(),

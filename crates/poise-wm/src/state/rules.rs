@@ -1,4 +1,4 @@
-//! `for_window` and `assign` rules. Each runs at most once for a window.
+//! `for_window` and `assign` rules, each of which runs at most once for a window, and `no_focus`.
 
 use std::collections::BTreeSet;
 
@@ -7,6 +7,7 @@ use poise_types::Border;
 use super::WmState;
 use super::event::WmEvent;
 use crate::command::parse_command_list;
+use crate::criteria::WindowCriteria;
 use crate::id::{NodeId, WindowId, WorkspaceId};
 use crate::tree::{Container, WindowAssignRule, WindowMeta, WindowRule};
 
@@ -44,6 +45,31 @@ impl WmState {
             assign.precompile();
         }
         self.window_assigns = assigns;
+    }
+
+    /// Replace the criteria of `no_focus`. They count for windows that open from now on.
+    pub fn set_no_focus(&mut self, no_focus: &[WindowCriteria]) {
+        if self.no_focus == no_focus {
+            return;
+        }
+        self.no_focus = no_focus.to_vec();
+        for criteria in &mut self.no_focus {
+            criteria.precompile();
+        }
+    }
+
+    /// Whether `no_focus` keeps the new window `id` from the focus, as sway's `should_focus` has
+    /// it: not when nothing else is on its workspace.
+    pub(super) fn opens_without_focus(&self, id: NodeId) -> bool {
+        let Some(container) = self
+            .containers
+            .get(&id)
+            .filter(|_| !self.no_focus.is_empty())
+        else {
+            return false;
+        };
+        self.windows_on(container.workspace).len() > 1
+            && (self.no_focus.iter()).any(|criteria| self.container_matches(container, criteria))
     }
 
     pub(super) fn matching_assign_for_meta(

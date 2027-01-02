@@ -15,6 +15,7 @@ use poise_math::{Point, Rect};
 use poise_shell::{Edges, InputDeviceInfo};
 
 use crate::command::{CommandError, parse_workspace_num};
+use crate::criteria::WindowCriteria;
 use crate::exec::FocusWrapping;
 use crate::gaps::{Gaps, OwnGaps, SideGaps};
 use crate::glass::LayerEffects;
@@ -142,6 +143,8 @@ pub struct WmState {
     applied_window_rules: BTreeMap<WindowId, BTreeSet<usize>>,
     /// Sway `assign [criteria] [→] [number] <workspace>` rules evaluated on window open/metadata.
     pub window_assigns: Vec<WindowAssignRule>,
+    /// Sway `no_focus [criteria]`: which new windows do not get the focus ([`Self::set_no_focus`]).
+    pub(crate) no_focus: Vec<WindowCriteria>,
     /// Windows that have already matched an `assign` rule (applied at most once per window).
     applied_window_assigns: BTreeSet<WindowId>,
     /// `workspace "<name>" output <outputs...>` assignments, in config order.
@@ -274,6 +277,7 @@ impl WmState {
             window_rules: Vec::new(),
             applied_window_rules: BTreeMap::new(),
             window_assigns: Vec::new(),
+            no_focus: Vec::new(),
             applied_window_assigns: BTreeSet::new(),
             workspace_outputs: Vec::new(),
             workspace_bindings: Vec::new(),

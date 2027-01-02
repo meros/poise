@@ -617,6 +617,12 @@ unknown_magic_directive 42
     assert_eq!(cfg.window_assigns[1].workspace, "10:ops");
     assert!(!cfg.window_assigns[1].by_number);
 
+    let quiet =
+        parse_sway_config("set $chat signal\nno_focus [app_id=\"^$chat$\" floating]").no_focus;
+    assert_eq!(quiet.len(), 1);
+    assert_eq!(quiet[0].app_id.as_deref(), Some("^signal$"));
+    assert!(quiet[0].floating);
+
     // Line continuation + nested `$var` expansion in bindsym.
     assert_eq!(cfg.custom_keybindings.len(), 3);
     assert_eq!(

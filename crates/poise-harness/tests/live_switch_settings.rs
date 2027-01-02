@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use poise_harness::hosted::{HostedDesk, signal};
 use poise_harness::input_client::InputTestClient;
+use poise_harness::raw_client::RawClient;
+use poise_ipc::IpcTreeNode;
 use serde_json::{Value, json};
 
 const T: Duration = Duration::from_secs(10);
@@ -351,4 +353,43 @@ fn the_wallpaper_is_on_the_screen_again() {
     assert!(shown(&desk), "after a switch");
     desk.kill_and_wait();
     assert!(shown(&desk), "after a crash");
+}
+
+/// The windows that come back are no new ones: who had the focus has it, and the rule is there for
+/// the next one.
+#[test]
+fn a_window_that_opened_without_the_focus_is_as_it_was_after_a_switch() {
+    let file = tempfile::NamedTempFile::new().expect("config");
+    let rule = "xwayland disable\nno_focus [app_id=\"^quiet$\"]\n";
+    std::fs::write(file.path(), rule).expect("config");
+    let path = file.path().to_str().expect("a path");
+    let desk = HostedDesk::start_with(&["--probation", "0"], &["--config", path]);
+    let focused = |desk: &HostedDesk| {
+        let node = find_focused(&desk.tree()).expect("a focus");
+        node.app_id.expect("a window")
+    };
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    app.window("editor");
+    app.window("quiet");
+    assert_eq!(focused(&desk), "editor");
+    desk.kill_and_wait();
+    app.roundtrip();
+    assert_eq!(focused(&desk), "editor");
+
+    run(&desk, "[app_id=\"^quiet$\"] focus");
+    let_it_report();
+    switch(&desk);
+    app.roundtrip();
+    assert_eq!(focused(&desk), "quiet");
+    run(&desk, "[app_id=\"^editor$\"] focus");
+    app.window("quiet");
+    assert_eq!(focused(&desk), "editor");
+}
+
+fn find_focused(node: &IpcTreeNode) -> Option<IpcTreeNode> {
+    if node.focused {
+        return Some(node.clone());
+    }
+    let mut below = node.nodes.iter().chain(&node.floating_nodes);
+    below.find_map(find_focused)
 }

@@ -1,10 +1,11 @@
-//! Rules for windows as the config writes them: `for_window` and `assign`.
+//! Rules for windows as the config writes them: `for_window`, `assign` and `no_focus`.
 
 use poise_types::Border;
 
 use super::parse::parse_sway_commands;
 use super::words::{parse_criteria_prefix, split_shell_tokens};
 use super::{ParseCommandError, WmCommand};
+use crate::criteria::WindowCriteria;
 use crate::tree::{WindowRule, WindowShell};
 
 /// Parse a `for_window [criteria] <command>` directive (from Sway config or Sway IPC).
@@ -111,4 +112,21 @@ pub fn parse_assign_rule(line: &str) -> Result<crate::tree::WindowAssignRule, Pa
         workspace: ws_tokens.join(" "),
         by_number,
     })
+}
+
+/// Parse Sway `no_focus [criteria]`. As there, what comes after the criteria is not read.
+pub fn parse_no_focus_rule(line: &str) -> Result<WindowCriteria, ParseCommandError> {
+    let (name, rest) = line
+        .trim()
+        .split_once(char::is_whitespace)
+        .unwrap_or((line.trim(), ""));
+    if !name.eq_ignore_ascii_case("no_focus") {
+        return Err(ParseCommandError::Unknown(line.trim().to_string()));
+    }
+    match parse_criteria_prefix(rest)? {
+        Some((criteria, _)) => Ok(criteria),
+        None => Err(ParseCommandError::Invalid(
+            "Expected 'no_focus [criteria]'".to_string(),
+        )),
+    }
 }

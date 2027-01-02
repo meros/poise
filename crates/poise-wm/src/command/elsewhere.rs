@@ -2,7 +2,7 @@
 //! some Poise does not have.
 
 /// Words of sway and SwayFX that work as commands there and that Poise reads in the config only.
-pub(super) const CONFIG_ONLY: [&str; 31] = [
+pub(super) const CONFIG_ONLY: [&str; 32] = [
     "assign",
     "bindcode",
     "bindgesture",
@@ -17,6 +17,7 @@ pub(super) const CONFIG_ONLY: [&str; 31] = [
     "hide_edge_borders",
     "include",
     "mouse_warping",
+    "no_focus",
     "poise_ai_socket",
     "poise_keep_ready",
     "poise_overview_gesture",
@@ -37,7 +38,7 @@ pub(super) const CONFIG_ONLY: [&str; 31] = [
 ];
 
 /// Words of sway and SwayFX, in a config or as a command, that Poise does not have.
-const NOT_HERE: [&str; 23] = [
+const NOT_HERE: [&str; 22] = [
     "allow_tearing",
     "bar",
     "blur_ignore_transparent",
@@ -50,7 +51,6 @@ const NOT_HERE: [&str; 23] = [
     "max_render_time",
     "new_float",
     "new_window",
-    "no_focus",
     "popup_during_fullscreen",
     "primary_selection",
     "scratchpad_minimize",
