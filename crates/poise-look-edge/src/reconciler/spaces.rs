@@ -47,6 +47,10 @@ pub(super) struct SpaceSeen {
     /// How far its strip was scrolled, when it showed whole and in its place: not in an overview,
     /// a switcher or beside another one in a swipe.
     pub(super) plain: Option<poise_math::Point>,
+    /// How far it was last told to scroll, and how much farther it goes once its strip need not
+    /// wait for clients any more.
+    pub(super) stands: poise_math::Point,
+    pub(super) still_to_go: poise_math::Point,
     /// Where it was told to go.
     pub(super) to: View,
 }
@@ -62,6 +66,15 @@ impl SceneReconciler {
     #[must_use]
     pub fn space_group(&self, space: SpaceId) -> Option<SceneNodeId> {
         self.space_groups.get(&space).copied()
+    }
+
+    /// How much farther `space` will be scrolled than it is now, as its strip waits for clients.
+    /// What does not wait, as a window on its way to fullscreen, is drawn that much beside its
+    /// place in the strip: so it is where it belongs on screen, and stays there when the strip and
+    /// it go the same way in opposite directions.
+    pub(crate) fn still_to_go(&self, space: Option<SpaceId>) -> poise_math::Point {
+        let seen = space.and_then(|s| self.spaces_seen.get(&s));
+        seen.map_or(poise_math::Point::ZERO, |s| s.still_to_go)
     }
 
     /// The spaces that showed whole and in their place in the last pass and do not show on that
@@ -312,6 +325,7 @@ impl SceneReconciler {
                 }
                 None => None,
             };
+            let mut stands = target.offset;
             if let Some(group) = group {
                 let new = before.is_none();
                 let on = (desktop, world);
@@ -326,7 +340,9 @@ impl SceneReconciler {
                         && matches!(target.motion, Motion::Settle | Motion::SettleFast)
                         && passage::shows_plainly(space)
                         && seen.is_some_and(|s| s.plain.is_some());
-                if !stays {
+                if stays {
+                    stands = seen.map_or(stands, |s| s.stands);
+                } else {
                     scene.move_view(group, to, space.pivot, transition, now_ms);
                 }
                 // Nobody means what goes away.
@@ -374,6 +390,11 @@ impl SceneReconciler {
                     visible: space.view.is_visible(),
                     output: space.output,
                     plain: passage::shows_plainly(space).then_some(space.view.offset),
+                    stands,
+                    still_to_go: poise_math::Point::new(
+                        target.offset.x - stands.x,
+                        target.offset.y - stands.y,
+                    ),
                     to: target,
                 },
             );
@@ -451,8 +472,10 @@ impl SceneReconciler {
             if !space.view.is_visible() && !sight::is_seen(view) {
                 return None;
             }
+            // What is fullscreen does not wait with its strip.
+            let on = self.still_to_go(Some(space.id));
             let camera = View {
-                offset: view.offset,
+                offset: view.offset.offset(on.x, on.y),
                 scale: view.scale,
                 ..View::REST
             };

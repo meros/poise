@@ -4,10 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_desktop::{Desktop, Item, Motion};
+use poise_desktop::{Desktop, Item, Look, Motion, Panels};
 use poise_look_edge::{ReconcilerConfig, Surroundings};
 use poise_math::Rect;
-use poise_scene::{BufferHandle, SceneGraph, SceneNodeId};
+use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SceneNodeKind};
 use poise_shell::Edges;
 use poise_testkit::{LookRig, world_of};
 use poise_types::OutputTransform;
@@ -580,6 +580,197 @@ fn a_strip_waits_for_its_clients_also_while_its_workspace_moves() {
     }
 }
 
+/// From here on `window` covers `screen` in every frame, while the clients wait and after that.
+fn covers(desk: &mut Desk, window: WindowId, screen: Rect, what: &str) {
+    for frame in 0..80 {
+        if frame == 40 {
+            desk.held.clear();
+        }
+        desk.frame(1.0 / 60.0);
+        let now = desk.drawn().get(&window).map(|d| d.rect);
+        assert!(
+            now.is_some_and(|r| r.approx_eq(screen, 1.0)),
+            "{what}, frame {frame}: {now:?}"
+        );
+    }
+}
+
+/// A strip on the left screen that is scrolled to its last window, at rest.
+fn scrolled_strip() -> (Desk, WindowId) {
+    let mut desk = Desk::new();
+    desk.wm.run_commands("poise_engine scrolling");
+    desk.look();
+    desk.rest();
+    let last = desk.windows[desk.windows.len() - 1];
+    assert!(desk.desktop.placement(last).expect("placed").outer.x >= LEFT.w);
+    (desk, last)
+}
+
+/// A strip waits for its clients where it is scrolled to. A window of it that becomes fullscreen
+/// does not wait: it goes straight to its screen, covers it, and stays there when the strip moves.
+#[test]
+fn a_fullscreen_window_covers_its_screen_while_its_strip_waits() {
+    for layout in ["nop", "poise_engine master-stack", "poise_engine dwindle"] {
+        for pause in [0, 5, 60] {
+            let (mut desk, last) = scrolled_strip();
+            desk.held = desk.windows.iter().copied().collect();
+            desk.wm.run_commands("fullscreen enable");
+            let what = format!("{layout} after {pause} frames");
+            let left = *desk.wm.outputs.keys().next().expect("an output");
+            let mut from = desk.drawn()[&last].rect;
+            for frame in 0..60 {
+                if frame == pause {
+                    desk.wm.run_commands(layout);
+                }
+                desk.frame(1.0 / 60.0);
+                let panels = desk.fx.look.panels(left);
+                assert!(
+                    matches!(panels, None | Some(Panels::Under { z: 0.., .. })),
+                    "{what}: {panels:?}"
+                );
+                let now = desk.drawn()[&last].rect;
+                assert!(
+                    now.x < from.x + REST && now.right() > LEFT.w - 1.0,
+                    "{what}: {now:?}"
+                );
+                from = now;
+            }
+            desk.wm.run_commands(layout);
+            covers(&mut desk, last, LEFT, &what);
+        }
+    }
+    // As the random test found it: the strip was still on its way.
+    let mut desk = Desk::new();
+    for step in script(&[
+        ("poise_engine scrolling", 0, 0, 0.25),
+        ("[title=%] focus", 2, 0, 2.956),
+        ("[title=%] fullscreen toggle", 2, 0, 0.25),
+        ("poise_engine master-stack", 0, 0, 0.25),
+    ]) {
+        desk.step(step);
+    }
+    desk.held = desk.windows.iter().copied().collect();
+    for _ in 0..60 {
+        desk.frame(1.0 / 60.0);
+    }
+    let window = desk.windows[2];
+    covers(&mut desk, window, LEFT, "on its way");
+}
+
+/// A window that leaves fullscreen while the strip waits goes to its place on screen at once, and
+/// stays there when the strip scrolls.
+#[test]
+fn a_window_leaves_fullscreen_to_its_place_while_its_strip_waits() {
+    for layout in ["nop", "poise_engine master-stack", "poise_engine dwindle"] {
+        let (mut desk, last) = scrolled_strip();
+        desk.wm.run_commands("fullscreen enable");
+        desk.look();
+        desk.rest();
+        desk.held = desk.windows.iter().copied().collect();
+        desk.wm.run_commands("fullscreen disable");
+        desk.wm.run_commands(layout);
+        for _ in 0..60 {
+            desk.frame(1.0 / 60.0);
+        }
+        let p = desk.desktop.placement(last).expect("placed");
+        let space = p.space.and_then(|s| desk.desktop.space(s)).expect("shown");
+        let place = p.outer.translate(space.view.offset.x, space.view.offset.y);
+        assert!(!p.in_fullscreen && place.right() <= LEFT.right() + 1.0);
+        covers(&mut desk, last, place, layout);
+    }
+}
+
+/// The workspace goes to another screen with a window that is fullscreen, or gets there.
+#[test]
+fn a_fullscreen_window_waits_whole_for_its_way_to_another_screen() {
+    for on_its_way in [false, true] {
+        let (mut desk, last) = scrolled_strip();
+        if on_its_way {
+            desk.held = desk.windows.iter().copied().collect();
+        }
+        desk.wm.run_commands("fullscreen enable");
+        for _ in 0..60 {
+            desk.frame(1.0 / 60.0);
+        }
+        desk.held = desk.windows.iter().copied().collect();
+        desk.wm.run_commands("move workspace to output right");
+        for frame in 0..40 {
+            desk.frame(1.0 / 60.0);
+            let now = desk.drawn()[&last].rect;
+            assert!(now.approx_eq(LEFT, 1.0), "{on_its_way}, {frame}: {now:?}");
+        }
+        desk.held.clear();
+        desk.look();
+        desk.rest();
+        covers(&mut desk, last, RIGHT, "arrived");
+    }
+}
+
+/// A group has no titles in a strip. In a layout that shows them they are on the screen with the
+/// fullscreen group, also while the strip waits.
+#[test]
+fn the_titles_of_a_fullscreen_group_are_on_its_screen_while_its_strip_waits() {
+    let (mut desk, _) = scrolled_strip();
+    desk.wm
+        .run_commands("poise_engine manual-tree; splitv; layout tabbed");
+    desk.open();
+    desk.wm.run_commands("poise_engine scrolling");
+    desk.look();
+    desk.rest();
+    desk.held = desk.windows.iter().copied().collect();
+    desk.wm.run_commands("focus parent; fullscreen enable");
+    desk.wm.run_commands("poise_engine manual-tree");
+    for frame in 0..100 {
+        if frame == 60 {
+            desk.held.clear();
+        }
+        desk.frame(1.0 / 60.0);
+        let order = desk.scene.collect_paint_order();
+        let titles = order
+            .iter()
+            .filter(|n| matches!(n.kind, SceneNodeKind::TabSlot { .. }));
+        let titles: Vec<Rect> = titles.map(|n| n.world_bounds).collect();
+        let on_screen = |r: &Rect| r.x > -1.0 && r.right() < LEFT.right() + 1.0;
+        assert!(
+            titles.len() == 2 && titles.iter().all(on_screen),
+            "frame {frame}: {titles:?}"
+        );
+    }
+}
+
+/// A dialog, or the window it belongs to, is fullscreen while the layout below changes.
+#[test]
+fn a_fullscreen_dialog_or_its_parent_stands_while_the_strip_waits() {
+    for dialog_is_full in [false, true] {
+        for all_wait in [false, true] {
+            let (mut desk, parent) = scrolled_strip();
+            desk.open();
+            let dialog = desk.windows[desk.windows.len() - 1];
+            desk.wm.set_transient_for(dialog, Some(parent));
+            desk.look();
+            desk.rest();
+            let full = if dialog_is_full { dialog } else { parent };
+            let wait = |desk: &mut Desk| {
+                desk.held = desk.windows.iter().copied().collect();
+                if !all_wait {
+                    desk.held.remove(&dialog);
+                }
+            };
+            wait(&mut desk);
+            let title = desk.names[&full].clone();
+            desk.wm
+                .run_commands(&format!("[title=^{title}$] fullscreen enable"));
+            desk.look();
+            desk.wm.run_commands("poise_engine master-stack");
+            for _ in 0..60 {
+                desk.frame(1.0 / 60.0);
+            }
+            let what = format!("dialog {dialog_is_full}, all {all_wait}");
+            covers(&mut desk, full, LEFT, &what);
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(cases(48)))]
 
@@ -605,7 +796,7 @@ proptest! {
     }
 
     /// While the clients wait, another layout changes nothing: what is drawn goes on as if it had
-    /// not been told. What is fullscreen is left out: it does not wait.
+    /// not been told. Only a window that leaves fullscreen does not wait, and goes to its new place.
     #[test]
     fn a_layout_that_waits_moves_nothing(
         script in steps(8),
@@ -613,7 +804,7 @@ proptest! {
     ) {
         let (mut told, mut not_told) = (Desk::new(), Desk::new());
         for desk in [&mut told, &mut not_told] {
-            for step in script.iter().filter(|s| !STEPS[s.0].contains("fullscreen")) {
+            for step in &script {
                 desk.step(*step);
                 for _ in 0..step.2 {
                     desk.frame(1.0 / 60.0);
@@ -623,10 +814,14 @@ proptest! {
             desk.look();
         }
         told.wm.run_commands(layout);
+        let mut left = BTreeSet::new();
         for _ in 0..40 {
             told.frame(1.0 / 60.0);
             not_told.frame(1.0 / 60.0);
-            same(&not_told.drawn(), &told.drawn(), &BTreeSet::new(), 0.6, layout)?;
+            let windows = told.desktop.placements();
+            let leaves = windows.filter(|p| !p.in_fullscreen && !told.fx.look.is_held(p.window));
+            left.extend(leaves.map(|p| p.window));
+            same(&not_told.drawn(), &told.drawn(), &left, 0.6, layout)?;
         }
     }
 
