@@ -179,6 +179,7 @@ impl OutputStats {
         }
         self.flip_submitted_at = Some(now);
         self.flip_was_late = false;
+        self.busy_until = None;
     }
 
     /// A frame with something fullscreen was drawn, because of `why`.
@@ -206,6 +207,7 @@ impl OutputStats {
         self.cursor_only_flips += 1;
         self.flip_submitted_at = Some(now);
         self.flip_was_late = false;
+        self.busy_until = None;
     }
 
     /// The flip's event was handled at `now`; `kernel` is the flip's own timestamp and
@@ -323,7 +325,8 @@ impl OutputStats {
         self.busy_until.is_none_or(|t| now >= t)
     }
 
-    /// When the event loop must wake up to try a busy commit again.
+    /// When to try a busy commit again. Nothing ends this wait but a frame that the kernel takes or a
+    /// flip, so the event loop wakes up for it only while the output has something to show.
     #[must_use]
     pub fn busy_retry_in(&self, now: Instant) -> Option<Duration> {
         self.busy_until.map(|t| t.saturating_duration_since(now))
@@ -454,6 +457,13 @@ mod tests {
             "a flip completed on the device: try again now"
         );
         assert_eq!(stats.busy_retry_in(now), None);
+        stats.held_busy(now, period);
+        stats.record_submit(now + period, Duration::from_secs(1), false);
+        assert_eq!(
+            stats.busy_retry_in(now + period),
+            None,
+            "the kernel took the next try: nothing waits for it any more"
+        );
     }
 
     #[test]

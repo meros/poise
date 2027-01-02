@@ -982,7 +982,7 @@ impl DrmRuntime {
             wakeup = wakeup
                 .into_iter()
                 .chain(p.power.next_retry(now))
-                .chain(p.stats.busy_retry_in(now))
+                .chain(p.busy_retry_in(now))
                 .chain(p.cursor_due_in(now))
                 .chain(p.hdr.sdr_first_ends_in(now))
                 .chain(p.hdr.leaves_for(now))

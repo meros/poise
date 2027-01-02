@@ -216,6 +216,25 @@ fn an_app_draws_on_after_another_session() {
     }
 }
 
+/// The kernel says that it is busy, and takes the frame at the next try. Poise waits for that try and
+/// for the refresh, and does not go round and round meanwhile, which the stage would not let pass.
+#[test]
+fn a_busy_card_does_not_keep_the_loop_going() {
+    let on = OnCard::start();
+    let mut app = on.window("app");
+    on.refresh(3);
+    for times in 1..4 {
+        for _ in 0..times {
+            on.stage.card().refuse_next(Errno::BUSY);
+        }
+        on.draws_again(&mut app, times + 2);
+        on.refresh(5);
+    }
+    for _ in 0..10 {
+        on.draws_again(&mut app, 1);
+    }
+}
+
 /// Each kind of driver that is known to refuse something: both screens get a picture, and so do a
 /// window, an app that fills the screen and a video on top of one.
 #[test]
