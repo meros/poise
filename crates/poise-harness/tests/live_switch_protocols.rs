@@ -748,3 +748,32 @@ fn nobody_is_idle_before_the_session_is_back() {
     settle(&desk, &mut [&mut app]);
     assert_eq!(app.count(hands, "idled"), 4, "told once by each Poise");
 }
+
+/// A rule that was set with a command, which no config brings back, holds in the next Poise too.
+#[test]
+fn a_window_keeps_the_screen_awake_by_rule_over_a_switch() {
+    let desk = HostedDesk::start();
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    app.window("game");
+    let seat = app.global("wl_seat");
+    let notifier = app.global("ext_idle_notifier_v1");
+    let wait = || vec![A::U(50), A::O(seat)];
+    let all = app.call(notifier, "get_idle_notification", wait());
+    let hands = app.call(notifier, "get_input_idle_notification", wait());
+    let reply = desk.command("[title=game] inhibit_idle open");
+    assert!(reply.contains("true"), "{reply}");
+    settle(&desk, &mut [&mut app]);
+    for round in 1..3 {
+        desk.tick(50);
+        assert!(app.wait(|a| a.count(hands, "idled") == round));
+        settle(&desk, &mut [&mut app]);
+        assert_eq!(app.count(all, "idled"), 0, "the rule holds");
+        desk.kill_and_wait();
+        settle(&desk, &mut [&mut app]);
+    }
+    let reply = desk.command("[title=game] inhibit_idle none");
+    assert!(reply.contains("true"), "{reply}");
+    settle(&desk, &mut [&mut app]);
+    desk.tick(50);
+    assert!(app.wait(|a| a.count(all, "idled") == 1));
+}

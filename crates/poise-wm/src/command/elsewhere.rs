@@ -38,7 +38,7 @@ pub(super) const CONFIG_ONLY: [&str; 32] = [
 ];
 
 /// Words of sway and SwayFX, in a config or as a command, that Poise does not have.
-const NOT_HERE: [&str; 22] = [
+const NOT_HERE: [&str; 21] = [
     "allow_tearing",
     "bar",
     "blur_ignore_transparent",
@@ -47,7 +47,6 @@ const NOT_HERE: [&str; 22] = [
     "default_orientation",
     "force_display_urgency_hint",
     "force_focus_wrapping",
-    "inhibit_idle",
     "max_render_time",
     "new_float",
     "new_window",

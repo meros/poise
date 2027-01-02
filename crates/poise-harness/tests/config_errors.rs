@@ -238,7 +238,7 @@ fn a_panel_gets_the_errors_and_can_show_them_instead() {
 fn a_command_that_does_nothing_says_so() {
     let desk = Desk::new("config", GOOD);
     for command in [
-        "inhibit_idle open",
+        "max_render_time 5",
         "input type:keyboard tap enabled",
         "seat * keyboard_grouping none",
         "workspace 3 output HEADLESS-1",

@@ -305,6 +305,7 @@ impl TestWm {
                     frame: Default::default(),
                     shown_scale: 1.0,
                     private: Default::default(),
+                    keeps_awake: false,
                 },
                 frame: Frame {
                     kind,

@@ -85,6 +85,14 @@ impl ShellI3 {
         }
     }
 
+    /// Bring `WmState::idle_facts` up to date, which the nodes of IPC tell.
+    fn know_idle(&mut self, eng: &dyn Engine) {
+        self.wm.idle_facts = poise_wm::IdleFacts {
+            locked: eng.world().locked(),
+            apps: eng.idle_inhibitors(),
+        };
+    }
+
     /// Send the WM events queued since the last time to IPC subscribers. This is the one place that
     /// tells programs and agents that the overview opened or closed, however it did.
     fn flush_ipc_events(&mut self, eng: &dyn Engine) {
@@ -99,6 +107,9 @@ impl ShellI3 {
         let Some(mut server) = self.ipc.server.take() else {
             return;
         };
+        if server.needs_drawn(&events) {
+            self.know_idle(eng);
+        }
         let drawn = server
             .needs_drawn(&events)
             .then(|| self.drawn_frames(eng.world(), &events));
@@ -234,6 +245,7 @@ impl IpcHost for ShellCall<'_> {
 
     fn session_facts(&mut self) -> SessionFacts {
         self.shell.wm.input_devices = self.eng.input_devices();
+        self.shell.know_idle(self.eng);
         SessionFacts {
             mode_name: self.shell.stage.mode_name().to_string(),
             binding_modes: self.shell.wm.binding_modes.clone(),

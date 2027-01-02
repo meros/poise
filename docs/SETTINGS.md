@@ -241,7 +241,7 @@ Colours are `#rrggbb` or `#rrggbbaa`.
 | `titlebar_padding`, `title_align` | As sway |
 | `input`, `output`, `seat` | See [below](#input-output-and-seat) |
 | `bar` | Ignored with a warning. Start a bar with `exec` |
-| `tiling_drag`, `tiling_drag_threshold`, `popup_during_fullscreen`, `show_marks`, `force_display_urgency_hint`, `inhibit_idle` | Ignored with a warning |
+| `tiling_drag`, `tiling_drag_threshold`, `popup_during_fullscreen`, `show_marks`, `force_display_urgency_hint` | Ignored with a warning |
 
 Any other setting gives the warning "unrecognized Sway directive" and changes nothing.
 
@@ -511,6 +511,7 @@ show what is in a chat, unless you have `poise_private_layer <namespace> on` for
 | `nop`, `kill`, `reload`, `exit`, `exec`, `exec_always`, `mode` | As sway |
 | `focus`, `move`, `resize`, `swap`, `split`, `splith`, `splitv`, `splitt`, `layout` | As sway |
 | `floating`, `sticky`, `fullscreen`, `scratchpad`, `mark`, `unmark`, `urgent` | As sway, but every app may ask for attention |
+| `inhibit_idle focus\|fullscreen\|open\|visible\|none` | As sway: the window keeps the screen awake while it has the focus, while it is fullscreen and in sight, for as long as it is open, or while it is in sight. `none` ends that. For games and players that do not ask for it: `for_window [app_id=".*"] inhibit_idle fullscreen`. A locked session goes to sleep all the same, and [a screen that is off](SWAY_PARITY.md#idle) shows no window |
 | `title_format` | As sway: the text of the window's title bar or tab, with `%title`, `%app_id`, `%class`, `%instance` and `%shell` filled in: `for_window [title="."] title_format "%app_id: %title"`. Markup such as `<b>` is left out: `poise_style title` sets how titles look |
 | `workspace`, `rename` | As sway. `workspace_auto_back_and_forth` counts for `workspace`, not for `move ... to workspace` |
 | `gaps` | As sway: `gaps <kind> all\|current set\|plus\|minus\|toggle <n>`, with the kinds of the setting. `current` is the focused workspace alone |
@@ -559,7 +560,7 @@ file is silent, as in sway. Of `client.focused` and the others, only the colours
 | `output` with a part of sway's that Poise does not have, `bg` with a colour after the picture, `transform` with `clockwise` | The other parts count, with a warning |
 | `title_format` with markup, or with `%sandbox_engine`, `%sandbox_app_id` or `%sandbox_instance_id` | The rest of the text counts, with a warning |
 | `urgent deny` | Fails: the app may go on asking for attention |
-| `inhibit_idle`, `max_render_time`, `allow_tearing`, `shortcuts_inhibitor` | Fail |
+| `max_render_time`, `allow_tearing`, `shortcuts_inhibitor` | Fail |
 | `output` with something that nobody has | Fails, and none of it counts |
 | `layer_effects` with an effect that nobody has | Succeeds with a warning, as in SwayFX, and none of it counts |
 | `mode` with a name that the config does not have, `output` with one that is not connected | Fails |

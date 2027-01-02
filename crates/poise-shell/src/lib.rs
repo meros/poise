@@ -146,6 +146,9 @@ pub struct WindowPlan {
     pub shown_scale: f32,
     /// Which pictures of the screen it is kept out of.
     pub private: Privacy,
+    /// It keeps the screen awake, as the user has it, whatever its app asks for. Not while the
+    /// session is locked: the engine sees to that.
+    pub keeps_awake: bool,
 }
 
 /// Who decides how large the client's content is, in logical pixels.

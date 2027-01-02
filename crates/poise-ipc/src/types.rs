@@ -143,6 +143,12 @@ pub struct IpcTreeNode {
     /// `on` or `always` for a window that is kept out of screen sharing (`poise_private`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poise_private: Option<String>,
+    /// Whether it keeps the screen awake now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inhibit_idle: Option<bool>,
+    /// What could make it do so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_inhibitors: Option<IpcIdleInhibitors>,
     /// X11 properties of `xwayland` windows (Sway: absent for Wayland-native windows).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_properties: Option<IpcWindowProperties>,
@@ -162,6 +168,24 @@ pub struct IpcTreeNode {
     /// Output name (workspace nodes only), as Sway reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+}
+
+/// Sway `idle_inhibitors` of a window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcIdleInhibitors {
+    /// What `inhibit_idle` set: `focus`, `fullscreen`, `open`, `visible` or `none`.
+    pub user: String,
+    /// `enabled` while its app asks that the screen stay on, else `none`.
+    pub application: String,
+}
+
+impl Default for IpcIdleInhibitors {
+    fn default() -> Self {
+        Self {
+            user: "none".to_string(),
+            application: "none".to_string(),
+        }
+    }
 }
 
 /// Sway `window_properties` of an X11 (`xwayland`) window.
@@ -449,6 +473,8 @@ impl IpcTreeNode {
             window_id: None,
             foreign_toplevel_identifier: None,
             poise_private: None,
+            inhibit_idle: None,
+            idle_inhibitors: None,
             window_properties: None,
             fullscreen_mode: 0,
             floating: None,
@@ -639,6 +665,9 @@ fn describe_container(c: &Container, context: &ContainerContext) -> IpcTreeNode 
             node.orientation = orientation(*layout).to_string();
         }
         ContainerKind::Leaf(meta) => {
+            // One that is gone keeps nothing awake. `serialize_container` tells of the others.
+            node.inhibit_idle = Some(false);
+            node.idle_inhibitors = Some(IpcIdleInhibitors::default());
             // As sway: a `title_format` is for the title bar, and the name is the app's own title.
             node.name = Some(meta.title.clone());
             node.layout = "none".to_string();
@@ -695,6 +724,12 @@ pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNod
     if let Some(meta) = c.as_leaf() {
         let private = wm.privacy_of(meta.window);
         node.poise_private = private.is_private().then(|| private.name().to_string());
+        node.inhibit_idle = Some(wm.inhibits_idle(meta.window));
+        let app = wm.idle_facts.apps.contains(&meta.window);
+        node.idle_inhibitors = Some(IpcIdleInhibitors {
+            user: meta.inhibit_idle.map_or("none", |m| m.name()).to_string(),
+            application: if app { "enabled" } else { "none" }.to_string(),
+        });
     }
     // A window that asks for attention, or a container with one inside (sway's ipc-json).
     node.urgent = wm.has_urgent(id);

@@ -305,6 +305,7 @@ impl Builder<'_> {
                 frame: outer,
                 shown_scale,
                 private: wm.privacy_of(meta.window),
+                keeps_awake: wm.keeps_awake(meta.window),
             },
             frame,
         }

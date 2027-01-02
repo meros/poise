@@ -14,6 +14,7 @@ pub mod gaps;
 pub mod history;
 pub mod homes;
 pub mod id;
+pub mod idle;
 pub mod layout;
 pub mod news;
 mod no_effect;
@@ -58,6 +59,7 @@ pub use history::{
 };
 pub use homes::OutputRef;
 pub use id::{NodeId, OutputId, WindowId, WorkspaceId};
+pub use idle::IdleFacts;
 pub use layer::{
     LayerAnchor, LayerArrangement, LayerExclusiveZone, LayerKeyboardInteractivity, LayerMargins,
     LayerPlane, LayerSpec, arrange_layers,

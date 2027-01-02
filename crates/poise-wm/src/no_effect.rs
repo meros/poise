@@ -197,7 +197,6 @@ pub(crate) fn nothing_of(segment: &str) -> Option<NoEffect> {
                 .copied()
                 .filter(|_| dropped.len() == items.count())
         }
-        ("inhibit_idle", _) => of("inhibit_idle", UNSUPPORTED),
         ("max_render_time", _) => of("max_render_time", UNSUPPORTED),
         ("allow_tearing", _) => of("allow_tearing", UNSUPPORTED),
         ("shortcuts_inhibitor", _) => of(
@@ -265,7 +264,7 @@ mod tests {
             ("urgent deny", "urgent deny"),
             ("workspace 2 output DP-1", "workspace <name> output"),
             ("seat * idle_inhibit keyboard", "seat"),
-            ("inhibit_idle fullscreen", "inhibit_idle"),
+            ("max_render_time 5", "max_render_time"),
             ("layer_effects bar 'shadows on'", "layer_effects shadows"),
             (
                 "output X transform 90 clockwise",
@@ -327,7 +326,6 @@ mod tests {
     #[test]
     fn what_does_nothing_is_a_failure() {
         for line in [
-            "inhibit_idle open",
             "max_render_time 5",
             "allow_tearing yes",
             "shortcuts_inhibitor disable",
@@ -365,7 +363,7 @@ mod tests {
             ("output O scale 1 subpixel rgb", "not supported"),
             ("output O bg /dev/null fit #102030", "default colour"),
             ("layer_effects bar 'blur on; shadows on'", "layer surfaces"),
-            ("for_window [app_id=x] inhibit_idle open", "`inhibit_idle`"),
+            ("for_window [app_id=x] allow_tearing yes", "`allow_tearing`"),
         ] {
             let outcome = told(line);
             assert_eq!(outcome.result, Ok(()), "{line}");
