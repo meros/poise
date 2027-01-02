@@ -46,25 +46,40 @@ fn source_of(source: WEnum<AxisSource>) -> ScrollSource {
     }
 }
 
+/// A scroll that has no `frame` yet.
+#[derive(Debug)]
+struct Open {
+    pointer: wire::ZwlrVirtualPointerV1,
+    /// From the first request that had one: `axis_source` has none.
+    time_ms: Option<u32>,
+    scroll: Scroll,
+}
+
 /// The virtual pointers that are scrolling: what each said since its last `frame`.
 #[derive(Debug, Default)]
 pub(crate) struct VirtualPointers {
-    scrolls: Vec<(wire::ZwlrVirtualPointerV1, Scroll)>,
+    scrolls: Vec<Open>,
 }
 
 impl VirtualPointers {
-    /// What `pointer` scrolls. The first request of it says when.
-    fn scroll(&mut self, pointer: &wire::ZwlrVirtualPointerV1, time_ms: u32) -> &mut Scroll {
-        let known = self.scrolls.iter().position(|(p, _)| p == pointer);
+    /// What `pointer` scrolls. `time_ms` is that of the request, if it has one.
+    fn scroll(
+        &mut self,
+        pointer: &wire::ZwlrVirtualPointerV1,
+        time_ms: Option<u32>,
+    ) -> &mut Scroll {
+        let known = self.scrolls.iter().position(|o| o.pointer == *pointer);
         let at = known.unwrap_or_else(|| {
-            let new = Scroll {
-                time_ms,
-                ..Scroll::default()
-            };
-            self.scrolls.push((pointer.clone(), new));
+            self.scrolls.push(Open {
+                pointer: pointer.clone(),
+                time_ms: None,
+                scroll: Scroll::default(),
+            });
             self.scrolls.len() - 1
         });
-        &mut self.scrolls[at].1
+        let open = &mut self.scrolls[at];
+        open.time_ms = open.time_ms.or(time_ms);
+        &mut open.scroll
     }
 
     /// The same for one axis. `None`: there is no such axis.
@@ -76,16 +91,24 @@ impl VirtualPointers {
     ) -> Option<&mut ScrollAxis> {
         match axis {
             WEnum::Value(Axis::HorizontalScroll) => {
-                Some(&mut self.scroll(pointer, time_ms).horizontal)
+                Some(&mut self.scroll(pointer, Some(time_ms)).horizontal)
             }
-            WEnum::Value(Axis::VerticalScroll) => Some(&mut self.scroll(pointer, time_ms).vertical),
+            WEnum::Value(Axis::VerticalScroll) => {
+                Some(&mut self.scroll(pointer, Some(time_ms)).vertical)
+            }
             _ => None,
         }
     }
 
     fn take(&mut self, pointer: &wire::ZwlrVirtualPointerV1) -> Option<Scroll> {
-        let at = self.scrolls.iter().position(|(p, _)| p == pointer)?;
-        Some(self.scrolls.swap_remove(at).1)
+        let at = self.scrolls.iter().position(|o| o.pointer == *pointer)?;
+        let Open {
+            time_ms, scroll, ..
+        } = self.scrolls.swap_remove(at);
+        Some(Scroll {
+            time_ms: time_ms.unwrap_or_default(),
+            ..scroll
+        })
     }
 }
 
@@ -166,7 +189,7 @@ impl Interface for wire::ZwlrVirtualPointerV1 {
                 return None;
             }
             Request::AxisSource { axis_source } => {
-                pointers.scroll(call.object, 0).source = Some(source_of(axis_source));
+                pointers.scroll(call.object, None).source = Some(source_of(axis_source));
                 return None;
             }
             Request::AxisStop { time, axis } => {

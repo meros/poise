@@ -146,6 +146,34 @@ fn a_scroll_is_one_from_frame_to_frame() {
 }
 
 #[test]
+fn a_scroll_has_the_time_of_its_first_request_with_one() {
+    let mut desk = Desk::new();
+    let mut app = desk.app();
+    let object = pointer(&mut app);
+    // 0 is a time as any other: the clock of an app can start anywhere.
+    for first in [9, 0] {
+        app.call(object, "axis_source", vec![A::U(0)]);
+        app.call(object, "axis", vec![A::U(first), A::U(0), A::F(2.0)]);
+        app.call(object, "axis", vec![A::U(12), A::U(0), A::F(3.0)]);
+        app.call(object, "frame", vec![]);
+        let scroll = Scroll {
+            time_ms: first,
+            source: Some(ScrollSource::Wheel),
+            vertical: ScrollAxis {
+                value: 5.0,
+                ..ScrollAxis::default()
+            },
+            ..Scroll::default()
+        };
+        hears(
+            &mut desk,
+            &mut app,
+            vec![InputEvent::PointerScrolled(scroll)],
+        );
+    }
+}
+
+#[test]
 fn each_source_is_said_by_its_word() {
     let mut desk = Desk::new();
     let mut app = desk.app();
