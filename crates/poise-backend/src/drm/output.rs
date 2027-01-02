@@ -111,6 +111,23 @@ pub fn quantize_fractional_scale(scale: f32) -> f32 {
     numerator / 120.0
 }
 
+/// What some TVs and projectors give as their size in millimetres: they do not know it, and mean 16:9
+/// or 16:10.
+const SHAPES: [(u32, u32); 6] = [
+    (1600, 900),
+    (1600, 1000),
+    (160, 90),
+    (160, 100),
+    (16, 9),
+    (16, 10),
+];
+
+/// The width and height of the glass, from what the monitor `told`. `None`: nobody knows.
+#[must_use]
+pub fn glass_size(told: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    told.filter(|size| !SHAPES.contains(size))
+}
+
 /// Determine an output's fractional scale factor from user config or physical panel DPI.
 #[must_use]
 pub fn resolve_output_scale(
