@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use poise_desktop::{FrameKind, FrameMetrics, Insets, LookMetrics, PartKind};
 use poise_math::{Point, Rect};
-use poise_shell::{DecorationWish, Event, OutputInfo, Request, WindowInfo, World};
+use poise_shell::{DecorationWish, Edges, Event, OutputInfo, Request, WindowInfo, World};
 use poise_types::Border;
 use poise_wm::desktop::DesktopCache;
 use poise_wm::{Beyond, Direction, FloatReason, Over, WindowId, WmCommand, WmState, WorkspaceId};
@@ -896,4 +896,88 @@ fn a_float_that_is_held_over_tiles_stays_in_the_hand_when_something_changes() {
     assert!(desk.wm.is_floating_drag_of(a));
     desk.wm.end_floating_drag(a);
     assert!(!desk.floats(a));
+}
+
+/// The titles of the tiles on the screen, from the back to the front.
+fn painted(desk: &Desk) -> Vec<String> {
+    let mut cache = DesktopCache::default();
+    let desktop = cache.desktop(&desk.wm, &BTreeMap::new(), &BTreeMap::new());
+    let title = |p: &poise_desktop::Placement| p.frame.label.clone();
+    let tiled = |p: &&poise_desktop::Placement| p.plan.states.tiled == Edges::ALL;
+    desktop.placements().filter(tiled).map(title).collect()
+}
+
+/// It is still in front on its way, so it has to be in front of the tiles for a look to draw it so.
+#[test]
+fn what_comes_down_among_the_tiles_is_in_front_of_them_whatever_brings_it_down() {
+    type Down = fn(&mut Desk);
+    let ways: [(&str, &str, Down); 7] = [
+        ("toggle", "", |desk| desk.step("[title=a] floating toggle")),
+        ("undo", "floating disable", |desk| {
+            desk.step("[title=a] floating enable");
+            desk.wm.undo().expect("a step");
+        }),
+        ("end of the desktop", "", |desk| {
+            desk.run("[title=a] floating disable, poise_engine floating");
+            desk.run("workspace other");
+            let window = desk.wm.window_to_node.keys().copied().next().expect("a");
+            desk.wm.apply(WmCommand::FocusWindow(window));
+            desk.run("move container to workspace other, workspace other");
+            desk.run("move container to workspace 1, workspace 1, poise_engine manual");
+        }),
+        ("another workspace", "", |desk| {
+            desk.run("workspace other, poise_engine floating, workspace 1");
+            desk.run("[title=a] floating disable");
+            desk.run("[title=a] move container to workspace other");
+            desk.run("[title=a] move container to workspace 1");
+        }),
+        ("swap", "", |desk| {
+            desk.run("[title=c] mark m; [title=a] focus; swap container with mark m");
+        }),
+        ("a strip", "", |desk| {
+            desk.run("poise_engine scrolling; [title=a] floating disable");
+        }),
+        ("tabs", "", |desk| {
+            desk.run("[title=c] focus; splitv; [title=a] floating disable");
+        }),
+    ];
+    for (name, before, down) in ways {
+        let mut desk = Desk::new();
+        desk.run("workspace 1");
+        for title in ["a", "b", "c"] {
+            desk.app(title);
+        }
+        desk.run("[title=a] floating enable");
+        if !before.is_empty() {
+            desk.run(&format!("[title=a] {before}"));
+        }
+        desk.run("[title=c] focus");
+        down(&mut desk);
+        let order = painted(&desk);
+        assert_eq!(
+            order.last().map(String::as_str),
+            Some("a"),
+            "{name}: {order:?}"
+        );
+    }
+}
+
+/// Another window moves before it is in its place: that one passes over both, and this one is in front of
+/// the rest as before.
+#[test]
+fn what_came_down_stays_in_front_when_another_window_moves() {
+    let mut desk = Desk::new();
+    for title in ["a", "b", "c"] {
+        desk.app(title);
+    }
+    desk.run("[title=a] floating enable; [title=a] floating disable");
+    desk.run("[title=b] focus; move right");
+    assert_eq!(painted(&desk), ["c", "a", "b"]);
+    desk.app("d");
+    assert_eq!(painted(&desk), ["c", "d", "a", "b"]);
+    // Several at once come down in the order they had.
+    desk.run("[title=b] floating enable; [title=c] floating enable; [title=a] floating enable");
+    desk.run("[title=b] focus; [title=c] focus; [title=a] focus");
+    desk.step("[title=\"^[abc]$\"] floating disable");
+    assert_eq!(painted(&desk)[0], "d");
 }

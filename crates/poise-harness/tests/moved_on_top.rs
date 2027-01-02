@@ -327,6 +327,151 @@ fn a_moved_container_is_drawn_above_as_a_whole() {
     );
 }
 
+/// Where the windows are drawn now, by the order they opened: `[x, y, w, h]`.
+fn drawn(comp: &HeadlessCompositor) -> Vec<[f32; 4]> {
+    let v: serde_json::Value = serde_json::from_str(&comp.inspect("overview")).expect("json");
+    let mut windows: Vec<_> = v["windows"].as_array().expect("windows").iter().collect();
+    windows.sort_by_key(|w| w["id"].as_u64());
+    let rect = |w: &serde_json::Value| {
+        [0, 1, 2, 3].map(|i| w["drawn"][i].as_f64().expect("a number") as f32)
+    };
+    windows.into_iter().map(rect).collect()
+}
+
+/// In each frame from now on `a`, which opened first, shows its colour over the whole width that it is
+/// drawn with. Returns how many frames show it over `b`.
+fn frames_with_a_in_front(
+    comp: &HeadlessCompositor,
+    dir: &Frames,
+    label: &str,
+    frames: usize,
+    clients: &mut [&mut Solid],
+) -> usize {
+    let mut over = 0;
+    for i in 0..frames {
+        let frame = dir.capture(comp, &format!("{label}-{i:03}"));
+        let at = drawn(comp);
+        let (a, b) = (at[0], at[1]);
+        let y = ((a[1] + a[3] / 2.0) as u32).min(H - 1);
+        let run = longest_run(&frame, y, Hue::Red) as f32;
+        let seen = (a[0] + a[2]).min(W as f32) - a[0].max(0.0);
+        assert!(
+            run + SLACK as f32 >= seen,
+            "{label} frame {i}: a tile is drawn over {} of its {seen} px: a {a:?}, b {b:?}",
+            seen - run
+        );
+        over += usize::from(a[0] + a[2] > b[0] + 30.0 && b[0] + b[2] > a[0] + 30.0);
+        for c in clients.iter_mut() {
+            c.step();
+        }
+        comp.tick_ms(16.0);
+    }
+    over
+}
+
+/// A floating window becomes a tile. Until it is in its place it is in front of the tile that makes
+/// room for it, also when it floats again halfway.
+#[test]
+fn a_floating_window_that_becomes_a_tile_stays_in_front_until_it_is_there() {
+    let comp = compositor();
+    let dir = frames_dir();
+    let mut a = Solid::open(&comp, "a", Hue::Red);
+    let mut b = Solid::open(&comp, "b", Hue::Blue);
+    settle(&comp, &mut [&mut a, &mut b]);
+    ok(
+        &comp,
+        "[app_id=a] floating enable, move position 500 px 100 px",
+    );
+    settle(&comp, &mut [&mut a, &mut b]);
+    let clients = &mut [&mut a, &mut b];
+    ok(&comp, "[app_id=a] floating disable");
+    let over = frames_with_a_in_front(&comp, &dir, "halfway", 5, clients);
+    assert!(over > 0, "they never overlapped, so the check saw nothing");
+    ok(&comp, "[app_id=a] floating enable");
+    frames_with_a_in_front(&comp, &dir, "back", 5, clients);
+    ok(&comp, "[app_id=a] floating disable");
+    let over = frames_with_a_in_front(&comp, &dir, "down", FRAMES, clients);
+    assert!(over > 0, "they never overlapped, so the check saw nothing");
+}
+
+/// Which surface the pointer is on, once it is at `(x, y)` and a frame shows it there.
+fn pointed_at(comp: &HeadlessCompositor, x: f32, y: f32) -> Option<u64> {
+    ok(comp, &format!("poise_motion_abs {x} {y}"));
+    comp.tick_ms(0.0);
+    let v: serde_json::Value = serde_json::from_str(&comp.inspect("input")).expect("json");
+    v["pointer_focus_surface_id"].as_u64()
+}
+
+/// What the eye sees in front is what the pointer is on, also while the window goes down.
+#[test]
+fn the_pointer_is_on_the_window_that_comes_down_and_not_on_the_tile_below() {
+    let comp = compositor();
+    let mut a = Solid::open(&comp, "a", Hue::Red);
+    let mut b = Solid::open(&comp, "b", Hue::Blue);
+    settle(&comp, &mut [&mut a, &mut b]);
+    ok(
+        &comp,
+        "focus_follows_mouse no; [app_id=a] floating enable, move position 500 px 100 px",
+    );
+    settle(&comp, &mut [&mut a, &mut b]);
+    let middle = |r: [f32; 4]| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let (x, y) = middle(drawn(&comp)[0]);
+    let on_a = pointed_at(&comp, x, y);
+    assert!(on_a.is_some());
+    ok(&comp, "[app_id=a] floating disable");
+    let mut over = 0;
+    for i in 0..FRAMES {
+        for c in [&mut a, &mut b] {
+            c.step();
+        }
+        comp.tick_ms(16.0);
+        let at = drawn(&comp);
+        let (left, right) = (
+            at[0][0].max(at[1][0]),
+            (at[0][0] + at[0][2]).min(at[1][0] + at[1][2]),
+        );
+        let (top, bottom) = (
+            at[0][1].max(at[1][1]),
+            (at[0][1] + at[0][3]).min(at[1][1] + at[1][3]),
+        );
+        if right - left < 30.0 || bottom - top < 30.0 {
+            continue;
+        }
+        over += 1;
+        let on = pointed_at(&comp, (left + right) / 2.0, (top + bottom) / 2.0);
+        assert_eq!(on, on_a, "frame {i}: {at:?}");
+    }
+    assert!(over > 0, "they never overlapped, so the check saw nothing");
+}
+
+/// With reduced motion nothing is on its way: once the apps have drawn, each frame is the last one.
+#[test]
+fn with_reduced_motion_a_window_is_a_tile_at_once() {
+    let comp = compositor();
+    let mut a = Solid::open(&comp, "a", Hue::Red);
+    let mut b = Solid::open(&comp, "b", Hue::Blue);
+    ok(
+        &comp,
+        "poise_reduced_motion on; [app_id=a] floating enable, move position 500 px 100 px",
+    );
+    settle(&comp, &mut [&mut a, &mut b]);
+    let before = drawn(&comp);
+    ok(&comp, "[app_id=a] floating disable");
+    let mut frames = Vec::new();
+    for _ in 0..FRAMES {
+        for c in [&mut a, &mut b] {
+            c.step();
+        }
+        comp.tick_ms(16.0);
+        frames.push(drawn(&comp));
+    }
+    let last = frames.last().expect("a frame").clone();
+    assert_ne!(before, last);
+    for (i, at) in frames.iter().enumerate() {
+        assert!(*at == before || *at == last, "frame {i}: {at:?}");
+    }
+}
+
 /// These tests read bare pixels ([`HeadlessCompositor::capture`]): they are the ones that
 /// `poise_capture_png` saves.
 #[test]
