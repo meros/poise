@@ -557,7 +557,6 @@ fn a_tile_goes_smoothly_to_a_floating_desktop_on_the_next_screen() {
         let rest = d.drawn();
         let to = (W + 600.0, 300.0);
         if by_key {
-            d.run("focus right; focus left; focus right");
             d.run("move right");
         } else {
             d.grab(middle(rest[1]));
