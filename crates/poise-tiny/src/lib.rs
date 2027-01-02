@@ -25,19 +25,20 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 use poise_types::SurfaceId;
-use poise_wayland::{ClientId, Clients, Offer, ScreenInfo};
-use smithay::input::keyboard::{KeyboardHandle, XkbConfig};
+use poise_wayland::{ClientId, Clients, KeyModifiers, KeyboardId, Offer, ScreenInfo};
 use smithay::input::pointer::PointerHandle;
 use smithay::input::{Seat, SeatState};
 use smithay::wayland::compositor::CompositorState;
 use smithay::wayland::shm::ShmState;
 use wayland_server::Display;
+use xkbcommon::xkb;
 
 use surfaces::{AppData, Picture};
 
-/// What it offers, next to what the copy of Smithay has: surfaces, pictures in memory and a seat.
-pub const OFFERS: [Offer; 7] = [
+/// What it offers, next to what the copy of Smithay has: surfaces and pictures in memory.
+pub const OFFERS: [Offer; 8] = [
     Offer::WlDataDeviceManager,
+    Offer::WlSeat,
     Offer::WpFractionalScaleManagerV1,
     Offer::XdgWmBase,
     Offer::XdgWmDialogV1,
@@ -78,10 +79,10 @@ pub struct Tiny {
     compositor: CompositorState,
     shm: ShmState,
     seats: SeatState<Self>,
-    // The library keeps its global by this.
+    // The pointer goes with it.
     _seat: Seat<Self>,
     pointer: PointerHandle<Self>,
-    keyboard: KeyboardHandle<Self>,
+    keys: xkb::State,
 }
 
 /// [`Tiny`] and its connections to the apps.
@@ -96,10 +97,17 @@ impl Server {
         let display = Display::new().expect("a display");
         let handle = display.handle();
         let mut seats = SeatState::new();
-        let mut seat = seats.new_wl_seat(&handle, "seat0");
-        let keyboard = seat.add_keyboard(XkbConfig::default(), 200, 40);
+        let mut seat = seats.new_seat("seat0");
+        // The names are empty: what xkb has without settings.
+        let (context, flags) = (xkb::Context::new(0), xkb::KEYMAP_COMPILE_NO_FLAGS);
+        let keymap = xkb::Keymap::new_from_names(&context, "", "", "", "", None, flags);
+        let keymap = keymap.expect("the keymap");
+        let mut clients = Clients::new(&handle, &OFFERS);
+        clients.set_repeat(40, 200);
+        let text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
+        clients.set_keymap(KeyboardId::SEAT, &text, KeyModifiers::default());
         let tiny = Tiny {
-            clients: Clients::new(&handle, &OFFERS),
+            clients,
             screens: Vec::new(),
             shown: Vec::new(),
             pictures: HashMap::new(),
@@ -110,7 +118,7 @@ impl Server {
             shm: ShmState::new::<Tiny>(&handle, []),
             seats,
             pointer: seat.add_pointer(),
-            keyboard: keyboard.expect("the keymap"),
+            keys: xkb::State::new(&keymap),
             _seat: seat,
         };
         Self { display, tiny }

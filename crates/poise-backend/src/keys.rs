@@ -8,32 +8,24 @@
 
 pub mod emergency;
 
-use std::collections::{HashMap, HashSet};
+mod xkb;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
-use poise_input::{KeyReading, Modifiers, keycode_key};
-use poise_shell::{Effects, Event, Handled, Inhibitor, KeyId, KeyReadings, KeySource};
 use emergency::EmergencyChord;
-use serde_json::json;
+use poise_input::{KeyReading, Modifiers};
+use poise_shell::{Effects, Event, Handled, Inhibitor, KeyId, KeyReadings, KeySource};
 use poise_types::input::DeviceId;
-use poise_wayland::Serial;
-use smithay::backend::input::{KeyState, Keycode};
-use smithay::input::keyboard::{KeyboardHandle, Keysym, xkb};
-use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_v1::{
-    self, ZwpVirtualKeyboardV1,
-};
-use smithay::reexports::wayland_server::backend::{ClientId, ObjectId};
-use smithay::reexports::wayland_server::protocol::wl_keyboard::KeymapFormat;
-use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource};
-use smithay::utils::SERIAL_COUNTER;
-use smithay::wayland::virtual_keyboard::{
-    VirtualKeyboardManagerState, VirtualKeyboardUserData, read_keymap,
-};
+use poise_wayland::{KeyModifiers, KeyboardId};
+use serde_json::json;
 use tracing::{debug, warn};
 
 use crate::clock::monotonic_now;
 use crate::state::PoiseState;
-use crate::take_input::key_state;
+
+pub(crate) use xkb::Keys;
+pub use xkb::LedState;
 
 /// What the backend has to do after a key event from a real keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,44 +35,46 @@ pub enum PhysicalKey {
     EmergencyExit,
 }
 
-/// The virtual keyboards, each with its own keymap and a source number for the shell.
-#[derive(Default)]
+/// The keyboards, and what is down on them.
 pub(crate) struct KeyRouter {
+    /// The one that all real ones share.
+    pub(crate) seat: Keys,
     /// Mouse buttons that are down, and whether clients saw the press.
     buttons: HashMap<u32, bool>,
-    virtual_keyboards: HashMap<ObjectId, VirtualKeyboard>,
+    /// Of the apps that type. Their numbers are those that the shell knows them by.
+    virtual_keyboards: BTreeMap<KeyboardId, Keys>,
     /// The key on its way comes from [`PoiseState::command_key`].
     from_command: bool,
     /// The button that goes to the shell now is one of a real mouse.
     pub(crate) on_mouse: bool,
-    /// The source number the next virtual keyboard gets; the seat keyboard is `KeyId::SEAT`.
-    last_source: KeySource,
     /// Keys that are down.
     down: HashSet<KeyId>,
     /// Keys whose press the client did not get, so it does not get the release either.
     intercepted: HashSet<KeyId>,
-    /// Escape was pressed during a drag of an app; [`PoiseState::finish_key`] ends it.
-    gives_up_drag: bool,
     /// Behind the lock: the locked binding each press used, and the one bound to its release.
     locked_keys: HashMap<KeyId, (Option<usize>, Option<usize>)>,
-    /// What the shell asked for on a key event inside the keyboard's filter, where keyboard focus
-    /// cannot change: it runs once the filter returns ([`PoiseState::finish_key`]).
-    pub(crate) pending_fx: Effects,
-    /// A key event is inside the keyboard's filter.
-    pub(crate) in_filter: bool,
     /// Key events the shell got (`Event::Key`), for the tests of the lock (none behind it).
     pub(crate) to_shell: u64,
     /// Locked bindings the engine matched (`Event::LockedBinding`).
     pub(crate) locked_bindings: u64,
 }
 
-struct VirtualKeyboard {
-    state: xkb::State,
-    modifiers: Modifiers,
-    source: KeySource,
-}
-
 impl KeyRouter {
+    pub(crate) fn new(seat: Keys) -> Self {
+        Self {
+            seat,
+            buttons: HashMap::new(),
+            virtual_keyboards: BTreeMap::new(),
+            from_command: false,
+            on_mouse: false,
+            down: HashSet::new(),
+            intercepted: HashSet::new(),
+            locked_keys: HashMap::new(),
+            to_shell: 0,
+            locked_bindings: 0,
+        }
+    }
+
     /// What is down, by the kernel's codes. A key or button that is stuck shows here.
     pub(crate) fn held_json(&self) -> serde_json::Value {
         let seat = self.down.iter().filter(|k| k.source == KeyId::SEAT);
@@ -93,137 +87,75 @@ impl KeyRouter {
 
     /// The modifiers that each virtual keyboard holds.
     pub(crate) fn virtual_modifiers(&self) -> impl Iterator<Item = (KeySource, Modifiers)> + '_ {
-        let keyboards = self.virtual_keyboards.values();
-        keyboards.map(|kbd| (kbd.source, kbd.modifiers))
+        let keyboards = self.virtual_keyboards.iter();
+        keyboards.map(|(keyboard, keys)| (keyboard.0, keys.held()))
     }
 }
 
-/// The lowercase name that a config can use for `sym`. `None` for uppercase letters: a config
-/// always means the lowercase one, so `Mod4+a` must not match a translated `A`.
-fn bindable_name(sym: Keysym) -> Option<String> {
-    let name = xkb::keysym_get_name(sym);
-    (xkb::keysym_from_name(&name, xkb::KEYSYM_CASE_INSENSITIVE) == sym)
-        .then(|| name.to_ascii_lowercase())
-}
-
-/// Read a key press. `modifiers` are the ones held when the key went down.
-fn read_key(state: &xkb::State, keycode: Keycode, modifiers: Modifiers) -> KeyReadings {
-    let keymap = state.get_keymap();
-    let consumed_mask = state.key_get_consumed_mods(keycode);
-    let unused = |name: &str| {
-        let idx = keymap.mod_get_index(name);
-        idx == xkb::MOD_INVALID || consumed_mask & (1 << idx) == 0
-    };
-    let translated = Modifiers {
-        super_key: modifiers.super_key && unused(xkb::MOD_NAME_LOGO),
-        alt: modifiers.alt && unused(xkb::MOD_NAME_ALT),
-        ctrl: modifiers.ctrl && unused(xkb::MOD_NAME_CTRL),
-        shift: modifiers.shift && unused(xkb::MOD_NAME_SHIFT),
-        mod5: modifiers.mod5 && unused(xkb::MOD_NAME_ISO_LEVEL3_SHIFT),
-    };
-    let mut binding = vec![KeyReading {
-        modifiers,
-        key: keycode_key(keycode.raw()),
-    }];
-    let raw = keymap.key_get_syms_by_level(keycode, state.key_get_layout(keycode), 0);
-    for (syms, modifiers) in [(raw, modifiers), (state.key_get_syms(keycode), translated)] {
-        binding.extend(
-            syms.iter()
-                .filter_map(|s| bindable_name(*s))
-                .map(|key| KeyReading { modifiers, key }),
-        );
+/// How the shell calls a key that the kernel calls `key`.
+const fn id_of(keyboard: KeyboardId, key: u32) -> KeyId {
+    KeyId {
+        source: keyboard.0,
+        code: key.saturating_add(8),
     }
-    let text = xkb::keysym_get_name(state.key_get_one_sym(keycode)).to_ascii_lowercase();
-    KeyReadings {
-        binding,
-        text: KeyReading {
-            modifiers,
-            key: if text == "iso_left_tab" {
-                "tab".to_string()
-            } else {
-                text
-            },
-        },
-    }
-}
-
-fn is_modifier_key(state: &xkb::State, keycode: Keycode) -> bool {
-    state
-        .get_keymap()
-        .key_get_syms_by_level(keycode, state.key_get_layout(keycode), 0)
-        .first()
-        .is_some_and(|s| s.is_modifier_key())
 }
 
 impl PoiseState {
-    pub fn forward_key(&mut self, keycode: Keycode, state: KeyState, time_msec: u32) {
+    /// A key of the seat's keyboard, by the kernel's code.
+    pub fn forward_key(&mut self, key: u32, pressed: bool, time_msec: u32) {
         self.clients.user_acted(self.now_ms());
-        if state == KeyState::Pressed {
+        if pressed {
             self.hide_pointer_for_key();
         }
-        let Some(keyboard) = self.seat.get_keyboard() else {
-            return;
+        self.keys.seat.key(key, pressed);
+        let seat = &self.keys.seat;
+        let before = std::mem::replace(&mut self.current_modifiers, seat.on());
+        // A modifier key does not modify itself: `bindsym Super_L` has no modifier.
+        let held = if seat.is_modifier(key) {
+            before
+        } else {
+            self.current_modifiers
         };
-        let pressed = state == KeyState::Pressed;
-        let to = keyboard.current_focus();
-
-        let (forward, modifiers_changed) =
-            keyboard.input_intercept(self, keycode, state, |poise, mods, handle| {
-                let after = Modifiers {
-                    super_key: mods.logo,
-                    alt: mods.alt,
-                    ctrl: mods.ctrl,
-                    shift: mods.shift,
-                    mod5: mods.iso_level3_shift,
-                };
-                let before = std::mem::replace(&mut poise.current_modifiers, after);
-                let readings = {
-                    let xkb = handle.xkb().lock().unwrap();
-                    // SAFETY: the state is only read, while its lock is held.
-                    let xkb_state = unsafe { xkb.state() };
-                    // A modifier key does not modify itself: `bindsym Super_L` has no modifier.
-                    let held = if is_modifier_key(xkb_state, keycode) {
-                        before
-                    } else {
-                        after
-                    };
-                    read_key(xkb_state, keycode, held)
-                };
-                poise.route_key(KeyId::seat(keycode.raw()), &readings, pressed)
-            });
-        if forward {
-            let serial = self.key_to_app(&keyboard, keycode, state, time_msec, modifiers_changed);
-            if pressed {
-                self.user_acted_on(to.as_ref(), serial.raw().into());
-            }
-        }
-        self.tell_modifiers();
-        self.finish_key();
+        let readings = seat.read(key, held);
+        self.note_keyboard_leds();
+        self.take_key(KeyboardId::SEAT, key, &readings, pressed, time_msec);
         self.tell_layout_switch();
     }
 
-    /// A key is for the app with the keyboard, or for the input method that reads what is typed there.
-    fn key_to_app(
+    /// The shell says whether the app gets the key. What else it wants comes after the key.
+    fn take_key(
         &mut self,
-        keyboard: &KeyboardHandle<Self>,
-        keycode: Keycode,
-        state: KeyState,
+        keyboard: KeyboardId,
+        key: u32,
+        readings: &KeyReadings,
+        pressed: bool,
         time_msec: u32,
-        modifiers_changed: bool,
-    ) -> Serial {
-        let serial = Serial::next();
-        let (key, pressed) = (keycode.raw() - 8, state == KeyState::Pressed);
-        if !(self.clients).key_to_input_method(key, pressed, serial, time_msec) {
-            let serial = serial.raw().into();
-            keyboard.input_forward(self, keycode, state, serial, time_msec, modifiers_changed);
+    ) {
+        let mut fx = std::mem::take(&mut self.effects);
+        if self.route_key(id_of(keyboard, key), readings, pressed, &mut fx) {
+            let to = self.clients.keyboard_focus();
+            let serial = self.clients.key(keyboard, key, pressed, time_msec);
+            if pressed {
+                let to = to.and_then(|to| self.clients.surfaces.object(to)).cloned();
+                self.user_acted_on(to.as_ref(), serial.raw().into());
+            }
         }
-        serial
+        if keyboard == KeyboardId::SEAT {
+            self.tell_modifiers();
+        }
+        self.finish_key(fx);
+    }
+
+    /// Who types hears which modifiers are on, also when the shell took the key.
+    pub(crate) fn tell_modifiers(&mut self) {
+        let now = self.keys.seat.modifiers();
+        self.clients.modifiers(KeyboardId::SEAT, now);
     }
 
     /// A key that a client sent as a command (`poise_key`). The shell hears that nobody pressed it.
-    pub(crate) fn command_key(&mut self, keycode: Keycode, state: KeyState, time_msec: u32) {
+    pub(crate) fn command_key(&mut self, key: u32, pressed: bool, time_msec: u32) {
         self.keys.from_command = true;
-        self.forward_key(keycode, state, time_msec);
+        self.forward_key(key, pressed, time_msec);
         self.keys.from_command = false;
     }
 
@@ -254,7 +186,7 @@ impl PoiseState {
         let ago = Duration::from_millis((now.as_millis() as u32).wrapping_sub(time_msec).into());
         let at = (ago < Duration::from_secs(1)).then(|| now.saturating_sub(ago));
         self.resize_times.borrow_mut().input(at);
-        self.forward_key((code + 8).into(), key_state(pressed), time_msec);
+        self.forward_key(code, pressed, time_msec);
         self.resize_times.borrow_mut().input(None);
         self.pending_vt_switch
             .take()
@@ -312,45 +244,27 @@ impl PoiseState {
         }
         // A gesture the shell holds loses its fingers too.
         self.cancel_shell_gesture(self.now_ms() as u32);
-        let Some(keyboard) = self.seat.get_keyboard() else {
-            return;
-        };
         let time = self.now_ms() as u32;
-        for keycode in keyboard.pressed_keys() {
-            let forward = !self.keys.intercepted.remove(&KeyId::seat(keycode.raw()));
-            let (_, modifiers_changed) =
-                keyboard.input_intercept(self, keycode, KeyState::Released, |_, _, _| ());
-            if forward {
-                self.key_to_app(
-                    &keyboard,
-                    keycode,
-                    KeyState::Released,
-                    time,
-                    modifiers_changed,
-                );
+        for key in self.keys.seat.down().clone() {
+            self.keys.seat.key(key, false);
+            if !self.keys.intercepted.remove(&id_of(KeyboardId::SEAT, key)) {
+                self.clients.key(KeyboardId::SEAT, key, false, time);
             }
         }
         self.tell_modifiers();
+        self.note_keyboard_leds();
         self.current_modifiers = Modifiers::NONE;
     }
 
-    /// Run what the shell asked for on the last key event, now that the keyboard's filter is
-    /// done (contract 1).
-    pub fn finish_key(&mut self) {
-        self.with_shell(|shell, me| {
-            let mut fx = std::mem::take(&mut me.keys.pending_fx);
-            me.finish_shell_call(shell, &mut fx);
-            me.keys.pending_fx = fx;
-        });
+    /// Do what the shell asked for with a key ([`Self::route_key`]), now that the app has it.
+    pub fn finish_key(&mut self, mut fx: Effects) {
+        self.with_shell(|shell, me| me.finish_shell_call(shell, &mut fx));
+        self.effects = fx;
         self.after_shell_call();
-        if std::mem::take(&mut self.keys.gives_up_drag) {
-            self.cancel_app_drag();
-        }
     }
 
-    /// Give the shell an event from inside the keyboard's filter; its effects wait for
-    /// [`Self::finish_key`].
-    fn shell_event_in_filter(&mut self, event: &Event) -> Handled {
+    /// Tell the shell of a key. What it asks for stays in `fx`.
+    fn tell_shell(&mut self, event: &Event, fx: &mut Effects) -> Handled {
         match event {
             Event::Key { .. } => {
                 self.keys.to_shell += 1;
@@ -360,20 +274,19 @@ impl PoiseState {
             _ => {}
         }
         self.sync_world_seat();
-        self.keys.in_filter = true;
-        let handled = self.with_shell(|shell, me| {
-            let mut fx = std::mem::take(&mut me.keys.pending_fx);
-            let handled = shell.event(me, event, &mut fx);
-            me.keys.pending_fx = fx;
-            handled
-        });
-        self.keys.in_filter = false;
-        handled
+        self.with_shell(|shell, me| shell.event(me, event, fx))
     }
 
     /// Decide whether the client gets a key event. The shell decides, except behind the lock:
     /// there no key reaches the shell, and the engine matches the locked bindings itself.
-    pub fn route_key(&mut self, id: KeyId, readings: &KeyReadings, pressed: bool) -> bool {
+    /// [`Self::finish_key`] has to follow with `fx`.
+    pub fn route_key(
+        &mut self,
+        id: KeyId,
+        readings: &KeyReadings,
+        pressed: bool,
+        fx: &mut Effects,
+    ) -> bool {
         if pressed {
             self.keys.down.insert(id);
         } else {
@@ -381,7 +294,7 @@ impl PoiseState {
         }
         let held = self.input_held;
         if self.is_session_locked() {
-            return self.route_locked_key(id, readings, pressed, held);
+            return self.route_locked_key(id, readings, pressed, held, fx);
         }
         // Escape gives up the drag that an app is in the middle of.
         let escapes = |r: &KeyReading| r.key.eq_ignore_ascii_case("escape");
@@ -389,8 +302,8 @@ impl PoiseState {
             && self.app_drag_runs()
             && (escapes(&readings.text) || readings.binding.iter().any(escapes))
         {
-            self.keys.gives_up_drag = true;
             self.keys.intercepted.insert(id);
+            self.cancel_app_drag();
             return false;
         }
         let inhibitor = self.focused_inhibitor_state();
@@ -406,7 +319,7 @@ impl PoiseState {
             from_device: id.source == KeyId::SEAT && !self.keys.from_command,
             held,
         };
-        let handled = self.shell_event_in_filter(&event).is_handled();
+        let handled = self.tell_shell(&event, fx).is_handled();
         if pressed {
             if handled {
                 self.keys.intercepted.insert(id);
@@ -428,6 +341,7 @@ impl PoiseState {
         readings: &KeyReadings,
         pressed: bool,
         held: bool,
+        fx: &mut Effects,
     ) -> bool {
         let find = |on_release: bool, readings: &[KeyReading]| {
             readings.iter().find_map(|r| {
@@ -448,7 +362,7 @@ impl PoiseState {
                     pressed: true,
                     held,
                 };
-                let _ = self.shell_event_in_filter(&event);
+                let _ = self.tell_shell(&event, fx);
                 return false;
             }
             // While held nobody sees where the key would go, its release included.
@@ -468,7 +382,7 @@ impl PoiseState {
                 pressed: false,
                 held,
             };
-            let _ = self.shell_event_in_filter(&event);
+            let _ = self.tell_shell(&event, fx);
         }
         forward
     }
@@ -520,156 +434,67 @@ impl PoiseState {
         }
     }
 
-    fn update_virtual_keymap(&mut self, id: ObjectId, request: &zwp_virtual_keyboard_v1::Request) {
-        let zwp_virtual_keyboard_v1::Request::Keymap { format, fd, size } = request else {
+    /// An app types on a keyboard with this keymap.
+    pub(crate) fn virtual_keymap(&mut self, keyboard: KeyboardId, keymap: String) {
+        let Some(keys) = Keys::from_text(keymap) else {
+            debug!(
+                ?keyboard,
+                "the keymap of a virtual keyboard does not compile"
+            );
             return;
         };
-        let Ok(fd) = fd.try_clone() else {
+        (self.clients).set_keymap(keyboard, &keys.text(), keys.modifiers());
+        self.keys.virtual_keyboards.insert(keyboard, keys);
+    }
+
+    /// Virtual keyboards (`wtype`, on-screen keyboards) trigger bindings like real ones, as in sway. An input
+    /// method hands real keys on this way.
+    pub(crate) fn virtual_key(
+        &mut self,
+        keyboard: KeyboardId,
+        key: u32,
+        pressed: bool,
+        time_msec: u32,
+    ) {
+        self.clients.user_acted(self.now_ms());
+        if pressed {
+            self.hide_pointer_for_key();
+        }
+        let Some(keys) = self.keys.virtual_keyboards.get(&keyboard) else {
             return;
         };
-        if *format != KeymapFormat::XkbV1 as u32 {
+        let readings = keys.read(key, keys.held());
+        self.take_key(keyboard, key, &readings, pressed, time_msec);
+    }
+
+    pub(crate) fn virtual_modifiers(&mut self, keyboard: KeyboardId, now: KeyModifiers) {
+        let Some(keys) = self.keys.virtual_keyboards.get_mut(&keyboard) else {
             return;
+        };
+        let before = keys.held();
+        keys.set_modifiers(now);
+        let changed = keys.held() != before;
+        let now = keys.modifiers();
+        if changed && !self.is_session_locked() {
+            self.deliver(&Event::ModifiersChanged);
         }
-        match read_keymap(fd, *size as usize) {
-            Ok(keymap) => {
-                let source = match self.keys.virtual_keyboards.get(&id) {
-                    Some(old) => old.source,
-                    None => {
-                        self.keys.last_source += 1;
-                        self.keys.last_source
-                    }
-                };
-                let keyboard = VirtualKeyboard {
-                    state: xkb::State::new(&keymap),
-                    modifiers: Modifiers::NONE,
-                    source,
-                };
-                self.keys.virtual_keyboards.insert(id, keyboard);
-            }
-            Err(err) => debug!("the keymap of a virtual keyboard: {err}"),
-        }
-    }
-}
-
-/// Virtual keyboards (`wtype`, on-screen keyboards) trigger bindings like real ones, as in sway.
-/// Smithay's own handler only sends their keys to the focused client, so it runs after this one,
-/// for the keys no binding took.
-impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for PoiseState {
-    fn request(
-        state: &mut Self,
-        client: &Client,
-        keyboard: &ZwpVirtualKeyboardV1,
-        request: zwp_virtual_keyboard_v1::Request,
-        data: &VirtualKeyboardUserData<Self>,
-        dh: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        let id = keyboard.id();
-        let mut routed = false;
-        match &request {
-            zwp_virtual_keyboard_v1::Request::Keymap { .. } => {
-                state.update_virtual_keymap(id, &request);
-            }
-            zwp_virtual_keyboard_v1::Request::Modifiers {
-                mods_depressed,
-                mods_latched,
-                mods_locked,
-                group,
-            } => {
-                let mut changed = false;
-                if let Some(kbd) = state.keys.virtual_keyboards.get_mut(&id) {
-                    kbd.state.update_mask(
-                        *mods_depressed,
-                        *mods_latched,
-                        *mods_locked,
-                        0,
-                        0,
-                        *group,
-                    );
-                    let held = |name: &str| {
-                        kbd.state.mod_name_is_active(
-                            name,
-                            xkb::STATE_MODS_DEPRESSED | xkb::STATE_MODS_LATCHED,
-                        )
-                    };
-                    let now = Modifiers {
-                        super_key: held(xkb::MOD_NAME_LOGO),
-                        alt: held(xkb::MOD_NAME_ALT),
-                        ctrl: held(xkb::MOD_NAME_CTRL),
-                        shift: held(xkb::MOD_NAME_SHIFT),
-                        mod5: held(xkb::MOD_NAME_ISO_LEVEL3_SHIFT),
-                    };
-                    changed = std::mem::replace(&mut kbd.modifiers, now) != now;
-                }
-                if changed && !state.is_session_locked() {
-                    state.deliver(&Event::ModifiersChanged);
-                }
-            }
-            zwp_virtual_keyboard_v1::Request::Key {
-                key, state: down, ..
-            } => {
-                state.clients.user_acted(state.now_ms());
-                if *down == 1 {
-                    state.hide_pointer_for_key();
-                }
-                if let Some(kbd) = state.keys.virtual_keyboards.get(&id) {
-                    // evdev code -> XKB keycode (+8).
-                    let keycode = Keycode::new(key.saturating_add(8));
-                    let readings = read_key(&kbd.state, keycode, kbd.modifiers);
-                    let key = KeyId {
-                        source: kbd.source,
-                        code: keycode.raw(),
-                    };
-                    routed = true;
-                    if !state.route_key(key, &readings, *down == 1) {
-                        state.finish_key();
-                        return;
-                    }
-                }
-            }
-            _ => {}
-        }
-        if let zwp_virtual_keyboard_v1::Request::Key { state: 1, .. } = &request
-            && let Some(keyboard) = state.seat.get_keyboard()
-        {
-            // An input method hands real keys on this way. Smithay gives the key a later serial.
-            let to = keyboard.current_focus();
-            state.user_acted_on(to.as_ref(), SERIAL_COUNTER.next_serial());
-        }
-        <VirtualKeyboardManagerState as Dispatch<_, _, Self>>::request(
-            state, client, keyboard, request, data, dh, data_init,
-        );
-        if routed {
-            state.finish_key();
-        }
+        self.clients.modifiers(keyboard, now);
     }
 
-    fn destroyed(
-        state: &mut Self,
-        client: ClientId,
-        keyboard: &ZwpVirtualKeyboardV1,
-        data: &VirtualKeyboardUserData<Self>,
-    ) {
-        if let Some(kbd) = state.keys.virtual_keyboards.remove(&keyboard.id()) {
-            let gone: Vec<KeyId> = state
-                .keys
-                .down
-                .iter()
-                .copied()
-                .filter(|k| k.source == kbd.source)
-                .collect();
-            for key in gone {
-                state.release_key_held(key);
-                state.keys.intercepted.remove(&key);
-            }
-            state.world.set_modifiers(kbd.source, Modifiers::NONE);
-            if kbd.modifiers != Modifiers::NONE && !state.is_session_locked() {
-                state.deliver(&Event::ModifiersChanged);
-            }
+    pub(crate) fn virtual_keyboard_gone(&mut self, keyboard: KeyboardId) {
+        let Some(keys) = self.keys.virtual_keyboards.remove(&keyboard) else {
+            return;
+        };
+        let down = self.keys.down.iter().copied();
+        let gone: Vec<KeyId> = down.filter(|k| k.source == keyboard.0).collect();
+        for key in gone {
+            self.release_key_held(key);
+            self.keys.intercepted.remove(&key);
         }
-        <VirtualKeyboardManagerState as Dispatch<_, _, Self>>::destroyed(
-            state, client, keyboard, data,
-        );
+        self.world.set_modifiers(keyboard.0, Modifiers::NONE);
+        if keys.held() != Modifiers::NONE && !self.is_session_locked() {
+            self.deliver(&Event::ModifiersChanged);
+        }
     }
 }
 
@@ -677,30 +502,30 @@ impl PoiseState {
     /// What has the seat keyboard, for `poisectl debug dump`: `keyboard_focus` names the surface
     /// keys go to (a window, a layer surface, a lock surface, a popup).
     pub(crate) fn keyboard_debug_json(&self) -> serde_json::Value {
-        let Some(keyboard) = self.seat.get_keyboard() else {
+        let Some(id) = self.clients.keyboard_focus() else {
             return serde_json::Value::Null;
         };
-        keyboard.current_focus().map_or(serde_json::Value::Null, |surface| {
-            let id = self.clients.surfaces.id(&surface);
-            if let Some(window) = self.window_of(&surface) {
-                json!({ "kind": "window", "window": window.raw(), "alive": surface.is_alive() })
-            } else if let Some(layer) = self.layer_of(&surface) {
-                json!({
-                    "kind": "layer",
-                    "namespace": layer.namespace,
-                    "layer": format!("{:?}", layer.layer).to_ascii_lowercase(),
-                    "interactivity": format!("{:?}", layer.keyboard_interactivity).to_ascii_lowercase(),
-                    "mapped": layer.mapped,
-                    "alive": surface.is_alive(),
-                })
-            } else if id.is_some_and(|id| self.lock_screens.shows(id)) {
-                json!({ "kind": "lock", "alive": surface.is_alive() })
-            } else if let Some(popup) = id.and_then(|id| self.popups.popups.get(&id)) {
-                let window = popup.window.map(poise_types::WindowId::raw);
-                json!({ "kind": "popup", "window": window, "alive": surface.is_alive() })
-            } else {
-                json!({ "kind": "other", "alive": surface.is_alive() })
-            }
-        })
+        let Some(surface) = self.clients.surfaces.object(id) else {
+            return json!({ "kind": "other", "alive": false });
+        };
+        if let Some(window) = self.window_of(surface) {
+            json!({ "kind": "window", "window": window.raw(), "alive": true })
+        } else if let Some(layer) = self.layer_of(surface) {
+            json!({
+                "kind": "layer",
+                "namespace": layer.namespace,
+                "layer": format!("{:?}", layer.layer).to_ascii_lowercase(),
+                "interactivity": format!("{:?}", layer.keyboard_interactivity).to_ascii_lowercase(),
+                "mapped": layer.mapped,
+                "alive": true,
+            })
+        } else if self.lock_screens.shows(id) {
+            json!({ "kind": "lock", "alive": true })
+        } else if let Some(popup) = self.popups.popups.get(&id) {
+            let window = popup.window.map(poise_types::WindowId::raw);
+            json!({ "kind": "popup", "window": window, "alive": true })
+        } else {
+            json!({ "kind": "other", "alive": true })
+        }
     }
 }

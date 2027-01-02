@@ -109,7 +109,7 @@ fn apps_hear_before_the_frame_is_drawn() {
 /// The shell says only of a press whether it takes the key; the engine keeps back its release.
 #[test]
 fn the_client_gets_the_release_of_the_presses_it_got() {
-    use poise_shell::{KeyId, KeyReading, KeyReadings, Modifiers};
+    use poise_shell::{Effects, KeyId, KeyReading, KeyReadings, Modifiers};
     let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
     shell(&mut state).takes = Some((Modifiers::SUPER, "q"));
     let (bound, free) = (KeyId::seat(24), KeyId::seat(25));
@@ -122,8 +122,9 @@ fn the_client_gets_the_release_of_the_presses_it_got() {
             binding: vec![reading.clone()],
             text: reading,
         };
-        let forwarded = state.route_key(id, &readings, pressed);
-        state.finish_key();
+        let mut fx = Effects::new();
+        let forwarded = state.route_key(id, &readings, pressed, &mut fx);
+        state.finish_key(fx);
         forwarded
     };
     assert!(!key(bound, Modifiers::SUPER, "q", true), "a binding");

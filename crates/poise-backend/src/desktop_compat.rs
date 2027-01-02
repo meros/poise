@@ -164,18 +164,8 @@ impl PoiseState {
 
     /// XKB layout descriptions of the seat keyboard (e.g. `["Swedish"]`) and the active index,
     /// for Sway `GET_INPUTS` (`xkb_layout_names`, read by waybar `sway/language`).
-    pub fn xkb_layout_names(&mut self) -> (Vec<String>, usize) {
-        let Some(keyboard) = self.seat.get_keyboard() else {
-            return (Vec::new(), 0);
-        };
-        keyboard.with_xkb_state(self, |ctx| {
-            let xkb = ctx.xkb().lock().expect("xkb lock");
-            let names = xkb
-                .layouts()
-                .map(|l| xkb.layout_name(l).to_string())
-                .collect();
-            (names, xkb.active_layout().0 as usize)
-        })
+    pub fn xkb_layout_names(&self) -> (Vec<String>, usize) {
+        (self.keys.seat.layouts(), self.keys.seat.layout() as usize)
     }
 
     /// Task bars see the windows as they are. One that shows nothing yet, or no more, is not there,

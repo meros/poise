@@ -28,6 +28,7 @@ poise-wayland = { workspace = true }
 poise-shell-i3 = { workspace = true, features = ["ai"] }
 libc = { workspace = true }
 smithay = { workspace = true }
+xkbcommon = { workspace = true }
 tempfile = { workspace = true }
 wayland-client = { workspace = true }
 wayland-protocols = { workspace = true }

@@ -68,17 +68,11 @@ impl PoiseState {
                 .and_then(|id| self.world.output(id))
                 .map(|o| o.usable)
                 .unwrap_or_else(|| self.output_rect());
-            let kb_focus_surface_id = self
-                .seat
-                .get_keyboard()
-                .and_then(|kb| kb.current_focus())
-                .and_then(|s| self.clients.surfaces.id(&s))
-                .map(|sid| sid.0);
-            let kb_focus_layer_ns = self
-                .seat
-                .get_keyboard()
-                .and_then(|kb| kb.current_focus())
-                .and_then(|s| self.layer_of(&s))
+            let kb_focus = self.clients.keyboard_focus();
+            let kb_focus_surface_id = kb_focus.map(|id| id.0);
+            let kb_focus_layer_ns = kb_focus
+                .and_then(|id| self.clients.surfaces.object(id))
+                .and_then(|s| self.layer_of(s))
                 .map(|l| l.namespace.clone());
             let mut layers: Vec<_> = self
                 .layer_surfaces

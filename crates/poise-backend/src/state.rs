@@ -436,22 +436,20 @@ impl PoiseState {
         let input_protocols = InputProtocolState::new(&display_handle, &config.input);
         let desktop_compat = DesktopCompatState::default();
 
-        let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
+        let mut seat = seat_state.new_seat("seat0");
         let keyboard = config.input.for_device("", "keyboard");
         let input_devices = crate::input_devices::InputDevices::new(&keyboard);
-        let (rate, delay) = crate::input_devices::repeat_of(&keyboard);
-        let keymap = keyboard.keymap();
-        let xkb = crate::input_devices::xkb_config(&keymap);
-        if let Err(err) = seat.add_keyboard(xkb, delay, rate) {
-            warn!("custom XKB config failed ({err}); falling back to default US layout");
-            let _ = seat.add_keyboard(Default::default(), 200, 35);
-        }
+        // A keymap file is read below, with everything in place.
+        let names = poise_shell::input_settings::KeymapSettings {
+            file: None,
+            ..keyboard.keymap()
+        };
+        let mut keys =
+            crate::input_devices::keys_of(&names).unwrap_or_else(crate::keys::Keys::fallback);
+        let capslock = keyboard.xkb_capslock.unwrap_or_default();
+        keys.set_locks(capslock, config.input.xkb_numlock);
+        let keyboard_leds = crate::keyboard_leds::KeyboardLeds::new(keys.lights());
         seat.add_pointer();
-        let keyboard_leds = crate::keyboard_leds::KeyboardLeds::new(
-            seat.get_keyboard().as_ref(),
-            config.input.xkb_numlock,
-            keyboard.xkb_capslock.unwrap_or_default(),
-        );
 
         let wallpaper = config.wallpaper.wallpaper();
         // Decoded while the GPU and the outputs start, so the first frame does not wait for it.
@@ -523,7 +521,7 @@ impl PoiseState {
             pointer_screen: None,
             pointer_rebase: PointerRebase::default(),
             current_modifiers: Modifiers::NONE,
-            keys: crate::keys::KeyRouter::default(),
+            keys: crate::keys::KeyRouter::new(keys),
             screen_input: ScreenInput::default(),
             cursor_status: CursorImageStatus::default_named(),
             x11_pointers: x11_pointer::X11Pointers::default(),

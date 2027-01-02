@@ -356,12 +356,8 @@ impl PoiseState {
         self.suspension.restore(snapshot.suspended);
         self.restore_keep_ready(snapshot.keep_ready);
         self.restore_keyboard_locks(snapshot.settings.caps_lock, snapshot.settings.num_lock);
-        if snapshot.xkb_layout > 0
-            && let Some(keyboard) = self.seat.get_keyboard()
-        {
-            keyboard.with_xkb_state(self, |mut xkb| {
-                xkb.set_layout(smithay::input::keyboard::Layout(snapshot.xkb_layout));
-            });
+        if snapshot.xkb_layout > 0 {
+            self.keys.seat.set_layout(snapshot.xkb_layout);
             self.tell_modifiers();
         }
         let pointer = Point::new(snapshot.pointer.0, snapshot.pointer.1);
@@ -623,7 +619,7 @@ impl PoiseState {
     /// the next Poise would take the capability away from apps that heard of it
     /// (`screen_device_removed` says why it must not go).
     fn has_unsaved_touchscreen(&self) -> bool {
-        self.seat.get_touch().is_some()
+        self.clients.has_touchscreen()
             && self.host.as_ref().is_some_and(|h| {
                 h.settled && !h.gone && h.last.as_ref().is_none_or(|last| !last.touchscreen)
             })
@@ -681,9 +677,9 @@ impl PoiseState {
             next_window_id: Some(self.world.next_window_id()),
             window_token: Some(self.world.window_token().to_owned()),
             shell,
-            xkb_layout: self.xkb_layout_names().1 as u32,
+            xkb_layout: self.keys.seat.layout(),
             pointer: (self.pointer_pos.x, self.pointer_pos.y),
-            touchscreen: self.seat.get_touch().is_some(),
+            touchscreen: self.clients.has_touchscreen(),
             suspended: self.suspension.told(),
             outputs_off: self
                 .world

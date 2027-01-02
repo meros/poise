@@ -11,7 +11,6 @@ use poise_harness::HeadlessCompositor;
 use poise_harness::input_client::InputTestClient;
 use poise_harness::wait;
 use poise_ipc::MessageType;
-use smithay::input::keyboard::xkb;
 use tempfile::TempDir;
 use wayland_client::protocol::{wl_keyboard, wl_registry, wl_seat};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
@@ -19,6 +18,7 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
     zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
 };
+use xkbcommon::xkb;
 
 // evdev codes, named after what a Swedish keyboard prints on the key.
 const K1: u32 = 2;

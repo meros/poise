@@ -1,6 +1,7 @@
 //! What the [`Clients`] are told from outside that is for more than one protocol, and who has them.
 
-use wayland_server::Client;
+use wayland_server::protocol::{wl_pointer::WlPointer, wl_touch::WlTouch};
+use wayland_server::{Client, DataInit, New};
 
 pub use crate::protocols::Clients;
 
@@ -23,6 +24,12 @@ pub trait ClientHost: Sized + 'static {
 
     /// An app did something. Commands to [`Self::clients`] may be given in here.
     fn client_event(&mut self, event: ClientEvent);
+
+    /// `client` gets the pointer. Until #290 the copy of Smithay has it.
+    fn make_pointer(&mut self, client: &Client, id: New<WlPointer>, new: &mut DataInit<'_, Self>);
+
+    /// The same for the touchscreen, which the host has until then.
+    fn make_touch(&mut self, client: &Client, id: New<WlTouch>, new: &mut DataInit<'_, Self>);
 }
 
 impl<H: Host> Clients<H> {

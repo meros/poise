@@ -10,7 +10,7 @@ use wayland_server::{
         },
         wl_surface::WlSurface,
     },
-    Client, Dispatch, DisplayHandle, Resource, Weak,
+    Client, DataInit, Dispatch, DisplayHandle, New, Resource, Weak,
 };
 
 use crate::{
@@ -47,6 +47,24 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
     /// the keyboard capability.
     pub fn from_resource(seat: &WlPointer) -> Option<Self> {
         seat.data::<PointerUserData<D>>()?.handle.clone()
+    }
+
+    /// An app asks the seat for its pointer.
+    pub fn make_wl_pointer(
+        &self,
+        client_scale: Arc<AtomicF64>,
+        id: New<WlPointer>,
+        data_init: &mut DataInit<'_, D>,
+    ) where
+        D: Dispatch<WlPointer, PointerUserData<D>>,
+        <D as SeatHandler>::PointerFocus: WaylandFocus,
+    {
+        let data = PointerUserData {
+            handle: Some(self.clone()),
+            client_scale,
+        };
+        let pointer = data_init.init(id, data);
+        self.wl_pointer.new_pointer::<D>(pointer);
     }
 
     /// Return all raw [`WlPointer`] instances for a particular [`Client`]

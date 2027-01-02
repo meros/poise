@@ -33,17 +33,11 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::pointer_constraints::PointerConstraintsState;
 use smithay::wayland::pointer_gestures::PointerGesturesState;
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
-use smithay::wayland::virtual_keyboard::{
-    VirtualKeyboardManagerGlobalData, VirtualKeyboardManagerState,
-};
 use smithay::{delegate_pointer_constraints, delegate_pointer_gestures, delegate_relative_pointer};
 use tracing::info;
 
-use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
-
 use crate::input_devices::axis_source;
 use crate::state::PoiseState;
-use crate::take_input::key_state;
 
 pub use constraints::{ActiveConstraint, ConstraintKind};
 pub use gestures::GestureOwner;
@@ -51,7 +45,6 @@ pub use ime::{Chooser, place_ime_popup};
 
 /// Protocol globals and runtime state for the dogfood input protocols.
 pub struct InputProtocolState {
-    pub virtual_keyboard: VirtualKeyboardManagerState,
     pub pointer_constraints: PointerConstraintsState,
     pub relative_pointer: RelativePointerManagerState,
     pub pointer_gestures: PointerGesturesState,
@@ -64,9 +57,7 @@ pub struct InputProtocolState {
     /// Last absolute device position, used to turn absolute motion into relative deltas while
     /// the pointer is locked (nested backend, tablets).
     pub last_absolute: Option<Point>,
-    /// Keyboard focus as last reported by `SeatHandler::focus_changed` (the keyboard handle is
-    /// locked during that callback, so it cannot be queried there). While a menu has the keys, what
-    /// the menu hangs from.
+    /// What has the keyboard, and while a menu has the keys, what the menu hangs from.
     pub keyboard_focus: Option<WlSurface>,
     /// Surfaces whose inhibitor the user suspended with the escape combo.
     pub suspended_inhibitors: HashSet<SurfaceId>,
@@ -87,11 +78,6 @@ impl InputProtocolState {
         input: &InputConfig,
     ) -> Self {
         Self {
-            // Input injection is privileged: hidden from sandboxed (Flatpak) clients.
-            virtual_keyboard: VirtualKeyboardManagerState::new::<PoiseState, _>(
-                display,
-                crate::desktop_compat::is_unsandboxed,
-            ),
             pointer_constraints: PointerConstraintsState::new::<PoiseState>(display),
             relative_pointer: RelativePointerManagerState::new::<PoiseState>(display),
             pointer_gestures: PointerGesturesState::new::<PoiseState>(display),
@@ -136,6 +122,18 @@ impl PoiseState {
             InputEvent::ShortcutsGivenBack(surface) => {
                 self.input_protocols.suspended_inhibitors.remove(&surface);
             }
+            InputEvent::VirtualKeymap { keyboard, keymap } => self.virtual_keymap(keyboard, keymap),
+            InputEvent::VirtualKey {
+                keyboard,
+                key,
+                pressed,
+                time_ms,
+            } => self.virtual_key(keyboard, key, pressed, time_ms),
+            InputEvent::VirtualModifiers {
+                keyboard,
+                modifiers,
+            } => self.virtual_modifiers(keyboard, modifiers),
+            InputEvent::VirtualKeyboardGone(keyboard) => self.virtual_keyboard_gone(keyboard),
             InputEvent::TextCursorMoved => self.place_choosers(),
             InputEvent::ChooserOpened(surface) => self.chooser_opened(surface),
             InputEvent::ChooserClosed(surface) => self.chooser_closed(surface),
@@ -173,8 +171,7 @@ impl PoiseState {
     // Keyboard focus hook + keyboard-shortcuts inhibitor.
     // ---------------------------------------------------------------------------------------
 
-    /// Called from `SeatHandler::focus_changed` (the keyboard handle is locked there: never call
-    /// back into it from this method).
+    /// The keyboard went to `focused`.
     pub fn on_keyboard_focus_changed(&mut self, focused: Option<&WlSurface>) {
         // An open menu ends nothing that its window or panel holds.
         let owner = focused.map(|s| self.keys_owner(s));
@@ -268,8 +265,7 @@ impl PoiseState {
                 Some(ok())
             }
             "poise_key" if nums.len() == 2 => {
-                // evdev code -> XKB keycode (+8).
-                self.command_key((nums[0] as u32 + 8).into(), key_state(nums[1] != 0.0), t);
+                self.command_key(nums[0] as u32, nums[1] != 0.0, t);
                 Some(ok())
             }
             "poise_button" if nums.len() == 2 => {
@@ -448,13 +444,6 @@ fn gesture_update(dx: f64, dy: f64, scale: f64, rotation: f64) -> GesturePhase {
 // Smithay handler impls + delegates.
 // -------------------------------------------------------------------------------------------
 
-// Not `delegate_virtual_keyboard_manager!`: `crate::keys` handles the keyboards themselves.
-smithay::reexports::wayland_server::delegate_global_dispatch!(PoiseState: [
-    ZwpVirtualKeyboardManagerV1: VirtualKeyboardManagerGlobalData
-] => VirtualKeyboardManagerState);
-smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
-    ZwpVirtualKeyboardManagerV1: ()
-] => VirtualKeyboardManagerState);
 delegate_pointer_constraints!(PoiseState);
 delegate_relative_pointer!(PoiseState);
 delegate_pointer_gestures!(PoiseState);

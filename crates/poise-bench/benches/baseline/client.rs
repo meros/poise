@@ -8,7 +8,6 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use smithay::input::keyboard::xkb;
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
@@ -32,6 +31,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 use crate::screen;
 use crate::window_view::poise_window_view_manager_v1::PoiseWindowViewManagerV1;
 use crate::window_view::poise_window_view_v1::PoiseWindowViewV1;
+use xkbcommon::xkb;
 
 #[derive(Default)]
 struct Globals {

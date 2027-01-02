@@ -94,11 +94,11 @@ impl App {
     }
 }
 
+/// Returns the number of something that the app does with the keyboard.
 fn focus(desk: &mut Desk, app: Option<&App>) -> Serial {
-    let serial = Serial::next();
     let surface = app.map(|app| app.surface);
-    (desk.host.clients).focus_keyboard(surface, serial, desk.host.now);
-    serial
+    (desk.host.clients).focus_keyboard(surface, desk.host.now);
+    Serial::next()
 }
 
 /// What `app` copied as `source` gets to who has `offer`, if it does.
@@ -192,8 +192,7 @@ fn the_newest_copy_counts() {
     let mut app = App::new(&mut desk, CLIPBOARD);
     let mut before = App::new(&mut desk, CLIPBOARD);
     let first = focus(&mut desk, Some(&before));
-    let second = Serial::next();
-    focus(&mut desk, Some(&app));
+    let second = focus(&mut desk, Some(&app));
     let (a, b, c) = (
         before.source(&[TEXT]),
         app.source(&[TEXT]),

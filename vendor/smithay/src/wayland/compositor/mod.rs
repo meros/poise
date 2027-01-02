@@ -664,7 +664,8 @@ impl CompositorClientState {
         self.scale_override.load(Ordering::Acquire)
     }
 
-    pub(crate) fn clone_client_scale(&self) -> Arc<AtomicF64> {
+    /// The scale of the client, for an object that its seat makes.
+    pub fn clone_client_scale(&self) -> Arc<AtomicF64> {
         self.scale_override.clone()
     }
 }

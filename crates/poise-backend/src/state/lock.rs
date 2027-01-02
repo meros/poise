@@ -17,7 +17,7 @@ use poise_wayland::{LockEvent, NewPicture};
 use smithay::backend::renderer::buffer_dimensions;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point as SmithayPoint, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point as SmithayPoint};
 use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes, with_states};
 use smithay::wayland::viewporter::ViewportCachedState;
 use tracing::{debug, info, warn};
@@ -119,7 +119,7 @@ impl PoiseState {
         // A gesture the shell holds ends, as cancelled.
         self.cancel_shell_gesture(self.now_ms() as u32);
         self.drop_lock_surfaces();
-        self.set_lock_keyboard_focus(None);
+        self.give_keyboard(None);
         self.move_pointer_to_lock_surface();
         self.scene.damage.mark_full();
         self.sync_scene(0.0);
@@ -163,7 +163,7 @@ impl PoiseState {
         shown.retain(|_, s| *s != surface);
         shown.insert(screen, surface);
         if self.focused_output().or(self.primary_output_id) == Some(screen) {
-            self.set_lock_keyboard_focus(Some(object));
+            self.give_keyboard(Some(&object));
         } else {
             self.keep_keyboard_on_lock();
         }
@@ -236,8 +236,11 @@ impl PoiseState {
             .filter_map(|(screen, s)| Some((*screen, objects.object(*s)?)))
             .filter(|(_, object)| object.is_alive())
             .collect();
-        let now = self.seat.get_keyboard().and_then(|k| k.current_focus());
-        if now.is_some_and(|now| shown.iter().any(|(_, object)| **object == now)) {
+        let now = self
+            .clients
+            .keyboard_focus()
+            .and_then(|now| objects.object(now));
+        if now.is_some_and(|now| shown.iter().any(|(_, object)| *object == now)) {
             return;
         }
         let focused = self.focused_output().or(self.primary_output_id);
@@ -245,15 +248,7 @@ impl PoiseState {
             .iter()
             .min_by_key(|(screen, _)| (Some(*screen) != focused, *screen));
         let next = next.map(|(_, object)| (*object).clone());
-        self.set_lock_keyboard_focus(next);
-    }
-
-    fn set_lock_keyboard_focus(&mut self, surface: Option<WlSurface>) {
-        let serial = SERIAL_COUNTER.next_serial();
-        if let Some(keyboard) = self.seat.get_keyboard() {
-            keyboard.set_focus(self, surface.clone(), serial);
-        }
-        self.keyboard_went_to(surface.as_ref(), serial);
+        self.give_keyboard(next.as_ref());
     }
 
     pub(crate) fn lock_surface_focus_at(

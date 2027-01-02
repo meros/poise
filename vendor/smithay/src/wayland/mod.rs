@@ -57,4 +57,3 @@ pub mod seat;
 pub mod shm;
 pub mod single_pixel_buffer;
 pub mod viewporter;
-pub mod virtual_keyboard;

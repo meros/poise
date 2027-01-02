@@ -1,8 +1,7 @@
-//! Surfaces, their pictures and the seat, as far as the copy of Smithay still has them. What is here is
+//! Surfaces, their pictures and the pointer, as far as the copy of Smithay still has them. What is here is
 //! what #290, #291 and #292 take away.
 
 use poise_types::SurfaceId;
-use poise_wayland::Serial;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::wayland::buffer::BufferHandler;
@@ -11,13 +10,16 @@ use smithay::wayland::compositor::{
     SubsurfaceCachedState, SurfaceAttributes, TraversalAction, with_states,
     with_surface_tree_upward,
 };
+use smithay::wayland::seat::PointerUserData;
 use smithay::wayland::shm::{BufferData, ShmHandler, ShmState, with_buffer_contents};
 use wayland_server::backend::ClientData;
 use wayland_server::protocol::wl_buffer::WlBuffer;
 use wayland_server::protocol::wl_callback::WlCallback;
+use wayland_server::protocol::wl_pointer::WlPointer;
 use wayland_server::protocol::wl_shm::Format;
 use wayland_server::protocol::wl_surface::WlSurface;
-use wayland_server::{Client, Resource};
+use wayland_server::protocol::wl_touch::{self, WlTouch};
+use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource};
 
 use crate::Tiny;
 
@@ -152,33 +154,30 @@ impl Tiny {
             })
         })
     }
-
-    /// The keyboard goes to `surface`, or nowhere.
-    pub(crate) fn give_keyboard(&mut self, surface: Option<SurfaceId>) {
-        let object = surface
-            .and_then(|s| self.clients.surfaces.object(s))
-            .cloned();
-        let keyboard = self.keyboard.clone();
-        if keyboard.current_focus() == object {
-            return;
-        }
-        let serial = Serial::next();
-        keyboard.set_focus(self, object, serial.raw().into());
-        // After the keyboard: toolkits take what is copied as for the window that has it.
-        self.clients.focus_keyboard(surface, serial, self.now_ms);
-    }
 }
 
 impl SeatHandler for Tiny {
-    type KeyboardFocus = WlSurface;
     type PointerFocus = WlSurface;
-    type TouchFocus = WlSurface;
 
     fn seat_state(&mut self) -> &mut SeatState<Self> {
         &mut self.seats
     }
 
     fn cursor_image(&mut self, _: &Seat<Self>, _: CursorImageStatus) {}
+}
+
+/// An app can ask for a touchscreen where there is none. It hears nothing.
+impl Dispatch<WlTouch, ()> for Tiny {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WlTouch,
+        _: wl_touch::Request,
+        (): &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
 }
 
 impl BufferHandler for Tiny {
@@ -192,5 +191,5 @@ impl ShmHandler for Tiny {
 }
 
 smithay::delegate_compositor!(Tiny);
-smithay::delegate_seat!(Tiny);
 smithay::delegate_shm!(Tiny);
+wayland_server::delegate_dispatch!(Tiny: [WlPointer: PointerUserData<Tiny>] => SeatState<Tiny>);

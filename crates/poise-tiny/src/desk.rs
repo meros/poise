@@ -1,11 +1,11 @@
 //! What the user does, and who gets it.
 
 use poise_types::{OutputId, SurfaceId};
-use poise_wayland::ScreenInfo;
-use smithay::backend::input::{ButtonState, KeyState};
-use smithay::input::keyboard::FilterResult;
+use poise_wayland::{KeyModifiers, KeyboardId, ScreenInfo};
+use smithay::backend::input::ButtonState;
 use smithay::input::pointer::{ButtonEvent, MotionEvent};
 use smithay::utils::SERIAL_COUNTER;
+use xkbcommon::xkb;
 
 use crate::{Screen, Shown, Tiny};
 
@@ -121,7 +121,7 @@ impl Tiny {
     }
 
     fn focus(&mut self, window: SurfaceId) {
-        self.give_keyboard(Some(window));
+        self.clients.focus_keyboard(Some(window), self.now_ms);
         for shown in self.shown.clone() {
             let has_it = shown.surface == window;
             self.clients
@@ -164,15 +164,20 @@ impl Tiny {
 
     /// A key, with the kernel's number.
     pub fn key(&mut self, key: u32, down: bool) {
-        let keyboard = self.keyboard.clone();
-        let state = if down {
-            KeyState::Pressed
+        let time = self.now_ms as u32;
+        self.clients.key(KeyboardId::SEAT, key, down, time);
+        let way = if down {
+            xkb::KeyDirection::Down
         } else {
-            KeyState::Released
+            xkb::KeyDirection::Up
         };
-        let (serial, time) = (SERIAL_COUNTER.next_serial(), self.now_ms as u32);
-        keyboard.input::<(), _>(self, (key + 8).into(), state, serial, time, |_, _, _| {
-            FilterResult::Forward
-        });
+        self.keys.update_key((key + 8).into(), way);
+        let modifiers = KeyModifiers {
+            held: self.keys.serialize_mods(xkb::STATE_MODS_DEPRESSED),
+            latched: self.keys.serialize_mods(xkb::STATE_MODS_LATCHED),
+            locked: self.keys.serialize_mods(xkb::STATE_MODS_LOCKED),
+            layout: self.keys.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE),
+        };
+        self.clients.modifiers(KeyboardId::SEAT, modifiers);
     }
 }

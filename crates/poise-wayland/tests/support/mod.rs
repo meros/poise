@@ -18,10 +18,10 @@ use smithay::wayland::compositor::{
 use wayland_server::backend::{ClientData, ClientId};
 use wayland_server::protocol::wl_buffer::WlBuffer;
 use wayland_server::protocol::wl_pointer::WlPointer;
-use wayland_server::protocol::wl_seat::{self, WlSeat};
 use wayland_server::protocol::wl_shm::{self, WlShm};
 use wayland_server::protocol::wl_shm_pool::{self, WlShmPool};
 use wayland_server::protocol::wl_surface::WlSurface;
+use wayland_server::protocol::wl_touch::WlTouch;
 use wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource,
 };
@@ -60,6 +60,14 @@ impl ClientHost for TestHost {
 
     fn client_event(&mut self, event: ClientEvent) {
         self.heard.push(event);
+    }
+
+    fn make_pointer(&mut self, _: &Client, id: New<WlPointer>, new: &mut DataInit<'_, Self>) {
+        new.init(id, ());
+    }
+
+    fn make_touch(&mut self, _: &Client, id: New<WlTouch>, new: &mut DataInit<'_, Self>) {
+        new.init(id, ());
     }
 }
 
@@ -120,7 +128,7 @@ impl CompositorHandler for TestHost {
 
 smithay::delegate_compositor!(TestHost);
 
-// Until #290 and #291: a seat and buffers that an app can name. Nothing here looks at them.
+// Until #290 and #291: pointers, touchscreens and buffers that an app can name. Nothing here looks at them.
 
 /// Objects of these can be there. Each request that makes another object says which.
 macro_rules! stubs {
@@ -151,8 +159,8 @@ macro_rules! stubs {
 }
 
 stubs! {
-    WlSeat, wl_seat::Request::GetPointer { id } => id;
     WlPointer;
+    WlTouch;
     WlShm, wl_shm::Request::CreatePool { id, .. } => id;
     WlShmPool, wl_shm_pool::Request::CreateBuffer { id, .. } => id;
     WlBuffer;
@@ -177,7 +185,7 @@ macro_rules! stub_globals {
     };
 }
 
-stub_globals!(WlSeat, WlShm);
+stub_globals!(WlShm);
 
 /// The ways to take three things away: each of them first, and each second.
 pub const fn orders() -> [[usize; 3]; 6] {
@@ -247,18 +255,10 @@ pub struct Desk {
 
 impl Desk {
     pub fn new() -> Self {
-        let desk = Self::offering(Offer::ALL);
-        desk.seat();
-        desk
+        Self::offering(Offer::ALL)
     }
 
-    /// Apps have a seat to name from now on.
-    pub fn seat(&self) {
-        let handle = self.display.handle();
-        handle.create_global::<TestHost, WlSeat, ()>(5, ());
-    }
-
-    /// A server with `offers`, pictures in memory and no seat.
+    /// A server with `offers`, and pictures in memory.
     pub fn offering(offers: &[Offer]) -> Self {
         let display = Display::new().expect("display");
         let handle = display.handle();

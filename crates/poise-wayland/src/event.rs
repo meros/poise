@@ -9,8 +9,8 @@ use wayland_server::Client;
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
 use crate::{
-    CaptureId, CaptureSource, ClientId, HeadWish, ImageId, LayoutId, PictureId, PictureWhen,
-    Positioner, Sandbox, Scroll, Serial, Token, ToplevelAct, WindowWish,
+    CaptureId, CaptureSource, ClientId, HeadWish, ImageId, KeyModifiers, KeyboardId, LayoutId,
+    PictureId, PictureWhen, Positioner, Sandbox, Scroll, Serial, Token, ToplevelAct, WindowWish,
 };
 
 /// Something an app did.
@@ -122,6 +122,27 @@ pub enum InputEvent {
     ChooserOpened(SurfaceId),
     /// It does so no more. The surface can be gone.
     ChooserClosed(SurfaceId),
+    /// An app types on a keyboard of its own, which has this keymap. The answer is
+    /// [`Clients::set_keymap`](crate::Clients::set_keymap), or nothing if it is none. Without one the app may
+    /// not type.
+    VirtualKeymap {
+        keyboard: KeyboardId,
+        keymap: String,
+    },
+    /// A key of it, by the kernel's code. For the app that is to get it: [`Clients::key`](crate::Clients::key).
+    VirtualKey {
+        keyboard: KeyboardId,
+        key: u32,
+        pressed: bool,
+        time_ms: u32,
+    },
+    /// The same with [`Clients::modifiers`](crate::Clients::modifiers).
+    VirtualModifiers {
+        keyboard: KeyboardId,
+        modifiers: KeyModifiers,
+    },
+    /// It is gone. The app with the keyboard has heard that what it held came up.
+    VirtualKeyboardGone(KeyboardId),
 }
 
 impl From<InputEvent> for ClientEvent {

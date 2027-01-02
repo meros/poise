@@ -11,7 +11,8 @@ use smithay::wayland::compositor::{get_role, give_role};
 use wayland_server::protocol::wl_keyboard::KeyState;
 use wayland_server::{DataInit, Resource};
 
-use super::keyboard::{KeyModifiers, Keyboard};
+use super::keyboard::KeyModifiers;
+use super::keymap::{For, Keymap};
 use super::text_input::{Text, say};
 use super::writing::Area;
 use crate::dispatch::{Audience, Call, Global, Host, Interface, Plain};
@@ -55,9 +56,11 @@ struct Keys {
 }
 
 impl Keys {
-    fn keymap(&mut self, keyboard: &Keyboard) {
+    fn keymap(&mut self, keymap: &Keymap) {
         self.modifiers = None;
-        keyboard.send_keymap(|format, fd, size| self.object.keymap(format, fd, size));
+        keymap.send(For::One, |format, fd, size| {
+            self.object.keymap(format, fd, size)
+        });
     }
 
     fn modifiers(&mut self, now: KeyModifiers, serial: Serial) {
@@ -116,10 +119,16 @@ impl InputMethod {
         }
     }
 
-    /// The keyboard has another keymap. Its modifiers follow.
-    pub(super) fn keymap_changed(&mut self, keyboard: &Keyboard) {
+    /// It has the keyboard: it hears the keys instead of the app.
+    pub(super) const fn has_keys(&self) -> bool {
+        self.keys.is_some()
+    }
+
+    /// The keyboard has another keymap, and these modifiers in it.
+    pub(super) fn keymap_changed(&mut self, keymap: &Keymap, modifiers: KeyModifiers) {
         if let Some(keys) = &mut self.keys {
-            keys.keymap(keyboard);
+            keys.keymap(keymap);
+            keys.modifiers(modifiers, Serial::next());
         }
     }
 
@@ -141,7 +150,7 @@ impl<H> Clients<H> {
     /// want it, and the key is for the app with the keyboard.
     ///
     /// Who heard a key go down hears it come up. Behind the lock the app gets them all: they are a password.
-    pub fn key_to_input_method(
+    pub(super) fn key_to_input_method(
         &mut self,
         key: u32,
         pressed: bool,
@@ -264,7 +273,9 @@ impl Interface for wire::ZwpInputMethodV2 {
                         object,
                         modifiers: None,
                     };
-                    keys.keymap(&clients.keyboard);
+                    if let Some(keymap) = clients.keyboard.keymap() {
+                        keys.keymap(keymap);
+                    }
                     keys.modifiers(clients.keyboard.modifiers(), Serial::next());
                     clients.input_method.keys = Some(keys);
                 }

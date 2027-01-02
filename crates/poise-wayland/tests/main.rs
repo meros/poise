@@ -15,6 +15,7 @@ mod global_shortcuts;
 mod idle_inhibit;
 mod idle_notify;
 mod input_method;
+mod keyboard;
 mod layer_shell;
 mod lock;
 mod menus;
