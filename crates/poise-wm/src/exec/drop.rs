@@ -1,14 +1,12 @@
 //! The drop of a dragged tile: [`WmCommand::DropWindow`](crate::command::WmCommand::DropWindow).
 
-use poise_math::{Point, Rect};
-
 use super::CommandResult;
 use crate::command::{CommandError, Direction};
 use crate::id::{NodeId, WindowId, WorkspaceId};
 use crate::layout::{Put, Spot};
 use crate::state::{ContainerChange, WmEvent, WmState};
 use crate::tiled_drop::Drop;
-use crate::tree::LayoutMode;
+use crate::tree::{FloatReason, LayoutMode};
 
 impl WmState {
     /// Put `window` where `to` says. On a workspace that is shown it gets the focus; the user
@@ -24,24 +22,10 @@ impl WmState {
             return Err(CommandError::failed("No such window"));
         };
         if self.is_scratchpad_hidden(id) && self.is_floating_toplevel(id) {
-            self.take_out(id, to, events).ok_or_else(gone)?;
-        }
-        if self.is_in_hand(id) {
-            // It has no place that another window could take: first it is a tile there.
-            let there = match to {
-                Drop::Tile { ws, .. } | Drop::Float { ws, .. } => Some(ws),
-                Drop::Tree { container, .. } => self.workspace_of(container),
-                Drop::NewWorkspace(_) => None,
-            };
-            if let Some(ws) = there.filter(|ws| self.workspaces.contains_key(ws)) {
-                self.move_to_workspace_node(id, ws);
-            }
-            if self.is_in_hand(id) {
-                self.set_floating(id, false, events);
-            }
+            self.take_out(id, to).ok_or_else(gone)?;
         }
         let tiled = matches!(to, Drop::Tile { .. } | Drop::Tree { .. });
-        if tiled && !self.is_draggable_tile(window) {
+        if tiled && self.floats_anywhere(id) {
             return Err(CommandError::failed("Only a tiled window can be dropped"));
         }
         if !self.is_carriable(window) {
@@ -49,57 +33,23 @@ impl WmState {
         }
         let from = self.workspace_of(id).ok_or_else(gone)?;
         let old_parent = self.parent(id);
-        match to {
-            Drop::Tile { ws, at } => {
-                if !self.workspaces.contains_key(&ws) {
-                    return Err(gone());
-                }
-                if ws != from && at == Spot::New && self.floats_at(id, ws) {
-                    self.move_to_workspace_node(id, ws);
-                } else if let Put::Refused(why) = self.put_tile(id, ws, at) {
-                    return Err(CommandError::failed(why));
-                }
-            }
-            Drop::Tree { container, side } => {
-                let ws = self.workspace_of(container).ok_or_else(gone)?;
-                if container == id || self.is_floating(container) {
-                    return Err(gone());
-                }
-                if self.is_workspace_root(container) {
-                    self.enter(id, ws, side.opposite(), true);
-                } else if self.is_tree_seen(ws) {
-                    self.drop_beside(id, container, side);
-                } else {
-                    return Err(gone());
-                }
-            }
-            Drop::NewWorkspace(output) => {
-                if !self.outputs.contains_key(&output) || self.is_sticky(id) {
-                    return Err(gone());
-                }
-                let name = self.free_workspace_name(output);
-                let ws = self.create_workspace_on(name, output);
-                self.move_to_workspace_node(id, ws);
-            }
-            Drop::Float { ws, x, y } => {
-                if !self.is_floating_toplevel(id) || !self.workspaces.contains_key(&ws) {
-                    return Err(gone());
-                }
-                if ws != from {
-                    // It follows the user on its output, whatever workspace that shows.
-                    if self.is_sticky(id) && !self.is_workspace_shown(ws) {
-                        return Err(gone());
-                    }
-                    self.move_to_workspace_node(id, ws);
-                }
-                // On another workspace it may be a tile.
-                if self.is_floating_toplevel(id) {
-                    let size = self.floating_place(id).size();
-                    let at = Point::new(x as f32, y as f32);
-                    self.set_floating_outer(id, Rect::from_origin_size(at, size));
-                    self.raise_floating(id);
-                }
-            }
+        // What is sticky follows the user on its output, whatever workspace that shows.
+        let follows = match to {
+            Drop::NewWorkspace(_) => false,
+            Drop::Float { ws, .. } => ws == from || self.is_workspace_shown(ws),
+            _ => true,
+        };
+        if self.is_sticky(id) && !follows {
+            return Err(gone());
+        }
+        if matches!(to, Drop::Float { .. })
+            && let Some(c) = self.containers.get_mut(&id)
+        {
+            // Dragged away it has its own size.
+            c.maximised = false;
+        }
+        if let Put::Refused(why) = self.put_at(id, to) {
+            return Err(CommandError::failed(why));
         }
         let now = self.workspace_of(id).ok_or_else(gone)?;
         self.stay_after_move(id, (from, old_parent), now, events);
@@ -115,22 +65,20 @@ impl WmState {
         Ok(())
     }
 
-    /// Take `id` out of the scratchpad for good, to the workspace that `to` is on: it is a tile there,
-    /// or floats where everything does.
-    fn take_out(&mut self, id: NodeId, to: Drop, events: &mut Vec<WmEvent>) -> Option<()> {
+    /// Take `id` out of the scratchpad for good, to the workspace that `to` is on. Nobody lets it float
+    /// from then on.
+    fn take_out(&mut self, id: NodeId, to: Drop) -> Option<()> {
         let ws = match to {
             Drop::Tile { ws, .. } | Drop::Float { ws, .. } => ws,
-            Drop::Tree { container, .. } => self.workspace_of(container)?,
+            Drop::Tree { container, .. } | Drop::After(container) | Drop::Into(container) => {
+                self.workspace_of(container)?
+            }
             Drop::NewWorkspace(output) => self.outputs.get(&output)?.active_workspace,
         };
-        let floats = self.workspaces.get(&ws)?.floats;
+        self.workspaces.get(&ws)?;
         self.scratchpad.retain(|n| *n != id);
         self.rehome_hidden(id, ws);
-        if floats {
-            self.float_on(ws, id, None);
-        } else {
-            self.set_floating(id, false, events);
-        }
+        self.containers.get_mut(&id)?.float_reason = FloatReason::Desktop;
         Some(())
     }
 
@@ -166,8 +114,7 @@ impl WmState {
         self.detach(id);
         self.reset_size(id);
         let Some(root) = self.root_of(ws).filter(|r| !self.children(*r).is_empty()) else {
-            self.add_tiling(ws, id);
-            return;
+            return self.come_to(id, ws, usize::MAX);
         };
         let layout = self.layout_of(root).unwrap_or(LayoutMode::SplitH);
         if !(layout.is_split() && layout.is_parallel_to(side)) {

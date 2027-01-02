@@ -8,7 +8,9 @@ use poise_types::Privacy;
 use super::WmState;
 use super::event::{ClosedWindow, ClosedWorkspace, ContainerContext, ShownBorder, WmEvent};
 use crate::id::{NodeId, WindowId, WorkspaceId};
+use crate::tiled_drop::Drop;
 use crate::tree::{AgentAnnotation, Container, LayoutMode, WindowMeta};
+use crate::tree_ops::Way;
 
 /// Optional generic placement and metadata overrides when opening a new managed window.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -263,8 +265,17 @@ impl WmState {
         self.containers
             .insert(id, Container::new_leaf(id, ws, meta));
         self.window_to_node.insert(window, id);
-        if in_hand || self.floats_at(id, ws) {
-            self.float_on(ws, id, size);
+        let size = size.filter(|s| s.w > 0.0 && s.h > 0.0);
+        if let Some(size) = size {
+            // For when it floats, now or later.
+            let place = self.centred(id, ws, size);
+            if let Some(c) = self.containers.get_mut(&id) {
+                c.floating_rect = place;
+            }
+        }
+        if in_hand {
+            let at = self.a_free_place(id, ws);
+            self.put_at(id, Drop::Float { ws, at });
             return id;
         }
         let root = self.workspaces[&ws].root;
@@ -275,12 +286,7 @@ impl WmState {
         } else {
             Some(focused).filter(|f| *f != root && *f != id)
         };
-        match near {
-            Some(near) => self.add_sibling(near, id, true),
-            None => {
-                self.add_tiling(ws, id);
-            }
-        }
+        self.arrive(id, ws, near.map_or(Way::Sent, Way::After));
         id
     }
 
@@ -323,7 +329,7 @@ impl WmState {
             .or(own);
         if let Some(size) = size {
             let rect = self.centred(node_id, ws_id, self.framed_size(node_id, size));
-            self.place_floating(node_id, rect, &mut events);
+            self.place_floating(node_id, rect, rect.center(), &mut events);
         }
         self.finish_changes(&mut events);
         events
@@ -369,16 +375,10 @@ impl WmState {
             return events;
         }
         let parent = self.parent(id);
-        let top = self.toplevel(id);
-        if hidden && top != id {
-            // Take it out of the hidden container that it is in.
-            self.add_tiling(dst, id);
-        } else if hidden {
+        if hidden {
             self.scratchpad.retain(|n| *n != id);
-            self.add_floating(dst, id);
-        } else {
-            self.move_to_workspace_node(id, dst);
         }
+        self.arrive(id, dst, Way::Sent);
         if let Some(parent) = parent {
             self.reap_empty(parent);
         }

@@ -7,7 +7,9 @@ use super::{CommandResult, Target};
 use crate::command::CommandError;
 use crate::id::{NodeId, OutputId, WorkspaceId};
 use crate::state::{ContainerChange, WmEvent, WmState};
-use crate::tree::{Container, FloatReason, FullscreenMode, LayoutMode};
+use crate::tiled_drop::Drop;
+use crate::tree::{FloatReason, FullscreenMode, LayoutMode};
+use crate::tree_ops::Way;
 
 /// Smallest floating container (sway `floating_minimum_size`).
 pub const FLOATING_MIN: (f32, f32) = (75.0, 50.0);
@@ -22,6 +24,20 @@ fn centered(within: Rect, w: f32, h: f32) -> Rect {
         within.y + (within.h - h) / 2.0,
         w,
         h,
+    )
+}
+
+/// Where `rect` is in the area `new` when its middle is at the same part of that as it was of `old`.
+pub(crate) fn carried(rect: Rect, old: Rect, new: Rect) -> Rect {
+    if old.is_empty() {
+        return centered(new, rect.w, rect.h);
+    }
+    let center = rect.center();
+    Rect::new(
+        new.x + (center.x - old.x) * new.w / old.w - rect.w / 2.0,
+        new.y + (center.y - old.y) * new.h / old.h - rect.h / 2.0,
+        rect.w,
+        rect.h,
     )
 }
 
@@ -109,7 +125,7 @@ impl WmState {
     }
 
     /// The floating container that the pointer holds, if it still floats.
-    fn held_floating(&self) -> Option<NodeId> {
+    pub(crate) fn held_floating(&self) -> Option<NodeId> {
         self.active_floating_drag
             .filter(|top| self.is_floating_toplevel(*top) && !self.is_scratchpad_hidden(*top))
     }
@@ -303,8 +319,7 @@ impl WmState {
             && !waits
             && let Some(to) = to
         {
-            self.add_floating(to, top);
-            self.remember_area(top);
+            self.hold_over(top, to);
             self.pending.dirty_layout.remove(&ws);
             self.pending.dirty_layout.remove(&to);
             if let Some(focused) = self.focused_node
@@ -381,8 +396,9 @@ impl WmState {
         let rect = snapped;
         let covered = |wm: &Self, ws| wm.fullscreen_on(ws).is_some();
         let was_covered = self.workspace_at(rect).is_some_and(|to| covered(self, to));
-        self.place_floating(top, rect, &mut events);
-        if !self.is_floating_toplevel(top) {
+        let point = self.pointer.unwrap_or_else(|| rect.center());
+        self.place_floating(top, rect, point, &mut events);
+        if !self.is_floating_toplevel(top) || self.is_in_hand(top) {
             // Dropped on a workspace where it is a tile.
             self.finish_changes(&mut events);
             return events;
@@ -446,8 +462,7 @@ impl WmState {
             c.maximised = home.maximised;
         }
         if from != home.workspace {
-            self.add_floating(home.workspace, top);
-            self.remember_area(top);
+            self.arrive(top, home.workspace, Way::AsItIs);
             if let Some(focused) = self.focused_node
                 && (focused == top || self.has_ancestor(focused, top))
             {
@@ -466,10 +481,8 @@ impl WmState {
 
     /// Where a container without a size of its own floats: half the width and three quarters of
     /// the height of its workspace.
-    fn default_floating_rect(&self, id: NodeId) -> Rect {
-        let area = self
-            .workspace_of(id)
-            .map_or(Rect::ZERO, |ws| self.workspace_area(ws));
+    pub(crate) fn default_floating_rect(&self, ws: WorkspaceId) -> Rect {
+        let area = self.workspace_area(ws);
         let (min, max) = self.floating_limits();
         centered(
             area,
@@ -536,8 +549,14 @@ impl WmState {
     }
 
     /// Move a floating container, its title bar included, to `rect`. It goes to the workspace of
-    /// the output that its center is on, or nearest to.
-    pub(crate) fn place_floating(&mut self, id: NodeId, rect: Rect, events: &mut Vec<WmEvent>) {
+    /// the output that its center is on, or nearest to. Where it is a tile, it goes where `point` is.
+    pub(crate) fn place_floating(
+        &mut self,
+        id: NodeId,
+        rect: Rect,
+        point: Point,
+        events: &mut Vec<WmEvent>,
+    ) {
         let Some(ws) = (self.containers.get(&id).filter(|c| c.floating)).map(|c| c.workspace)
         else {
             return;
@@ -547,22 +566,20 @@ impl WmState {
             return;
         }
         self.mark_dirty(ws);
-        self.follow_place(id, ws, rect, events);
-        // On another workspace it may be a tile.
-        if !self.floats_at(id, self.containers[&id].workspace) {
-            self.set_floating(id, false, events);
-        }
-    }
-
-    /// The floating container `id` of `ws` goes to the workspace that is shown where it is now.
-    fn follow_place(&mut self, id: NodeId, ws: WorkspaceId, rect: Rect, events: &mut Vec<WmEvent>) {
         let on_output = self.workspaces.get(&ws).is_some_and(|w| w.output.is_some());
-        let Some(to) = self.workspace_at(rect).filter(|to| on_output && *to != ws) else {
+        let to = self.workspace_at(rect).filter(|_| on_output).unwrap_or(ws);
+        let corner = self.floating_place(id).origin();
+        self.arrive(id, to, Way::At { corner, point });
+        if !self.is_floating_toplevel(id) {
+            self.announce(id, ContainerChange::Floating, events);
+        } else if to == ws {
             return;
-        };
-        self.add_floating(to, id);
-        self.remember_area(id);
-        if let Some(focused) = self.focused_node
+        } else if self.workspace_of(id) != Some(to) {
+            // No spot among the tiles is below the point.
+            self.hold_over(id, to);
+        }
+        if to != ws
+            && let Some(focused) = self.focused_node
             && (focused == id || self.has_ancestor(focused, id))
         {
             // What has the focus is in sight.
@@ -573,77 +590,20 @@ impl WmState {
         }
     }
 
-    /// Whether the container `id` floats on `ws`: what floats for the user, a dialog and what is
-    /// in the scratchpad do so everywhere, others where windows float. The only place that
-    /// decides it for a window that comes from somewhere else.
-    pub(crate) fn floats_at(&self, id: NodeId, ws: WorkspaceId) -> bool {
-        let asked =
-            |c: &Container| c.floating && (c.float_reason == FloatReason::Asked || c.sticky);
-        self.scratchpad.contains(&id)
-            || self.containers.get(&id).is_some_and(asked)
-            || self.workspaces.get(&ws).is_some_and(|ws| ws.floats)
+    /// The pointer has the floating container `id` over `ws`. It floats there as long as it is in the
+    /// hand, whatever it will be once it is let go.
+    fn hold_over(&mut self, id: NodeId, ws: WorkspaceId) {
+        let at = self.floating_place(id).origin();
+        self.put_at(id, Drop::Float { ws, at });
     }
 
-    /// `poise_engine floating` on `ws`, or its end: then what floats there for the desktop only is a
-    /// tile again.
-    pub(crate) fn set_floats(&mut self, ws: WorkspaceId, on: bool, events: &mut Vec<WmEvent>) {
-        let Some(workspace) = self.workspaces.get_mut(&ws) else {
-            return;
-        };
-        workspace.floats = on;
-        for id in workspace.floating.clone() {
-            if !self.floats_at(id, ws) {
-                self.set_floating(id, false, events);
-            }
+    /// `poise_engine floating` on `ws`, or its end: then what floats there for the desktop only is in
+    /// no hand and a tile again, as the change ends.
+    pub(crate) fn set_floats(&mut self, ws: WorkspaceId, on: bool) {
+        if let Some(workspace) = self.workspaces.get_mut(&ws) {
+            workspace.floats = on;
+            self.mark_dirty(ws);
         }
-        self.mark_dirty(ws);
-    }
-
-    /// Put `id` on the floating desktop `ws`, with its content as large as `size`, or as it was
-    /// when it last floated.
-    pub(crate) fn float_on(&mut self, ws: WorkspaceId, id: NodeId, size: Option<Size>) {
-        let before = self.containers.get(&id).map(|c| c.floating_rect.size());
-        let is_size = |s: &Size| s.w > 0.0 && s.h > 0.0;
-        self.add_floating(ws, id);
-        if let Some(c) = self.containers.get_mut(&id) {
-            c.float_reason = FloatReason::Desktop;
-        }
-        let size = size.filter(is_size).or(before.filter(is_size));
-        let outer = match size {
-            Some(size) => self.framed_size(id, size),
-            None => self.default_floating_rect(id).size(),
-        };
-        let area = self.workspace_area(ws);
-        let outer = Size::new(outer.w.min(area.w), outer.h.min(area.h));
-        self.set_floating_outer(id, self.cascade(ws, id, outer));
-    }
-
-    /// Where a window of `size` goes on `ws`: in the middle, or a step down and to the right of
-    /// each window that is there already.
-    fn cascade(&self, ws: WorkspaceId, id: NodeId, size: Size) -> Rect {
-        const STEP: f32 = 32.0;
-        let area = self.workspace_area(ws);
-        let middle = centered(area, size.w, size.h);
-        let others: Vec<Rect> = self.workspaces[&ws]
-            .floating
-            .iter()
-            .filter(|n| **n != id)
-            .map(|n| self.floating_place(*n))
-            .collect();
-        // Past the edge it goes on from the other side.
-        let along = |start: f32, at: f32, room: f32| start + (at - start) % (room + 1.0).max(1.0);
-        (0..64)
-            .map(|step| {
-                let by = STEP * step as f32;
-                let x = along(area.x, middle.x + by, area.w - size.w);
-                let y = along(area.y, middle.y + by, area.h - size.h);
-                Rect::new(x, y, size.w, size.h)
-            })
-            .find(|at| {
-                let hides = |o: &Rect| (o.x - at.x).abs() < STEP && (o.y - at.y).abs() < STEP;
-                !others.iter().any(hides)
-            })
-            .unwrap_or(middle)
     }
 
     /// `poise_maximize`: a floating container fills the space that the panels leave, or has its own
@@ -679,7 +639,7 @@ impl WmState {
         };
         let work = self.work_area(ws);
         if own.w >= work.w * 0.95 && own.h >= work.h * 0.95 {
-            self.set_floating_outer(id, self.default_floating_rect(id));
+            self.set_floating_outer(id, self.default_floating_rect(ws));
             if let Some(c) = self.containers.get_mut(&id) {
                 c.maximised = true;
             }
@@ -705,18 +665,7 @@ impl WmState {
         let Some(c) = self.containers.get_mut(&id) else {
             return;
         };
-        let r = c.floating_rect;
-        c.floating_rect = if old.is_empty() {
-            centered(new, r.w, r.h)
-        } else {
-            let center = r.center();
-            Rect::new(
-                new.x + (center.x - old.x) * new.w / old.w - r.w / 2.0,
-                new.y + (center.y - old.y) * new.h / old.h - r.h / 2.0,
-                r.w,
-                r.h,
-            )
-        };
+        c.floating_rect = carried(c.floating_rect, old, new);
         let ws = c.workspace;
         // Or the scratchpad would carry it over once more.
         self.remember_area(id);
@@ -730,7 +679,7 @@ impl WmState {
     }
 
     /// Note which output a scratchpad container is on, for when it is shown on another one.
-    fn remember_area(&mut self, id: NodeId) {
+    pub(crate) fn remember_area(&mut self, id: NodeId) {
         let area = self.output_rect_of(id);
         if let Some(c) = self.containers.get_mut(&id) {
             c.scratchpad_area = area;
@@ -785,13 +734,13 @@ impl WmState {
         } else if c.is_leaf() && !c.floating_rect.is_empty() {
             self.floating_place(id)
         } else {
-            self.default_floating_rect(id)
+            self.default_floating_rect(c.workspace)
         }
     }
 
     /// Put the tiled container `id` right above the floating container `fixed`, so that it floats
     /// too.
-    pub(super) fn float_beside(&mut self, fixed: NodeId, id: NodeId) {
+    pub(crate) fn float_beside(&mut self, fixed: NodeId, id: NodeId) {
         let rect = self.place_to_float(id);
         self.add_sibling(fixed, id, true);
         if let Some(c) = self.containers.get_mut(&id) {
@@ -822,7 +771,8 @@ impl WmState {
         if on {
             let rect = self.place_to_float(id);
             let parent = self.parent_container(id);
-            self.add_floating(ws, id);
+            let at = rect.origin();
+            self.put_at(id, Drop::Float { ws, at });
             if let Some(c) = self.containers.get_mut(&id) {
                 c.float_reason = FloatReason::Asked;
             }
@@ -840,9 +790,7 @@ impl WmState {
             match self.focus_inactive_layer(ws, false) {
                 Some(near) if self.is_window(near) => self.add_sibling(near, id, true),
                 Some(near) => self.add_child(near, id),
-                None => {
-                    self.add_tiling(ws, id);
-                }
+                None => self.come_to(id, ws, usize::MAX),
             }
         }
         self.announce(id, ContainerChange::Floating, events);
@@ -872,7 +820,7 @@ impl WmState {
             .and_then(|w| self.outputs.get(&w.output?))
             .map(|o| o.active_workspace);
         if let Some(visible) = visible.filter(|v| *v != ws) {
-            self.add_floating(visible, self.toplevel(id));
+            self.arrive(self.toplevel(id), visible, Way::AsItIs);
         }
     }
 
@@ -968,7 +916,7 @@ impl WmState {
         let output = self.workspaces.get(&ws).and_then(|w| w.output);
         let maximised = c.maximised;
         let rect = if rect.is_empty() {
-            self.default_floating_rect(id)
+            self.default_floating_rect(ws)
         } else if output.is_some() && self.output_nearest(rect) != output {
             let size = self.floating_place(id).size();
             centered(self.workspace_area(ws), size.w, size.h)
@@ -1028,7 +976,7 @@ impl WmState {
             None => false,
         };
         if !self.is_floating_toplevel(id) {
-            let rect = self.default_floating_rect(id);
+            let rect = self.default_floating_rect(ws);
             self.set_floating(id, true, events);
             self.set_floating_outer(id, rect);
         }
@@ -1050,7 +998,7 @@ impl WmState {
             self.end_fullscreen(cover, events);
         }
         let old_area = self.containers[&id].scratchpad_area;
-        self.add_floating(ws, id);
+        self.arrive(id, ws, Way::AsItIs);
         let new_area = self.output_rect_of(id);
         if !new_area.is_empty() && old_area != new_area {
             self.carry_over(id, old_area, new_area);

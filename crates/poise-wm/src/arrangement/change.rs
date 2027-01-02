@@ -65,62 +65,61 @@ impl WmState {
         })
     }
 
-    /// Put the tiled `id` at a spot of `ws`, which it may come to now.
+    /// Put `id` at a spot among the tiles of `ws`, which it may come to now.
     pub(crate) fn put_tile(&mut self, id: NodeId, ws: WorkspaceId, to: Spot) -> Put {
         const GONE: Put = Put::Refused("The place to put the window at is gone");
-        let next_to = match to {
+        let comes = self.is_floating_toplevel(id) || !self.is_attached_to(id, ws);
+        let (window, side) = match to {
+            Spot::Toward(dir) if comes => {
+                self.enter(id, ws, dir, false);
+                return Put::Done;
+            }
             Spot::Toward(dir) => return self.step(id, dir, false),
             Spot::Entering(dir) => {
                 self.enter(id, ws, dir, true);
                 return Put::Done;
             }
-            Spot::New => None,
-            Spot::Beside(window, _) | Spot::Instead(window) => match self.node_of(window) {
-                Some(n) if n != id && self.workspace_of(n) == Some(ws) && !self.is_floating(n) => {
-                    Some(n)
-                }
-                _ => return GONE,
-            },
-        };
-        if let (Spot::Instead(_), Some(other)) = (to, next_to) {
-            return self.swap_tiles(id, other);
-        }
-        let comes = self.workspace_of(id) != Some(ws);
-        if matches!(self.arrangement(ws), Arrangement::Tree) {
-            match (to, next_to) {
-                (Spot::Beside(_, side), Some(fixed)) => self.drop_beside(id, fixed, side),
-                _ if comes => self.come_to(id, ws, usize::MAX),
-                _ => return Put::Same,
+            Spot::New if comes => {
+                self.come_last(id, ws);
+                return Put::Done;
             }
+            Spot::New => return Put::Same,
+            Spot::Beside(window, side) => (window, Some(side)),
+            Spot::Instead(window) => (window, None),
+        };
+        let Some(fixed) = self
+            .node_of(window)
+            .filter(|n| *n != id && self.workspace_of(*n) == Some(ws) && !self.is_floating(*n))
+        else {
+            return GONE;
+        };
+        let Some(side) = side else {
+            if self.is_floating_toplevel(id) {
+                // It has no place that the other one could take: first it is a tile there.
+                self.come_to(id, ws, usize::MAX);
+            }
+            return self.swap_tiles(id, fixed);
+        };
+        if matches!(self.arrangement(ws), Arrangement::Tree) {
+            self.drop_beside(id, fixed, side);
             return Put::Done;
         }
         if comes {
-            match (to, next_to) {
-                (Spot::Beside(_, side), Some(fixed)) => {
-                    self.add_sibling(fixed, id, side.is_forward());
-                    self.reset_size(id);
-                }
-                _ => self.come_to(id, ws, usize::MAX),
-            }
+            self.add_sibling(fixed, id, side.is_forward());
+            self.reset_size(id);
         }
         self.put_flat(ws, &self.windows_under(id), to)
-    }
-
-    fn come_to(&mut self, id: NodeId, ws: WorkspaceId, index: usize) {
-        self.detach(id);
-        self.reset_size(id);
-        self.insert_tiling(ws, id, index);
     }
 
     /// `id` comes to `ws` going `dir`, to the side that it comes in at. Where the tree runs the other
     /// way sway puts it beside the window that had the focus; `beside_all` puts it at that side
     /// there too.
-    pub(crate) fn enter(&mut self, id: NodeId, ws: WorkspaceId, dir: Direction, beside_all: bool) {
+    fn enter(&mut self, id: NodeId, ws: WorkspaceId, dir: Direction, beside_all: bool) {
         match self.arrangement(ws) {
             Arrangement::Tree if beside_all => self.drop_beside_all(id, ws, dir.opposite()),
             Arrangement::Tree => self.enter_tree(id, ws, dir),
             Arrangement::Flat(..) => {
-                if self.workspace_of(id) != Some(ws) {
+                if self.is_floating_toplevel(id) || self.workspace_of(id) != Some(ws) {
                     self.come_to(id, ws, if dir.is_forward() { 0 } else { usize::MAX });
                 }
                 self.put_flat(ws, &self.windows_under(id), Spot::Entering(dir));

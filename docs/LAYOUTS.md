@@ -154,9 +154,13 @@ swaymsg poise_engine floating
 - Tiles that are already there stay tiled, below the floating windows. `floating disable` makes a
   tile of any window.
 - `focus <direction>` goes by where the windows are, floating or tiled.
-- A window that you send to a workspace with tiles becomes a tile there, and floats again when it
-  comes back. Dialogs, scratchpad windows and those you floated with `floating enable` float
-  everywhere.
+- **A tile that comes here floats,** whether you drag it, move it with a key or send it by name. With
+  the pointer it lands where you let it go, with a key at the side where it comes in, and by name a
+  step beside the others. It has the size it had when it last floated, or the one its app asks for.
+- **A window that leaves for a workspace with tiles is a tile there,** and floats again when it comes
+  back. Dialogs, scratchpad windows and those you floated with `floating enable` float everywhere.
+- `swap` and a drop on the centre of a tile let two windows trade places, so each is then what the
+  other one was.
 
 ## Floating windows
 

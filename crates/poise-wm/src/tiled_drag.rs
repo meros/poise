@@ -23,6 +23,7 @@ use crate::exec::floating::Grab;
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::state::{WmEvent, WmState};
 use crate::tiled_drop::{Drop, Landing};
+use crate::tree_ops::Way;
 
 /// The size of the copy, as a part of the window's.
 pub const CARRY_SCALE: f32 = 0.55;
@@ -88,6 +89,11 @@ impl TiledDrag {
     #[must_use]
     pub const fn landing(&self) -> Option<&(Drop, Landing)> {
         self.landing.as_ref()
+    }
+
+    /// That point, as parts of the width and height of the window.
+    pub(crate) const fn grip(&self) -> (f32, f32) {
+        self.grip
     }
 
     /// The point of the window at `outer` that the pointer has it by.
@@ -322,14 +328,6 @@ impl WmState {
             .is_some_and(|&id| self.is_floating_toplevel(id) && self.is_scratchpad_hidden(id))
     }
 
-    /// Whether `id` opened in the hand and did not land yet: it floats, though nobody asked for that
-    /// and its workspace has tiles.
-    pub(crate) fn is_in_hand(&self, id: NodeId) -> bool {
-        self.is_floating_toplevel(id)
-            && !self.is_scratchpad_hidden(id)
-            && (self.workspace_of(id)).is_some_and(|ws| !self.floats_at(id, ws))
-    }
-
     /// The new window `id` is in the hand of the pointer, by the point `held` of its content.
     pub(crate) fn open_in_hand(&mut self, id: NodeId, held: Point) {
         let Some(c) = self.containers.get(&id) else {
@@ -360,12 +358,12 @@ impl WmState {
     /// What opened in the hand and is held no more is a tile. Part of [`Self::finish_changes`], so no
     /// change leaves one floating.
     pub(crate) fn tile_what_was_in_hand(&mut self, events: &mut Vec<WmEvent>) {
+        let moved = self.held_floating();
         let held = (self.tiled_drag.as_ref())
             .filter(|drag| self.can_carry(drag.window, drag.over))
             .and_then(|drag| self.window_to_node.get(&drag.window).copied());
-        let let_go = |id: &NodeId| Some(*id) != held && self.is_in_hand(*id);
-        let floating = self.workspaces.values().filter(|ws| !ws.floats);
-        let loose: Vec<NodeId> = floating
+        let let_go = |id: &NodeId| ![held, moved].contains(&Some(*id)) && self.is_in_hand(*id);
+        let loose: Vec<NodeId> = (self.workspaces.values())
             .flat_map(|ws| ws.floating.iter().copied().filter(let_go))
             .collect();
         for id in loose {
@@ -408,17 +406,11 @@ impl WmState {
         drag.output = output.or(drag.output);
         drag.over = over;
         let window = drag.window;
-        // One that was put away goes where it is let go on a workspace that floats.
-        let stays_floating = |ws| {
-            self.is_window_put_away(window) && self.workspaces.get(&ws).is_some_and(|ws| ws.floats)
-        };
-        let target = match over {
-            None => self.drop_target(window, at),
-            Some(Over::Workspace(..)) if self.floats_for_itself(window) => None,
-            Some(Over::Workspace(ws, _)) if stays_floating(ws) => None,
-            Some(Over::Workspace(ws, p)) => self.drop_target_on(window, ws, p),
-            Some(Over::NewWorkspace(output)) => Some(Drop::NewWorkspace(output)),
-            Some(Over::PutAway | Over::Nothing) => None,
+        // What floats is shown where it goes, so that is no news.
+        let target = if over.is_some() && self.floats_for_itself(window) {
+            None
+        } else {
+            self.carry_target()
         };
         let known = self.tiled_drag.as_ref().is_some_and(|drag| {
             drag.landing.map(|(t, _)| t) == target && drag.layout_rev == self.layout_rev
@@ -483,10 +475,7 @@ impl WmState {
         self.lift(id);
         let shown = output.and_then(|o| Some(self.outputs.get(&o)?.active_workspace));
         if let Some(ws) = shown {
-            self.move_to_workspace_node(id, ws);
-        }
-        if self.is_in_hand(id) {
-            self.set_floating(id, false, &mut events);
+            self.arrive(id, ws, Way::Sent);
         }
         if self.obstructing_fullscreen(id).is_none() {
             self.set_focus(id, &mut events);
@@ -508,10 +497,7 @@ impl WmState {
             let put_away = WmCommand::MoveToScratchpad.on_container(id);
             return self.apply_transaction("move window", vec![put_away]).events;
         }
-        let target = self.tiled_drag.as_ref().and_then(|drag| {
-            let landing = drag.landing.map(|(target, _)| target);
-            landing.or_else(|| self.floating_target(drag))
-        });
+        let target = self.carry_target();
         let new = self.tiled_drag.as_ref().and_then(|drag| {
             let id = *self.window_to_node.get(&drag.window)?;
             self.is_in_hand(id).then_some((id, drag.output))
@@ -540,23 +526,14 @@ impl WmState {
         self.apply_transaction("move window", vec![drop]).events
     }
 
-    /// Where a floating window goes that is let go in a picture: where that shows it.
-    fn floating_target(&self, drag: &TiledDrag) -> Option<Drop> {
-        let Some(Over::Workspace(workspace, at)) = drag.over else {
-            return None;
-        };
-        let id: NodeId = *self.window_to_node.get(&drag.window)?;
-        let rect = self.containers.get(&id).filter(|c| c.floating)?.rect;
-        if self.fullscreen_on(workspace).is_some() {
-            return None;
+    /// Where what the pointer carries goes when it is let go now.
+    fn carry_target(&self) -> Option<Drop> {
+        let drag = self.tiled_drag.as_ref()?;
+        match drag.over {
+            None => self.drop_target(drag.window, drag.pointer),
+            Some(Over::Workspace(ws, at)) => self.drop_target_on(drag.window, ws, at),
+            Some(Over::NewWorkspace(output)) => Some(Drop::NewWorkspace(output)),
+            Some(Over::PutAway | Over::Nothing) => None,
         }
-        // What floats does not scroll with a strip: let go beyond the screen, it stays at its edge.
-        let screen = self.workspace_output_rect(workspace)?;
-        let x = at.x.clamp(screen.x, screen.right());
-        Some(Drop::Float {
-            ws: workspace,
-            x: (x - rect.w * drag.grip.0).round() as i32,
-            y: (at.y - rect.h * drag.grip.1).round() as i32,
-        })
     }
 }

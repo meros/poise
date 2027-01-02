@@ -16,7 +16,9 @@ use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::layout::questions::{depth, distance, side_at};
 use crate::layout::{SIDES, Spot};
 use crate::state::WmState;
+use crate::tiled_drag::TiledDrag;
 use crate::tree::LayoutMode;
+use crate::tree_ops::Way;
 
 /// How near to the edge of a container the pointer means the container and not the tile there
 /// (sway's `DROP_LAYOUT_BORDER`).
@@ -24,7 +26,7 @@ const CONTAINER_EDGE: f32 = 30.0;
 /// The same in a small tile, as a part of its size.
 const CONTAINER_EDGE_PART: f32 = 1.0 / 6.0;
 /// What a dragged tile does when it is let go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Drop {
     /// It goes to this spot among the tiles of a workspace.
@@ -36,8 +38,12 @@ pub enum Drop {
     /// It is the first window of a new workspace on this output
     /// ([`WmState::free_workspace_name`]).
     NewWorkspace(OutputId),
-    /// It floats on this workspace, with its corner here.
-    Float { ws: WorkspaceId, x: i32, y: i32 },
+    /// It goes right after this container.
+    After(NodeId),
+    /// It goes to the end of this container.
+    Into(NodeId),
+    /// It floats on this workspace, with the corner of its frame here.
+    Float { ws: WorkspaceId, at: Point },
 }
 
 /// The place a drop gives a window, on the screen.
@@ -70,7 +76,7 @@ impl WmState {
         })
     }
 
-    /// What the tile `window` does when it is let go at `at`, a point of the screen. `None` when
+    /// What `window` does when it is let go at `at`, a point of the screen. `None` when
     /// it stays where it is: over its own place, beside a neighbour it lies beside already, over
     /// a panel or something fullscreen, or off the outputs.
     #[must_use]
@@ -80,7 +86,7 @@ impl WmState {
         if !shown.usable_area.contains(at) || self.is_output_covered(output) {
             return None;
         }
-        self.target_on(window, shown.active_workspace, at)
+        self.target_on(window, shown.active_workspace, at, at)
     }
 
     /// The same on workspace `ws`, shown or not: `at` is where the point is when it is shown.
@@ -102,13 +108,49 @@ impl WmState {
             at.x.clamp(area.x, area.right().max(area.x)),
             at.y.clamp(area.y, area.bottom().max(area.y)),
         );
-        self.target_on(window, ws, within)
+        // What floats does not scroll with a strip: let go beyond the screen, it stays at its edge.
+        let screen = self.outputs.get(&output)?.rect;
+        let held = Point::new(at.x.clamp(screen.x, screen.right()), at.y);
+        self.target_on(window, ws, within, held)
     }
 
-    fn target_on(&self, window: WindowId, ws: WorkspaceId, at: Point) -> Option<Drop> {
+    /// The pointer lets `window` go over `within`, a point of what the panels leave of `ws`. It has the
+    /// window by the point `held`.
+    fn target_on(
+        &self,
+        window: WindowId,
+        ws: WorkspaceId,
+        within: Point,
+        held: Point,
+    ) -> Option<Drop> {
+        let id = self.node_of(window)?;
+        let size = if self.is_floating_toplevel(id) {
+            self.floating_place(id).size()
+        } else {
+            self.size_afloat(id, ws)
+        };
+        let drag = self.tiled_drag().filter(|drag| drag.window() == window);
+        let grip = drag.map_or((0.5, 0.5), TiledDrag::grip);
+        let corner = Point::new(
+            (held.x - size.w * grip.0).round(),
+            (held.y - size.h * grip.1).round(),
+        );
+        self.place_for(
+            id,
+            ws,
+            Way::At {
+                corner,
+                point: within,
+            },
+        )
+    }
+
+    /// The spot among the tiles of `ws` that the point `at` means for `id`.
+    pub(crate) fn tile_target_on(&self, id: NodeId, ws: WorkspaceId, at: Point) -> Option<Drop> {
         if self.children(self.root_of(ws)?).is_empty() {
             return Some(Drop::Tile { ws, at: Spot::New });
         }
+        let window = self.containers.get(&id)?.as_leaf()?.window;
         self.drop_at(window, ws, self.to_canvas(ws, at))
     }
 

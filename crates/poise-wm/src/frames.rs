@@ -37,26 +37,33 @@ impl WmState {
         let border = if lone && !self.is_floating(container.id) {
             Some(0.0)
         } else {
-            self.own_border(container.id, meta)
+            self.own_border(meta, self.is_floating(container.id))
         };
         WindowFrame { kind, border }
     }
 
     /// Which frame a window has when it is not fullscreen.
     pub(crate) fn frame_at_rest(&self, container: &Container, meta: &WindowMeta) -> FrameKind {
-        let floats = container.floating;
+        let tabbed = self.has_tab(container.id);
+        self.frame_as(meta, container.floating, container.maximised, tabbed)
+    }
+
+    fn frame_as(
+        &self,
+        meta: &WindowMeta,
+        floats: bool,
+        maximised: bool,
+        tabbed: bool,
+    ) -> FrameKind {
         let rule = meta.border.or(self.floating_border.filter(|_| floats));
         if rule == Some(Border::None) {
             FrameKind::Bare
-        } else if !meta.decoration.wants_bar()
-            || rule == Some(Border::Pixel)
-            || self.has_tab(container.id)
-        {
+        } else if !meta.decoration.wants_bar() || rule == Some(Border::Pixel) || tabbed {
             // Its title is on the tab, if it has one.
             FrameKind::Plain
         } else if !floats {
             FrameKind::Normal
-        } else if container.maximised {
+        } else if maximised {
             FrameKind::Maximised
         } else if meta.transient_for.is_some() {
             FrameKind::Dialog
@@ -66,8 +73,8 @@ impl WmState {
     }
 
     /// The width that a rule gives the border of a window.
-    fn own_border(&self, id: NodeId, meta: &WindowMeta) -> Option<f32> {
-        let floating = || self.floating_border_width.filter(|_| self.is_floating(id));
+    fn own_border(&self, meta: &WindowMeta, floats: bool) -> Option<f32> {
+        let floating = || self.floating_border_width.filter(|_| floats);
         meta.border_width.or_else(floating)
     }
 
@@ -77,7 +84,7 @@ impl WmState {
     pub fn border_thickness(&self, id: NodeId) -> f32 {
         let meta = self.containers.get(&id).and_then(Container::as_leaf);
         let floating = || self.floating_border_width.filter(|_| self.is_floating(id));
-        meta.map_or_else(floating, |meta| self.own_border(id, meta))
+        meta.map_or_else(floating, |meta| self.own_border(meta, self.is_floating(id)))
             .unwrap_or(self.border_width)
             .max(0.0)
     }
@@ -129,16 +136,26 @@ impl WmState {
 
     /// The border and the title bar of the floating container `id` when it is not fullscreen.
     pub(crate) fn floating_frame(&self, id: NodeId) -> (f32, f32) {
-        let leaf = self.containers.get(&id).filter(|c| c.floating);
+        if self.is_floating_toplevel(id) {
+            self.frame_afloat(id)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
+    /// The border and the title bar that `id` has when it floats, whether or not it does now.
+    fn frame_afloat(&self, id: NodeId) -> (f32, f32) {
+        let leaf = self.containers.get(&id);
         let Some((c, meta)) = leaf.and_then(|c| Some((c, c.as_leaf()?))) else {
             // The windows in a group have the borders.
             return (0.0, 0.0);
         };
-        let border = match self.frame_at_rest(c, meta) {
+        let kind = self.frame_as(meta, true, c.floating && c.maximised, false);
+        let border = match kind {
             FrameKind::Bare => 0.0,
-            _ => self.border_thickness(id),
+            _ => (self.own_border(meta, true).unwrap_or(self.border_width)).max(0.0),
         };
-        (border, self.title_bar_height(id))
+        (border, self.look_metrics.frame(kind).inner.top)
     }
 
     /// Where the floating container `id` is when it is neither maximised nor fullscreen, with its
@@ -218,7 +235,7 @@ impl WmState {
 
     /// The size of the floating container `id` with its frame, around `content`.
     pub(crate) fn framed_size(&self, id: NodeId, content: Size) -> Size {
-        let (border, bar) = self.floating_frame(id);
+        let (border, bar) = self.frame_afloat(id);
         Size::new(content.w + 2.0 * border, content.h + 2.0 * border + bar)
     }
 

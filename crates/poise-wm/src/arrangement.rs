@@ -85,7 +85,7 @@ impl WmState {
         Some(f(w.engine_state.flat_mut(w.layout_engine)?, &view))
     }
 
-    fn node_of(&self, window: WindowId) -> Option<NodeId> {
+    pub(crate) fn node_of(&self, window: WindowId) -> Option<NodeId> {
         self.window_to_node.get(&window).copied()
     }
 

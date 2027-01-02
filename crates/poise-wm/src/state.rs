@@ -27,7 +27,7 @@ use crate::tree::{
     Output, SmartBorders, SmartGaps, WindowAssignRule, WindowRule, Workspace,
 };
 use crate::tree_layout::{DEFAULT_TAB_BAR_HEIGHT, Spacing, layout_subtree};
-use crate::tree_ops::PendingChanges;
+use crate::tree_ops::{PendingChanges, Way};
 use crate::workspace_ops::{BoundWorkspace, WorkspaceAssignment};
 use poise_types::Border;
 
@@ -688,7 +688,7 @@ impl WmState {
         let moves = from.is_some() && to.is_some() && from != to;
         if let Some(to) = to.filter(|_| moves) {
             let parent = self.parent(id);
-            self.move_to_workspace_node(id, to);
+            self.arrive(id, to, Way::Sent);
             if let Some(parent) = parent {
                 self.reap_empty(parent);
             }

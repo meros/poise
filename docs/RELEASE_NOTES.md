@@ -27,6 +27,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **A window can keep the screen awake although its app does not ask for it:** `for_window [app_id=".*"] inhibit_idle
   fullscreen` in the config works as in sway, for games and players. `focus`, `visible` and `open` work too. While the
   session is locked no rule counts. `get_tree` tells of it with `inhibit_idle` and `idle_inhibitors`.
+- **A window that comes to a floating desktop floats, however it comes:** With a key it stayed a tile, and so it did
+  when you dropped it where tiles were left. Now it floats each time: at the side where it comes in, or where you let it
+  go. A window that only floated for its desktop, dragged to a screen of tiles, goes to the place below the pointer.
 - **Input methods:** When an app started, the app in front could hear a second time that you type into it. Now it hears
   so once. Poise is now tested with a real fcitx5, in Japanese and Chinese. A key that the input method took is not
   held for the window you go to next, and when the input method ends, no window hears that key come up. When an app

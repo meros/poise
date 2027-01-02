@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 
 use poise_desktop::{FrameKind, FrameMetrics, Insets, LookMetrics, PartKind};
 use poise_math::{Point, Rect};
-use poise_shell::{DecorationWish, Event, OutputInfo, Request, WindowInfo, World};
+use poise_shell::{DecorationWish, Edges, Event, OutputInfo, Request, WindowInfo, World};
 use poise_types::Border;
 use poise_wm::desktop::DesktopCache;
-use poise_wm::{FloatReason, Over, WindowId, WmState, WorkspaceId};
+use poise_wm::{Beyond, Direction, FloatReason, Over, WindowId, WmCommand, WmState, WorkspaceId};
 
 const BORDER: f32 = 2.0;
 const BAR: f32 = 30.0;
@@ -727,4 +727,257 @@ fn what_is_dropped_in_a_picture_is_in_front() {
     desk.wm.carry_picture(at.offset(20.0, 0.0), to);
     desk.wm.end_tiled_drag();
     assert_eq!(stack(&desk, "1"), [b, a]);
+}
+
+/// A screen of tiles with the tile `a` of 800 x 900 at its right, and a floating desktop `desk` with
+/// `there` on the next screen. Returns `a` and the area of the desktop.
+fn beside_a_desktop(there: &str) -> (Desk, WindowId, Rect) {
+    let mut desk = Desk::new();
+    desk.run("focus output B, workspace desk");
+    if there == "a tile" {
+        desk.app("tile");
+    }
+    desk.run("poise_engine floating");
+    if there == "a float" {
+        desk.app("float");
+    }
+    desk.run("focus output A");
+    desk.app("left");
+    let a = desk.app("a");
+    let area = desk.wm.workspace_area(desk.workspace("desk"));
+    (desk, a, area)
+}
+
+const ON_A_DESKTOP: [&str; 3] = ["nothing", "a tile", "a float"];
+
+/// The owner's case: with the pointer it floated, with the keyboard it did not.
+#[test]
+fn a_tile_moved_by_key_to_a_floating_desktop_floats_at_the_side_it_comes_in() {
+    for there in ON_A_DESKTOP {
+        let (mut desk, a, area) = beside_a_desktop(there);
+        let height = desk.outer(a).center().y;
+        desk.step("move right");
+        assert!(desk.floats(a), "{there}");
+        assert_eq!(desk.wm.window_workspace(a), Some(desk.workspace("desk")));
+        assert_eq!(desk.focused(), Some(a), "{there}");
+        let outer = desk.outer(a);
+        assert_eq!(outer.x, area.x, "{there}");
+        // That screen has no panel.
+        let same_height = (height - 40.0) / 860.0 * 900.0;
+        assert!((outer.center().y - same_height).abs() < 1.0, "{outer:?}");
+        assert_eq!(outer.intersection(area), Some(outer), "in sight");
+        desk.wm.undo().expect("one step");
+        assert!(!desk.floats(a));
+        assert_ne!(desk.wm.window_workspace(a), Some(desk.workspace("desk")));
+    }
+}
+
+#[test]
+fn every_way_to_a_floating_desktop_makes_a_tile_float() {
+    type Way = fn(&mut Desk, WindowId);
+    let ways: [(&str, Way); 7] = [
+        ("key", |desk, _| desk.run("move right")),
+        ("name", |desk, _| {
+            desk.run("move container to workspace desk")
+        }),
+        ("output", |desk, _| desk.run("move container to output B")),
+        ("in the overview", |desk, _| {
+            let beyond = Beyond::Workspace(desk.workspace("desk"));
+            let (direction, px) = (Direction::Right, 10.0);
+            desk.wm.apply(WmCommand::MoveDirectionBy {
+                direction,
+                px,
+                beyond,
+            });
+        }),
+        ("the edge, by pointer", |desk, a| {
+            drop_at(desk, a, Point::new(1605.0, 450.0))
+        }),
+        ("the middle, by pointer", |desk, a| {
+            drop_at(desk, a, Point::new(2400.0, 450.0))
+        }),
+        ("the side, by pointer", |desk, a| {
+            drop_at(desk, a, Point::new(1900.0, 450.0))
+        }),
+    ];
+    for there in ON_A_DESKTOP {
+        for (name, go) in ways {
+            let (mut desk, a, area) = beside_a_desktop(there);
+            go(&mut desk, a);
+            let there_now = desk.wm.window_workspace(a);
+            assert_eq!(
+                there_now,
+                Some(desk.workspace("desk")),
+                "{name}, with {there}"
+            );
+            assert!(desk.floats(a), "{name}, with {there}");
+            let outer = desk.outer(a);
+            assert_eq!(
+                outer.intersection(area),
+                Some(outer),
+                "{name}, with {there}"
+            );
+            desk.wm.check_invariants().expect("a sound tree");
+        }
+    }
+}
+
+/// Pick the tile `a` up in its middle and let it go at `to`.
+fn drop_at(desk: &mut Desk, a: WindowId, to: Point) {
+    let from = desk.outer(a).center();
+    assert!(desk.wm.begin_tiled_drag(a, from));
+    desk.wm.carry_tile(to);
+    desk.wm.end_tiled_drag();
+}
+
+#[test]
+fn a_tile_dropped_on_a_floating_desktop_is_under_the_pointer_where_the_preview_was() {
+    for there in ON_A_DESKTOP {
+        let (mut desk, a, _) = beside_a_desktop(there);
+        let to = Point::new(2300.0, 430.0);
+        let from = desk.outer(a).center();
+        assert!(desk.wm.begin_tiled_drag(a, from));
+        desk.wm.carry_tile(to);
+        let (_, landing) = *desk
+            .wm
+            .tiled_drag()
+            .and_then(|d| d.landing())
+            .expect("a place");
+        desk.wm.end_tiled_drag();
+        let outer = desk.outer(a);
+        assert_eq!(outer, landing.rect, "{there}");
+        let at = outer.center();
+        assert!(
+            (at.x - to.x).abs() < 1.0 && (at.y - to.y).abs() < 1.0,
+            "{outer:?}"
+        );
+        assert_eq!(desk.focused(), Some(a));
+    }
+}
+
+/// The way back: among tiles it gets the spot that a tile would get there.
+#[test]
+fn a_float_of_the_desktop_dropped_among_tiles_is_where_the_pointer_is() {
+    for (x, at) in [(1605.0, 0), (3195.0, 2)] {
+        let mut desk = Desk::new();
+        desk.run("focus output B");
+        let tiles = [desk.app("one"), desk.app("two")];
+        desk.run("focus output A, poise_engine floating");
+        let a = desk.app("a");
+        let start = desk.wm.begin_floating_drag(a).expect("it floats");
+        desk.wm.pointer = Some(Point::new(x, 450.0));
+        let corner = Point::new(x - start.w / 2.0, 450.0 - 20.0);
+        let over = Rect::from_origin_size(
+            corner.offset(if at == 0 { 0.0 } else { -200.0 }, 0.0),
+            start.size(),
+        );
+        desk.wm.update_floating_drag(a, over);
+        desk.wm.end_floating_drag(a);
+        assert!(!desk.floats(a));
+        let mut order = vec![(desk.outer(a).x, a)];
+        order.extend(tiles.iter().map(|w| (desk.outer(*w).x, *w)));
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(order.iter().position(|o| o.1 == a), Some(at), "{order:?}");
+        desk.wm.check_invariants().expect("a sound tree");
+    }
+}
+
+/// Another window opens while the pointer has this one over a screen of tiles.
+#[test]
+fn a_float_that_is_held_over_tiles_stays_in_the_hand_when_something_changes() {
+    let mut desk = Desk::new();
+    desk.run("poise_engine floating");
+    let a = desk.app("a");
+    let start = desk.wm.begin_floating_drag(a).expect("it floats");
+    desk.wm
+        .update_floating_drag(a, start.translate(1600.0, 0.0));
+    desk.app("b");
+    assert!(desk.floats(a), "it is held");
+    assert!(desk.wm.is_floating_drag_of(a));
+    desk.wm.end_floating_drag(a);
+    assert!(!desk.floats(a));
+}
+
+/// The titles of the tiles on the screen, from the back to the front.
+fn painted(desk: &Desk) -> Vec<String> {
+    let mut cache = DesktopCache::default();
+    let desktop = cache.desktop(&desk.wm, &BTreeMap::new(), &BTreeMap::new());
+    let title = |p: &poise_desktop::Placement| p.frame.label.clone();
+    let tiled = |p: &&poise_desktop::Placement| p.plan.states.tiled == Edges::ALL;
+    desktop.placements().filter(tiled).map(title).collect()
+}
+
+/// It is still in front on its way, so it has to be in front of the tiles for a look to draw it so.
+#[test]
+fn what_comes_down_among_the_tiles_is_in_front_of_them_whatever_brings_it_down() {
+    type Down = fn(&mut Desk);
+    let ways: [(&str, &str, Down); 7] = [
+        ("toggle", "", |desk| desk.step("[title=a] floating toggle")),
+        ("undo", "floating disable", |desk| {
+            desk.step("[title=a] floating enable");
+            desk.wm.undo().expect("a step");
+        }),
+        ("end of the desktop", "", |desk| {
+            desk.run("[title=a] floating disable, poise_engine floating");
+            desk.run("workspace other");
+            let window = desk.wm.window_to_node.keys().copied().next().expect("a");
+            desk.wm.apply(WmCommand::FocusWindow(window));
+            desk.run("move container to workspace other, workspace other");
+            desk.run("move container to workspace 1, workspace 1, poise_engine manual");
+        }),
+        ("another workspace", "", |desk| {
+            desk.run("workspace other, poise_engine floating, workspace 1");
+            desk.run("[title=a] floating disable");
+            desk.run("[title=a] move container to workspace other");
+            desk.run("[title=a] move container to workspace 1");
+        }),
+        ("swap", "", |desk| {
+            desk.run("[title=c] mark m; [title=a] focus; swap container with mark m");
+        }),
+        ("a strip", "", |desk| {
+            desk.run("poise_engine scrolling; [title=a] floating disable");
+        }),
+        ("tabs", "", |desk| {
+            desk.run("[title=c] focus; splitv; [title=a] floating disable");
+        }),
+    ];
+    for (name, before, down) in ways {
+        let mut desk = Desk::new();
+        desk.run("workspace 1");
+        for title in ["a", "b", "c"] {
+            desk.app(title);
+        }
+        desk.run("[title=a] floating enable");
+        if !before.is_empty() {
+            desk.run(&format!("[title=a] {before}"));
+        }
+        desk.run("[title=c] focus");
+        down(&mut desk);
+        let order = painted(&desk);
+        assert_eq!(
+            order.last().map(String::as_str),
+            Some("a"),
+            "{name}: {order:?}"
+        );
+    }
+}
+
+/// Another window moves before it is in its place: that one passes over both, and this one is in front of
+/// the rest as before.
+#[test]
+fn what_came_down_stays_in_front_when_another_window_moves() {
+    let mut desk = Desk::new();
+    for title in ["a", "b", "c"] {
+        desk.app(title);
+    }
+    desk.run("[title=a] floating enable; [title=a] floating disable");
+    desk.run("[title=b] focus; move right");
+    assert_eq!(painted(&desk), ["c", "a", "b"]);
+    desk.app("d");
+    assert_eq!(painted(&desk), ["c", "d", "a", "b"]);
+    // Several at once come down in the order they had.
+    desk.run("[title=b] floating enable; [title=c] floating enable; [title=a] floating enable");
+    desk.run("[title=b] focus; [title=c] focus; [title=a] focus");
+    desk.step("[title=\"^[abc]$\"] floating disable");
+    assert_eq!(painted(&desk)[0], "d");
 }
