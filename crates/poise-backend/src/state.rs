@@ -660,19 +660,23 @@ impl PoiseState {
             .unwrap_or_else(|| clock::since(self.start_time).as_millis() as u64)
     }
 
-    /// A frame of `output` that was begun at `began` is on its way, for [`crate::resize_times`].
-    pub(crate) fn note_frame(&self, output: Option<OutputId>, began: std::time::Duration) {
+    /// A frame of `output` that was begun at `began` is on its way at `now`, for
+    /// [`crate::resize_times`].
+    pub(crate) fn note_frame(
+        &self,
+        output: Option<OutputId>,
+        (began, now): (std::time::Duration, std::time::Duration),
+    ) {
         let mut times = self.resize_times.borrow_mut();
         if !times.is_idle() {
-            let now = clock::monotonic_now();
             times.submitted(output, (began, now), |w| self.transactions.waits_for(w));
         }
     }
 
-    /// The same where a frame is on the screen as soon as it is drawn.
+    /// The same where a frame is on the screen as soon as it is drawn: it is sent and seen at one time.
     pub(crate) fn note_shown_frame(&self, began: std::time::Instant) {
         let now = clock::monotonic_now();
-        self.note_frame(None, now.saturating_sub(clock::since(began)));
+        self.note_frame(None, (now.saturating_sub(clock::since(began)), now));
         self.resize_times.borrow_mut().shown(None, now);
     }
 

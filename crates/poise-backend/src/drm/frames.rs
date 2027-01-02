@@ -813,7 +813,8 @@ impl DrmRuntime {
                 | scanout::PresentOutcome::Composited { .. })
         ) {
             let now = clock::monotonic_now();
-            state.note_frame(Some(presenter.output_id), now.saturating_sub(elapsed));
+            let began = now.saturating_sub(elapsed);
+            state.note_frame(Some(presenter.output_id), (began, now));
         }
         match result {
             Ok(scanout::PresentOutcome::DirectScanout { .. }) => {
