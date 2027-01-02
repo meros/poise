@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 use poise_math::Point;
 use poise_shell::config::InputConfig;
+use poise_types::SurfaceId;
 use poise_types::input::{GestureKind, GesturePhase};
 use poise_wayland::{InputEvent, Scroll};
 use serde_json::json;
@@ -31,9 +32,6 @@ use smithay::input::pointer::{AxisFrame, CursorImageStatus};
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::input_method::InputMethodManagerState;
-use smithay::wayland::keyboard_shortcuts_inhibit::{
-    KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor,
-};
 use smithay::wayland::pointer_constraints::PointerConstraintsState;
 use smithay::wayland::pointer_gestures::PointerGesturesState;
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
@@ -42,12 +40,10 @@ use smithay::wayland::virtual_keyboard::{
     VirtualKeyboardManagerGlobalData, VirtualKeyboardManagerState,
 };
 use smithay::{
-    delegate_input_method_manager, delegate_keyboard_shortcuts_inhibit,
-    delegate_pointer_constraints, delegate_pointer_gestures, delegate_relative_pointer,
-    delegate_text_input_manager,
+    delegate_input_method_manager, delegate_pointer_constraints, delegate_pointer_gestures,
+    delegate_relative_pointer, delegate_text_input_manager,
 };
 use tracing::info;
-use wayland_server::Resource;
 
 use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
 
@@ -66,7 +62,6 @@ pub struct InputProtocolState {
     pub virtual_keyboard: VirtualKeyboardManagerState,
     pub pointer_constraints: PointerConstraintsState,
     pub relative_pointer: RelativePointerManagerState,
-    pub shortcuts_inhibit: KeyboardShortcutsInhibitState,
     pub pointer_gestures: PointerGesturesState,
 
     /// Surface whose constraint Poise activated (tracked so focus changes can deactivate it).
@@ -81,9 +76,8 @@ pub struct InputProtocolState {
     /// locked during that callback, so it cannot be queried there). While a menu has the keys, what
     /// the menu hangs from.
     pub keyboard_focus: Option<WlSurface>,
-    pub inhibitors: Vec<KeyboardShortcutsInhibitor>,
     /// Surfaces whose inhibitor the user suspended with the escape combo.
-    pub suspended_inhibitors: HashSet<ObjectId>,
+    pub suspended_inhibitors: HashSet<SurfaceId>,
     /// The gesture in progress: its kind, and who has it. Updates and the end go where the
     /// begin went.
     pub gesture: Option<(GestureKind, GestureOwner)>,
@@ -113,13 +107,11 @@ impl InputProtocolState {
             ),
             pointer_constraints: PointerConstraintsState::new::<PoiseState>(display),
             relative_pointer: RelativePointerManagerState::new::<PoiseState>(display),
-            shortcuts_inhibit: KeyboardShortcutsInhibitState::new::<PoiseState>(display),
             pointer_gestures: PointerGesturesState::new::<PoiseState>(display),
             constrained_surface: None,
             lock_hint: None,
             last_absolute: None,
             keyboard_focus: None,
-            inhibitors: Vec::new(),
             suspended_inhibitors: HashSet::new(),
             gesture: None,
             ime_popups: HashMap::new(),
@@ -153,6 +145,10 @@ impl PoiseState {
     /// An app moves the pointer (wayvnc, wlrctl). It goes the way of the mouse.
     pub(crate) fn input_event(&mut self, event: InputEvent) {
         match event {
+            InputEvent::ShortcutsWanted(_) => self.refresh_shortcuts_inhibitors(),
+            InputEvent::ShortcutsGivenBack(surface) => {
+                self.input_protocols.suspended_inhibitors.remove(&surface);
+            }
             InputEvent::PointerMoved { dx, dy, time_ms } => {
                 let time_us = u64::from(time_ms) * 1000;
                 self.forward_relative_pointer_motion(dx, dy, dx, dy, time_us);
@@ -196,9 +192,10 @@ impl PoiseState {
         let previous = self.input_protocols.keyboard_focus.take();
         if let Some(prev) = &previous
             && focused != Some(prev)
+            && let Some(prev) = self.clients.surfaces.id(prev)
         {
             // Leaving a surface ends a user suspension of its inhibitor.
-            self.input_protocols.suspended_inhibitors.remove(&prev.id());
+            self.input_protocols.suspended_inhibitors.remove(&prev);
         }
         self.input_protocols.keyboard_focus = focused.cloned();
         if previous.as_ref() != focused {
@@ -471,7 +468,6 @@ smithay::reexports::wayland_server::delegate_dispatch!(PoiseState: [
 ] => VirtualKeyboardManagerState);
 delegate_pointer_constraints!(PoiseState);
 delegate_relative_pointer!(PoiseState);
-delegate_keyboard_shortcuts_inhibit!(PoiseState);
 delegate_pointer_gestures!(PoiseState);
 
 #[cfg(test)]

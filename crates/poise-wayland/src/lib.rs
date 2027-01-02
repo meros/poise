@@ -74,6 +74,7 @@ mod security_context;
 mod selection;
 mod serial;
 mod shell;
+mod shortcuts_inhibit;
 mod surface;
 mod surfaces;
 mod tearing_control;

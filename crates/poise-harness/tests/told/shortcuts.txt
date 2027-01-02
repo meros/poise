@@ -45,4 +45,4 @@ its window goes
     app: third inhibitor.inactive
 and then the inhibitor
 twice for one window
-    zwp_keyboard_shortcuts_inhibit_manager_v1 error 0: Keyboare shortcuts for this surface are already inhibited
+    zwp_keyboard_shortcuts_inhibit_manager_v1 error 0: the surface has an inhibitor

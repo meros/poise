@@ -16,7 +16,6 @@ poise-backend: wayland::compositor
 poise-backend: wayland::dmabuf
 poise-backend: wayland::drm_syncobj
 poise-backend: wayland::input_method
-poise-backend: wayland::keyboard_shortcuts_inhibit
 poise-backend: wayland::pointer_constraints
 poise-backend: wayland::pointer_gestures
 poise-backend: wayland::relative_pointer

@@ -85,7 +85,8 @@ impl From<ShellEvent> for ClientEvent {
     }
 }
 
-/// Of apps that move the pointer, such as one that shares the screen. Each time is as the app says.
+/// Of apps that move the pointer, such as one that shares the screen, or want its keys. Each time is as the
+/// app says.
 #[derive(Debug, PartialEq)]
 pub enum InputEvent {
     PointerMoved {
@@ -108,6 +109,11 @@ pub enum InputEvent {
         time_ms: u32,
     },
     PointerScrolled(Scroll),
+    /// The app of a surface wants the shortcuts of the desktop while it has the keyboard
+    /// ([`Clients::give_shortcuts`](crate::Clients::give_shortcuts)).
+    ShortcutsWanted(SurfaceId),
+    /// It does so no more, or is gone.
+    ShortcutsGivenBack(SurfaceId),
 }
 
 impl From<InputEvent> for ClientEvent {

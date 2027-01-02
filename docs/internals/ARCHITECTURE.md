@@ -138,6 +138,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | What a command asks of a layout, tree or flat | `poise-wm/src/arrangement.rs`; what moves tiles: `poise-wm/src/arrangement/change.rs` |
 | Which key does what | `poise-shell-i3/src/bindings.rs` (decides), `poise-backend/src/keys.rs` (reads and forwards) |
 | Shortcuts that apps register | `poise-shell-i3/src/app_shortcuts/` (decides), `poise-wayland/src/global_shortcuts.rs` (the protocol), `poise-portal/src/dbus.rs` (speaks with the portal) |
+| Apps that take the desktop's shortcuts | `poise-wayland/src/shortcuts_inhibit.rs` (who asks), `poise-backend/src/input_protocols/inhibitor.rs` (who has them) |
 | What devices can report | `poise-types/src/input.rs` (the events), `poise-devices/src/libinput.rs` (from libinput), `poise-backend/src/take_input.rs` (where they go) |
 | Pens: what an app is told | `poise-wayland/src/seat/pen.rs`; what is down and what comes up first: `poise-wayland/src/seat/pen/grip.rs`; which window has the pen: `poise-backend/src/state/pen.rs` |
 | How the cursor looks over an app | `poise-wayland/src/cursor_shape.rs` (what the app asks for), `poise-backend/src/state/seat.rs` (whether it may) |
