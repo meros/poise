@@ -145,7 +145,22 @@ layout the workspace had, and new windows open above them.
 
 A floating container knows why it floats. `FloatReason::Asked` means the user, a rule or a dialog, and it
 floats wherever it goes. `FloatReason::Desktop` means only because of its workspace, so it becomes a tile on
-a workspace with tiles. `WmState::floats_at` is the only place that decides.
+a workspace with tiles.
+
+**One way in.** Every window that comes to a workspace goes through `WmState::arrive`
+(`crates/poise-wm/src/tree_ops/arrival.rs`): by key, by command, by rule, from the scratchpad, in the hand or
+by undo. `place_for` decides whether it is a tile or floats, from the window and the workspace alone. How it
+came (`Way`) says only where it lands: a direction means the side where it comes in, a point means the place
+below it, and a name means after the tiles or a step beside what floats. The answer is a `Drop`, and `put_at`
+carries it out. The preview of a drag is the answer for where the pointer is now. What is on a workspace
+already stays the tile or the floating window that it is.
+
+The functions that put a window in the list of what floats, or at the top of the tree, are private to that
+module, so a new way of moving cannot pass it by. Law 12 in `layout_laws.rs` compares the ways.
+`swap` is no arrival: two windows trade places, and with them what they are.
+
+While the pointer holds a window over a workspace where it will be a tile, it floats all the same
+(`is_in_hand`). `finish_changes` makes a tile of it once nothing holds it.
 
 A floating window's size is that of its content (`Container::floating_rect`). Border and title bar go around
 it (`crates/poise-wm/src/frames.rs`), so the content keeps its size and place when a title bar comes or goes.
@@ -161,7 +176,9 @@ enum Drop {
     Tile { ws: WorkspaceId, at: Spot },              // a spot among the tiles
     Tree { container: NodeId, side: Direction },     // a side of a container in sway's tree
     NewWorkspace(OutputId),
-    Float { ws: WorkspaceId, x: i32, y: i32 },
+    After(NodeId),                                   // right after a container
+    Into(NodeId),                                    // at the end of a container
+    Float { ws: WorkspaceId, at: Point },            // the corner of its frame
 }
 ```
 
@@ -277,10 +294,12 @@ Every layout in `ALL_LAYOUTS` is included.
     frame rate, as long as no frame takes more than 50 ms.
 11. A command that a flat layout refuses leaves everything equal, and makes no step to undo. Back in the manual
     tree, every window is where it was left.
+12. Whether a window is a tile or floats after it came to a workspace depends on the window and on the
+    workspace, and not on how it came.
 
 | Laws | Test |
 | --- | --- |
-| 1, 4, 5, 7, 11 | `poise-wm/tests/layout_laws.rs` |
+| 1, 4, 5, 7, 11, 12 | `poise-wm/tests/layout_laws.rs` |
 | 2 | `poise-wm/tests/tiled_drag.rs` |
 | 3, 6, 9 | `poise-shell-i3/src/laws.rs` |
 | 8, 10 | `poise-look-edge/tests/follow.rs`; with the overview and swipes: `poise-shell-i3/tests/motion.rs` |

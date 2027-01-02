@@ -188,13 +188,13 @@ impl WmState {
                 let ws = self.focused_workspace()?;
                 let old = self.layout_shown(ws);
                 self.choose_layout(ws, kind);
-                self.set_floats(ws, false, events);
+                self.set_floats(ws, false);
                 self.tell_layout(ws, old, events);
             }
             WmCommand::FloatWorkspace => {
                 let ws = self.focused_workspace()?;
                 let old = self.layout_shown(ws);
-                self.set_floats(ws, true, events);
+                self.set_floats(ws, true);
                 self.tell_layout(ws, old, events);
             }
             WmCommand::Layout(cmd) => {

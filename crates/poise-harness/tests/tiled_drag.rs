@@ -541,3 +541,68 @@ fn a_live_switch_gives_the_tile_back() {
         app.roundtrip();
     }
 }
+
+/// A tile goes to the floating desktop on the next screen, by key and by pointer: it floats there, and
+/// each frame on the way is nearer to its place and its size than the one before.
+#[test]
+fn a_tile_goes_smoothly_to_a_floating_desktop_on_the_next_screen() {
+    for by_key in [true, false] {
+        let mut d = Desk::new(2);
+        d.run("poise_add_virtual_output TEST-2 1280 720");
+        d.run(&format!(
+            "output HEADLESS-1 pos 0 0; output TEST-2 pos {W} 0"
+        ));
+        d.run("focus output TEST-2; poise_engine floating; focus output HEADLESS-1");
+        d.settle();
+        let rest = d.drawn();
+        let to = (W + 600.0, 300.0);
+        if by_key {
+            d.run("focus right; focus left; focus right");
+            d.run("move right");
+        } else {
+            d.grab(middle(rest[1]));
+            for p in between(middle(rest[1]), to, 12) {
+                d.to(p);
+                d.comp.tick_ms(8.0);
+            }
+            d.button(false);
+        }
+        let mut frames = vec![d.drawn()[1]];
+        for _ in 0..80 {
+            for app in &mut d.apps {
+                app.roundtrip();
+            }
+            d.comp.tick_ms(16.0);
+            frames.push(d.drawn()[1]);
+        }
+        let last = *frames.last().expect("a frame");
+        let tree = d.tree();
+        assert!(tree.contains("floating_con"), "by key: {by_key}: {tree}");
+        if by_key {
+            assert!(
+                (last[0] - W).abs() < 0.5,
+                "at the side it came in: {last:?}"
+            );
+        } else {
+            let at = middle(last);
+            assert!(
+                (at.0 - to.0).hypot(at.1 - to.1) < 1.5,
+                "under the pointer: {last:?}"
+            );
+        }
+        for side in 0..4 {
+            let off = |f: &[f64; 4]| (f[side] - last[side]).abs();
+            for pair in frames.windows(2) {
+                // A spring may pass its goal by a little.
+                let allowed = off(&pair[0]).max(off(&frames[0]) * 0.1) + 1.5;
+                assert!(
+                    off(&pair[1]) <= allowed,
+                    "by key: {by_key}, side {side}: {frames:?}"
+                );
+            }
+        }
+        d.run("poise_undo");
+        d.settle();
+        assert_close(&d.drawn(), &rest);
+    }
+}
