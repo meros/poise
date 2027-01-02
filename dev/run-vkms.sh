@@ -6,9 +6,8 @@
 #   dev/run-vkms.sh --keep     start and keep running (Ctrl+C / SIGTERM stops it); prints the
 #                              WAYLAND_DISPLAY / SWAYSOCK to point clients and poisectl at
 #   dev/run-vkms.sh -- ARGS    extra poise arguments after --, such as --renderer vulkan. The renderer
-#                              that draws at the end must then be the one asked for, or with
-#                              POISE_VULKAN_FAIL=start|frame|lost, which breaks Vulkan, GLES.
-#                              Without one: GLES, or with POISE_TEST_AUTO_SOFTWARE=1 Vulkan
+#                              that draws at the end must then be the one asked for. What draws
+#                              when Vulkan fails is in dev/run-vkms-renderers.sh
 #
 # Needs the vkms card from dev/vkms-setup.sh (as root once, or the NixOS module nix/vkms.nix).
 #
@@ -620,35 +619,15 @@ if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" && -x "$GRIM" ]]; then
     wait "${STILL[@]}" 2>/dev/null || true
 fi
 
-# The renderer. `auto` takes no software Vulkan by itself, and this card has no GPU: then GLES draws and
-# Vulkan is not even looked for. With POISE_TEST_AUTO_SOFTWARE `auto` takes it, as it does a real GPU.
-# A Vulkan that cannot draw at start, or fails twice while it draws, leaves the screens to GLES with the
-# reason in the dump; so does one without a driver (VK_DRIVER_FILES names no file).
+# The renderer: this card has no GPU, so Vulkan on the processor draws, and no driver of a card is loaded.
 renderer='.backend.renderer'
 ASKED=auto
 [[ " ${EXTRA[*]} " =~ \ --renderer[=\ ]([a-z]+)\  ]] && ASKED="${BASH_REMATCH[1]}"
-no_loader() {
-    if grep -q libvulkan "/proc/$(pgrep -P "$POISE_PID" -x poise || echo "$POISE_PID")/maps"; then
-        say "FAIL the Vulkan loader is mapped"
-        FAILS=$((FAILS + 1))
-    fi
-}
 if [[ "$ASKED" == gles ]]; then
     check "GLES draws as asked" "$renderer.active == \"gles\" and $renderer.why_not == null"
-    no_loader
-elif [[ "$ASKED" == auto && -z "${POISE_TEST_AUTO_SOFTWARE:-}" ]]; then
-    check "auto is GLES without a GPU" "$renderer.active == \"gles\" and ($renderer.why_not | contains(\"no GPU\"))"
-    no_loader
-elif [[ -n "${VK_DRIVER_FILES:-}" && ! -e "$VK_DRIVER_FILES" ]]; then
-    check "GLES draws without a Vulkan driver" "$renderer.active == \"gles\" and $renderer.why_not != null"
-elif [[ -n "${POISE_VULKAN_FAIL:-}" ]]; then
-    check "GLES took over from Vulkan (POISE_VULKAN_FAIL=$POISE_VULKAN_FAIL)" \
-        "$renderer.active == \"gles\" and $renderer.asked_for == \"$ASKED\" and ($renderer.why_not | contains(\"POISE_VULKAN_FAIL\"))"
-    if [[ "$POISE_VULKAN_FAIL" == lost ]]; then
-        check "it failed twice while it drew" ".backend.state.vulkan_failures == 2"
-    fi
 else
-    check "Vulkan draws the screens and never failed" "$renderer.active == \"vulkan\" and .backend.state.vulkan_failures == 0"
+    check "Vulkan draws the screens on the processor and never failed" \
+        "$renderer.active == \"vulkan\" and $renderer.software and .backend.state.vulkan_failures == 0"
 fi
 say "     renderer: $(jq -c "$renderer" "$OUT/dump.json")"
 
@@ -752,20 +731,15 @@ if ((${#NAMES[@]} > 1)); then
     ipc poise_test_monitor "$last" S4 1024x768 800x600 640x480
     sleep 1
     monitor "a lower mode when the first frame is refused" S4 640x480
-    # Vulkan without a GPU draws into one layout, so there is no plainer buffer to try.
-    if [[ "$(dump | jq -r .backend.renderer.active)" == vulkan ]]; then
-        say "skip a plainer buffer: this Vulkan has one layout"
-    else
-        said() { grep -c 'the same mode with a plainer buffer follows' "$LOG" || true; }
-        said_before="$(said)"
-        ipc poise_test_refuse_modes "$last" 640x480 layouts
-        ipc poise_test_monitor "$last" S6 1024x768 800x600 640x480
-        sleep 1
-        monitor "the best mode with a plainer buffer when the first frame is refused" S6 1024x768
-        check "its buffer has other layouts than that of the other output" \
-            "$outputs | map(.swapchain_modifiers) | unique | length > 1"
-        expect "the log says what was refused" $((said_before + 1)) "$(said)"
-    fi
+    said() { grep -c 'the same mode with a plainer buffer follows' "$LOG" || true; }
+    said_before="$(said)"
+    ipc poise_test_refuse_modes "$last" 640x480 layouts
+    ipc poise_test_monitor "$last" S6 1024x768 800x600 640x480
+    sleep 1
+    monitor "the best mode with a plainer buffer when the first frame is refused" S6 1024x768
+    check "its buffer has other layouts than that of the other output" \
+        "$outputs | map(.swapchain_modifiers) | unique | length > 1"
+    expect "the log says what was refused" $((said_before + 1)) "$(said)"
     ipc poise_test_refuse_modes "$last" off
     ipc poise_test_monitor "$last" S5 1024x768 800x600 640x480
     sleep 1

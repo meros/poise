@@ -637,9 +637,11 @@ impl DrmRuntime {
         };
         if screen.failed.is_some() {
             drop(watched);
-            // Not the screen's fault. Vulkan fails twice at most, then GLES draws this.
+            // Not the screen's fault. This ends: what fails again and again is left out, or Poise ends.
             self.replace_vulkan(state, dev_id);
-            self.render_single_output(state, dev_id, crtc);
+            if self.fatal.is_none() {
+                self.render_single_output(state, dev_id, crtc);
+            }
             return;
         }
         // Before HDR is blamed for its first frame, the same frame goes without VRR: that comes back
@@ -693,7 +695,9 @@ impl DrmRuntime {
         if screen.failed.is_some() {
             drop(watched);
             self.replace_vulkan(state, dev_id);
-            self.render_single_output(state, dev_id, crtc);
+            if self.fatal.is_none() {
+                self.render_single_output(state, dev_id, crtc);
+            }
             return;
         }
         let elapsed = clock::since(started);

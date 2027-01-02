@@ -114,6 +114,7 @@ impl EngineCommands<'_> {
                 "asked_for": r.requested.as_str(),
                 "active": r.active.as_str(),
                 "device": r.device_name,
+                "software": r.software,
                 "why_not": r.fallback_reason,
             });
         }

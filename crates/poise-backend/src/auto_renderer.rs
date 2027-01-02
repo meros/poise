@@ -1,6 +1,6 @@
 //! When `auto` must not take Vulkan: the user's file says so, or the last starts with it went badly.
 //!
-//! A Vulkan that reports an error is replaced by GLES in the same process ([`crate::renderer`]). A
+//! A Vulkan that reports an error is replaced by software in the same process ([`crate::recovery`]). A
 //! driver that crashes or hangs takes Poise with it, and at the login nobody could then choose
 //! another renderer: the next start would do the same again. So a session on real screens notes on
 //! disk that `auto` runs Vulkan, that a picture came, and that it ended as it should. The next
@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-/// While this file is in Poise's config folder, `auto` is GLES.
+/// While this file is in Poise's config folder, `auto` is software.
 pub const NO_VULKAN: &str = "no-vulkan";
 
 /// Two sessions that end unexpectedly within this time are not a coincidence.
@@ -83,12 +83,12 @@ struct Note {
     running: Option<bool>,
     /// When the starts were, in Unix seconds, that found the one before ended badly.
     bad_ends: Vec<u64>,
-    /// `auto` is GLES for the rest of this boot and build.
+    /// `auto` is software for the rest of this boot and build.
     refused: Option<String>,
 }
 
 impl Note {
-    /// A start with `auto`. `Err` says why it must be GLES.
+    /// A start with `auto`. `Err` says why it must be software.
     fn start(&mut self, boot: &str, build: &str, now: u64) -> Result<(), String> {
         let last = self.running.take();
         if self.build != build || self.boot != boot {
@@ -144,7 +144,7 @@ pub(crate) struct Guard {
 }
 
 impl Guard {
-    /// Before Vulkan is touched. `Err` says why `auto` must be GLES. With `cold` nothing was on the
+    /// Before Vulkan is touched. `Err` says why `auto` must be software. With `cold` nothing was on the
     /// screen before: then the note is on the disk before this returns, as the driver may freeze
     /// the computer.
     pub(crate) fn start(state_dir: &Path, seat: &str, cold: bool) -> Result<Self, String> {
@@ -190,7 +190,7 @@ impl Guard {
         }
     }
 
-    /// GLES draws in place of Vulkan.
+    /// Something else draws in place of the card's Vulkan.
     pub(crate) fn not_used(self) -> Option<Self> {
         if played() == Some(Played::CrashLate) {
             // Without a GPU too this must be a session that Vulkan ends.
@@ -200,7 +200,7 @@ impl Guard {
         None
     }
 
-    /// Vulkan is not in use any more: Poise ends as it should, or GLES has taken over.
+    /// Vulkan is not in use any more: Poise ends as it should, or software has taken over.
     pub(crate) fn ended(mut self) {
         self.note.running = None;
         self.write(false);
@@ -250,7 +250,7 @@ mod tests {
     fn a_start_without_a_picture_is_not_tried_again() {
         let mut note = started();
         assert!(note.start("boot", "build", NOW + 5).is_err());
-        // Nor after that: GLES ran and ended well.
+        // Nor after that: software ran and ended well.
         assert!(note.start("boot", "build", NOW + 9000).is_err());
         // An upgrade may have mended it.
         assert_eq!(note.start("boot", "new build", NOW + 9001), Ok(()));

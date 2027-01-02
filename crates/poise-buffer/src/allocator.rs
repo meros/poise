@@ -1,10 +1,11 @@
-//! Who makes the buffers that are drawn into: GBM on a real card, and memory in tests.
+//! Who makes the buffers that are drawn into: GBM for the card's own renderer, the kernel for one on the
+//! processor, and memory in tests.
 
 use std::io;
 
 #[cfg(any(test, feature = "fake"))]
 use crate::fake::Memory;
-use crate::{Dmabuf, Fourcc, GbmAllocator, GbmBuffer, Modifier};
+use crate::{Dmabuf, DumbAllocator, Fourcc, GbmAllocator, GbmBuffer, Modifier};
 
 /// Makes buffers.
 pub trait Allocator {
@@ -27,6 +28,7 @@ pub trait Allocator {
 #[derive(Debug, Clone)]
 pub enum CardAllocator {
     Gbm(GbmAllocator),
+    Dumb(DumbAllocator),
     #[cfg(any(test, feature = "fake"))]
     Memory(Memory),
 }
@@ -35,6 +37,7 @@ pub enum CardAllocator {
 #[derive(Debug)]
 pub enum CardBuffer {
     Gbm(GbmBuffer),
+    Dumb(Dmabuf),
     #[cfg(any(test, feature = "fake"))]
     Memory(Dmabuf),
 }
@@ -48,6 +51,7 @@ impl CardBuffer {
     pub fn export(&self) -> io::Result<Dmabuf> {
         match self {
             Self::Gbm(buffer) => buffer.export(),
+            Self::Dumb(buffer) => Ok(buffer.clone()),
             #[cfg(any(test, feature = "fake"))]
             Self::Memory(buffer) => Ok(buffer.clone()),
         }
@@ -67,6 +71,9 @@ impl Allocator for CardAllocator {
             Self::Gbm(gbm) => gbm
                 .create_buffer(size, fourcc, modifiers)
                 .map(CardBuffer::Gbm),
+            Self::Dumb(dumb) => dumb
+                .create_buffer(size, fourcc, modifiers)
+                .map(CardBuffer::Dumb),
             #[cfg(any(test, feature = "fake"))]
             Self::Memory(memory) => memory
                 .create_buffer(size, fourcc, modifiers)

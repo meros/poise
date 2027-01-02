@@ -60,4 +60,21 @@ want="mesa/share/glvnd/egl_vendor.d/50_mesa.json mesa/lib/gbm $vk/intel.json:$vk
 [ "$got" = "$want" ] || { echo "another distribution: '$got', not '$want'" >&2; exit 1; }
 got="$(elsewhere /nvidia.json)"
 [ "$got" = "/nvidia.json  " ] || { echo "a driver that was chosen: '$got'" >&2; exit 1; }
+# Vulkan on the processor: the system's, else the package's.
+lavapipe() {
+    (
+        unset __EGL_VENDOR_LIBRARY_FILENAMES VK_ADD_DRIVER_FILES
+        POISE_SYSTEM_GL="$dir/gl"
+        POISE_OWN_MESA="$dir/mesa"
+        . "$here/system-gl.sh"
+        echo "${VK_ADD_DRIVER_FILES-}" | sed "s|$dir/||g"
+    )
+}
+touch "$dir/mesa/share/vulkan/icd.d/lvp_icd.any.json"
+got="$(lavapipe)"
+[ "$got" = "$vk/lvp_icd.any.json" ] || { echo "a system without Lavapipe: '$got'" >&2; exit 1; }
+mkdir -p "$dir/gl/share/vulkan/icd.d"
+touch "$dir/gl/share/vulkan/icd.d/lvp_icd.any.json"
+got="$(lavapipe)"
+[ -z "$got" ] || { echo "a system with Lavapipe: '$got'" >&2; exit 1; }
 echo "system-gl ok"

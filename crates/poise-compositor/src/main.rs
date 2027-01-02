@@ -151,9 +151,11 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             "--seat" => seat = args.next(),
             "--drm-device" => drm_devices.extend(args.next().map(PathBuf::from)),
             "--renderer" => {
-                let val = args.next().ok_or("--renderer requires auto|gles|vulkan")?;
+                let val = args
+                    .next()
+                    .ok_or("--renderer requires auto|vulkan|software|gles")?;
                 renderer_override = Some(RendererPreference::parse(&val).ok_or_else(|| {
-                    format!("unknown --renderer '{val}' (expected auto|gles|vulkan)")
+                    format!("unknown --renderer '{val}' (expected auto|vulkan|software|gles)")
                 })?);
             }
             "--width" => {
@@ -210,7 +212,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                        --drm-device <path>           Only open this DRM node on --drm (repeatable; e.g. a vkms card)\n  \
                        --no-libinput                 Open no input devices on --drm (input via IPC/virtual input)\n  \
                        --record-input <file>         Write what the input devices do to a file, every typed\n                                key too, to report a fault of a device\n  \
-                       --renderer <auto|gles|vulkan> What draws (default: the config's renderer, else auto)\n  \
+                       --renderer <auto|vulkan|software|gles> What draws (default: the config's renderer, else auto)\n  \
                                                      auto: Vulkan on a real GPU, else GLES; always GLES while\n  \
                                                      ~/.config/poise/no-vulkan exists\n  \
                        --width <px>                  Width without a real screen (default: 1280)\n  \
@@ -293,6 +295,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         RendererBackendConfig::Auto => RendererPreference::Auto,
         RendererBackendConfig::Gles => RendererPreference::Gles,
         RendererBackendConfig::Vulkan => RendererPreference::Vulkan,
+        RendererBackendConfig::Software => RendererPreference::Software,
     });
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
     // SAFETY: `getuid` is always safe and side-effect free.

@@ -777,9 +777,9 @@ For what the file does not set, the look `edge` uses its own values: `border_wid
 `corner_radius` 16, `corner_exponent` 2, `animation_duration_ms` 300, `open_scale` 0.96, and shadows
 on.
 
-`renderer` is `"auto"`, `"gles"` or `"vulkan"`. `auto` is Vulkan where a real graphics card can do
-what Poise needs, else GLES. The file `~/.config/poise/no-vulkan` makes `auto` GLES, also with a
-config in sway's syntax: see [Choose the renderer](HARDWARE.md#choose-the-renderer).
+`renderer` is `"auto"`, `"vulkan"`, `"software"` or `"gles"`. `auto` is Vulkan on the graphics card where
+that can do what Poise needs, else Vulkan on the processor (`software`). The file
+`~/.config/poise/no-vulkan` makes `auto` mean `software`, also with a config in sway's syntax: see [Choose the renderer](HARDWARE.md#choose-the-renderer).
 `poise --renderer` wins over both.
 
 ## Environment variables

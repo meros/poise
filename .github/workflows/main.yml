@@ -140,7 +140,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scripts: [run-vkms, run-vkms-hosted, run-vkms-devices]
+        # The two short ones take about as long as the first.
+        scripts: [run-vkms, run-vkms-hosted, run-vkms-devices run-vkms-renderers]
     env:
       CARGO_INCREMENTAL: "0"
     steps:

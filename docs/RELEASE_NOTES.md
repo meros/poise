@@ -31,6 +31,11 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   so once. Poise is now tested with a real fcitx5, in Japanese and Chinese. A key that the input method took is not
   held for the window you go to next, and when the input method ends, no window hears that key come up. When an app
   closed the text field you wrote in, its other fields could stay without the input method. Now they work.
+  so once. Poise is now tested with a real fcitx5, in Japanese and Chinese.
+- **Vulkan on the processor takes over when the graphics card's Vulkan fails:** Until now that was OpenGL ES. It is
+  slower, but needs nothing of the card that failed. If it cannot draw either, Poise ends with a reason and the login
+  screen comes back. `renderer = "software"` chooses it, and the file `no-vulkan` now means it too. Virtual machines
+  whose OpenGL the host accelerates now draw on the processor.
 - **A floating window that you move or resize stays in front:** With `floating_modifier` it was in front only while you
   held it, and then went back behind the others. Now it stays in front and gets the focus, as in sway.
 - **A button on the side of a pen comes up where you pressed it:** When you held it while the pen went from one window to

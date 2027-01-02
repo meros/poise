@@ -358,7 +358,7 @@ pub struct PoiseConfig {
     pub parse_warnings: Vec<ConfigWarning>,
 }
 
-/// GPU renderer backend selection (`renderer = "auto" | "gles" | "vulkan"`).
+/// GPU renderer backend selection (`renderer = "auto" | "vulkan" | "software" | "gles"`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RendererBackendConfig {
@@ -366,6 +366,7 @@ pub enum RendererBackendConfig {
     Auto,
     Gles,
     Vulkan,
+    Software,
 }
 
 impl RendererBackendConfig {
@@ -375,6 +376,7 @@ impl RendererBackendConfig {
             "auto" => Some(Self::Auto),
             "gles" | "gles3" | "gl" => Some(Self::Gles),
             "vulkan" | "vk" => Some(Self::Vulkan),
+            "software" => Some(Self::Software),
             _ => None,
         }
     }

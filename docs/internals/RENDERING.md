@@ -6,7 +6,7 @@ are shared with clients and the screen, and how to find out why a frame was slow
 
 - [The render graph](#the-render-graph)
 - [Two renderers, one picture](#two-renderers-one-picture)
-- [Choosing Vulkan or GLES](#choosing-vulkan-or-gles)
+- [Choosing what draws](#choosing-what-draws)
 - [Buffers and synchronisation](#buffers-and-synchronisation)
 - [Memory](#memory)
 - [Direct scanout](#direct-scanout)
@@ -73,43 +73,59 @@ Two more rules keep them apart where they should be. Nothing on the GLES path pa
 loader in memory, no work in a frame. And `poise-host` has no graphics code, so no Vulkan device lives on the
 screen file that it shares.
 
-## Choosing Vulkan or GLES
+## Choosing what draws
 
-`--renderer auto`, the default, picks Vulkan where a real graphics card can do everything Poise needs. It
-usually spends less GPU time on the same frame, and it lets Poise decide when memory is freed. When the
-desktop is hidden, for example, Poise can drop the client buffers it has imported, so that waking up does not
-have to bring them back. With GLES, the GL device's cache holds them for as long as the client does.
+`--renderer auto`, the default, picks the graphics card's own Vulkan where it can do everything Poise needs,
+and Vulkan on the processor (Mesa's Lavapipe, "software") everywhere else. GLES draws only when it is asked
+for by name, until it is removed.
 
 Vulkan needs version 1.3 with dmabuf import and `dynamicRenderingLocalRead`. At start Poise draws a test frame
-in every format the screens may use, and takes Vulkan only if that works. `auto` never picks a Vulkan that
-draws in software, nor the card that a virtual machine passes on. [HARDWARE.md](../HARDWARE.md) says which graphics
-hardware is supported.
+in every format the screens may use, and takes a device only if that works. `auto` never takes the card that a
+virtual machine passes on. [HARDWARE.md](../HARDWARE.md) says which graphics hardware is supported.
 
-`poisectl debug dump` reports the result under `backend.renderer`: `asked_for`, `active`, `device`, and
-`why_not` when Vulkan was wanted and GLES draws.
+`poisectl debug dump` reports the result under `backend.renderer`: `asked_for`, `active`, `device`, `software`,
+and `why_not` when something else draws than what was asked for.
 
-### When Vulkan fails
+### When something fails
+
+`next` in `crates/poise-backend/src/recovery.rs` is this table, with a test for each row.
+`dev/run-vkms-renderers.sh` plays the cases on a virtual card, and the login test in a virtual machine.
 
 | What happens | What Poise does |
 | --- | --- |
-| Vulkan cannot start | Draws with GLES |
-| An error while drawing | Makes a new Vulkan renderer and draws the same frame again |
-| A second failure within a minute | Draws with GLES until Poise ends |
-| A start with Vulkan showed no picture | The next starts use GLES |
-| Poise ended unexpectedly twice within 10 minutes | The next starts use GLES |
-| `poise-host` gave up at a login | The login session starts Poise without the host, with GLES |
+| The card's Vulkan cannot start | Draws in software |
+| An error while drawing | Makes a new device of the same kind and draws the same frame again |
+| The card fails again within a minute | Draws in software until Poise ends |
+| Software cannot start, or fails again within a minute | Ends, and says why: the login screen comes back |
+| A start with the card's Vulkan showed no picture | The next starts use software |
+| Poise ended unexpectedly twice within 10 minutes | The next starts use software |
+| `poise-host` gave up at a login | The login session starts Poise without the host, in software |
 
 A driver that crashes or hangs takes Poise with it, and at the login nobody could then choose another
-renderer. So a session on real screens notes on disk that Vulkan is running, that a picture came, and that it
-ended as it should. The note is `~/.local/state/poise/vulkan-<seat>.json`, and the next start reads it
-(`crates/poise-backend/src/auto_renderer.rs`).
+renderer. So a session on real screens notes on disk that the card's Vulkan is running, that a picture came,
+and that it ended as it should. The note is `~/.local/state/poise/vulkan-<seat>.json`, and the next start reads
+it (`crates/poise-backend/src/auto_renderer.rs`).
 
-A refusal holds until the computer restarts or Poise is upgraded. If the start froze the whole computer, GLES
-also draws for the next boot. Deleting the note makes the next start try Vulkan again.
+A refusal holds until the computer restarts or Poise is upgraded. If the start froze the whole computer,
+software also draws for the next boot. Deleting the note makes the next start try the card again.
+
+### Software on a real card
+
+Nothing of the card's Vulkan driver is touched: it may be what crashed.
+
+- **Loading.** The Vulkan loader asks every driver on the computer, and so runs the one that fails. Poise hands
+  it Lavapipe alone (`VK_LUNARG_direct_driver_loading`, `crates/poise-render/src/vulkan/lavapipe.rs`).
+- **The screens' buffers** are the kernel's "dumb" ones, which are linear and which the processor can write on
+  every card (`crates/poise-buffer/src/dumb.rs`).
+- **The apps** go on drawing with the card, and no app has to be told when software takes over while Poise
+  runs. The processor reads the card's memory at under 50 MB a second, so the card's driver copies each
+  picture first, through GBM (`crates/poise-render/src/card_reader.rs`). That took 3 ms for 2880×1800 on
+  Intel's Lunar Lake. Where the driver copies nothing, apps are offered no buffers on the card, and draw into
+  shared memory.
 
 ### Forcing one
 
-While the file `~/.config/poise/no-vulkan` exists, `auto` means GLES. Poise looks for it at every start: a
+While the file `~/.config/poise/no-vulkan` exists, `auto` means software. Poise looks for it at every start: a
 login, a live switch and a restart after a crash. `--renderer vulkan`, or `renderer = "vulkan"` in
 `config.toml`, wins over the file and over the note.
 

@@ -221,6 +221,17 @@ impl HeldCheck {
     }
 }
 
+/// What the buffers of `screen` may be in SDR, and in HDR if there is a format with 10 bits.
+fn buffer_layouts(card: &Card, screen: &Screen, drawn: &FormatSet) -> (Layouts, Option<Layouts>) {
+    let mut planes = card.planes();
+    let shown = planes.find(|p| p.id == screen.planes.primary);
+    let shown = shown.map(|p| p.formats.clone()).unwrap_or_default();
+    (
+        Layouts::for_screen(&shown, drawn),
+        Layouts::for_hdr(&shown, drawn),
+    )
+}
+
 impl KmsOutputPresenter {
     /// For `screen`, which shows nothing of this yet. `settings`: whether direct scanout and the
     /// pointer's own plane may be used.
@@ -235,11 +246,7 @@ impl KmsOutputPresenter {
         drawn_formats: &FormatSet,
     ) -> Self {
         let (phys_w, phys_h) = screen.mode.size();
-        let mut planes = card.planes();
-        let shown = planes.find(|p| p.id == screen.planes.primary);
-        let shown = &shown.map(|p| p.formats.clone()).unwrap_or_default();
-        let sdr_layouts = Layouts::for_screen(shown, drawn_formats);
-        let hdr_layouts = Layouts::for_hdr(shown, drawn_formats);
+        let (sdr_layouts, hdr_layouts) = buffer_layouts(card, &screen, drawn_formats);
         info!(
             output = %name,
             fourcc = ?sdr_layouts.fourcc(),
@@ -506,9 +513,20 @@ impl KmsOutputPresenter {
         self.planner.start_anew();
     }
 
-    /// Draws the whole next frame, into new buffers: another renderer took over.
-    pub fn renderer_changed(&mut self) {
-        self.draw.swapchain.free_buffers();
+    /// Another renderer took over, which draws `drawn_formats`: the whole next frame, into new buffers
+    /// from `allocator`.
+    pub fn renderer_changed(
+        &mut self,
+        card: &Card,
+        allocator: CardAllocator,
+        drawn_formats: &FormatSet,
+    ) {
+        let (sdr, hdr) = buffer_layouts(card, &self.show.screen, drawn_formats);
+        let had_10bit = self.draw.has_10bit_format();
+        self.draw.renderer_changed(allocator, sdr, hdr);
+        if had_10bit && !self.draw.has_10bit_format() {
+            self.refuse_hdr("what draws now has no format with 10 bits for this screen");
+        }
         self.pending_damage.mark_full();
         self.needs_redraw = true;
         self.cursor_dirty = true;
