@@ -6,6 +6,8 @@
 #
 #   dev/live/auto-live.sh                  one look: install what is new, or say why not
 #   dev/live/auto-live.sh --again COMMIT   forget that COMMIT failed or was installed
+#   dev/live/auto-live.sh --now [COMMIT]   do not wait for the hours below: the next look prepares the
+#                                          newest commit that has passed, once that has COMMIT in it
 #
 # live.sh, beside it, decides whether a commit may be installed, and installs it. This decides when:
 # - The tests and the package first (`live.sh --stage`), which change nothing and may run while the
@@ -15,6 +17,9 @@
 #   the computer is short of memory.
 # - A commit that is ready stays ready until a newer one is. At the unlock the newest ready one is
 #   installed at once, and the preparation of a newer one stops and starts again after it.
+# - With POISE_LIVE_HOURS=12, in the environment or in ~/.config/poise/dev-live.conf, the preparation
+#   of a commit is followed by 12 hours in which no newer one is prepared, because each takes the
+#   computer for minutes. After one that failed it is an hour at most. What is ready is installed as ever.
 # - Each commit is installed once. After a failed switch the profile goes back too, and the commit is
 #   left alone until main moves. So is one that you left with `poise-host ctl back`.
 #
@@ -40,9 +45,12 @@ main() {
     PROFILE="$HOME/.nix-profile"
     CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/poise"
     # One file for each commit: `live`, `failed: why`, `1 attempt` or `again`. And `ready`: the newest
-    # commit that is prepared, and the installed one that its switch was tested from.
+    # commit that is prepared, and the installed one that its switch was tested from. And `turn`: the
+    # commit that was prepared last, or failed, and when that was, in seconds since 1970.
     STATE="${XDG_STATE_HOME:-$HOME/.local/state}/poise/auto-live"
-    mkdir -p "$STATE"
+    # An empty file for each commit that --now asked for, or `any`.
+    ASKED="$STATE/asked"
+    mkdir -p "$ASKED"
 
     if [[ "${1:-}" == --again && $# == 2 ]]; then
         local again
@@ -50,7 +58,8 @@ main() {
         echo again >"$STATE/$again"
         return
     fi
-    [[ $# == 0 ]] || { echo "usage: dev/live/auto-live.sh [--again COMMIT]" >&2; exit 2; }
+    if [[ "${1:-}" == --now && $# -le 2 ]]; then ask_for "${2:-}"; return; fi
+    [[ $# == 0 ]] || { echo "usage: dev/live/auto-live.sh [--again COMMIT | --now [COMMIT]]" >&2; exit 2; }
 
     exec 9>"$STATE/lock"
     flock -n 9 || rest "another one is at work"
@@ -58,20 +67,42 @@ main() {
     local why
     why="$(paused)" && rest "$why"
 
-    local installed sha hold=""
+    local installed sha hold="" last="" until
     installed="$(installed_commit)"
     [[ -n "$installed" ]] || rest "the profile's Poise does not come from $CHECKOUT"
     git -C "$CHECKOUT" fetch --quiet origin main || rest "GitHub does not answer"
     git -C "$CHECKOUT" merge-base --is-ancestor "$installed" origin/main \
         || rest "the installed ${installed:0:12} is not on main"
-    [[ "$(git -C "$CHECKOUT" rev-parse origin/main)" != "$installed" ]] || rest "up to date"
+    forget_asked "$installed"
+    if [[ "$(git -C "$CHECKOUT" rev-parse origin/main)" == "$installed" ]]; then
+        rm -f "$ASKED/any"
+        rest "up to date"
+    fi
 
     sha="$(newest_passed "$installed")" || rest "GitHub does not answer"
     [[ -n "$sha" ]] || rest "no newer commit has passed on GitHub"
-    case "$(record "$sha")" in
-        live) rest "${sha:0:12} was installed before; waiting for main to move" ;;
-        failed*) hold="${sha:0:12} $(record "$sha"); waiting for main to move" ;;
-    esac
+    if [[ -e "$ASKED/any" ]]; then
+        touch "$ASKED/$sha"
+        rm "$ASKED/any"
+    fi
+    read -r last _ 2>/dev/null <"$STATE/turn" || true
+    if [[ "$last" != "$sha" ]] && until="$(turn_ends)"; then
+        # The one whose turn it is may still need an attempt, or a better moment.
+        if can_follow "$last" "$installed"; then forget_asked "$last"; else last=""; fi
+        if asked_for "$sha"; then
+            say "${sha:0:12} is prepared now, as asked"
+        elif [[ -n "$last" ]]; then
+            sha="$last"
+        else
+            hold="the next commit is prepared after $(date -d "@$until" +%H:%M)"
+        fi
+    fi
+    if [[ -z "$hold" ]]; then
+        case "$(record "$sha")" in
+            live) rest "${sha:0:12} was installed before; waiting for main to move" ;;
+            failed*) hold="${sha:0:12} $(record "$sha"); waiting for main to move" ;;
+        esac
+    fi
     if [[ -z "$hold" && ! -e "$common/poise-passed-here/$sha" ]] && ! systemd-ac-power; then
         hold="on battery: the tests of ${sha:0:12} wait"
     fi
@@ -114,6 +145,88 @@ main() {
     fi
 }
 
+# --now: leaves the mark for commit $1, or for the newest when that is empty.
+ask_for() {
+    local sha=any
+    if [[ -n "$1" ]]; then
+        # A look may fetch at the same moment, so only when it is needed.
+        sha="$(on_main "$1")" || { git -C "$CHECKOUT" fetch --quiet origin main && sha="$(on_main "$1")"; } \
+            || { echo "auto-live: $1 is not on main at GitHub" >&2; exit 2; }
+    fi
+    touch "$ASKED/$sha"
+    say "the next look that finds ${1:-a newer commit} passed on GitHub prepares it"
+}
+
+# The full name of commit $1, when main has it.
+on_main() {
+    local sha
+    sha="$(git -C "$CHECKOUT" rev-parse --verify --quiet "$1^{commit}")" || return
+    git -C "$CHECKOUT" merge-base --is-ancestor "$sha" origin/main || return
+    echo "$sha"
+}
+
+# Whether $1 has a commit in it that --now asked for.
+asked_for() {
+    local file
+    for file in "$ASKED"/*; do
+        [[ -e "$file" && "$file" != */any ]] || continue
+        ! git -C "$CHECKOUT" merge-base --is-ancestor "${file##*/}" "$1" || return 0
+    done
+    return 1
+}
+
+# Takes away the marks for commits that $1 has in it.
+forget_asked() {
+    local file
+    for file in "$ASKED"/*; do
+        [[ -e "$file" && "$file" != */any ]] || continue
+        ! git -C "$CHECKOUT" merge-base --is-ancestor "${file##*/}" "$1" || rm -f "$file"
+    done
+}
+
+# Whether commit $1 is newer than the installed $2 and has neither failed nor been installed.
+can_follow() {
+    [[ "$1" != "$2" && "$(record "$1")" != @(live|failed*) ]] \
+        && git -C "$CHECKOUT" merge-base --is-ancestor "$2" "$1"
+}
+
+# The hours that POISE_LIVE_HOURS sets, or 0. The environment wins over the file, which is shell.
+hours() {
+    local file="$CONFIG/dev-live.conf" hours="${POISE_LIVE_HOURS-unset}"
+    if [[ "$hours" == unset ]]; then
+        # In a shell of its own: the rest of the file is for live.sh.
+        # shellcheck source=/dev/null
+        hours="$([[ ! -e "$file" ]] || source "$file" >/dev/null; echo "${POISE_LIVE_HOURS:-0}")"
+    fi
+    if [[ ! "$hours" =~ ^[0-9]{1,5}$ ]]; then
+        say "POISE_LIVE_HOURS is no whole number: $hours" >&2
+        hours=0
+    fi
+    echo $((10#$hours))
+}
+
+# When another commit than that of the last turn may be prepared. Fails when that is now.
+turn_ends() {
+    local sha since now seconds
+    seconds=$(($(hours) * 3600))
+    read -r sha since 2>/dev/null <"$STATE/turn" || return
+    [[ "$since" =~ ^[0-9]+$ ]] || return
+    # The fix for one that failed should not wait for long, but main can fail here commit after commit.
+    [[ "$(record "$sha")" != failed* ]] || ((seconds <= 3600)) || seconds=3600
+    now="$(date +%s)"
+    # A turn in the future: the clock was set back, and nobody knows how long ago it was.
+    ((since <= now && now < since + seconds)) || return
+    echo $((since + seconds))
+}
+
+# Commit $1 had its turn. A second preparation of the same one does not begin the hours anew.
+take_turn() {
+    local last=""
+    read -r last _ 2>/dev/null <"$STATE/turn" || true
+    [[ "$last" == "$1" ]] || echo "$1 $(date +%s)" >"$STATE/turn"
+    forget_asked "$1"
+}
+
 # The commit that is ready to replace $1. One that was tested from another build does not count, so
 # after a rollback by hand no older one comes back either.
 ready_after() {
@@ -136,6 +249,8 @@ prepared() {
     local sha="$PREPARING" code=0
     wait "$PREPARER" || code=$?
     PREPARING=""
+    # Refused, such as for a copy that failed: a turn only when the tests, which take long, have passed.
+    [[ $code == 2 && ! -e "$CHECKOUT/.git/poise-passed-here/$sha" ]] || take_turn "$sha"
     case $code in
         0) READY="$sha"; echo "$sha $1" >"$STATE/ready" ;;
         2) say "${sha:0:12} cannot be prepared now" ;;
