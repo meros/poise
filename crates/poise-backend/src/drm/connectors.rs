@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use calloop::LoopHandle;
-use poise_kms::pretend::Refusals;
 use poise_kms::{Card, Port};
 use poise_types::{AdaptiveSync, OutputModeInfo, OutputTransform};
 use smithay::reexports::drm::control::{Mode, PlaneType, connector, crtc};
@@ -19,7 +18,7 @@ use crate::drm::output::{
     ModeCandidate, mode_refresh_mhz, resolve_output_scale, select_mode_index,
 };
 use crate::drm::scanout::{KmsOutputPresenter, NightRamp};
-use crate::outputs::{HeadCaps, HeadInfo, HeadPlan, Reread, TestRefusal};
+use crate::outputs::{HeadCaps, HeadInfo, HeadPlan, Reread};
 use crate::quirks::CardQuirks;
 use crate::state::PoiseState;
 use poise_kms::screen::{Planes, Screen};
@@ -62,7 +61,6 @@ impl DrmRuntime {
         let mut new_heads = Vec::new();
         let mut found = Vec::new();
         let mut bad_links = Vec::new();
-        let pretend_bad = std::mem::take(&mut self.test_bad_links);
         for conn_handle in gpu.card.connectors() {
             let Ok(port) = gpu.card.port(conn_handle, true) else {
                 continue;
@@ -72,27 +70,16 @@ impl DrmRuntime {
             }
             connected_now.insert(conn_handle);
             let name = port.name.clone();
-            if pretend_bad.contains(&name) || port.link_good == Some(false) {
+            if port.link_good == Some(false) {
                 bad_links.push(conn_handle);
             }
-            let pretend = self.test_monitors.get(&name);
-            let modes: Vec<Mode> = port
-                .modes
-                .iter()
-                .filter(|m| pretend.is_none_or(|p| p.has_size(m.size())))
-                .copied()
-                .collect();
+            let modes = port.modes.clone();
             if modes.is_empty() {
                 // One that was read before keeps what it had: a dock may still be waking up.
                 warn!(output = %name, "connected output reported no usable DRM modes");
                 continue;
             }
             let mut head = describe_port(&gpu.card, &port, &modes);
-            if let Some(pretend) = pretend {
-                head.make = "Poise".to_string();
-                head.model = "Pretend".to_string();
-                head.serial.clone_from(&pretend.serial);
-            }
             // A connector can stay connected and still have another monitor: one that was swapped
             // while the computer slept, or behind a dock.
             if let Some(meta) = gpu.connectors.get_mut(&conn_handle)
@@ -380,7 +367,6 @@ impl DrmRuntime {
             .and_then(|m| m.backlight.as_ref());
         configure_hdr(presenter, state, p, backlight);
         configure_overlays(presenter, p, gpu.quirks);
-        pretend_refusals(gpu.refusals.as_ref(), crtc, state, &p.name);
         let meta = gpu.connectors.get(&presenter.show.screen.connector);
         let modes = meta.map_or(&[][..], |m| &m.modes);
         let mut p = p.clone();
@@ -458,7 +444,6 @@ impl DrmRuntime {
             gpu.allocator.clone(),
             &renderer_formats,
         );
-        pretend_refusals(gpu.refusals.as_ref(), crtc_handle, state, &p.name);
         let card = &mut gpu.card;
         let settled = state.settle_mode(&mut p, false, |p| {
             presenter.update_mode(card, kms_mode(p)?, p.scale as f32)
@@ -526,33 +511,6 @@ impl DrmRuntime {
         }
         Ok(())
     }
-
-    /// `poise_test_bad_link`: look at the connectors as after a hotplug event.
-    pub(super) fn take_test_bad_links(&mut self, state: &mut PoiseState) {
-        let ports = std::mem::take(&mut state.output_mgmt.test_bad_links);
-        if !self.test_session_switches {
-            warn!("poise_test_bad_link needs LIBSEAT_BACKEND=noop; ignored");
-            return;
-        }
-        self.test_bad_links = ports;
-        if let Some(dev) = self.primary_gpu_id {
-            self.scan_gpu_connectors(state, dev);
-        }
-    }
-
-    /// `poise_test_monitor`: from now on this monitor seems to be on its port.
-    pub(super) fn take_test_monitors(&mut self, state: &mut PoiseState) {
-        for monitor in std::mem::take(&mut state.output_mgmt.test_monitors) {
-            if !self.test_session_switches {
-                warn!("poise_test_monitor needs LIBSEAT_BACKEND=noop; ignored");
-                continue;
-            }
-            self.test_monitors.insert(monitor.port.clone(), monitor);
-            if let Some(dev) = self.primary_gpu_id {
-                self.scan_gpu_connectors(state, dev);
-            }
-        }
-    }
 }
 
 /// Take the `hdr` and `sdr_brightness` settings over; the next frame acts on them.
@@ -579,14 +537,6 @@ fn configure_overlays(presenter: &mut KmsOutputPresenter, p: &HeadPlan, card: Ca
     if std::mem::replace(&mut presenter.overlays_enabled, on) != on {
         presenter.ask_for_planes_again();
         info!(output = %p.name, on, "hardware overlays");
-    }
-}
-
-/// `poise_test_refuse_modes`, for a card that pretends.
-fn pretend_refusals(card: Option<&Refusals>, crtc: crtc::Handle, state: &PoiseState, name: &str) {
-    if let Some(card) = card {
-        let refusal = state.output_mgmt.test_refusals.get(name);
-        card.set(crtc, refusal.map(TestRefusal::of_card));
     }
 }
 

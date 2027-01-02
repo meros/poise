@@ -152,6 +152,13 @@ impl Stage {
         self.advance(Duration::ZERO);
     }
 
+    /// The cable of `connector` stops carrying the picture, and the kernel says so.
+    pub fn break_link(&self, connector: connector::Handle) {
+        self.0.card.break_link(connector);
+        self.asked().look_at_screens = true;
+        self.advance(Duration::ZERO);
+    }
+
     /// Poise ends as at a logout.
     pub fn stop(&self) {
         self.asked().stop = true;
@@ -239,7 +246,6 @@ impl Stage {
         Ok(Opened {
             node: None,
             render_node: None,
-            refusals: None,
             card: Card::new(Box::new(self.0.card.clone()))?,
             file: CardFile::new(bell()),
             own_file: None,

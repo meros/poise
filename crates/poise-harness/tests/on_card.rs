@@ -99,6 +99,29 @@ fn an_app_draws_on_after_a_lock_that_freed_its_desktop() {
     assert!(!drawn.last.is_empty(), "the window is not drawn");
 }
 
+/// There is no memory for a dark screen's new buffers at first. It lights up once there is.
+#[test]
+fn a_screen_that_finds_no_memory_lights_up_later() {
+    let on = OnCard::start();
+    let mut app = on.window("app");
+    run(&on, "output * power off");
+    on.stage.advance(Duration::from_secs(20));
+    assert_eq!(on.stage.memory().alive(), 0, "the buffers were not freed");
+    let made = on.stage.memory().made().len();
+    on.stage.memory().set_left(Some(0));
+    run(&on, "output * power on");
+    on.refresh(3);
+    assert!(on.seen("DP-1").is_none() && on.seen("DP-2").is_none());
+    assert_eq!(on.stage.memory().made().len(), made);
+    on.stage.memory().set_left(None);
+    on.until("both screens are lit", || {
+        on.seen("DP-1").is_some() && on.seen("DP-2").is_some()
+    });
+    app.turn();
+    on.draws_again(&mut app, 2);
+    assert_eq!(on.drawn.now().without_picture, 0);
+}
+
 /// The same for an app that stops for good when one buffer does not come back: in a small window,
 /// which Poise draws, and in one that fills the screen, whose buffers the card shows itself.
 #[test]

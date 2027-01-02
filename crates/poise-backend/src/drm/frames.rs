@@ -268,12 +268,7 @@ impl DrmRuntime {
             deadline: (flip + period).saturating_sub(mode_vblank(&p.show.screen.mode)),
         };
         let others = others.iter().map(|(turns, other)| (turns, *other));
-        let until = if self.test_give_way {
-            Some(p.turns.wait_until(now + period / 4))
-        } else {
-            p.turns.give_way(mine, others)
-        };
-        let Some(until) = until else {
+        let Some(until) = p.turns.give_way(mine, others) else {
             return false;
         };
         p.last_refresh = Some(flip);
@@ -626,15 +621,7 @@ impl DrmRuntime {
         let started = clock::now();
         let used = stall::ThreadUse::now();
         let screen = drawing(&mut gpu.vulkan, &mut gpu.gles);
-        let fails = !was_lit && self.dark_release.released() && self.test_light_failures > 0;
-        let mut result = if fails {
-            self.test_light_failures -= 1;
-            Err(health::FrameError::Other(
-                "POISE_TEST_LIGHT_FAILURES".to_string(),
-            ))
-        } else {
-            presenter.render_and_present(&mut gpu.card, state, screen)
-        };
+        let mut result = presenter.render_and_present(&mut gpu.card, state, screen);
         if screen.failed.is_some() {
             drop(watched);
             // Not the screen's fault. Vulkan fails twice at most, then GLES draws this.
