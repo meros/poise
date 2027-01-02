@@ -40,6 +40,7 @@ fn nothing_is_announced_again() {
         let news = [
             "global",
             "global_remove",
+            "default_mode",
             "format",
             "modifier",
             "supported_intent",

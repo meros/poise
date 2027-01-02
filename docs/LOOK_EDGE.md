@@ -64,12 +64,12 @@ Pins, notices, labels and tags take their colours, shape and font from
 ## Title bars
 
 A floating window has a title bar with buttons to maximise and close, if its app leaves the bar to
-Poise. The app decides once, with `xdg-decoration`:
+Poise. The app decides once, with `xdg-decoration`, or as GTK does with KDE's `server-decoration`:
 
 | The app | Floating | Tile |
 | --- | --- | --- |
-| Asks Poise for a bar or leaves it open (Alacritty, most X11 apps) | Poise's bar | None |
-| Wants its own bar, or never asks (Chrome, GTK 4) | Its own | Its own |
+| Asks Poise for a bar or leaves it open (Alacritty, GTK apps without a header bar, most X11 apps) | Poise's bar | None |
+| Wants its own bar, or never asks (Chrome, GTK apps with a header bar) | Its own | Its own |
 
 There is never more than one bar, and the content keeps its size when a window starts to float,
 fills the screen or goes back. In a group the tabs are the titles, and in fullscreen there is none.

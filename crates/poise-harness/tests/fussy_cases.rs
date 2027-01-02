@@ -164,6 +164,11 @@ fn decoration() {
 }
 
 #[test]
+fn decoration_kde() {
+    passes("decoration-kde");
+}
+
+#[test]
 fn window_returns() {
     passes("window-returns");
 }
@@ -370,7 +375,6 @@ fn every_case_is_tested_here() {
         "resize-by-app",
         // Poise does not have the protocol yet.
         "pointer-warp",
-        "decoration-kde",
         "window-icon",
         "foreign-parent",
         "workspace-list",

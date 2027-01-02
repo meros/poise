@@ -14,7 +14,7 @@ use crate::state::PoiseState;
 #[derive(Default)]
 pub struct ToplevelPolicy {
     asked_early: HashMap<SurfaceId, AskedEarly>,
-    /// What `xdg-decoration` asked for before the first commit.
+    /// What the app asked for before the first commit.
     decoration_wishes: HashMap<SurfaceId, DecorationWish>,
     /// The output a toplevel will open on, as its first configure had it.
     opens_on: HashMap<SurfaceId, OutputId>,

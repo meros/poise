@@ -151,6 +151,7 @@ const ONCE_EVENTS: &[(&str, &[&str])] = &[
 ];
 
 const QUIET: &[&str] = &[
+    "org_kde_kwin_server_decoration_manager",
     "wl_shm",
     "wp_color_manager_v1",
     "wp_color_representation_manager_v1",

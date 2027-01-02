@@ -125,6 +125,7 @@ mod sdr_targets;
 mod seam_drag;
 mod selection_after_focus_loss;
 mod selection_messages;
+mod server_decoration;
 mod session_lock;
 mod shell_float;
 mod shell_messages;

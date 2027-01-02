@@ -225,7 +225,7 @@ pub enum Decoration {
     Client,
 }
 
-/// What an app asked for with `xdg-decoration`. An X11 window has what xwayland-satellite asks
+/// What an app asked for with `xdg-decoration`, or KDE's `server-decoration`. An X11 window has what xwayland-satellite asks
 /// for it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DecorationWish {
