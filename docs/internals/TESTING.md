@@ -8,7 +8,7 @@ own session. `nix develop` has everything these need, and `just` lists the short
 | When | Command | What it does |
 | --- | --- | --- |
 | After an edit | `just check` | Format, the [crate rules](ENGINE_AND_SHELL.md#crates), clippy. No tests |
-| While working | `cargo nextest run --workspace <name>` | The tests whose name contains `<name>` |
+| While working | `cargo nextest run -p <crate> [<name>]` | The tests of one crate, or those whose name contains `<name>` |
 | Before a pull request | `just pr` | `just check`, and the tests of the crates you changed. For a crate where you changed only test files, those files |
 | After a change to `drm/` | `dev/run-vkms.sh` | The real screen code on [virtual screens](#virtual-screens) |
 | When a change may cost something | `just baseline` | [The benchmark](PERFORMANCE.md) |
@@ -35,6 +35,11 @@ session to it. It is a developer tool, and nothing starts it by itself.
 Give each git worktree a `target` folder of its own. With one `CARGO_TARGET_DIR` for several, cargo can mistake a
 crate from another branch for a finished build, and a check passes that should fail. The dev shell shares
 compiled libraries through sccache, which is safe.
+
+`-p <crate>` and `--workspace` use the same build. Cargo alone would give the libraries other features for each
+choice of crates and build them again, for minutes, so every crate has `poise-same-features` among its
+dev-dependencies. `just check` fails when a change to a `Cargo.toml` breaks this, and says what to do
+(`dev/check-features.py`).
 
 [`fussy`](FUSSY.md) does by hand or by command what only a certain app does: hold the pointer, open a menu in a
 menu, show a notification with buttons. Use it to try a change to a protocol in a real session, and

@@ -19,3 +19,9 @@ poise-scene = { workspace = true }
 poise-shell = { workspace = true }
 poise-types = { workspace = true }
 poise-wm = { workspace = true }
+
+[dev-dependencies]
+poise-buffer = { workspace = true, features = ["fake"] }
+poise-render = { workspace = true, features = ["gles", "vulkan"] }
+poise-wm = { workspace = true, features = ["test-support"] }
+poise-same-features = { workspace = true }

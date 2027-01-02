@@ -17,4 +17,7 @@ poise-render = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+poise-buffer = { workspace = true, features = ["fake"] }
+poise-render = { workspace = true, features = ["gles", "vulkan"] }
 tempfile = { workspace = true }
+poise-same-features = { workspace = true }

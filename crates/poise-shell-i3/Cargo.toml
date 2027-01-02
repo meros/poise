@@ -9,7 +9,6 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-default = ["ai"]
 # The AI control plane: the agents' socket and tools. Without it `poise-ai` is not compiled.
 ai = ["dep:poise-ai"]
 
@@ -34,8 +33,9 @@ tracing = { workspace = true }
 xkbcommon = { workspace = true }
 
 [dev-dependencies]
+poise-shell-i3 = { path = ".", features = ["ai"] }
 # For poise-render's tests/support/mirror.rs.
-poise-buffer = { workspace = true }
+poise-buffer = { workspace = true, features = ["fake"] }
 poise-golden = { workspace = true }
 poise-math = { workspace = true }
 poise-render = { workspace = true, features = ["gles", "vulkan"] }
@@ -44,3 +44,4 @@ poise-wm = { workspace = true, features = ["test-support"] }
 proptest = { workspace = true }
 swayipc-types = { workspace = true }
 tempfile = { workspace = true }
+poise-same-features = { workspace = true }

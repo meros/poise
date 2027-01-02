@@ -786,6 +786,7 @@ version = "0.10.0"
 dependencies = [
  "cosmic-text",
  "libc",
+ "poise-same-features",
  "poise-wire",
  "serde",
  "serde_json",
@@ -1660,6 +1661,7 @@ name = "poise-ai"
 version = "0.10.0"
 dependencies = [
  "poise-math",
+ "poise-same-features",
  "poise-wm",
  "proptest",
  "serde",
@@ -1674,6 +1676,7 @@ dependencies = [
  "calloop 0.14.4",
  "drm-ffi",
  "libc",
+ "poise-backend",
  "poise-buffer",
  "poise-devices",
  "poise-host",
@@ -1681,6 +1684,7 @@ dependencies = [
  "poise-kms",
  "poise-math",
  "poise-render",
+ "poise-same-features",
  "poise-scene",
  "poise-shell",
  "poise-smithay",
@@ -1731,6 +1735,8 @@ dependencies = [
  "drm-fourcc",
  "gbm",
  "indexmap",
+ "poise-buffer",
+ "poise-same-features",
  "proptest",
  "rustix 1.1.6",
  "tempfile",
@@ -1744,6 +1750,7 @@ dependencies = [
  "libc",
  "poise-backend",
  "poise-config",
+ "poise-same-features",
  "poise-shell-float",
  "poise-shell-i3",
  "poise-wm",
@@ -1760,6 +1767,7 @@ version = "0.10.0"
 dependencies = [
  "poise-input",
  "poise-math",
+ "poise-same-features",
  "poise-shell",
  "poise-types",
  "poise-wm",
@@ -1776,6 +1784,7 @@ name = "poise-desktop"
 version = "0.10.0"
 dependencies = [
  "poise-math",
+ "poise-same-features",
  "poise-scene",
  "poise-shell",
  "poise-types",
@@ -1791,6 +1800,7 @@ dependencies = [
  "libc",
  "libseat",
  "poise-math",
+ "poise-same-features",
  "poise-types",
  "proptest",
  "rustix 1.1.6",
@@ -1806,8 +1816,10 @@ name = "poise-golden"
 version = "0.10.0"
 dependencies = [
  "image",
+ "poise-buffer",
  "poise-math",
  "poise-render",
+ "poise-same-features",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -1831,6 +1843,7 @@ dependencies = [
  "poise-kms",
  "poise-math",
  "poise-render",
+ "poise-same-features",
  "poise-scene",
  "poise-shell",
  "poise-shell-float",
@@ -1859,6 +1872,7 @@ dependencies = [
  "drm",
  "libc",
  "libseat",
+ "poise-same-features",
  "poise-wire",
  "serde",
  "serde_json",
@@ -1870,6 +1884,7 @@ name = "poise-input"
 version = "0.10.0"
 dependencies = [
  "poise-math",
+ "poise-same-features",
  "poise-scene",
  "poise-shell",
  "poise-types",
@@ -1881,6 +1896,7 @@ name = "poise-ipc"
 version = "0.10.0"
 dependencies = [
  "poise-math",
+ "poise-same-features",
  "poise-types",
  "poise-wm",
  "serde",
@@ -1897,7 +1913,9 @@ dependencies = [
  "drm",
  "drm-ffi",
  "poise-buffer",
+ "poise-kms",
  "poise-math",
+ "poise-same-features",
  "poise-types",
  "proptest",
  "rustix 1.1.6",
@@ -1909,11 +1927,13 @@ dependencies = [
 name = "poise-look-edge"
 version = "0.10.0"
 dependencies = [
+ "poise-buffer",
  "poise-desktop",
  "poise-input",
  "poise-math",
  "poise-presence",
  "poise-render",
+ "poise-same-features",
  "poise-scene",
  "poise-shell",
  "poise-testkit",
@@ -1932,6 +1952,7 @@ dependencies = [
  "poise-input",
  "poise-math",
  "poise-render",
+ "poise-same-features",
  "poise-scene",
  "poise-shell",
  "poise-types",
@@ -1942,6 +1963,7 @@ dependencies = [
 name = "poise-math"
 version = "0.10.0"
 dependencies = [
+ "poise-same-features",
  "proptest",
  "serde",
 ]
@@ -1951,7 +1973,10 @@ name = "poise-portal"
 version = "0.10.0"
 dependencies = [
  "async-channel",
+ "poise-backend",
  "poise-harness",
+ "poise-same-features",
+ "poise-wm",
  "serde_json",
  "tempfile",
  "tracing",
@@ -1967,6 +1992,7 @@ version = "0.10.0"
 dependencies = [
  "poise-desktop",
  "poise-math",
+ "poise-same-features",
  "poise-wm",
  "serde",
 ]
@@ -1984,6 +2010,8 @@ dependencies = [
  "poise-buffer",
  "poise-golden",
  "poise-math",
+ "poise-render",
+ "poise-same-features",
  "poise-scene",
  "poise-types",
  "proptest",
@@ -1996,10 +2024,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "poise-same-features"
+version = "0.10.0"
+dependencies = [
+ "bytemuck",
+ "crossbeam-utils",
+ "libc",
+ "linux-raw-sys 0.12.1",
+ "linux-raw-sys 0.4.15",
+ "num-traits",
+ "once_cell",
+ "ppv-lite86",
+ "proc-macro2",
+ "quote",
+ "rand",
+ "rand_chacha",
+ "raw-window-handle",
+ "regex-automata",
+ "regex-syntax",
+ "rustix 0.38.44",
+ "rustix 1.1.6",
+ "serde_core",
+ "serde_json",
+ "syn 2.0.119",
+ "syn 3.0.10",
+ "tracing",
+ "tracing-core",
+ "wayland-backend",
+ "wayland-protocols",
+ "wayland-protocols-misc",
+ "wayland-sys",
+ "xkbcommon",
+]
+
+[[package]]
 name = "poise-scene"
 version = "0.10.0"
 dependencies = [
  "poise-math",
+ "poise-same-features",
  "poise-types",
  "serde",
 ]
@@ -2009,6 +2072,7 @@ name = "poise-shell"
 version = "0.10.0"
 dependencies = [
  "poise-math",
+ "poise-same-features",
  "poise-scene",
  "poise-types",
  "serde",
@@ -2021,6 +2085,7 @@ version = "0.10.0"
 dependencies = [
  "poise-input",
  "poise-math",
+ "poise-same-features",
  "poise-scene",
  "poise-shell",
  "poise-types",
@@ -2044,8 +2109,10 @@ dependencies = [
  "poise-math",
  "poise-presence",
  "poise-render",
+ "poise-same-features",
  "poise-scene",
  "poise-shell",
+ "poise-shell-i3",
  "poise-testkit",
  "poise-types",
  "poise-wm",
@@ -2094,10 +2161,13 @@ dependencies = [
 name = "poise-testkit"
 version = "0.10.0"
 dependencies = [
+ "poise-buffer",
  "poise-desktop",
  "poise-look-edge",
  "poise-math",
  "poise-presence",
+ "poise-render",
+ "poise-same-features",
  "poise-scene",
  "poise-shell",
  "poise-types",
@@ -2109,7 +2179,9 @@ name = "poise-tiny"
 version = "0.10.0"
 dependencies = [
  "fussy",
+ "poise-buffer",
  "poise-math",
+ "poise-same-features",
  "poise-smithay",
  "poise-types",
  "poise-wayland",
@@ -2123,6 +2195,7 @@ name = "poise-types"
 version = "0.10.0"
 dependencies = [
  "poise-math",
+ "poise-same-features",
  "serde",
  "serde_json",
  "tracing",
@@ -2134,7 +2207,9 @@ version = "0.10.0"
 dependencies = [
  "cursor-icon",
  "fussy",
+ "poise-buffer",
  "poise-math",
+ "poise-same-features",
  "poise-smithay",
  "poise-types",
  "proptest",
@@ -2154,6 +2229,8 @@ name = "poise-wire"
 version = "0.10.0"
 dependencies = [
  "libc",
+ "poise-same-features",
+ "poise-wire",
  "serde",
  "wayland-backend",
 ]
@@ -2163,9 +2240,12 @@ name = "poise-wlcs"
 version = "0.10.0"
 dependencies = [
  "libc",
+ "poise-backend",
  "poise-config",
  "poise-harness",
  "poise-ipc",
+ "poise-same-features",
+ "poise-wm",
 ]
 
 [[package]]
@@ -2174,6 +2254,7 @@ version = "0.10.0"
 dependencies = [
  "poise-desktop",
  "poise-math",
+ "poise-same-features",
  "poise-shell",
  "poise-types",
  "poise-wm",
@@ -2191,6 +2272,8 @@ version = "0.10.0"
 dependencies = [
  "poise-ai",
  "poise-ipc",
+ "poise-same-features",
+ "poise-wm",
  "serde_json",
  "tempfile",
 ]

@@ -20,3 +20,8 @@ libc = { workspace = true }
 poise-config = { workspace = true }
 poise-harness = { workspace = true }
 poise-ipc = { workspace = true }
+
+[dev-dependencies]
+poise-backend = { workspace = true, features = ["fake"] }
+poise-wm = { workspace = true, features = ["test-support"] }
+poise-same-features = { workspace = true }

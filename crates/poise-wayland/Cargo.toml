@@ -26,12 +26,15 @@ wayland-scanner = { workspace = true }
 wayland-server = { workspace = true }
 
 [dev-dependencies]
+poise-buffer = { workspace = true, features = ["fake"] }
 # Its client speaks by name, and can say what no library would.
 fussy = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 
 # One program for all test files, as in poise-harness.
+poise-same-features = { workspace = true }
+
 [[test]]
 name = "wayland"
 path = "tests/main.rs"

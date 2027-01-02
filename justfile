@@ -12,7 +12,7 @@ test-core:
 
 # The render graph, and the golden pictures on Mesa's software drivers
 test-render:
-    {{nextest}} -p poise-render --features gles,vulkan
+    {{nextest}} -p poise-render
     {{nextest}} -p poise-shell-i3 --test pictures
 
 # Draw the golden pictures again, and write the lists beside them
@@ -31,7 +31,6 @@ test:
 check: check-deps
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo clippy -p poise-render --features gles,vulkan --all-targets -- -D warnings
 
 # Before a pull request: `check`, and the tests of the crates that differ from BASE
 pr BASE="origin/main": check
@@ -58,11 +57,10 @@ pr BASE="origin/main": check
         done | sort -u | paste -sd'|')"
     [[ -n "$tests" ]] || { echo "no crate differs from {{BASE}}: no tests to run"; exit 0; }
     echo "tests: $tests"
-    # Always the whole workspace, with a filter: with -p cargo picks other features for the
-    # libraries, and builds them again.
+    # The whole workspace, with a filter: one command for any set of crates.
     {{nextest}} --workspace --no-tests pass -E "$tests"
 
-# Dependency direction between the workspace crates (docs/internals/ENGINE_AND_SHELL.md), what is used of Smithay, that only poise-kms changes screens, that pure files name nothing of Wayland, which files add to PoiseState, the files the docs name, the bench's features, the developer's own updates (dev/live/), and the USB image's programs (dev/usb-image/)
+# Dependency direction between the workspace crates (docs/internals/ENGINE_AND_SHELL.md), what is used of Smithay, that only poise-kms changes screens, that pure files name nothing of Wayland, which files add to PoiseState, the files the docs name, the bench's features, that -p builds nothing again, the developer's own updates (dev/live/), and the USB image's programs (dev/usb-image/)
 check-deps:
     python3 dev/test-check-crate-deps.py
     python3 dev/check-crate-deps.py
@@ -80,6 +78,7 @@ check-deps:
     python3 dev/test-wlcs.py
     python3 dev/check-files.py
     python3 dev/check-bench-features.py
+    python3 dev/check-features.py
     python3 dev/live/test-auto-live.py
     python3 dev/usb-image/test.py
 

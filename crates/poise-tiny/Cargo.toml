@@ -18,10 +18,12 @@ smithay = { workspace = true }
 wayland-server = { workspace = true }
 
 [dev-dependencies]
+poise-buffer = { workspace = true, features = ["fake"] }
 fussy = { workspace = true }
 poise-math = { workspace = true }
 rustix = { workspace = true, features = ["event"] }
 tempfile = { workspace = true }
+poise-same-features = { workspace = true }
 
 [[test]]
 name = "tiny"

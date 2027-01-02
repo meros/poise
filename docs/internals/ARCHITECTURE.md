@@ -79,6 +79,7 @@ crates/
 │  tests
 ├── poise-golden        reads and compares pictures, for tests
 ├── poise-testkit       the glue between window manager and look, for tests
+├── poise-same-features no code: gives tests the same libraries however cargo is called
 ├── poise-tiny          a very small compositor of the engine's parts, in memory: it shows that they are parts
 ├── poise-harness       a whole Poise without a screen, and test clients
 ├── fussy               the binary `fussy`: acts as the apps that are hard to please, on any compositor

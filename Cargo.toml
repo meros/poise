@@ -32,6 +32,7 @@ members = [
     "crates/poise-bench",
     "crates/poise-golden",
     "crates/poise-testkit",
+    "crates/poise-same-features",
     "crates/fussy",
     "crates/poise-wlcs",
 ]
@@ -84,6 +85,8 @@ poise-render = { path = "crates/poise-render" }
 poise-wayland = { path = "crates/poise-wayland" }
 poise-backend = { path = "crates/poise-backend" }
 poise-golden = { path = "crates/poise-golden" }
+# What every crate builds its tests with: dev/check-features.py.
+poise-same-features = { path = "crates/poise-same-features" }
 poise-testkit = { path = "crates/poise-testkit" }
 poise-shell-float = { path = "crates/poise-shell-float" }
 poise-tiny = { path = "crates/poise-tiny" }
