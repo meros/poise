@@ -36,7 +36,7 @@ use tracing::{info, warn};
 use crate::state::PoiseState;
 use head::same_mode;
 
-pub use head::{HeadCaps, HeadInfo, Reread, TestMonitor, TestRefusal, mode_name};
+pub use head::{HeadCaps, HeadInfo, Reread, mode_name};
 pub use plan::{HeadPlan, effective_config, resolve_plan};
 
 /// Whether an output that supports HDR10 shows it when nothing in the config or over IPC says
@@ -209,12 +209,6 @@ pub struct OutputManagement {
     left_out: Vec<String>,
     /// Lid switch state as last reported (`lid:on` = closed).
     pub lid_closed: Option<bool>,
-    /// By port ([`TestRefusal`]).
-    pub test_refusals: BTreeMap<String, TestRefusal>,
-    /// For the backend to take over ([`TestMonitor`]).
-    pub test_monitors: Vec<TestMonitor>,
-    /// `poise_test_bad_link`: ports whose link seems bad at the next look.
-    pub test_bad_links: Vec<String>,
 }
 
 impl OutputManagement {
@@ -711,7 +705,6 @@ impl PoiseState {
         &mut self,
         plan: &[HeadPlan],
         test_only: bool,
-        strict: bool,
     ) -> Result<(), String> {
         for p in plan {
             let head = self
@@ -727,7 +720,6 @@ impl PoiseState {
             return Ok(());
         }
         // Enable/reconfigure first so workspaces always have somewhere to go, then disable.
-        let mut errors = Vec::new();
         for p in plan.iter().filter(|p| p.enabled) {
             let Some(head) = self.output_mgmt.heads.get(&p.name) else {
                 continue;
@@ -735,81 +727,25 @@ impl PoiseState {
             if p.is_noop_for(head) {
                 continue;
             }
-            let (lit, current) = (head.enabled, head.current_mode);
-            let refusal = self.output_mgmt.test_refusals.get(&p.name).copied();
-            let mut p = p.clone();
-            let settled = self.settle_mode(&mut p, strict && lit, |p| {
-                let refused = refusal.is_some_and(|r| r.refuses(&p.mode));
-                if refused && current != Some(p.mode) {
-                    Err("poise_test_refuse_modes".to_string())
-                } else {
-                    Ok(())
-                }
-            });
-            match settled {
-                Err(err) if lit => errors.push(format!("{}: {err}", p.name)),
-                _ if lit => self.reconfigure_head(&p),
-                _ => {
-                    self.enable_head(&p);
-                }
+            if head.enabled {
+                self.reconfigure_head(p);
+            } else {
+                self.enable_head(p);
             }
         }
         for p in plan.iter().filter(|p| !p.enabled) {
             self.disable_head(&p.name);
         }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors.join("; "))
-        }
-    }
-
-    /// `poise_test_monitor` on a virtual backend: read the port again, as the DRM backend does.
-    fn read_test_monitors(&mut self) {
-        for monitor in std::mem::take(&mut self.output_mgmt.test_monitors) {
-            let Some(head) = self.output_mgmt.heads.get(&monitor.port) else {
-                continue;
-            };
-            let mut seen = HeadInfo {
-                serial: monitor.serial,
-                modes: monitor.modes,
-                ..head.clone()
-            };
-            seen.caps.custom_modes = false;
-            self.port_read_again(seen);
-        }
-    }
-
-    /// `seen` is what the port of a known head says now.
-    fn port_read_again(&mut self, mut seen: HeadInfo) {
-        let Some(head) = self.output_mgmt.heads.get(&seen.name) else {
-            return;
-        };
-        let reread = head.reread(&seen);
-        info!(output = %seen.name, "port read again: {reread:?}");
-        match reread {
-            Reread::Same => return,
-            Reread::NewModes => {}
-            Reread::OtherMonitor => {
-                self.unregister_head(&seen.name);
-                seen.enabled = false;
-                seen.output_id = None;
-                seen.current_mode = None;
-                seen.refused.clear();
-            }
-        }
-        self.register_head(seen);
-        self.request_output_reconcile();
+        Ok(())
     }
 
     /// Drain and apply all queued requests on a virtual backend.
     pub fn process_virtual_output_requests(&mut self) {
-        self.read_test_monitors();
         while let Some(job) = self.next_output_job() {
             let result = match &job.plan {
                 Ok(plan) => {
                     let plan = plan.clone();
-                    self.apply_virtual_output_plan(&plan, job.test_only(), job.strict())
+                    self.apply_virtual_output_plan(&plan, job.test_only())
                 }
                 Err(_) => Ok(()),
             };

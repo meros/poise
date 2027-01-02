@@ -18,7 +18,6 @@ use poise_buffer::{
     Allocator, CardAllocator, CardFile, DrmNode, Fence, FormatSet, GbmAllocator, GbmBufferFlags,
     GbmDevice, Layouts, Modifier, NodeType,
 };
-use poise_kms::pretend::{PretendRefusals, Refusals};
 use poise_kms::{Card, DrmCard, Kernel};
 use poise_render::gles::{GlDevice, GlesRenderer, WallpaperWaker};
 use poise_render::{RendererPreference, RendererSelectionReport, VulkanDevicePreference};
@@ -45,8 +44,6 @@ pub(super) struct GpuDevice {
     /// None for the card of a test.
     pub(super) node: Option<DrmNode>,
     pub(super) render_node: Option<DrmNode>,
-    /// What `card` pretends to refuse, on a seat for tests.
-    pub(super) refusals: Option<Refusals>,
     /// The card's screens, planes and framebuffers. Nothing else makes buffers on its file.
     pub(super) card: Card,
     /// The same file, for the seat, and for what the kernel counts for us on it.
@@ -77,7 +74,6 @@ pub(super) struct GpuDevice {
 pub(super) struct Opened {
     pub(super) node: Option<DrmNode>,
     pub(super) render_node: Option<DrmNode>,
-    pub(super) refusals: Option<Refusals>,
     pub(super) card: Card,
     pub(super) file: CardFile,
     /// A file of this process, for the timelines of apps.
@@ -303,7 +299,6 @@ impl DrmRuntime {
         let Opened {
             node,
             render_node,
-            refusals,
             mut card,
             file,
             own_file,
@@ -367,7 +362,6 @@ impl DrmRuntime {
         let gpu = GpuDevice {
             node,
             render_node,
-            refusals,
             card,
             file,
             quirks: CardQuirks::of(&about.driver),
@@ -429,13 +423,8 @@ impl DrmRuntime {
         }
         let hosted = self.host.is_some();
 
-        // Only on a seat for tests.
-        let refusals = self.test_session_switches.then(Refusals::default);
         let card = DrmCard::new(drm_fd.clone()).and_then(|kernel| {
-            let kernel: Box<dyn Kernel> = match refusals.clone() {
-                None => Box::new(kernel),
-                Some(refusals) => Box::new(PretendRefusals::new(kernel, refusals)),
-            };
+            let kernel: Box<dyn Kernel> = Box::new(kernel);
             if !hosted {
                 return Card::new(kernel);
             }
@@ -481,7 +470,6 @@ impl DrmRuntime {
         Ok(Some(Opened {
             render_node: node.node_with_type(NodeType::Render).and_then(Result::ok),
             node: Some(node),
-            refusals,
             card,
             file: drm_fd,
             own_file: Some(own_file),

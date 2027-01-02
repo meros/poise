@@ -618,8 +618,16 @@ impl HeadlessCompositor {
 impl Drop for HeadlessCompositor {
     fn drop(&mut self) {
         (self.stop)();
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        // A Poise that goes round for ever must not keep the test from failing.
+        for _ in 0..100 {
+            if !std::thread::panicking() || handle.is_finished() {
+                let _ = handle.join();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 }

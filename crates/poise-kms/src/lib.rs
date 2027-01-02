@@ -8,8 +8,7 @@
 //! - `card`: what the screens show, what is on its way, and the framebuffers
 //! - `ports`: the monitors that are plugged in, and what the card says of itself
 //! - `kernel`: what is asked of the kernel. `drm_card` asks a real card, and `fake`, behind the
-//!   feature of that name, is a card for tests. `pretend` puts refusals in front of
-//!   a real card, for tests
+//!   feature of that name, is a card for tests
 //! - `showing`: shows finished pictures on one screen and keeps their buffers as long as it reads them.
 //!   It asks through `screen`, which answers what a refusal means the same for every frame, and
 //!   `in_flight` has the frame that is shown and the one on its way
@@ -24,7 +23,6 @@ pub mod in_flight;
 mod kernel;
 mod plan;
 mod ports;
-pub mod pretend;
 mod properties;
 mod request;
 pub mod screen;

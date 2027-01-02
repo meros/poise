@@ -1,6 +1,5 @@
 //! A connected screen: what it can do, and what is known about it.
 
-use poise_kms::pretend::{RefuseModes, When};
 use poise_types::{AdaptiveSync, OutputId, OutputModeInfo, OutputTransform};
 
 /// A mode with fewer frames a second (films) is the last choice.
@@ -143,54 +142,6 @@ pub enum Reread {
     NewModes,
     /// Another monitor on the same port.
     OtherMonitor,
-}
-
-/// `poise_test_refuse_modes`: pretend that the hardware takes nothing larger than this.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TestRefusal {
-    pub width: u32,
-    pub height: u32,
-    /// Let the test pass and refuse the frame, as when screens share too little bandwidth.
-    pub late: bool,
-    /// With `late`: take the frame once its buffer has plainer layouts than the first try.
-    pub takes_plain: bool,
-}
-
-impl TestRefusal {
-    /// The same for a graphics card.
-    #[must_use]
-    pub const fn of_card(&self) -> RefuseModes {
-        RefuseModes {
-            largest: (self.width, self.height),
-            when: match (self.late, self.takes_plain) {
-                (false, _) => When::Test,
-                (true, false) => When::Frame,
-                (true, true) => When::FirstBuffer,
-            },
-        }
-    }
-
-    #[must_use]
-    pub fn refuses(&self, mode: &OutputModeInfo) -> bool {
-        area(mode) > u64::from(self.width) * u64::from(self.height)
-    }
-}
-
-/// `poise_test_monitor`: pretend that this monitor is on the port.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TestMonitor {
-    pub port: String,
-    pub serial: String,
-    /// It has just these modes, the preferred one first.
-    pub modes: Vec<OutputModeInfo>,
-}
-
-impl TestMonitor {
-    #[must_use]
-    pub fn has_size(&self, (w, h): (u16, u16)) -> bool {
-        let size = (u32::from(w), u32::from(h));
-        self.modes.iter().any(|m| (m.width, m.height) == size)
-    }
 }
 
 /// What a backend can do with a head.

@@ -303,4 +303,4 @@ These are environment variables. What a user can set is in [SETTINGS.md](../SETT
 | `POISE_GLES_NO_FETCH=1` | GLES blends without reading the picture back, as on a card that cannot |
 | `POISE_VK_ALLOC_SITES=1` | Logs at the end which code asked for Vulkan memory |
 | `POISE_TEST_SLOW_SEAT=<ms>` | For `poise-host` with `LIBSEAT_BACKEND=noop`: each answer of the seat takes so long, as from a slow logind |
-| `POISE_TEST_LIGHT_FAILURES`, `POISE_TEST_GPU_RESTORE_DELAY_MS` | Frames that fail, and a slow return of graphics memory. The scripts for virtual screens set them |
+| `POISE_TEST_GPU_RESTORE_DELAY_MS` | A slow return of graphics memory. The scripts for virtual screens set it |

@@ -319,11 +319,10 @@ struct NotesOnly {
 
 impl NotesOnly {
     fn formats(codes: &[Fourcc]) -> FormatSet {
-        let modifier = Modifier::Linear;
-        codes
-            .iter()
-            .map(|&code| Format { code, modifier })
-            .collect()
+        // Those of the fake card: any bytes do, since nothing is drawn.
+        let layouts = [Modifier::I915_y_tiled_gen12_rc_ccs, Modifier::Linear];
+        let of = |&code| layouts.map(move |modifier| Format { code, modifier });
+        codes.iter().flat_map(of).collect()
     }
 
     fn record(&mut self, graph: &RenderGraph) -> Result<FrameStats, RenderError> {

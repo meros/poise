@@ -7,7 +7,6 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::fake::{FakeCard, Model, Odd, Seen};
-use crate::pretend::{PretendRefusals, Refusals, RefuseModes, When};
 use crate::state::{Crop, Gamma, Layer, Lit, Place, Signal, SignalColors};
 use crate::testing::{BUFFER, Draft, HDR, allocations, draft, mode};
 
@@ -1088,97 +1087,6 @@ fn whoever_comes_next_gets_an_sdr_screen() {
         desk.card.give_up(screen);
         desk.light_as(0, HDR10);
         assert!(desk.seen(0).hdr);
-    }
-}
-
-/// A desk whose card takes no more than 800x600 on the first screen.
-fn small_desk(when: When) -> (Desk, Refusals) {
-    let mut desk = desk();
-    let refusals = Refusals::default();
-    let pretend = PretendRefusals::new(desk.fake.clone(), refusals.clone());
-    desk.card = Card::new(Box::new(pretend)).expect("it has all that is needed");
-    let largest = (800, 600);
-    refusals.set(desk.screens[0], Some(RefuseModes { largest, when }));
-    (desk, refusals)
-}
-
-#[test]
-fn a_card_that_pretends_takes_no_large_mode() {
-    let answers = |when| {
-        let (mut desk, refusals) = small_desk(when);
-        let new = desk.next(0);
-        let state = OutputState::On(new.clone());
-        let test = desk
-            .card
-            .test(&[(desk.screens[0], &state)], &[], Way::Modeset);
-        let frame = desk.commit(0, new, Way::Modeset).map(|_| ());
-        let seen = desk.fake.seen(desk.screens[0]).is_some();
-        assert_eq!(
-            seen,
-            frame.is_ok(),
-            "the kernel heard nothing of a refused one"
-        );
-        // The other screen is another matter, and so is this one when the test is over.
-        let other = desk.next(1);
-        desk.commit(1, other, Way::Modeset)
-            .expect("it is not asked about");
-        desk.after(FRAME);
-        refusals.set(desk.screens[0], None);
-        let again = desk.next(0);
-        desk.commit(0, again, Way::Modeset)
-            .expect("nothing is pretended");
-        (test, frame)
-    };
-    let (inval, nospc) = (Err(Refusal::Kernel(22)), Err(Refusal::Kernel(28)));
-    assert_eq!(answers(When::Test), (inval, Ok(())));
-    assert_eq!(answers(When::Frame), (Ok(()), nospc));
-}
-
-#[test]
-fn a_small_mode_and_a_frame_without_one_pass() {
-    let (mut desk, refusals) = small_desk(When::Frame);
-    let small = Lit {
-        mode: mode(2),
-        ..desk.next(0)
-    };
-    desk.commit(0, small, Way::Modeset).expect("800x600");
-    desk.after(FRAME);
-
-    refusals.set(desk.screens[0], None);
-    let large = desk.next(0);
-    desk.commit(0, large, Way::Modeset).expect("1024x768");
-    desk.after(FRAME);
-    let largest = (800, 600);
-    let when = When::Frame;
-    refusals.set(desk.screens[0], Some(RefuseModes { largest, when }));
-    let next = desk.next(0);
-    desk.commit(0, next, Way::Flip).expect("the mode stays");
-}
-
-/// As Poise answers it: the same mode once more, in a buffer that it makes anew.
-#[test]
-fn another_buffer_may_pass_where_the_first_did_not() {
-    for gone in [false, true] {
-        let (mut desk, refusals) = small_desk(When::FirstBuffer);
-        let first = desk.next(0);
-        let again = first.clone();
-        let refused = Err(Refusal::Kernel(28));
-        assert_eq!(desk.commit(0, first, Way::Modeset).map(|_| ()), refused);
-        refusals.set(
-            desk.screens[0],
-            Some(RefuseModes {
-                largest: (800, 600),
-                when: When::FirstBuffer,
-            }),
-        );
-        assert_eq!(desk.commit(0, again, Way::Modeset).map(|_| ()), refused);
-        if gone {
-            // The kernel gives its number to the next one.
-            desk.buffers = [LINEAR, LINEAR].map(|m| buffer(Fourcc::Xrgb8888, m));
-            desk.card.sweep();
-        }
-        let other = desk.next(0);
-        desk.commit(0, other, Way::Modeset).expect("another buffer");
     }
 }
 

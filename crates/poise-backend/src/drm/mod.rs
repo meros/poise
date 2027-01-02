@@ -74,7 +74,6 @@ use crate::drm::host_session::HostSession;
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::host::Pretend;
 use crate::keys::emergency::EmergencyChord;
-use crate::outputs::TestMonitor;
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
@@ -187,12 +186,6 @@ struct DrmRuntime {
     stall_watch: Option<Option<stall_watch::StallWatch>>,
     /// A frame may let another output go first ([`turns`]); not with `POISE_URGENT_FIRST=0`.
     urgent_first: bool,
-    /// `POISE_TEST_GIVE_WAY`, only on a seat of its own: a frame lets every frame of another output
-    /// go first, whatever it costs. Without a real GPU none is late enough for that.
-    test_give_way: bool,
-    /// `POISE_TEST_LIGHT_FAILURES`: so many frames fail that would light a screen after its buffers
-    /// were freed, as if there were no memory for new ones.
-    test_light_failures: u32,
     /// What `--renderer` asks for.
     renderer: RendererPreference,
     /// The Vulkan device that `gpu_restore` brings back too.
@@ -207,10 +200,6 @@ struct DrmRuntime {
     /// `poise_test_session` may pause and resume the session.
     test_session_switches: bool,
     sleep_watch: sleep::SleepWatch,
-    /// By port: monitors that only seem to be there (`poise_test_monitor`).
-    test_monitors: HashMap<String, TestMonitor>,
-    /// `poise_test_bad_link`, until the next look at the connectors.
-    test_bad_links: Vec<String>,
     /// Not the first Poise under `poise-host`: the screens show the last one's frames, and are
     /// taken over as they are (no outputs turned off, no modeset when the mode is the same).
     takeover: Option<Takeover>,
@@ -581,18 +570,6 @@ fn run_at(
         dark_release: hidden_release::HiddenRelease::default(),
         stall_watch: None,
         urgent_first: std::env::var("POISE_URGENT_FIRST").as_deref() != Ok("0"),
-        test_give_way: std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop")
-            && std::env::var_os("POISE_TEST_GIVE_WAY").is_some(),
-        test_light_failures: std::env::var("LIBSEAT_BACKEND")
-            .is_ok_and(|b| b == "noop")
-            .then(|| {
-                std::env::var("POISE_TEST_LIGHT_FAILURES")
-                    .ok()?
-                    .parse()
-                    .ok()
-            })
-            .flatten()
-            .unwrap_or(0),
         renderer: cfg.renderer,
         vulkan_waker: VulkanWaker::default(),
         vulkan_failed_at: None,
@@ -604,8 +581,6 @@ fn run_at(
             || !real
             || std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
         sleep_watch: sleep::SleepWatch::new(),
-        test_monitors: HashMap::new(),
-        test_bad_links: Vec::new(),
         takeover,
         #[cfg(any(test, feature = "fake"))]
         stage: stage.clone(),
@@ -889,12 +864,6 @@ impl DrmRuntime {
             self.applied_led_generation = state.keyboard_leds.generation();
             let lights = crate::keyboard_leds::lights(state.keyboard_leds.state());
             self.devices.set_lights(lights);
-        }
-        if !state.output_mgmt.test_bad_links.is_empty() {
-            self.take_test_bad_links(state);
-        }
-        if !state.output_mgmt.test_monitors.is_empty() {
-            self.take_test_monitors(state);
         }
         if state.output_mgmt.has_work() {
             self.process_output_requests(state);

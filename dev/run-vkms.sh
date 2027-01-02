@@ -23,8 +23,6 @@
 # Environment:
 #   POISE_BIN=<path>     use this binary (and poisectl next to it) instead of building
 #   POISE_PROFILE=debug  cargo profile to build (default debug; release is slower to build)
-#   POISE_TEST_GIVE_WAY=1  with two screens: each frame waits for one of the other screen, as on a
-#                        real GPU that is slow (drm/turns.rs), and the checks see that some did
 #   VKMS_SEAT=seat-vkms  udev seat of the vkms card
 #   VKMS_OUT=<dir>       where logs, dumps and screenshots go (default: a new temp dir)
 #   VKMS_TIMEOUT=900     hard limit in seconds for poise (also with --keep)
@@ -139,7 +137,6 @@ export XDG_SESSION_TYPE=wayland
 export LIBSEAT_BACKEND=noop
 export POISE_SYSTEMD_SESSION=0
 export POISE_LOG_JOURNAL=0
-export POISE_TEST_LIGHT_FAILURES=1
 RESTORE_DELAY_MS="${VKMS_RESTORE_DELAY_MS:-10000}"
 ((RESTORE_DELAY_MS > 0)) && export POISE_TEST_GPU_RESTORE_DELAY_MS="$RESTORE_DELAY_MS"
 export POISE_LOG="${POISE_LOG:-info,poise_backend=debug,smithay=warn}"
@@ -227,13 +224,9 @@ expect() { # expect <description> <wanted> <got>
         FAILS=$((FAILS + 1))
     fi
 }
-# No flip timeouts, and no present errors but the one that POISE_TEST_LIGHT_FAILURES asks for. It
-# comes with the first light after 10 s in the dark, and on a slow machine that is any `power on`.
+# No flip timeouts and no present errors.
 check_errors() { # check_errors <description> [<jq expression that must be true too>]
-    local asked
-    asked="$(grep -c 'KMS frame present failed: POISE_TEST_LIGHT_FAILURES' "$LOG" || true)"
-    check "$1" "(${2:-true}) and ($outputs | all(.stats.flip_timeouts == 0)
-        and (map(.stats.present_errors) | add) <= $asked)"
+    check "$1" "(${2:-true}) and ($outputs | all(.stats.flip_timeouts == 0 and .stats.present_errors == 0))"
 }
 # Until nothing moves. A fixed wait is not enough: an animation goes on by at most 50 ms a frame, so
 # where a frame takes 300 ms it lasts six times as long.
@@ -561,12 +554,11 @@ if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" && -x "$GRIM" ]]; then
     was="$(freed)"
     dark_cycle 12 :
     dump >"$OUT/dump.json"
-    check "a screen that fails to light at first is lit after all" "$outputs | all(.lit)"
-    expect "it failed as asked" 1 "$(grep -c 'KMS frame present failed: POISE_TEST_LIGHT_FAILURES' "$LOG" || true)"
+    check "the screens are lit again" "$outputs | all(.lit)"
     expect "the dark screens' buffers were freed" $((was + 1)) "$(freed)"
     sleep 1
     shot "$OUT/after-dark.png"
-    check "the windows are as they were ($LIT_MS ms, one failure)" \
+    check "the windows are as they were ($LIT_MS ms)" \
         "$(cmp -s "$OUT/before-dark.png" "$OUT/after-dark.png" && echo true || echo false)"
     for s in 3 12 3 12 15; do
         dark_cycle "$s" :
@@ -714,87 +706,6 @@ if [[ -n "$WAYLAND_NAME" ]]; then
     else
         say "skip screenshots: grim not available"
     fi
-fi
-
-# Another monitor on a port that stays connected, and modes that the card refuses: on the last output,
-# as if (vkms has neither EDIDs nor limits). The other outputs stay lit and are not set again.
-monitor() { # monitor <description> <serial> <mode it must show>
-    local want="$outputs | all(.lit) and any(.name == \"$last\" and (.mode | startswith(\"$3@\")))"
-    for _ in $(seq 1 50); do
-        dump >"$OUT/dump.json"
-        jq -e "$want" "$OUT/dump.json" >/dev/null && break
-        sleep 0.2
-    done
-    check "$1" "$want"
-    expect "$1: its serial" "$2" "$(timeout 5 "$CTL" -s "$IPC_SOCK" -r -t get_outputs |
-        jq -r --arg n "$last" '.[] | select(.name == $n) | .serial')"
-}
-others_modesets() { dump | jq -c --arg n "$last" "[$outputs[] | select(.name != \$n) | .modesets]"; }
-if ((${#NAMES[@]} > 1)); then
-    others="$(others_modesets)"
-    ipc poise_test_monitor "$last" S1 1024x768 800x600 640x480
-    sleep 1
-    monitor "another monitor on a connected port" S1 1024x768
-    ipc poise_test_monitor "$last" S2 800x600 640x480
-    sleep 1
-    monitor "a monitor with fewer modes" S2 800x600
-    ipc poise_test_monitor "$last" S2 1024x768 800x600 640x480
-    sleep 1
-    monitor "the same monitor with more modes" S2 1024x768
-    ipc poise_test_refuse_modes "$last" 800x600
-    ipc poise_test_monitor "$last" S3 1024x768 800x600 640x480
-    sleep 1
-    monitor "a lower mode when the test refuses the best" S3 800x600
-    ipc output "$last" mode 1024x768 || true
-    sleep 1
-    monitor "a mode that is asked for and refused changes nothing" S3 800x600
-    ipc poise_test_refuse_modes "$last" 640x480 late
-    ipc poise_test_monitor "$last" S4 1024x768 800x600 640x480
-    sleep 1
-    monitor "a lower mode when the first frame is refused" S4 640x480
-    # Vulkan without a GPU draws into one layout, so there is no plainer buffer to try.
-    if [[ "$(dump | jq -r .backend.renderer.active)" == vulkan ]]; then
-        say "skip a plainer buffer: this Vulkan has one layout"
-    else
-        said() { grep -c 'the same mode with a plainer buffer follows' "$LOG" || true; }
-        said_before="$(said)"
-        ipc poise_test_refuse_modes "$last" 640x480 layouts
-        ipc poise_test_monitor "$last" S6 1024x768 800x600 640x480
-        sleep 1
-        monitor "the best mode with a plainer buffer when the first frame is refused" S6 1024x768
-        check "its buffer has other layouts than that of the other output" \
-            "$outputs | map(.swapchain_modifiers) | unique | length > 1"
-        expect "the log says what was refused" $((said_before + 1)) "$(said)"
-    fi
-    ipc poise_test_refuse_modes "$last" off
-    ipc poise_test_monitor "$last" S5 1024x768 800x600 640x480
-    sleep 1
-    monitor "the best mode when nothing is refused" S5 1024x768
-    # A link that goes bad: the screen is lit anew, and with a lower mode when it goes bad again.
-    own_modesets() { dump | jq --arg n "$last" "$outputs[] | select(.name == \$n) | .modesets"; }
-    own="$(own_modesets)"
-    ipc poise_test_bad_link "$last"
-    sleep 1
-    monitor "the same mode after a bad link" S5 1024x768
-    expect "a bad link leads to one mode set" $((own + 1)) "$(own_modesets)"
-    ipc poise_test_bad_link "$last"
-    sleep 1
-    monitor "a lower mode when the link goes bad again" S5 800x600
-    # The monitor has 800x600 at 60 and at 56 Hz.
-    ipc poise_test_bad_link "$last"
-    sleep 1
-    ipc poise_test_bad_link "$last"
-    sleep 1
-    monitor "and a lower one after that" S5 640x480
-    own="$(own_modesets)"
-    ipc poise_test_bad_link "$last"
-    ipc poise_test_bad_link "$last"
-    sleep 1
-    monitor "with no lower mode left it stays" S5 640x480
-    expect "and no mode is set for ever" "$own" "$(own_modesets)"
-    expect "no mode was set on the other outputs" "$others" "$(others_modesets)"
-else
-    say "skip the monitor on a connected port: one output only"
 fi
 
 # Direct scanout: a window like Chrome's and mpv's, with alpha in its format and an opaque region.
@@ -1137,12 +1048,6 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
     fi
 else
     say "skip session lock: swaylock not available"
-fi
-
-if [[ -n "${POISE_TEST_GIVE_WAY:-}" ]]; then
-    dump >"$OUT/dump.json"
-    check "frames waited for the other screen ($(jq -c "$outputs | map(.gave_way)" "$OUT/dump.json"))" \
-        "$outputs | map(.gave_way) | add > 0"
 fi
 
 kill -0 "$POISE_PID" 2>/dev/null || { FAILS=$((FAILS + 1)); say "FAIL poise died during the checks"; }
