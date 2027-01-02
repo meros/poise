@@ -388,6 +388,7 @@ impl PoiseState {
             .input_protocols
             .choosers
             .iter()
+            .filter(|(_, chooser)| chooser.is_at_a_cursor())
             .filter_map(|(surface, chooser)| {
                 let node = self.scene.get(chooser.scene_node)?;
                 Some(json!({
@@ -416,7 +417,7 @@ impl PoiseState {
             },
             "held": self.keys.held_json(),
             "gesture_claimed": self.input_protocols.gesture.as_ref().is_some_and(|(_, o)| *o == GestureOwner::Shell),
-            "ime_popups": self.input_protocols.choosers.len(),
+            "ime_popups": ime_popup_rects.len(),
             "ime_popup_rects": ime_popup_rects,
             "input_config_generation": self.input_protocols.input_config_generation,
             "xkb_layout": self.input_protocols.applied_input.xkb_layout,

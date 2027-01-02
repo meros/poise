@@ -70,16 +70,13 @@ fn told(desk: &mut Desk, app: &mut RawClient, object: u32, words: usize) -> Vec<
 /// What is kept of text fields and input methods. Who had the keyboard is remembered longer, for the clipboard.
 fn writing(desk: &Desk) -> String {
     let all = desk.state();
-    let all = all
-        .lines()
-        .skip_while(|l| *l != "    text_fields: TextFields {");
-    let all = all.take_while(|l| *l != "    pens: Pens {");
-    let all = all.collect::<Vec<_>>().join("\n");
-    assert!(
-        all.contains("input_method"),
-        "the fields have other names now"
-    );
-    all
+    let part = |name: &str| {
+        let lines = all.lines().skip_while(|l| !l.starts_with(name));
+        let lines = lines.take_while(|l| *l != "    },").collect::<Vec<_>>();
+        assert!(lines.len() > 1, "{name} has another name now");
+        lines.join("\n")
+    };
+    part("    text_fields: ") + &part("    input_method: ")
 }
 
 fn key(desk: &mut Desk, key: u32, pressed: bool) -> bool {

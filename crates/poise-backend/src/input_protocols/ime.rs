@@ -18,6 +18,13 @@ pub struct Chooser {
     on: Option<SurfaceId>,
 }
 
+impl Chooser {
+    /// Without a text cursor it does not show.
+    pub(crate) const fn is_at_a_cursor(&self) -> bool {
+        self.on.is_some()
+    }
+}
+
 /// Place an IME candidate popup of size `(pw, ph)` relative to `cursor` (in global logical
 /// coordinates) within `output`.
 ///
