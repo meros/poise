@@ -344,13 +344,24 @@ impl KmsOutputPresenter {
     #[must_use]
     pub fn needs_work(&self) -> bool {
         let now = clock::now();
+        self.has_work(now) && self.stats.ready(now)
+    }
+
+    /// [`Self::needs_work`], also while the kernel is busy.
+    fn has_work(&self, now: Instant) -> bool {
         self.draw_at.is_none()
             && (self.has_changes()
                 || self.show.screen.gamma_due()
                 || (self.cursor_dirty && self.vrr.cursor_wait(now).is_none()))
             && self.power.may_render(now)
             && (self.power.lit() || self.hdr.leaves_for(now).is_none())
-            && self.stats.ready(now)
+    }
+
+    /// When the event loop must wake up to try a frame again that the kernel was too busy for.
+    #[must_use]
+    pub fn busy_retry_in(&self, now: Instant) -> Option<std::time::Duration> {
+        let left = self.stats.busy_retry_in(now)?;
+        self.has_work(now).then_some(left)
     }
 
     /// When the event loop must wake up to show a pointer move held back while the rate varies.
