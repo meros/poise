@@ -279,8 +279,10 @@ on a fake card: `poise-harness/tests/hdr_on_card.rs`.
   ([#265](https://github.com/meros/poise/issues/265)). There are `xdg-activation`, content type,
   fractional scale, idle inhibit, idle notify, presentation time, security context, the screens (`wl_output`,
   `xdg-output`, output management, output power, gamma control), capture (`wlr-screencopy`, `ext-image-copy-capture`), the
-  list of windows (`ext-foreign-toplevel-list`), window control for bars (`wlr-foreign-toplevel-management`),
-  panels (`wlr-layer-shell`), colours (colour management, colour representation), the alpha modifier,
+  list of windows (`ext-foreign-toplevel-list`), window control for bars (`wlr-foreign-toplevel-management`), the workspaces
+  (`ext-workspace`),
+  panels (`wlr-layer-shell`), who draws the title bar (`xdg-decoration`, and KDE's `server-decoration` for GTK),
+  colours (colour management, colour representation), the alpha modifier,
   tearing control, blur and glass (`ext-background-effect` and the shapes for it), and the virtual pointer.
   Two are Poise's own: `poise_window_view_v1` lets a panel
   [show a window live](ENGINE_AND_SHELL.md#windows-in-a-panel), and `poise_global_shortcuts_v1` lets a portal
@@ -300,7 +302,7 @@ on a fake card: `poise-harness/tests/hdr_on_card.rs`.
   `Clients` and a host that writes down what it hears; each takes a few milliseconds and starts no Poise.
 - **Wayland, the rest.** The adapters are in `poise-backend/src/protocols/` and `poise-backend/src/state/`. A
   client from a sandbox (`wp-security-context-v1`) does not see the protocols for capture, injected
-  input, window lists and the settings of the screens. `ext-workspace`, `xdg-foreign`, `fifo` and `commit-timing` are not
+  input, the lists of windows and workspaces, and the settings of the screens. `xdg-foreign`, `fifo` and `commit-timing` are not
   implemented.
 - **`SWAYSOCK`** speaks sway's IPC, so `swaymsg`, bars and scripts work.
 - **`POISE_AI_SOCK`** is JSON-RPC for agents ([AI_AGENTS.md](../AI_AGENTS.md)). A program that connects

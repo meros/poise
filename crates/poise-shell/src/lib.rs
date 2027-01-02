@@ -43,7 +43,7 @@ pub use world::{
 };
 
 use poise_math::{Rect, Size};
-use poise_types::{LayerEffects, OutputId, Privacy, WindowId};
+use poise_types::{LayerEffects, OutputId, Privacy, WindowId, WorkspaceInfo};
 
 /// What the shell wants told to clients, and who has the keyboard.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -68,6 +68,8 @@ pub struct Plan {
     pub focused_output: Option<OutputId>,
     /// Outputs whose display the shell turned off.
     pub outputs_off: BTreeSet<OutputId>,
+    /// The workspaces, for bars, in any order. A shell without workspaces has none.
+    pub workspaces: Vec<WorkspaceInfo>,
     /// A pointer drags a window (moves or resizes it): the changes it makes are continuous, and
     /// the engine applies them with the next frame instead of holding them for slow clients.
     pub dragging: bool,
@@ -91,6 +93,7 @@ impl Plan {
             private_layers,
             focused_output,
             outputs_off,
+            workspaces,
             dragging,
             resize_serial,
         } = self;
@@ -101,6 +104,7 @@ impl Plan {
             && *private_layers == other.private_layers
             && *focused_output == other.focused_output
             && *outputs_off == other.outputs_off
+            && *workspaces == other.workspaces
             && *dragging == other.dragging
             && *resize_serial == other.resize_serial
             && windows.len() == other.windows.len()
@@ -225,7 +229,7 @@ pub enum Decoration {
     Client,
 }
 
-/// What an app asked for with `xdg-decoration`. An X11 window has what xwayland-satellite asks
+/// What an app asked for with `xdg-decoration`, or KDE's `server-decoration`. An X11 window has what xwayland-satellite asks
 /// for it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DecorationWish {

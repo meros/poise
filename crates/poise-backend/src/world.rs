@@ -338,11 +338,12 @@ impl PoiseState {
     /// The window `surface` asked for a decoration: note it, and answer. The configure goes out
     /// here: the shell hears of it after.
     pub(crate) fn decoration_asked(&mut self, surface: SurfaceId, wish: DecorationWish) {
-        let title_bar = Some(match wish.answer() {
+        let by = match wish.answer() {
             Decoration::Client => TitleBar::App,
             Decoration::Server => TitleBar::Host,
-        });
-        (self.clients).plan_toplevel(surface, |state| state.title_bar = title_bar);
+        };
+        (self.clients).plan_toplevel(surface, |state| state.title_bar = Some(by));
+        self.clients.tell_title_bar(surface, by);
         if self.clients.toplevel_started(surface) {
             self.clients.tell_toplevel(surface);
         }

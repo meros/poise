@@ -274,6 +274,18 @@ impl ShellI3 {
                 self.shortcuts_asked(*session, app, shortcuts, fx);
                 Handled::Yes
             }
+            Event::WorkspaceAsked { workspace } => {
+                let id = poise_wm::WorkspaceId(workspace.raw());
+                if let Some(ws) = self.wm.workspaces.get(&id) {
+                    let command = poise_wm::WmCommand::FocusWorkspaceNoBackAndForth {
+                        name: ws.name.clone(),
+                        by_number: false,
+                    };
+                    let events = self.wm.apply(command);
+                    self.handle_wm_events(eng, events, fx);
+                }
+                Handled::No
+            }
             Event::ShortcutsGone { session } => {
                 self.shortcuts_gone(*session, fx);
                 Handled::No

@@ -21,7 +21,7 @@ a list means nothing. Work in progress is in the
 - Touchscreen gestures for the overview and workspaces, and drag and drop with a finger.
 
 **Compatibility**
-- Some newer Wayland protocols, such as `ext-workspace`, `xdg-foreign` and `fifo`.
+- Some newer Wayland protocols, such as `xdg-foreign` and `fifo`.
 - What sway has and Poise lacks: some [settings](SETTINGS.md#read-but-without-effect), such as
   `show_marks`, and some [replies over IPC](SWAY_PARITY.md).
 - A wallpaper for each screen.

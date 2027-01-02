@@ -1443,6 +1443,7 @@ mod tests {
         "xdg_wm_dialog_v1",
         "xdg_toplevel_drag_manager_v1",
         "zxdg_decoration_manager_v1",
+        "org_kde_kwin_server_decoration_manager",
         "xdg_activation_v1",
         // Output layout, read-only.
         "wl_output",
@@ -1483,6 +1484,7 @@ mod tests {
         // Keys without focus. Sandboxed apps go through the portal, which says who they are.
         "poise_global_shortcuts_manager_v1",
         "ext_foreign_toplevel_list_v1",
+        "ext_workspace_manager_v1",
         "zwlr_foreign_toplevel_manager_v1",
         "zwlr_data_control_manager_v1",
         "ext_data_control_manager_v1",

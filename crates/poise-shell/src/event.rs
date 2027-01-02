@@ -7,7 +7,7 @@
 //! itself and sends only [`Event::LockedBinding`].
 
 use poise_math::Point;
-use poise_types::{OutputId, WindowId};
+use poise_types::{OutputId, WindowId, WorkspaceKey};
 
 use crate::input::{Axis, HitTarget, KeyId, KeyReadings, Modifiers, Switch};
 use crate::input_settings::InputDeviceInfo;
@@ -197,6 +197,10 @@ pub enum Event {
         session: ShortcutSession,
         app: String,
         shortcuts: Vec<AskedShortcut>,
+    },
+    /// A bar asks that `workspace` be shown. It can be gone.
+    WorkspaceAsked {
+        workspace: WorkspaceKey,
     },
     /// The app gave these shortcuts back, or went away.
     ShortcutsGone {

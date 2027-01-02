@@ -77,6 +77,7 @@ mod seat;
 mod security_context;
 mod selection;
 mod serial;
+mod server_decoration;
 mod shell;
 mod shortcuts_inhibit;
 mod surface;
@@ -86,6 +87,7 @@ mod virtual_pointer;
 mod window_control;
 mod window_list;
 mod window_view;
+mod workspaces;
 
 pub use activation::Token;
 pub use capture::{

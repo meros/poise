@@ -41,10 +41,14 @@ impl PoiseState {
             self.scene.damage.add_rects(screens);
         }
         let power_changes = self.plan.outputs_off != plan.outputs_off;
+        let workspaces_change = self.plan.workspaces != plan.workspaces;
         self.plan.clone_from(plan);
         self.plan_rev += 1;
         if power_changes {
             self.tell_screens();
+        }
+        if workspaces_change {
+            self.clients.show_workspaces(&self.plan.workspaces);
         }
         true
     }

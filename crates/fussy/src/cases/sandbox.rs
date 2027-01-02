@@ -20,11 +20,12 @@ pub static CASE: Case = Case {
 
 /// With each of them an app could see others, act for the user, or cover the screen. What takes a
 /// window from a list to capture it is harmless without the list.
-const TOO_MUCH: [&str; 14] = [
+const TOO_MUCH: [&str; 15] = [
     "ext_data_control_manager_v1",
     "ext_foreign_toplevel_list_v1",
     "ext_image_copy_capture_manager_v1",
     "ext_session_lock_manager_v1",
+    "ext_workspace_manager_v1",
     "wp_security_context_manager_v1",
     "zwlr_data_control_manager_v1",
     "zwlr_foreign_toplevel_manager_v1",

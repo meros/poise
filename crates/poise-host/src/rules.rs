@@ -63,6 +63,7 @@ const ONCE: &[(&str, &[&str])] = &[
     ("zwp_tablet_tool_v2", &["set_cursor"]),
     // The next Poise knows which screens are off, also those that somebody else changed since.
     ("zwlr_output_power_v1", &["set_mode"]),
+    ("ext_workspace_manager_v1", &["commit"]),
 ];
 
 const EACH: &[(&str, &[&str])] = &[
@@ -120,6 +121,8 @@ const CANCEL: &[(&str, &str, &[u32])] = &[
     ("ext_image_copy_capture_frame_v1", "failed", &[0]),
     ("ext_foreign_toplevel_handle_v1", "closed", &[]),
     ("zwlr_foreign_toplevel_handle_v1", "closed", &[]),
+    ("ext_workspace_handle_v1", "removed", &[]),
+    ("ext_workspace_group_handle_v1", "removed", &[]),
     ("zwlr_output_head_v1", "finished", &[]),
     ("zwlr_output_mode_v1", "finished", &[]),
     ("zwlr_output_configuration_v1", "cancelled", &[]),
@@ -140,6 +143,7 @@ const ENDS: &[(&str, &[&str])] = &[
     ("wp_image_description_v1", &["failed"]),
     ("zwlr_foreign_toplevel_manager_v1", &["finished"]),
     ("ext_foreign_toplevel_list_v1", &["finished"]),
+    ("ext_workspace_manager_v1", &["finished"]),
     ("zwlr_output_manager_v1", &["finished"]),
     ("poise_global_shortcuts_session_v1", &["closed"]),
 ];
@@ -151,6 +155,7 @@ const ONCE_EVENTS: &[(&str, &[&str])] = &[
 ];
 
 const QUIET: &[&str] = &[
+    "org_kde_kwin_server_decoration_manager",
     "wl_shm",
     "wp_color_manager_v1",
     "wp_color_representation_manager_v1",
