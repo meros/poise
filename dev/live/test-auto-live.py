@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "auto-live.sh"
@@ -581,20 +581,25 @@ echo "$POISE_OLD" >"{self.repo}/.git/poise-passed-here/$2"
         self.assertEqual(self.look()[1], self.both(self.new))
 
 
+def run_one(name):
+    result = unittest.TestResult()
+    AutoLive(name).run(result)
+    return name, [text for _, text in result.failures + result.errors]
+
+
 def load_tests(loader, tests, _pattern):
-    """All of them as one test that runs four at a time: they mostly wait for small programs."""
+    """All of them as one test that runs four at a time: they mostly wait for small programs.
+
+    In processes, not threads: what one thread starts holds for a moment the files that another one
+    writes, and a program that is open for writing cannot be started ("Text file busy").
+    """
     if len(sys.argv) > 1:
         return tests
     names = loader.getTestCaseNames(AutoLive)
 
-    def run(name):
-        result = unittest.TestResult()
-        AutoLive(name).run(result)
-        return name, [text for _, text in result.failures + result.errors]
-
     def every_test():
-        with ThreadPoolExecutor(4) as pool:
-            failed = [(name, texts) for name, texts in pool.map(run, names) if texts]
+        with ProcessPoolExecutor(4) as pool:
+            failed = [(name, texts) for name, texts in pool.map(run_one, names) if texts]
         print(f"{len(names)} tests, {len(failed)} failed")
         assert names and not failed, "\n".join(f"{name}:\n{''.join(texts)}" for name, texts in failed)
 
