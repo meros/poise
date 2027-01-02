@@ -50,13 +50,11 @@ pub mod compositor;
 pub mod dmabuf;
 #[cfg(feature = "backend_drm")]
 pub mod drm_syncobj;
-pub mod input_method;
 pub mod pointer_constraints;
 pub mod pointer_gestures;
 pub mod relative_pointer;
 pub mod seat;
 pub mod shm;
 pub mod single_pixel_buffer;
-pub mod text_input;
 pub mod viewporter;
 pub mod virtual_keyboard;

@@ -362,6 +362,7 @@ impl PoiseState {
             keyboard.with_xkb_state(self, |mut xkb| {
                 xkb.set_layout(smithay::input::keyboard::Layout(snapshot.xkb_layout));
             });
+            self.tell_modifiers();
         }
         let pointer = Point::new(snapshot.pointer.0, snapshot.pointer.1);
         // The screen it was on may be gone by now.

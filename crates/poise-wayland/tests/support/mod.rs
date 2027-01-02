@@ -359,6 +359,15 @@ impl Desk {
         self.serve();
     }
 
+    /// The number of the surface that `app` calls `surface`.
+    pub fn number(&mut self, app: &ClientId, surface: u32) -> SurfaceId {
+        let display = self.display.handle();
+        let (backend, kind) = (display.backend_handle(), WlSurface::interface());
+        let object = backend.object_for_protocol_id(app.clone(), kind, surface);
+        let object = WlSurface::from_id(&display, object.expect("connected"));
+        self.host.clients.surfaces.name(&object.expect("a surface"))
+    }
+
     /// The number of the one surface that there is.
     #[track_caller]
     pub fn only_surface(&self) -> SurfaceId {

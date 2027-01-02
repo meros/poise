@@ -17,7 +17,7 @@ poise-types = { workspace = true }
 smithay = { workspace = true }
 cursor-icon = { workspace = true }
 rand = { workspace = true }
-rustix = { workspace = true, features = ["net"] }
+rustix = { workspace = true, features = ["fs", "net"] }
 wayland-backend = { workspace = true }
 wayland-protocols = { workspace = true }
 wayland-protocols-misc = { workspace = true, features = ["server"] }

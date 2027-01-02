@@ -1,26 +1,28 @@
 //! Input methods, and the popups they show at the text cursor.
 
-use poise_math::{Point, Rect};
+use poise_math::Rect;
 use poise_scene::{SceneNodeId, SceneNodeKind};
 use poise_types::SurfaceId;
-use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Rectangle};
-use smithay::wayland::input_method::{InputMethodHandler, PopupSurface};
-use tracing::debug;
-use wayland_server::Resource;
 
 use crate::state::PoiseState;
 
-/// Stacking layer for `zwp_input_popup_surface_v2` IME candidate popups: above windows, `top`
+/// Stacking layer for what an input method shows to choose from: above windows, `top`
 /// layer surfaces (600), and `xdg_popup`s (700+), below `overlay` (800).
-const IME_POPUP_Z: i32 = 750;
+const CHOOSER_Z: i32 = 750;
 
-/// One tracked `zwp_input_popup_surface_v2` IME candidate popup with its scene node.
-pub struct TrackedImePopup {
-    pub surface: PopupSurface,
-    pub surface_id: SurfaceId,
+/// A surface that shows what an input method has to choose from.
+pub struct Chooser {
     pub scene_node: SceneNodeId,
+    /// The surface with the text cursor that it was placed at last.
+    on: Option<SurfaceId>,
+}
+
+impl Chooser {
+    /// Without a text cursor it does not show.
+    pub(crate) const fn is_at_a_cursor(&self) -> bool {
+        self.on.is_some()
+    }
 }
 
 /// Place an IME candidate popup of size `(pw, ph)` relative to `cursor` (in global logical
@@ -57,133 +59,106 @@ pub fn place_ime_popup(cursor: Rect, popup_size: (f32, f32), output: Rect) -> Re
 }
 
 impl PoiseState {
-    /// Scene node of a tracked IME popup surface (so its subsurfaces can attach to it).
+    /// The node of a chooser, so that its subsurfaces can hang from it.
     #[must_use]
-    pub(crate) fn ime_popup_scene_node_for(&self, surface: &ObjectId) -> Option<SceneNodeId> {
-        self.input_protocols
-            .ime_popups
-            .get(surface)
-            .map(|p| p.scene_node)
+    pub(crate) fn chooser_scene_node_for(&self, surface: SurfaceId) -> Option<SceneNodeId> {
+        Some(self.input_protocols.choosers.get(&surface)?.scene_node)
     }
 
-    /// The surface with the text cursor that a tracked IME popup belongs to.
-    pub(crate) fn ime_popup_parent_of(&self, surface: &ObjectId) -> Option<WlSurface> {
-        let popup = self.input_protocols.ime_popups.get(surface)?;
-        popup.surface.get_parent().map(|p| p.surface.clone())
+    /// The surface with the text cursor that a chooser belongs to.
+    pub(crate) fn chooser_parent(&self, surface: &WlSurface) -> Option<WlSurface> {
+        let id = self.clients.surfaces.id(surface)?;
+        let parent = self.input_protocols.choosers.get(&id)?.on?;
+        self.clients.surfaces.object(parent).cloned()
     }
 
-    /// Drop any tracked IME popup whose underlying `wl_surface` was destroyed (client disconnect
-    /// or explicit `wl_surface.destroy`).
-    pub(crate) fn forget_ime_popup_surface(&mut self, surface: &WlSurface) {
-        let key = surface.id();
-        if let Some(tracked) = self.input_protocols.ime_popups.remove(&key) {
-            if let Some(node) = self.scene.get(tracked.scene_node)
-                && node.visible
-            {
-                self.scene.damage.add_rect(node.local_rect);
-            }
-            self.scene.remove_node(tracked.scene_node);
-            self.forget_content(&key);
+    pub(crate) fn chooser_opened(&mut self, surface: SurfaceId) {
+        let Some(object) = self.clients.surfaces.object(surface).cloned() else {
+            return;
+        };
+        self.ensure_surface_id(&object);
+        let scene_node = self.scene.add_node(
+            self.scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface,
+                window: None,
+                use_frozen_snapshot: false,
+            },
+            Rect::ZERO,
+        );
+        if let Some(node) = self.scene.get_mut(scene_node) {
+            node.z_index = CHOOSER_Z;
+            node.visible = false;
+        }
+        let new = Chooser {
+            scene_node,
+            on: None,
+        };
+        if let Some(old) = self.input_protocols.choosers.insert(surface, new) {
+            self.scene.remove_node(old.scene_node);
+        }
+        self.place_choosers();
+    }
+
+    /// It shows nothing to choose from any more, or its surface is gone.
+    pub(crate) fn chooser_closed(&mut self, surface: SurfaceId) {
+        if let Some(chooser) = self.input_protocols.choosers.remove(&surface) {
+            self.scene.remove_node(chooser.scene_node);
         }
     }
 
-    /// Recompute every tracked `zwp_input_popup_surface_v2` node's rect and visibility from its
-    /// parent surface and cursor rectangle, and prune any dead popups.
-    pub(crate) fn sync_ime_popup_rects(&mut self) {
-        if self.input_protocols.ime_popups.is_empty() {
+    /// Put each chooser at the text cursor. Without one they do not show.
+    pub(crate) fn place_choosers(&mut self) {
+        if self.input_protocols.choosers.is_empty() {
             return;
         }
-        let keys: Vec<ObjectId> = self.input_protocols.ime_popups.keys().cloned().collect();
-        let mut dead: Vec<ObjectId> = Vec::new();
-
-        for key in keys {
-            let Some(tracked) = self.input_protocols.ime_popups.get(&key) else {
-                continue;
-            };
-            if !tracked.surface.alive() {
-                dead.push(key);
-                continue;
+        let cursor = self.clients.text_cursor();
+        let on = cursor.map(|c| c.surface);
+        let mut moved = Vec::new();
+        for (surface, chooser) in &mut self.input_protocols.choosers {
+            if std::mem::replace(&mut chooser.on, on) != on {
+                moved.push(*surface);
             }
-            let scene_node = tracked.scene_node;
-            let sid = tracked.surface_id;
-            let popup = tracked.surface.clone();
-
-            let parent_info = popup.get_parent().map(|parent| {
-                (self.clients.surfaces.id(&parent.surface))
-                    .and_then(|parent| self.popup_parent_transform_info(parent))
-                    .unwrap_or_else(|| {
-                        let loc = parent.location;
-                        (
-                            Point::new(loc.loc.x as f32, loc.loc.y as f32),
-                            true,
-                            poise_math::Mat4::IDENTITY,
-                            1.0,
-                            None,
-                        )
-                    })
+        }
+        for surface in moved {
+            // It may be on another screen now.
+            if let Some(surface) = self.clients.surfaces.object(surface).cloned() {
+                self.update_surface_output(&surface);
+            }
+        }
+        let parent = cursor.and_then(|cursor| {
+            let info = self.popup_parent_transform_info(cursor.surface)?;
+            Some((cursor.place.unwrap_or(Rect::ZERO), info))
+        });
+        let all = self.input_protocols.choosers.iter();
+        let all: Vec<_> = all.map(|(s, c)| (*s, c.scene_node)).collect();
+        for (surface, node) in all {
+            let placed = parent.and_then(|(cursor, info)| {
+                let size = self.chooser_size(surface)?;
+                let (origin, shows, transform, alpha, only_output) = info;
+                let at = Rect::new(origin.x + cursor.x, origin.y + cursor.y, cursor.w, cursor.h);
+                let output = self
+                    .output_at(at.origin())
+                    .or_else(|| self.output_at(origin))
+                    .and_then(|id| self.output_rect_for(id))
+                    .unwrap_or_else(|| self.output_rect());
+                let shows = shows && alpha > 0.001;
+                let place = place_ime_popup(at, size, output);
+                Some((place, shows, transform, alpha, only_output))
             });
-
-            let size = self.scene.surfaces.get(sid).and_then(|s| {
-                s.viewport_dst.or_else(|| {
-                    s.live_buffer.map(|b| {
-                        let sc = s.buffer_scale.max(1) as f32;
-                        (b.width as f32 / sc, b.height as f32 / sc)
-                    })
-                })
-            });
-
-            let placement = match (parent_info, size) {
-                (
-                    Some((parent_origin, parent_visible, transform, alpha, only_output)),
-                    Some((w, h)),
-                ) if w > 0.0 && h > 0.0 => {
-                    let cr = popup.text_input_rectangle();
-                    let cursor = Rect::new(
-                        parent_origin.x + cr.loc.x as f32,
-                        parent_origin.y + cr.loc.y as f32,
-                        cr.size.w.max(0) as f32,
-                        cr.size.h.max(0) as f32,
-                    );
-                    let output = self
-                        .output_at(cursor.origin())
-                        .or_else(|| self.output_at(parent_origin))
-                        .and_then(|id| self.output_rect_for(id))
-                        .unwrap_or_else(|| self.output_rect());
-                    let placed = place_ime_popup(cursor, (w, h), output);
-                    popup.set_location(
-                        (
-                            (placed.x - parent_origin.x).round() as i32,
-                            (placed.y - parent_origin.y).round() as i32,
-                        )
-                            .into(),
-                    );
-                    Some((
-                        placed,
-                        parent_visible && alpha > 0.001,
-                        transform,
-                        alpha,
-                        only_output,
-                    ))
+            let unchanged = self.scene.get(node).is_some_and(|node| match placed {
+                Some((place, visible, transform, alpha, only_output)) => {
+                    node.local_rect.approx_eq(place, 1e-4)
+                        && node.visible == visible
+                        && node.transform.approx_eq(transform, 1e-5)
+                        && (node.opacity - alpha).abs() <= 1e-5
+                        && node.only_output == only_output
                 }
-                _ => None,
-            };
-
-            let unchanged = self
-                .scene
-                .get(scene_node)
-                .is_some_and(|node| match placement {
-                    Some((placed, visible, transform, alpha, only_output)) => {
-                        node.local_rect.approx_eq(placed, 1e-4)
-                            && node.visible == visible
-                            && node.transform.approx_eq(transform, 1e-5)
-                            && (node.opacity - alpha).abs() <= 1e-5
-                            && node.only_output == only_output
-                    }
-                    None => !node.visible,
-                });
-            if !unchanged && let Some(node) = self.scene.get_mut(scene_node) {
-                if let Some((placed, visible, transform, alpha, only_output)) = placement {
-                    node.local_rect = placed;
+                None => !node.visible,
+            });
+            if !unchanged && let Some(node) = self.scene.get_mut(node) {
+                if let Some((place, visible, transform, alpha, only_output)) = placed {
+                    node.local_rect = place;
                     node.visible = visible;
                     node.transform = transform;
                     node.opacity = alpha;
@@ -193,103 +168,17 @@ impl PoiseState {
                 }
             }
         }
-
-        for key in dead {
-            if let Some(tracked) = self.input_protocols.ime_popups.remove(&key) {
-                if let Some(node) = self.scene.get(tracked.scene_node)
-                    && node.visible
-                {
-                    self.scene.damage.add_rect(node.local_rect);
-                }
-                self.scene.remove_node(tracked.scene_node);
-                self.forget_content(&key);
-            }
-        }
-    }
-}
-
-impl InputMethodHandler for PoiseState {
-    fn new_popup(&mut self, surface: PopupSurface) {
-        debug!("input-method popup created");
-        let wl_surface = surface.wl_surface().clone();
-        let key = wl_surface.id();
-
-        // Remove any previous scene node if Smithay re-activates the same popup on a new parent.
-        if let Some(prev) = self.input_protocols.ime_popups.remove(&key) {
-            self.scene.remove_node(prev.scene_node);
-        }
-
-        let sid = self.ensure_surface_id(&wl_surface);
-        let scene_node = self.scene.add_node(
-            self.scene.root,
-            SceneNodeKind::SurfaceInstance {
-                surface: sid,
-                window: None,
-                use_frozen_snapshot: false,
-            },
-            Rect::ZERO,
-        );
-        if let Some(n) = self.scene.get_mut(scene_node) {
-            n.z_index = IME_POPUP_Z;
-            n.visible = false;
-        }
-
-        self.input_protocols.ime_popups.insert(
-            key,
-            TrackedImePopup {
-                surface,
-                surface_id: sid,
-                scene_node,
-            },
-        );
-        self.update_surface_output(&wl_surface);
-        self.sync_ime_popup_rects();
     }
 
-    fn dismiss_popup(&mut self, surface: PopupSurface) {
-        let key = surface.wl_surface().id();
-        if let Some(tracked) = self.input_protocols.ime_popups.remove(&key) {
-            if let Some(node) = self.scene.get(tracked.scene_node)
-                && node.visible
-            {
-                self.scene.damage.add_rect(node.local_rect);
-            }
-            self.scene.remove_node(tracked.scene_node);
-            // Keep the uploaded surface buffer alive if the popup is merely being moved across
-            // focused surfaces; free it when the surface is actually dead.
-            if !surface.alive() {
-                self.forget_surface(&key);
-            }
-        }
-    }
-
-    fn popup_repositioned(&mut self, surface: PopupSurface) {
-        let key = surface.wl_surface().id();
-        if let Some(tracked) = self.input_protocols.ime_popups.get_mut(&key) {
-            tracked.surface = surface;
-        }
-        self.sync_ime_popup_rects();
-    }
-
-    fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
-        let rect = if let Some((origin, ..)) = (self.clients.surfaces.id(parent))
-            .and_then(|parent| self.popup_parent_transform_info(parent))
-        {
-            let size = self
-                .window_of(parent)
-                .and_then(|w| self.window_plan(w))
-                .map(|p| (p.frame.w, p.frame.h))
-                .or_else(|| self.layer_of(parent).map(|l| (l.rect.w, l.rect.h)))
-                .unwrap_or((0.0, 0.0));
-            Rect::new(origin.x, origin.y, size.0, size.1)
-        } else {
-            self.window_of(parent)
-                .and_then(|w| self.window_plan(w))
-                .map(|p| p.frame)
-                .unwrap_or_default()
-        };
-        let (x, y, w, h) = rect.to_i32_rounded();
-        Rectangle::new((x, y).into(), (w, h).into())
+    /// `None`: it has drawn nothing.
+    fn chooser_size(&self, surface: SurfaceId) -> Option<(f32, f32)> {
+        let surface = self.scene.surfaces.get(surface)?;
+        let drawn = surface.live_buffer.map(|b| {
+            let scale = surface.buffer_scale.max(1) as f32;
+            (b.width as f32 / scale, b.height as f32 / scale)
+        });
+        let size = surface.viewport_dst.or(drawn);
+        size.filter(|(w, h)| *w > 0.0 && *h > 0.0)
     }
 }
 

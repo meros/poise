@@ -140,6 +140,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | Shortcuts that apps register | `poise-shell-i3/src/app_shortcuts/` (decides), `poise-wayland/src/global_shortcuts.rs` (the protocol), `poise-portal/src/dbus.rs` (speaks with the portal) |
 | Apps that take the desktop's shortcuts | `poise-wayland/src/shortcuts_inhibit.rs` (who asks), `poise-backend/src/input_protocols/inhibitor.rs` (who has them) |
 | What devices can report | `poise-types/src/input.rs` (the events), `poise-devices/src/libinput.rs` (from libinput), `poise-backend/src/take_input.rs` (where they go) |
+| Input methods: who writes to whom | `poise-wayland/src/seat/writing.rs`; the two protocols: `text_input.rs` and `input_method.rs` beside it; where what they offer shows: `poise-backend/src/input_protocols/ime.rs` |
 | Pens: what an app is told | `poise-wayland/src/seat/pen.rs`; what is down and what comes up first: `poise-wayland/src/seat/pen/grip.rs`; which window has the pen: `poise-backend/src/state/pen.rs` |
 | How the cursor looks over an app | `poise-wayland/src/cursor_shape.rs` (what the app asks for), `poise-backend/src/state/seat.rs` (whether it may) |
 | What the pointer holds, and what ends that | `poise-shell-i3/src/hold.rs`; who gets a press: `poise-shell-i3/src/pointer_events.rs` |

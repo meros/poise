@@ -15,14 +15,12 @@ poise-backend: wayland::buffer
 poise-backend: wayland::compositor
 poise-backend: wayland::dmabuf
 poise-backend: wayland::drm_syncobj
-poise-backend: wayland::input_method
 poise-backend: wayland::pointer_constraints
 poise-backend: wayland::pointer_gestures
 poise-backend: wayland::relative_pointer
 poise-backend: wayland::seat
 poise-backend: wayland::shm
 poise-backend: wayland::single_pixel_buffer
-poise-backend: wayland::text_input
 poise-backend: wayland::viewporter
 poise-backend: wayland::virtual_keyboard
 poise-bench: input::keyboard

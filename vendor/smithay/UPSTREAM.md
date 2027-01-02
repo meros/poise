@@ -39,10 +39,6 @@ These changes are Poise's own; upstream had none of them on 30 December 2026:
   (`src/wayland/dmabuf/mod.rs`).
 - The keymap of a virtual keyboard is read and not mapped, so one that is shorter than the app says ends
   nothing (`read_keymap` in `src/wayland/virtual_keyboard`).
-- An app that asks for a text field is told that it has the keyboard, and not once more the app that has it
-  (`src/wayland/text_input/mod.rs`).
-- While the session is locked, keys go past an input method that holds the keyboard (`bypass` in
-  `src/wayland/input_method/input_method_handle.rs`).
 - Damage that an app counts in its window is where it belongs in a picture that the app has turned by 90 or
   270 degrees (`update_buffer` in `src/backend/renderer/utils/wayland.rs`).
 - The places of subsurfaces and their order are in the state of their parent, so they change when that is

@@ -18,7 +18,6 @@ use crate::{
         Seat, SeatHandler, SeatState,
     },
     utils::{iter::new_locked_obj_iter_from_vec, Serial},
-    wayland::{input_method::InputMethodSeat, text_input::TextInputSeat},
 };
 
 impl<D> KeyboardHandle<D>
@@ -165,7 +164,7 @@ pub fn serialize_pressed_keys(keys: impl Iterator<Item = Keycode>) -> Vec<u8> {
 }
 
 impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
-    fn enter(&self, seat: &Seat<D>, state: &mut D, keys: Vec<KeysymHandle<'_>>, serial: Serial) {
+    fn enter(&self, seat: &Seat<D>, _state: &mut D, keys: Vec<KeysymHandle<'_>>, serial: Serial) {
         *seat.get_keyboard().unwrap().arc.last_enter.lock().unwrap() = Some(serial);
         for_each_focused_kbds(seat, self, |kbd| {
             kbd.enter(
@@ -174,36 +173,11 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
                 serialize_pressed_keys(keys.iter().map(|h| h.raw_code())),
             )
         });
-
-        let text_input = seat.text_input();
-        let input_method = seat.input_method();
-
-        if input_method.has_instance() {
-            input_method.deactivate_input_method(state);
-        }
-
-        // NOTE: Always set focus regardless whether the client actually has the
-        // text-input global bound due to clients doing lazy global binding.
-        text_input.set_focus(Some(self.clone()));
-
-        // Only notify on `enter` once we have an actual IME.
-        if input_method.has_instance() {
-            text_input.enter();
-        }
     }
 
-    fn leave(&self, seat: &Seat<D>, state: &mut D, serial: Serial) {
+    fn leave(&self, seat: &Seat<D>, _state: &mut D, serial: Serial) {
         *seat.get_keyboard().unwrap().arc.last_enter.lock().unwrap() = None;
         for_each_focused_kbds(seat, self, |kbd| kbd.leave(serial.into(), self));
-        let text_input = seat.text_input();
-        let input_method = seat.input_method();
-
-        if input_method.has_instance() {
-            input_method.deactivate_input_method(state);
-            text_input.leave();
-        }
-
-        text_input.set_focus(None);
     }
 
     fn key(

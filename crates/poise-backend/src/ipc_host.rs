@@ -84,15 +84,13 @@ impl EngineCommands<'_> {
     /// The engine's part of `poisectl debug dump`.
     fn engine_debug(&self) -> Value {
         let state = &*self.state;
-        let (keyboard_focus, keyboard_grab) = state.keyboard_debug_json();
         json!({
             "xdg_ping": state.xdg_ping_json(),
             "wayland_display": state.wayland_display_name,
             "session_locked": state.is_session_locked(),
             "lock_fade": state.lock_fade.phase_name(),
             "keyboard_leds": state.keyboard_leds_json(),
-            "keyboard_focus": keyboard_focus,
-            "keyboard_grab": keyboard_grab,
+            "keyboard_focus": state.keyboard_debug_json(),
             "idle_inhibit": state.idle_inhibit_json(),
             "host_is_told": state.host_is_told(),
             "suspended": state.suspension.told(),

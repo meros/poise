@@ -170,7 +170,7 @@ impl PoiseState {
             self.sync_task_bars();
         }
         self.sync_popup_rects();
-        self.sync_ime_popup_rects();
+        self.place_choosers();
 
         self.step_lock_fade();
         let mut overrides = Vec::new();
@@ -194,7 +194,7 @@ impl PoiseState {
             self.sync_subsurface_rects();
             self.sync_window_views(shell);
             self.sync_popup_rects();
-            self.sync_ime_popup_rects();
+            self.place_choosers();
         }
         // Last, when all of the above has let go of what it held (the frame a window kept until its
         // layout applied, a cross-fade that ended). Not left to the next commit: a client that

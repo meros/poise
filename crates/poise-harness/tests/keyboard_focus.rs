@@ -108,7 +108,6 @@ fn keyboard_and_frames_come_back_after_unlock() {
     assert!(app.pump_until(entered));
     let focus = dump(&comp)["keyboard_focus"].clone();
     assert_eq!(focus["kind"], "window", "{focus}");
-    assert!(dump(&comp)["keyboard_grab"].is_null());
 
     let mut locker = lock(&comp);
     app.pump(Duration::from_millis(60));
