@@ -16,7 +16,7 @@ use crate::drm::backlight::NitsBacklight;
 use crate::drm::hdr::{DEFAULT_SDR_WHITE_NITS, DisplayHdr, PRETENDED, ScreenHdr};
 use crate::drm::link::LinkFix;
 use crate::drm::output::{
-    ModeCandidate, mode_refresh_mhz, resolve_output_scale, select_mode_index,
+    ModeCandidate, glass_size, mode_refresh_mhz, resolve_output_scale, select_mode_index,
 };
 use crate::drm::scanout::{KmsOutputPresenter, NightRamp};
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan, Reread, TestRefusal};
@@ -675,7 +675,7 @@ fn describe_port(card: &Card, port: &Port, kms_modes: &[Mode]) -> HeadInfo {
     let candidates: Vec<ModeCandidate> =
         kms_modes.iter().map(ModeCandidate::from_drm_mode).collect();
     let preferred = select_mode_index(&candidates, None).map(|i| candidates[i]);
-    let phys_mm = port.millimetres.unwrap_or((0, 0));
+    let phys_mm = glass_size(port.millimetres).unwrap_or((0, 0));
     let auto_scale = preferred.map_or(1.0, |p| {
         f64::from(resolve_output_scale((p.width, p.height), phys_mm, None))
     });
@@ -729,5 +729,50 @@ fn describe_port(card: &Card, port: &Port, kms_modes: &[Mode]) -> HeadInfo {
         refused: Vec::new(),
         link_failed: false,
         choose_mode: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use poise_kms::fake::{FakeCard, Model, Monitor};
+
+    use super::*;
+
+    /// A card with `monitor` on a port, and what the port says.
+    fn plugged(monitor: Monitor) -> (Card, Port) {
+        let fake = FakeCard::new(Model::Full);
+        let card = Card::new(Box::new(fake.clone())).expect("a card");
+        let id = fake.connector("DP-2");
+        fake.plug(id, Some(monitor));
+        let port = card.port(id, true).expect("a port");
+        (card, port)
+    }
+
+    fn head(modes: &[(u16, u16, u32)], millimetres: (u32, u32)) -> HeadInfo {
+        let (card, port) = plugged(Monitor {
+            millimetres,
+            ..Monitor::with_modes(modes)
+        });
+        describe_port(&card, &port, &port.modes)
+    }
+
+    #[test]
+    fn a_shape_in_place_of_a_size_is_no_size() {
+        let shapes = [
+            (1600, 900),
+            (1600, 1000),
+            (160, 90),
+            (160, 100),
+            (16, 9),
+            (16, 10),
+        ];
+        for shape in shapes {
+            for mode in [(1920, 1080, 60), (3840, 2160, 60)] {
+                let tv = head(&[mode], shape);
+                assert_eq!((tv.physical_mm, tv.auto_scale), ((0, 0), 1.0), "{shape:?}");
+            }
+        }
+        let laptop = head(&[(3840, 2160, 60)], (309, 174));
+        assert_eq!((laptop.physical_mm, laptop.auto_scale), ((309, 174), 2.0));
     }
 }
