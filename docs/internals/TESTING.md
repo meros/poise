@@ -119,8 +119,21 @@ renderer, which only notes what it was asked to draw.
   what the card refuses next. `stage.plug`, `switch_away` and `switch_back` act as the cable and the other session.
 - **No pixels.** `drawn` says which windows were drawn and whether one lacked its picture.
 
-The fake answers as `poise_kms::fake::compare` has seen a real card answer. What only a kernel can tell stays on
-[virtual screens](#virtual-screens).
+- **Drivers that refuse.** `FakeCard::with_driver` is a card with what one kind of driver is known for: little
+  bandwidth (older Intel), no fences and no numbers of refreshes (NVIDIA), one layer that covers the screen (virtio).
+  `FakeCard::rule` refuses what the test says. A new case goes into [QUIRKS.md](QUIRKS.md) too.
+
+The fake answers as `poise_kms::fake::compare` has seen a real card answer. A test of a screen belongs here, unless only
+a kernel can tell:
+
+| On virtual screens | Why not on the fake card |
+| --- | --- |
+| What the card is asked and answers (`kms-check`) | The fake is made after it |
+| A CRTC that is off, a turned screen and the ramp of the night light, as `/sys/kernel/debug` shows them | It is the kernel's own word |
+| The pixels of real buffers, while a window is moved and after the dark | The fake card's renderer draws none |
+| Formats and a video's colours on a layer | vkms mixes them, and its picture is compared |
+| The helper that brings graphics memory back, Vulkan that fails | They need a device |
+| A start, a crash and a live switch under `poise-host` | They are other processes |
 
 ### Look at pixels cheaply
 

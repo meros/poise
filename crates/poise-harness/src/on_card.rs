@@ -17,6 +17,7 @@ use poise_render::{
     ActiveRendererKind, CaptureLook, FrameStats, PixelRect, Pixels, RecordingBackend,
     RenderBackend, RenderError, RenderGraph, Renderer, RendererMemory, RgbaFrame,
 };
+use rustix::event::{EventfdFlags, eventfd};
 
 use crate::raw_client::{A, Event, RawClient, dmabuf};
 use crate::{HeadlessCompositor, WaylandTestClient};
@@ -200,10 +201,32 @@ impl ThreeBuffers {
     pub fn open(on: &OnCard, name: &str, size: (u32, u32)) -> Self {
         let mut app = RawClient::connect(&on.wayland_socket);
         let window = app.window(name);
-        let format = Format {
-            code: Fourcc::Xrgb8888,
-            modifier: Modifier::Linear,
-        };
+        Self::on_surface(app, window.surface, size, Fourcc::Xrgb8888)
+    }
+
+    /// A black window of `whole` with a video in its middle, on a surface of its own, as players do it.
+    ///
+    /// # Panics
+    ///
+    /// Poise refuses the app.
+    #[must_use]
+    pub fn open_video(on: &OnCard, name: &str, whole: (u32, u32), size: (u32, u32)) -> Self {
+        let mut app = RawClient::connect(&on.wayland_socket);
+        let window = app.window(name);
+        let video = app.surface();
+        let sub = app.global("wl_subcompositor");
+        let args = vec![A::O(video), A::O(window.surface)];
+        let role = app.call(sub, "get_subsurface", args);
+        let at = [(whole.0 - size.0) / 2, (whole.1 - size.1) / 2];
+        app.call(role, "set_position", at.map(|n| A::I(n as i32)).into());
+        app.call(role, "set_desync", vec![]);
+        app.draw(window.surface, whole.0 as i32, whole.1 as i32, 0xff00_0000);
+        Self::on_surface(app, video, size, Fourcc::Nv12)
+    }
+
+    fn on_surface(mut app: RawClient, surface: u32, size: (u32, u32), code: Fourcc) -> Self {
+        let modifier = Modifier::Linear;
+        let format = Format { code, modifier };
         let whole = (size.0, size.1 + CUT_OFF);
         let buffers = (0..3).map(|_| {
             let buffer = poise_buffer::fake::buffer(whole, format).expect("a buffer in memory");
@@ -211,13 +234,13 @@ impl ThreeBuffers {
         });
         let buffers = buffers.collect();
         let viewporter = app.global("wp_viewporter");
-        let view = app.call(viewporter, "get_viewport", vec![A::O(window.surface)]);
+        let view = app.call(viewporter, "get_viewport", vec![A::O(surface)]);
         let (w, h) = (size.0 as i32, size.1 as i32);
         let source = [0, 0, w * 256, h * 256];
         app.call(view, "set_source", source.map(A::I).into());
         app.call(view, "set_destination", vec![A::I(w), A::I(h)]);
         Self {
-            surface: window.surface,
+            surface,
             app,
             size,
             buffers,
@@ -427,7 +450,10 @@ impl Renderer for NotesOnly {
         };
         write(buffer, 0, &number.to_ne_bytes())
             .map_err(|err| RenderError::Backend(err.to_string()))?;
-        Ok((stats, None))
+        // It is done at once, but Poise asks first, as with a real one.
+        let done = eventfd(1, EventfdFlags::CLOEXEC)
+            .map_err(|err| RenderError::Backend(err.to_string()))?;
+        Ok((stats, Some(Fence::from(done))))
     }
 
     fn draw_pixels(&mut self, graph: &RenderGraph) -> Result<(FrameStats, RgbaFrame), RenderError> {

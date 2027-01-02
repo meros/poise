@@ -1,12 +1,19 @@
 //! A whole Poise on a fake card with two screens: from an app's request down to the call to the
 //! kernel, in the test's own time.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use poise_buffer::Fourcc;
+use poise_harness::HeadlessCompositor;
 use poise_harness::common::run;
 use poise_harness::on_card::{OnCard, ThreeBuffers};
-use poise_kms::fake::Odd;
+use poise_kms::fake::{Driver, FakeCard, Odd};
+use rustix::io::Errno;
 
+/// The whole of `DP-1`.
+const SCREEN: (u32, u32) = (1024, 768);
 const HOUR: Duration = Duration::from_secs(3600);
 
 #[test]
@@ -207,4 +214,89 @@ fn an_app_draws_on_after_another_session() {
     for _ in 0..10 {
         on.draws_again(&mut app, 2);
     }
+}
+
+/// Each kind of driver that is known to refuse something: both screens get a picture, and so do a
+/// window, an app that fills the screen and a video on top of one.
+#[test]
+fn every_driver_shows_what_apps_draw() {
+    for driver in Driver::ALL {
+        let card = FakeCard::with_driver(driver);
+        let on = OnCard::start_with(card, HeadlessCompositor::plain_config());
+        let lit = |what: &str| {
+            for port in ["DP-1", "DP-2"] {
+                let seen = on.seen(port);
+                let seen = seen.unwrap_or_else(|| panic!("{driver:?}, {what}: {port} is dark"));
+                assert!(!seen.layers.is_empty(), "{driver:?}, {what}: {port}");
+            }
+        };
+        lit("at the start");
+        let mut app = on.window("app");
+        for _ in 0..10 {
+            on.draws_again(&mut app, 1);
+        }
+        lit("a window");
+        let mut app = ThreeBuffers::open(&on, "chrome", SCREEN);
+        run(&on, "fullscreen enable");
+        app.draws_in(&on, 5);
+        let drew = app.draws_in(&on, 20);
+        assert!(drew >= 19, "{driver:?}: {drew} fullscreen pictures");
+        lit("fullscreen");
+        run(&on, "workspace 5");
+        let mut app = ThreeBuffers::open_video(&on, "video", SCREEN, (1024, 576));
+        run(&on, "fullscreen enable");
+        app.draws_in(&on, 5);
+        let drew = app.draws_in(&on, 20);
+        assert!(drew >= 19, "{driver:?}: {drew} pictures of a video");
+        lit("a video");
+        assert_eq!(on.drawn.now().without_picture, 0, "{driver:?}");
+    }
+}
+
+/// The card shows a video on a layer of its own, then refuses that half way. Every picture is shown
+/// all the same, the card is not asked again for each of them, and the layer comes back.
+#[test]
+fn a_video_goes_on_when_its_layer_is_refused() {
+    let on = OnCard::start();
+    let mut video = ThreeBuffers::open_video(&on, "video", SCREEN, (1024, 576));
+    run(&on, "fullscreen enable");
+    let on_a_layer = || {
+        let layers = on.seen("DP-1").expect("lit").layers;
+        layers.iter().any(|l| l.format.code == Fourcc::Nv12)
+    };
+    video.draws_in(&on, 5);
+    assert!(on_a_layer(), "the card shows the video itself");
+    let before = on.stage.card().calls();
+    assert!(video.draws_in(&on, 20) >= 19);
+    let after = on.stage.card().calls();
+    let drawn = on.drawn.now().last.len();
+    assert_eq!(drawn, 1, "the window without its video");
+    assert_eq!(
+        (after.commits - before.commits, after.tests),
+        (20, before.tests)
+    );
+
+    let refuses = Arc::new(AtomicBool::new(true));
+    let now = Arc::clone(&refuses);
+    on.stage.card().rule(move |attempt| {
+        let mut layers = attempt.screens.iter().flat_map(|s| &s.layers);
+        let video = layers.any(|l| l.format.code == Fourcc::Nv12);
+        (video && now.load(Ordering::Relaxed)).then_some(Errno::INVAL)
+    });
+    let before = on.stage.card().calls();
+    assert!(video.draws_in(&on, 50) >= 49);
+    let asked = on.stage.card().calls().commits - before.commits;
+    assert!(
+        (51..=53).contains(&asked),
+        "{asked} commits for 50 pictures"
+    );
+    assert!(!on_a_layer());
+    assert_eq!(on.drawn.now().last.len(), 2, "the video is not drawn");
+
+    refuses.store(false, Ordering::Relaxed);
+    on.until("the card shows the video itself again", || {
+        video.turn();
+        on_a_layer()
+    });
+    assert_eq!(on.drawn.now().without_picture, 0);
 }
