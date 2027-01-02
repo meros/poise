@@ -77,6 +77,7 @@ mod seat;
 mod security_context;
 mod selection;
 mod serial;
+mod server_decoration;
 mod shell;
 mod shortcuts_inhibit;
 mod surface;

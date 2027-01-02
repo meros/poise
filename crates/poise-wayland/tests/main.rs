@@ -27,6 +27,7 @@ mod said;
 mod screens;
 mod security_context;
 mod selection;
+mod server_decoration;
 mod shortcuts_inhibit;
 mod support;
 mod surfaces;

@@ -80,6 +80,19 @@ impl PoiseState {
         self.ensure_surface_id(&object);
         self.pending_toplevels.insert(surface);
         self.update_surface_output(&object);
+        // GTK says it of the surface, which may not have been a window then.
+        if let Some(wish) = self.clients.title_bar_wish(surface) {
+            self.title_bar_asked(surface, wish);
+        }
+    }
+
+    fn title_bar_asked(&mut self, surface: SurfaceId, wish: TitleBarWish) {
+        let wish = match wish {
+            TitleBarWish::Open => DecorationWish::Open,
+            TitleBarWish::Drawn(TitleBar::App) => DecorationWish::Client,
+            TitleBarWish::Drawn(TitleBar::Host) => DecorationWish::Server,
+        };
+        self.decoration_asked(surface, wish);
     }
 
     fn toplevel_closed(&mut self, surface: SurfaceId) {
@@ -127,12 +140,7 @@ impl PoiseState {
                 self.toplevel_dragged(window, poise_shell::Request::Resize { edges });
             }
             ToplevelAct::TitleBar(wish) => {
-                let wish = match wish {
-                    TitleBarWish::Open => DecorationWish::Open,
-                    TitleBarWish::Drawn(TitleBar::App) => DecorationWish::Client,
-                    TitleBarWish::Drawn(TitleBar::Host) => DecorationWish::Server,
-                };
-                self.decoration_asked(surface, wish);
+                self.title_bar_asked(surface, wish);
             }
             ToplevelAct::Answered(serial) => {
                 let mut times = self.resize_times.borrow_mut();

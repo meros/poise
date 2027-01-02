@@ -1443,6 +1443,7 @@ mod tests {
         "xdg_wm_dialog_v1",
         "xdg_toplevel_drag_manager_v1",
         "zxdg_decoration_manager_v1",
+        "org_kde_kwin_server_decoration_manager",
         "xdg_activation_v1",
         // Output layout, read-only.
         "wl_output",

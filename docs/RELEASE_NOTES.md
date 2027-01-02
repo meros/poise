@@ -27,6 +27,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **A window can keep the screen awake although its app does not ask for it:** `for_window [app_id=".*"] inhibit_idle
   fullscreen` in the config works as in sway, for games and players. `focus`, `visible` and `open` work too. While the
   session is locked no rule counts. `get_tree` tells of it with `inhibit_idle` and `idle_inhibitors`.
+- **GTK apps have one title bar:** An app without a header bar of its own no longer draws a title bar inside the
+  border that Poise draws. When it floats, it has Poise's. Apps with a header bar keep it.
 - **Input methods:** When an app started, the app in front could hear a second time that you type into it. Now it hears
   so once. Poise is now tested with a real fcitx5, in Japanese and Chinese. A key that the input method took is not
   held for the window you go to next, and when the input method ends, no window hears that key come up. When an app

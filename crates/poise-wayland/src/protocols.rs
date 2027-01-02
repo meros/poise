@@ -177,6 +177,7 @@ protocols! {
         ZwlrDataControlManagerV1,
         ZwpPrimarySelectionDeviceManagerV1
     } keeps selections: Selections;
+    server_decoration { OrgKdeKwinServerDecorationManager } keeps decorations: Decorations;
     shell {
         XdgWmBase,
         XdgWmDialogV1,

@@ -280,7 +280,8 @@ on a fake card: `poise-harness/tests/hdr_on_card.rs`.
   fractional scale, idle inhibit, idle notify, presentation time, security context, the screens (`wl_output`,
   `xdg-output`, output management, output power, gamma control), capture (`wlr-screencopy`, `ext-image-copy-capture`), the
   list of windows (`ext-foreign-toplevel-list`), window control for bars (`wlr-foreign-toplevel-management`),
-  panels (`wlr-layer-shell`), colours (colour management, colour representation), the alpha modifier,
+  panels (`wlr-layer-shell`), who draws the title bar (`xdg-decoration`, and KDE's `server-decoration` for GTK),
+  colours (colour management, colour representation), the alpha modifier,
   tearing control, blur and glass (`ext-background-effect` and the shapes for it), and the virtual pointer.
   Two are Poise's own: `poise_window_view_v1` lets a panel
   [show a window live](ENGINE_AND_SHELL.md#windows-in-a-panel), and `poise_global_shortcuts_v1` lets a portal
