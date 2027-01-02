@@ -29,7 +29,7 @@ use tracing::{info, warn};
 
 use crate::clock;
 use crate::memory_pressure::memory_pressure;
-use crate::nested::{collect_graph_buffer_ids, collect_graph_buffers};
+use crate::nested::collect_graph_buffers;
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
 
 /// Makes Vulkan fail for tests: `start` as if there were no device, `frame` as if its first frame
@@ -221,7 +221,7 @@ impl<R: Renderer + ?Sized> Scene<R> {
     ) -> Option<(u64, Duration)> {
         let mut slowest: Option<(u64, Duration)> = None;
         let mut needed = Vec::new();
-        collect_graph_buffer_ids(graph, &mut needed);
+        graph.collect_buffer_ids(&mut needed);
         let fading = state.only_fading(&needed);
         for id in needed {
             if state.pictures.contains(&id) {
@@ -271,7 +271,7 @@ impl<R: Renderer + ?Sized> Scene<R> {
         }
         self.looked_for_unshown = clock::now();
         let mut keep = Vec::new();
-        collect_graph_buffer_ids(graph, &mut keep);
+        graph.collect_buffer_ids(&mut keep);
         let after = match TEST_UNSHOWN_KEPT_MS.load(Ordering::Relaxed) {
             0 => unshown_kept(memory_pressure()),
             ms => Duration::from_millis(ms),

@@ -210,7 +210,7 @@ impl DrmRuntime {
     /// cached buffers purgeable, round 2 has it close them).
     fn trim_freed_buffers(&mut self, round: u8, whose: &str) {
         if let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) {
-            if let Err(err) = gpu.gl().trim_freed_buffers() {
+            if let Some(Err(err)) = gpu.gles.gl().map(|gl| gl.trim_freed_buffers()) {
                 warn!("trimming freed GPU buffers failed: {err}");
             }
             // What hidden windows had uploaded went to the GPU with the release, and the
@@ -263,10 +263,10 @@ impl DrmRuntime {
     pub(super) fn spawn_gpu_restore(
         self_rc: &Rc<RefCell<Self>>,
         loop_handle: &LoopHandle<'static, PoiseState>,
-        gpu: &GpuDevice,
+        gpu: &mut GpuDevice,
         vulkan: VulkanWaker,
     ) -> Option<(GpuRestore, RegistrationToken)> {
-        let context = match gpu.gles.renderer.device.spare_context() {
+        let context = match gpu.gles.gl()?.spare_context() {
             Ok(c) => c,
             Err(err) => {
                 warn!(

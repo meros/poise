@@ -89,6 +89,7 @@ mod moving_wallpaper;
 mod never_stretch;
 mod news;
 mod old_versions;
+mod on_card;
 mod open_settle;
 mod output_enter_leave;
 mod output_management;

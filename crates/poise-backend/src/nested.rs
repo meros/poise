@@ -11,10 +11,7 @@ use std::time::{Duration, Instant};
 
 use poise_math::Point;
 use poise_render::gles::GlesRenderer;
-use poise_render::{
-    CursorPlanePlan, DrawOp, PassKind, RenderGraph, RendererPreference, RgbaFrame,
-    VulkanDevicePreference,
-};
+use poise_render::{RenderGraph, RendererPreference, RgbaFrame, VulkanDevicePreference};
 use poise_types::input::{Device, DeviceId, DeviceType, Input, InputEvent};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use tracing::{info, warn};
@@ -78,7 +75,7 @@ pub(crate) fn collect_graph_buffers(
     state: &PoiseState,
 ) -> Vec<RendererBuffer> {
     let mut ids = Vec::new();
-    collect_graph_buffer_ids(graph, &mut ids);
+    graph.collect_buffer_ids(&mut ids);
     let mut seen = HashSet::with_capacity(ids.len());
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
@@ -89,43 +86,6 @@ pub(crate) fn collect_graph_buffers(
         }
     }
     out
-}
-
-pub(crate) fn collect_graph_buffer_ids(graph: &RenderGraph, out: &mut Vec<u64>) {
-    for pass in &graph.passes {
-        match &pass.kind {
-            PassKind::MipmapDownscale { buffer, .. } | PassKind::DirectScanout { buffer, .. } => {
-                out.push(buffer.id);
-            }
-            PassKind::MainComposite { ops } | PassKind::OffscreenGroup { ops, .. } => {
-                for op in ops {
-                    match op {
-                        DrawOp::Surface { buffer, .. } => out.push(buffer.id),
-                        DrawOp::CrossfadeSurface {
-                            old_buffer,
-                            new_buffer,
-                            ..
-                        } => {
-                            out.push(old_buffer.id);
-                            out.push(new_buffer.id);
-                        }
-                        DrawOp::LiquidGlassOverlay {
-                            surface_buffer: Some(b),
-                            ..
-                        } => out.push(b.id),
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if let CursorPlanePlan::SoftwareComposite {
-        buffer: Some(b), ..
-    } = graph.kms_plan.cursor
-    {
-        out.push(b.id);
-    }
 }
 
 fn wayland_spec_from_opt(opt: &Option<String>) -> WaylandSocketSpec {

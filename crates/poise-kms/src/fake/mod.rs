@@ -210,6 +210,12 @@ impl FakeCard {
         self.inner().clock
     }
 
+    /// When the next commit that waits is on its screen.
+    #[must_use]
+    pub fn next_flip(&self) -> Option<Duration> {
+        self.inner().waiting.iter().filter_map(|w| w.due).min()
+    }
+
     /// The next commit that is no test gets this answer. More than one: those after it.
     pub fn refuse_next(&self, errno: Errno) {
         self.inner().refuse.push_back(errno);
